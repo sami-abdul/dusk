@@ -87,7 +87,7 @@ function MachineRow({ machine, controls }: { machine: Machine; controls: Control
         </select>
       </label>
     </fieldset>
-    {routes.some((r) => r.kind === 'local' && r.mode === 'rpc') &&
+    {machine.thisDevice && routes.some((r) => r.kind === 'local' && r.mode === 'rpc') &&
       <label className="flex items-center gap-2"><input type="checkbox" disabled={controls.busy} checked={machine.localFallback}
         onChange={(e) => patch({ localFallback: e.target.checked })} />Use local history and CLI if offline</label>}
     <div className="flex flex-wrap items-center gap-2">

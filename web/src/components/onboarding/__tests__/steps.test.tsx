@@ -407,6 +407,13 @@ describe('screen 2: connect T3', () => {
     const failed = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' } });
     expect(failed.markup()).toContain('T3 did not answer. Continue again to go on without it.');
     expect(byAttr(failed.view(), 'data-onb-continue', true).disabled).toBe(false);
+    expect(hasAttr(failed.view(), 'data-onb-local-retry')).toBe(false);
+    // With a way to pair again, the failure offers it beside going on without this device.
+    const onRetryConnect = vi.fn();
+    const retry = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' }, onRetryConnect });
+    expect(retry.markup()).toMatch(/T3 did not answer\. <button[^>]*data-onb-local-retry[^>]*>Try again<\/button>, or continue to go on without it\./);
+    await click(byAttr(retry.view(), 'data-onb-local-retry', true));
+    expect(onRetryConnect).toHaveBeenCalledTimes(1);
   });
 
   it('is honest about T3 Connect and direct pairing when this build lacks them', async () => {

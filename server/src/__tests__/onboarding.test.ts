@@ -725,9 +725,9 @@ describe('onboarding scan preview', () => {
 
   it('previews the paired machines\' live threads when t3-history cannot answer', async () => {
     let lists: MachineThreadList[] = [
-      { environmentId: 'env-build', label: 'Build server', connected: true, threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
-      { environmentId: 'env-lab', label: 'Home lab', connected: true, threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
-      { environmentId: 'env-idle', label: 'Laptop', connected: false, threads: [] },
+      { environmentId: 'env-build', label: 'Build server', connected: true, connecting: false, threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
+      { environmentId: 'env-lab', label: 'Home lab', connected: true, connecting: false, threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
+      { environmentId: 'env-idle', label: 'Laptop', connected: false, connecting: false, threads: [] },
     ];
     const scanner = new OnboardingScanner({
       config: testConfig(),
@@ -752,14 +752,72 @@ describe('onboarding scan preview', () => {
     expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab', threadCount: 3, mergedFrom: ['ws:build-server'] }]);
 
     // No machine is connected and none has listed a thread: the sample, as before.
-    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: false, threads: [] }];
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: false, connecting: false, threads: [] }];
     expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'synthetic', t3Connected: false });
 
     // A connected T3 with no threads is an empty T3, not a reason to show the sample.
-    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: true, threads: [] }];
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: true, connecting: false, threads: [] }];
     const empty = await scanner.preview({ refresh: true });
     expect(empty).toMatchObject({ source: 'live', t3Connected: true, clusters: [], totals: { userThreads: 0, buriedAsks: 0 } });
     expect(empty.notes.join(' ')).toMatch(/no threads yet/);
+  });
+
+  it('never shows the sample while a paired machine is still sending its threads, and never reuses that scan', async () => {
+    let lists: MachineThreadList[] = [
+      { environmentId: 'env-new', label: 'Build server', connected: false, connecting: true, threads: [] },
+    ];
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 60_000,
+    });
+    const waiting = await scanner.preview({ refresh: true });
+    expect(waiting).toMatchObject({ source: 'live', connecting: true, t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+    expect(waiting.notes.join(' ')).toMatch(/still sending its threads/);
+    expect(waiting.notes.join(' ')).not.toMatch(/sample/);
+
+    // Its list arrives: the next read, even one that takes a cached answer, shows it.
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true, connecting: false,
+      threads: [{ id: 'a', title: 'Fix login' }] }];
+    const arrived = await scanner.preview();
+    expect(arrived).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
+    expect(arrived.connecting).toBeUndefined();
+    expect((await scanner.preview()).source).toBe('cached');
+
+    // One machine has listed its threads and another is still connecting: both show, and the scan is read again.
+    lists = [...lists, { environmentId: 'env-lab', label: 'Home lab', connected: false, connecting: true, threads: [] }];
+    const partial = await scanner.preview({ refresh: true });
+    expect(partial).toMatchObject({ source: 'live', connecting: true, totals: { userThreads: 1 } });
+    expect((await scanner.preview()).source).toBe('live');
+  });
+
+  it('reads again on a refresh while a scan that began before a machine was paired still runs', async () => {
+    let lists: MachineThreadList[] = [];
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let catalogs = 0;
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      // The first scan reads the machine lists at once and waits on the model list.
+      getCatalog: async () => { if (catalogs++ === 0) await slow; return []; },
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 60_000,
+    });
+    const before = scanner.preview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true, connecting: false,
+      threads: [{ id: 'a', title: 'Fix login' }] }];
+    const after = await scanner.preview({ refresh: true });
+    expect(after).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    release();
+    expect((await before).source).toBe('synthetic');
+    // The older scan ends last, and the newer one is what stays.
+    expect(await scanner.preview()).toMatchObject({ source: 'cached', totals: { userThreads: 1 } });
   });
 
   it('refuses any statement that could write', () => {

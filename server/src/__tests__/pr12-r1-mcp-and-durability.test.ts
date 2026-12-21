@@ -84,7 +84,11 @@ function cardInput(): Omit<InboxCard, 'updatedAt'> {
 }
 
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-r1-'));
+  // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
+  // be pointed at. This test's folder is that home, so the command takes no extra flag.
+  dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-r1-')), 'userdata');
+  fs.mkdirSync(dir);
+  vi.stubEnv('T3CODE_HOME', path.dirname(dir));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));
   writeJson('fixture.json', { t3EnvironmentId: 'test', t3DataDir: dir });
 });
@@ -96,7 +100,7 @@ afterEach(async () => {
   projection?.close();
   projection = undefined;
   vi.unstubAllEnvs();
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(path.dirname(dir), { recursive: true, force: true });
 });
 
 describe('pending request validation across MCP representations', () => {

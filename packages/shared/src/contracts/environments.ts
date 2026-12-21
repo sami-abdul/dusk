@@ -134,6 +134,12 @@ export interface EnvironmentView extends T3Environment {
   lastSyncedAt: string | null;
   /** Environments this machine links to in T3 that are not paired here. */
   linkedEnvironments: LinkedEnvironment[];
+  /**
+   * True for this device's own T3: the one whose history this server reads and whose `t3` command
+   * it runs. Decided by T3's environment ID alone, never by a route, so another T3 on this device
+   * is a machine like any other.
+   */
+  thisDevice: boolean;
 }
 
 export interface EnvironmentLink {

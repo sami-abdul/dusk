@@ -37,11 +37,15 @@ export function AddEnvironmentModal({
   const [flow, setFlow] = useState<SignIn>();
   const [choices, setChoices] = useState<ConnectedMachine[]>();
   const [code, setCode] = useState(Boolean(hint));
+  // A reported address comes with the route it was reported on. A pairing link carries its own
+  // address, so its route starts on Automatic, which reads the route from that address.
+  const [route, setRoute] = useState<RouteKind | ''>(hint?.kind ?? '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const dialog = ref.current!;
+    const dialog = ref.current;
+    if (!dialog) return;
     dialog.showModal();
     return () => dialog.close();
   }, []);
@@ -164,9 +168,13 @@ export function AddEnvironmentModal({
                     defaultValue={hint?.origin} autoCapitalize="none" /></label>
                   <label>Pairing code<input name="code" type="password" required autoComplete="off" /></label>
                 </> : <label>Pairing link<input name="link" type="password" required autoComplete="off" /></label>}
-                <button type="button" className="env-link" onClick={() => setCode(!code)}>{code ? 'Use a pairing link' : 'Use a code instead'}</button>
+                <button type="button" className="env-link" data-env-pair-form onClick={() => {
+                  setCode(!code);
+                  setRoute(code ? '' : hint?.kind ?? '');
+                }}>{code ? 'Use a pairing link' : 'Use a code instead'}</button>
                 <div className="flex gap-3">
-                  <label className="flex-1">Route<select name="route" defaultValue={hint?.kind ?? ''}>
+                  <label className="flex-1">Route<select name="route" value={route}
+                    onChange={(e) => setRoute(e.target.value as RouteKind | '')}>
                     <option value="">Automatic</option>
                     {Object.entries(routeLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                   </select></label>

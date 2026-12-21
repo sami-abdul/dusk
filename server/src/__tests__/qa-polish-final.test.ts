@@ -72,7 +72,11 @@ function minsAgo(minutes: number): string {
 }
 
 function createHarness() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-polish-'));
+  // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
+  // be pointed at. This harness's folder is that home, so the command takes no extra flag.
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-polish-')), 'userdata');
+  fs.mkdirSync(dir);
+  vi.stubEnv('T3CODE_HOME', path.dirname(dir));
   const file = (name: string) => path.join(dir, name);
   fs.writeFileSync(file('config.json'), JSON.stringify({ t3EnvironmentId: 'local', t3DataDir: dir }));
   fs.writeFileSync(file('t3.cjs'), fixtureCli, { mode: 0o700 });
@@ -211,7 +215,8 @@ function createHarness() {
   const cleanup = () => {
     store.close();
     projection.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+    vi.unstubAllEnvs();
   };
 
   return { dir, file, config, projection, store, syncEngine, seedThread, seedNote, cleanup };

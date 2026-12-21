@@ -51,6 +51,10 @@ export type { OnboardingFinish } from './onboarding-types';
 
 /** Draft choices save this long after the last change, so a burst of clicks is one request. */
 export const SAVE_DELAY_MS = 450;
+/** How soon setup reads T3 again while a paired machine is still sending its threads. */
+export const CONNECTING_RESCAN_MS = 1_000;
+/** How many quiet reads setup makes for a machine still sending its threads: about a minute's worth. */
+export const CONNECTING_RESCANS = 60;
 
 export interface OnboardingFlowProps {
   mode: OnboardingMode;
@@ -127,6 +131,8 @@ export function OnboardingFlow({
   const pending = useRef<OnboardingStatePatch | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scanSeq = useRef(0);
+  // The quiet read setup makes while a paired machine is still sending its threads, and how many it made.
+  const rescan = useRef<{ timer: ReturnType<typeof setTimeout> | null; tries: number }>({ timer: null, tries: 0 });
   // The server's setup as this window last saw it. Every write names its version, so a write based
   // on an older read is refused with 409 instead of undoing another window's choices.
   const base = useRef<OnboardingStateDto | undefined>(state ?? undefined);
@@ -220,10 +226,17 @@ export function OnboardingFlow({
   const next = useCallback(() => go(flowRef.current.step + 1), [go]);
   const back = useCallback(() => go(flowRef.current.step - 1), [go]);
 
+  const loadScanRef = useRef<(refresh?: boolean, quiet?: boolean) => Promise<void>>(async () => undefined);
   const loadScan = useCallback(
-    async (refresh = false) => {
+    async (refresh = false, quiet = false) => {
       const id = ++scanSeq.current;
-      dispatch({ type: 'scan-start' });
+      const again = rescan.current;
+      if (again.timer) clearTimeout(again.timer);
+      again.timer = null;
+      if (!quiet) {
+        again.tries = 0;
+        dispatch({ type: 'scan-start' });
+      }
       try {
         // Raw clusters: renames and merges apply here, so they show at once and can be undone.
         const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
@@ -232,6 +245,15 @@ export function OnboardingFlow({
         if (flowRef.current.prefs.maintenanceModel === null) {
           updatePrefs({ maintenanceModel: result.maintenance.smartDefault });
         }
+        // A paired machine is still sending its threads: read again shortly, without the loading
+        // state, until they arrive. After a minute, Scan again is left to the operator.
+        if (result.connecting && again.tries < CONNECTING_RESCANS) {
+          again.tries++;
+          again.timer = setTimeout(() => {
+            again.timer = null;
+            void loadScanRef.current(true, true);
+          }, CONNECTING_RESCAN_MS);
+        }
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
@@ -239,6 +261,10 @@ export function OnboardingFlow({
     },
     [updatePrefs]
   );
+  loadScanRef.current = loadScan;
+  useEffect(() => () => {
+    if (rescan.current.timer) clearTimeout(rescan.current.timer);
+  }, []);
 
   // Leaving the connect screen in a first run pairs this device first, when T3 was found here and
   // Connections does not list it yet. Pressing on after a failure goes on without it.
@@ -254,11 +280,13 @@ export function OnboardingFlow({
     thisDevice,
     detected: state?.environment.localT3Detected ?? false,
   };
-  const leaveConnect = useCallback(async () => {
+  const leaveConnect = useCallback(async (retry = false) => {
     const current = localConnectRef.current;
     if (current.status === 'connecting') return;
     const { onConnectLocal: connect, thisDevice: device, detected } = connectInputs.current;
-    if (!firstRun || !connect || !detected || device || current.status === 'failed') {
+    if (!firstRun || !connect || !detected || device || (current.status === 'failed' && !retry)) {
+      // Going on without this device. A later visit to this screen tries to pair it again.
+      if (current.status === 'failed') setLocalConnect({ status: 'idle' });
       go(3);
       return;
     }
@@ -268,7 +296,8 @@ export function OnboardingFlow({
       setLocalConnect({ status: 'idle' });
       // Read T3 again now that it is paired: a scan read before showed the sample threads.
       void loadScan(true);
-      go(3);
+      // The operator may have gone back while it connected: the flow moves on only from this screen.
+      if (flowRef.current.step === 2) go(3);
     } catch (err) {
       const message = err instanceof Error && err.message ? err.message : 'This device did not connect.';
       setLocalConnect({ status: 'failed', message });
@@ -416,6 +445,7 @@ export function OnboardingFlow({
           localConnect={localConnect}
           touch={touch}
           onContinue={() => void leaveConnect()}
+          onRetryConnect={() => void leaveConnect(true)}
           onBack={back}
         />
       );

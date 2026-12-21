@@ -54,7 +54,11 @@ const settings = async () => (await server.app.inject({ url: preferences })).jso
 const run = async (taskId?: string) => (await post(manual, taskId ? { taskId } : {})).json();
 
 beforeEach(async () => {
-  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-'));
+  // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
+  // be pointed at. This test's folder is that home, so the command takes no extra flag.
+  directory = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-')), 'userdata');
+  fs.mkdirSync(directory);
+  vi.stubEnv('T3CODE_HOME', path.dirname(directory));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));
   fs.writeFileSync(file('fixture.json'), JSON.stringify({ t3EnvironmentId: 'fixture' }));
   server = await start();
@@ -65,7 +69,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  fs.rmSync(directory, { recursive: true, force: true });
+  fs.rmSync(path.dirname(directory), { recursive: true, force: true });
 });
 
 function seed(id: string, summary: string, overrides: Partial<InboxCard> = {}) {

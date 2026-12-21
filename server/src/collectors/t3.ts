@@ -10,7 +10,7 @@ import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { localHistoryPresent, noteLocalHistoryCheck, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
+import { localHistoryPresent, recordLocalHistoryCheck, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2870,14 +2870,31 @@ async function runT3SqlDetailed<T>(
 }
 
 /**
- * Reads this device's T3 history once through the reader and records whether that worked. Only a
- * reader that reads counts as working: one that is installed but fails is not used for
- * compatibility mode, and the paired stream keeps this device's asks.
+ * The read a check of local history makes: one row that reads every table and column the sync's
+ * thread and message queries need, and JSON. Any SQLite file answers `SELECT 1`; only T3's own
+ * database answers this. The turn items table is left out, because the sync reads an older T3
+ * without it.
  */
-export async function checkLocalHistory(config: RuntimeConfig): Promise<boolean> {
-  const worked = localHistoryPresent(config) && (await runT3SqlDetailed(config, 'SELECT 1 AS ok', 1)).error === null;
-  noteLocalHistoryCheck(config, worked);
-  return worked;
+export const LOCAL_HISTORY_CHECK = `SELECT 'ok' AS reader,
+  (SELECT COUNT(*) FROM (SELECT thread_id, project_id, title, provider_instance_id, default_provider, updated_at,
+    payload_json, archived_at, deleted_at FROM orchestration_v2_projection_threads LIMIT 1)) AS threads,
+  (SELECT COUNT(*) FROM (SELECT thread_id, role, created_at, message_id, payload_json
+    FROM orchestration_v2_projection_messages LIMIT 1)) AS messages,
+  (SELECT COUNT(*) FROM (SELECT thread_id, completed_at, status FROM orchestration_v2_projection_runs LIMIT 1)) AS runs,
+  json_extract('{"a":1}', '$.a') AS json`;
+
+/**
+ * Reads this device's T3 history once through the reader and records whether that worked. Only a
+ * reader that reads T3's own tables counts as working: one that is installed but fails, a database
+ * without T3's tables, or an answer without the check's row, is not used for compatibility mode,
+ * and the paired stream keeps this device's asks.
+ */
+export function checkLocalHistory(config: RuntimeConfig): Promise<boolean> {
+  return recordLocalHistoryCheck(config, async () => {
+    if (!localHistoryPresent(config)) return false;
+    const { rows, error } = await runT3SqlDetailed<{ reader?: unknown }>(config, LOCAL_HISTORY_CHECK, 1);
+    return error === null && rows.length === 1 && rows[0]?.reader === 'ok';
+  });
 }
 
 export async function runT3Sql<T>(

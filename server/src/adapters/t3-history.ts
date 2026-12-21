@@ -23,6 +23,8 @@ function readerDatabase(config: Pick<RuntimeConfig, 't3DataDir'>): string | null
 
 /** How the last check of each reader and database went: a read that worked, or one that failed. */
 const checks = new Map<string, boolean>();
+/** The check of each reader and database that is running, which a second caller shares. */
+const running = new Map<string, Promise<boolean>>();
 const checkKey = (config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>) =>
   `${config.t3HistoryBin}\0${readerDatabase(config) ?? ''}`;
 
@@ -32,9 +34,44 @@ export function localHistoryPresent(config: Pick<RuntimeConfig, 't3HistoryBin' |
   return t3HistoryAvailable(config) && database !== null && isFile(database);
 }
 
-/** Records how a check of local history went, so only a reader that read counts as working. */
-export function noteLocalHistoryCheck(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>, worked: boolean): void {
-  checks.set(checkKey(config), worked);
+/**
+ * Runs `read` as the check of this reader and database and records its answer, so only a reader
+ * that read counts as working. A check asked for while one runs shares that one's answer. Without
+ * the reader or its database there is nothing to check: an earlier answer is dropped, so a reader
+ * installed later is unknown until its own first check.
+ */
+export function recordLocalHistoryCheck(
+  config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>,
+  read: () => Promise<boolean>
+): Promise<boolean> {
+  const key = checkKey(config);
+  if (!localHistoryPresent(config)) {
+    checks.delete(key);
+    return Promise.resolve(false);
+  }
+  const current = running.get(key);
+  if (current) return current;
+  const check = read().catch(() => false).then((worked) => {
+    // A reader or database removed while the check ran leaves no answer behind for a later one.
+    if (localHistoryPresent(config)) checks.set(key, worked);
+    else checks.delete(key);
+    return worked;
+  }).finally(() => running.delete(key));
+  running.set(key, check);
+  return check;
+}
+
+/**
+ * What is known about reading this device's T3 history without T3's interface. `readable` once a
+ * check read through the reader, `unreadable` when the reader or its database is missing or the
+ * last check failed, and `unknown` while both are present and no check has finished yet, such as
+ * in the first moments after a start.
+ */
+export type LocalHistoryState = 'readable' | 'unreadable' | 'unknown';
+export function localHistoryState(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): LocalHistoryState {
+  if (!localHistoryPresent(config)) return 'unreadable';
+  const last = checks.get(checkKey(config));
+  return last === undefined ? 'unknown' : last ? 'readable' : 'unreadable';
 }
 
 /**
@@ -43,7 +80,7 @@ export function noteLocalHistoryCheck(config: Pick<RuntimeConfig, 't3HistoryBin'
  * holds, the local store owns this device's asks. A reader that fails gives neither.
  */
 export function localHistoryReadable(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): boolean {
-  return localHistoryPresent(config) && checks.get(checkKey(config)) === true;
+  return localHistoryState(config) === 'readable';
 }
 
 /**

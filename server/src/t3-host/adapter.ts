@@ -45,17 +45,27 @@ export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) 
 export { t3BaseDir } from '../adapters/t3-cli.js';
 
 /**
+ * Why this device's `t3` command cannot mint a pairing code, before anything runs: a data folder not
+ * named `userdata` cannot be named to it, or the command is missing. Null when it can run.
+ */
+export function localCredentialProblem(config: RuntimeConfig): HostError | null {
+  if (!t3BaseDir(config.t3DataDir)) {
+    return new HostError('This T3 folder cannot be paired from here. In T3, open Settings, Sharing & access, and pair with a link.');
+  }
+  if (!isFile(config.t3CliBin)) {
+    return new HostError('The t3 command was not found. Set T3_CLI_BIN, or pair with a link from T3: Settings, Sharing & access.', 404);
+  }
+  return null;
+}
+
+/**
  * A short-lived pairing code for this device's T3, minted by its own `t3` command. Only a data folder
  * named `userdata` can be named to the command, so any other layout pairs with a link from T3.
  */
 export async function localCredential(config: RuntimeConfig, signal: AbortSignal, scopes: readonly string[] = BASE_SCOPES) {
-  const base = t3BaseDir(config.t3DataDir);
-  if (!base) {
-    throw new HostError('This T3 folder cannot be paired from here. In T3, open Settings, Sharing & access, and pair with a link.');
-  }
-  if (!isFile(config.t3CliBin)) {
-    throw new HostError('The t3 command was not found. Set T3_CLI_BIN, or pair with a link from T3: Settings, Sharing & access.', 404);
-  }
+  const problem = localCredentialProblem(config);
+  if (problem) throw problem;
+  const base = t3BaseDir(config.t3DataDir)!;
   const { stdout } = await promisify(execFile)(config.t3CliBin, [
     'auth', 'pairing', 'create', '--base-dir', base, ...scopes.flatMap((scope) => ['--scope', scope]),
     '--ttl', '5m', '--label', 'Inbox', '--json',
@@ -109,7 +119,9 @@ export class T3HostAdapter {
   private peerLinks = false;
   private links: LinkedEnvironment[] = [];
   private linksAt = 0;
-  private linksLoading?: Promise<void>;
+  /** Counts changes to what the server advertises, so an answer to an older question is dropped. */
+  private linksGeneration = 0;
+  private linksLoading?: { generation: number; done: Promise<void> };
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void) {
@@ -129,6 +141,8 @@ export class T3HostAdapter {
     const supported = info.capabilities?.peerLinks === true;
     if (supported === this.peerLinks) return;
     this.peerLinks = supported;
+    // A read still on its way answered the server as it was: its answer no longer counts.
+    this.linksGeneration++;
     if (!supported) {
       const had = this.links.length > 0;
       this.links = [];
@@ -143,14 +157,19 @@ export class T3HostAdapter {
   refreshLinks(force = false): Promise<void> {
     const client = this.client;
     if (!this.peerLinks || !client?.ready || !this.connected) return Promise.resolve();
-    if (this.linksLoading || (!force && Date.now() - this.linksAt < 60_000)) return this.linksLoading ?? Promise.resolve();
+    const generation = this.linksGeneration;
+    if (this.linksLoading?.generation === generation) return this.linksLoading.done;
+    if (!force && Date.now() - this.linksAt < 60_000) return Promise.resolve();
     this.linksAt = Date.now();
-    this.linksLoading = client.peerLinks().then((links) => {
-      if (client !== this.client || this.stopped) return;
+    const done: Promise<void> = client.peerLinks().then((links) => {
+      if (client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks) return;
       this.links = links.slice(0, 50).flatMap((link) => linkedEnvironment(link, this.config.allowInsecureLan) ?? []);
       this.event();
-    }, () => undefined).finally(() => { this.linksLoading = undefined; });
-    return this.linksLoading;
+    }, () => undefined).finally(() => {
+      if (this.linksLoading?.done === done) this.linksLoading = undefined;
+    });
+    this.linksLoading = { generation, done };
+    return done;
   }
 
   /** Whether the stored session for a route is missing, unreadable or ends within `ms`. */
@@ -187,6 +206,7 @@ export class T3HostAdapter {
       lastSyncedAt: this.lastSyncedAt, suggestedRoutes: this.hints.map(({ kind, origin }) => ({ kind, origin })),
       linkedEnvironments: this.host.enabled
         ? this.links.map((link) => ({ ...link, routeHints: link.routeHints.map((hint) => ({ ...hint })) })) : [],
+      thisDevice: this.host.id === this.config.t3EnvironmentId,
     };
   }
 
@@ -194,7 +214,8 @@ export class T3HostAdapter {
     if (patch.preferredRoute && !this.host.routes.some((r) => r.kind === patch.preferredRoute)) {
       throw new HostError('Pair this route first.');
     }
-    if (patch.localFallback && !this.host.routes.some((r) => r.kind === 'local')) {
+    // The history reader reads this device's T3 alone, so another T3 reached on this device cannot use it.
+    if (patch.localFallback && (this.host.id !== this.config.t3EnvironmentId || !this.host.routes.some((r) => r.kind === 'local'))) {
       throw new HostError('Only this device can use local history.');
     }
     Object.assign(this.host, patch);

@@ -48,19 +48,32 @@ export function discoveredMachines(machines: readonly Machine[]): Discovered[] {
 }
 
 /**
- * The machines the list shows for a search: a machine whose name matches, with every machine it
- * links to, and a machine that links to a match, with only the matching ones.
+ * The machines the list shows for a search. Each machine linked in T3 is listed once, under the
+ * machine whose report `discoveredMachines` keeps, as the map shows it. A machine whose name matches
+ * comes with every machine listed under it, and a machine with a matching linked machine comes with
+ * only the matching ones.
  */
 export function listMatches(machines: readonly Machine[], search: string): Machine[] {
   const query = search.toLowerCase().trim();
-  if (!query) return [...machines];
+  const kept = new Map(discoveredMachines(machines).map(({ link, via }) => [link.environmentId, via.id]));
   const out: Machine[] = [];
   for (const machine of machines) {
-    if (machine.name.toLowerCase().includes(query)) { out.push(machine); continue; }
-    const linked = (machine.linkedEnvironments ?? []).filter((link) => link.label.toLowerCase().includes(query));
-    if (linked.length) out.push({ ...machine, linkedEnvironments: linked });
+    const own = (machine.linkedEnvironments ?? []).filter((link) => kept.get(link.environmentId) === machine.id);
+    const named = machine.name.toLowerCase().includes(query);
+    const linked = named ? own : own.filter((link) => link.label.toLowerCase().includes(query));
+    if (named || linked.length) out.push({ ...machine, linkedEnvironments: linked });
   }
   return out;
+}
+
+/**
+ * The machines linked in T3 that the map shows for a search: the same ones the list shows, so a
+ * machine linked in T3 shows when its name matches or the machine it is listed under does.
+ */
+export function discoveredMatches(machines: readonly Machine[], search: string): Discovered[] {
+  const query = search.toLowerCase().trim();
+  return discoveredMachines(machines)
+    .filter(({ link, via }) => link.label.toLowerCase().includes(query) || via.name.toLowerCase().includes(query));
 }
 export function openThread(link: string, source: unknown) {
   if ((source as Partial<Source>).linkOut !== 'web') return link;

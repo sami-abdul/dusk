@@ -47,3 +47,18 @@
 - [x] 6.7 Read T3 in setup only after a pairing on the connect screen, and wait briefly in the scan for a machine still connecting, with tests
 - [x] 6.8 Keep quiet hours an earlier build committed in Pakistan time, call the fallback server time, make the onboarding tests pass in any zone, and test the web time helpers in other zones
 - [x] 6.9 Keep the most informative report of a linked environment, find linked environments in the List search, and send the right expected ID from each tab of the add-machine dialog, with tests
+
+## 7. Round 2 review fixes
+
+- [x] 7.1 Refuse every `t3` command and T3 MCP operation when the data folder is not named `userdata`, in `server/src/adapters/t3-cli.ts`, `server/src/actions/t3-dispatch.ts` and `server/src/services/t3-mcp.ts`, with tests that no command runs, and name the fixture T3 folder `userdata` in the suites that run the command
+- [x] 7.2 Decide this device by T3's environment ID in `server/src/t3-host/routes.ts` and `server/src/t3-host/adapter.ts`, send `thisDevice` to the web, and use it in Connections and setup, with a restart test onto another profile
+- [x] 7.3 Check the reader against T3's own tables in `server/src/collectors/t3.ts` and accept only the row asked for, with tests on a foreign database, a missing column and readers that answer `[]` or a wrong row
+- [x] 7.4 Say a paired machine is still connecting in `server/src/onboarding/scanner.ts` instead of showing the sample, keep no such scan, start a new scan on refresh, and read again from setup until the threads arrive, with tests
+- [x] 7.5 Start the five-minute limit only when the `t3` command ran, with a test
+- [x] 7.6 Check the reader before a pairing of this device is stored, so local history is on after setup, with a test
+- [x] 7.7 Hold the stream's asks for this device until the reader's first check answers, and alert them once when it answers unreadable, with tests
+- [x] 7.8 Show one Pair for an environment two machines report, and match a search the same way on the Map and in the List, with tests
+- [x] 7.9 Drop a linked-machine answer that arrives after T3 changed its capability, with a test
+- [x] 7.10 Install pnpm with npm in the README's Quick Start, checked on Node.js 24 and 26
+- [x] 7.11 Offer Try again after a failed pairing, pair again on a later visit, and keep the flow where the operator went when a pairing ends late, with tests
+- [x] 7.12 Start a pairing link on the Automatic route in `web/src/components/environments/AddEnvironmentModal.tsx`, with a test

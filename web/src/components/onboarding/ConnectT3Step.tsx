@@ -75,6 +75,7 @@ export function ConnectT3Step({
   localConnect = { status: 'idle' },
   touch,
   onContinue,
+  onRetryConnect,
   onBack,
 }: {
   mode: OnboardingMode;
@@ -95,6 +96,8 @@ export function ConnectT3Step({
   localConnect?: LocalConnectState;
   touch: boolean;
   onContinue: () => void;
+  /** Pairs this device again after a pairing failed, such as once T3 was started. */
+  onRetryConnect?: () => void;
   onBack: () => void;
 }) {
   const [ownSelection, setOwnSelection] = useState<MapSelection>(emptyMapSelection);
@@ -425,7 +428,16 @@ export function ConnectT3Step({
         )}
         {localConnect.status === 'failed' && (
           <p className="onb-status mt-1" data-tone="warn" role="status" data-onb-local-connect="failed">
-            <CircleAlert aria-hidden="true" /> {localConnect.message} Continue again to go on without it.
+            <CircleAlert aria-hidden="true" /> {localConnect.message}{' '}
+            {onRetryConnect && (
+              <>
+                <button type="button" className="onb-link" data-onb-local-retry onClick={onRetryConnect}>
+                  Try again
+                </button>
+                , or{' '}
+              </>
+            )}
+            {onRetryConnect ? 'continue' : 'Continue again'} to go on without it.
           </p>
         )}
         <div className="onb-float-foot">

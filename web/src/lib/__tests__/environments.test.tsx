@@ -1,10 +1,11 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddEnvironmentModal, expectedMachine } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { discoveredMachines, listMatches, type MachineList, type Machine, type Source } from '@/lib/environments-api';
+import { byAttr, click, findAll, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { discoveredMachines, discoveredMatches, listMatches, type MachineList, type Machine, type Source } from '@/lib/environments-api';
 
 const route = {
   health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null,
@@ -12,7 +13,7 @@ const route = {
 const host: Machine = {
   id: 'workstation-alpha', name: 'Studio', enabled: true, status: 'online', kind: 'desktop',
   activeRoute: 'tailscale', preferredRoute: 'lan', localFallback: false, linkOut: 'app', addedAt: '',
-  t3Version: null, switchedAt: 0, lastSyncedAt: null, suggestedRoutes: [], linkedEnvironments: [], routes: [
+  t3Version: null, switchedAt: 0, lastSyncedAt: null, suggestedRoutes: [], linkedEnvironments: [], thisDevice: false, routes: [
     { ...route, kind: 'lan', origin: 'http://workstation.local:3773', health: 'offline', latencyMs: null },
     { ...route, kind: 'tailscale', origin: 'https://dev-laptop.example.ts.net' },
   ],
@@ -54,6 +55,35 @@ describe('Connections', () => {
     expect(listMatches(machines, 'studio')).toEqual(machines);
     expect(listMatches(machines, ' BUILD ')).toEqual([{ ...host, linkedEnvironments: [linked] }]);
     expect(listMatches(machines, 'nothing')).toEqual([]);
+  });
+
+  it('lists a machine two machines report once, under the report that says how to reach it, as the map does', () => {
+    const bare = { ...linked, status: 'unknown' as const, routeHints: [] };
+    const first: Machine = { ...host, linkedEnvironments: [bare] };
+    const second: Machine = { ...host, id: 'home-lab', name: 'Home lab', linkedEnvironments: [linked] };
+    expect(listMatches([first, second], '')).toEqual([{ ...first, linkedEnvironments: [] }, second]);
+    expect(listMatches([first, second], 'build')).toEqual([second]);
+    const data = { ...initialData, environments: [first, second] };
+    for (const mode of [0, 1] as const) {
+      const html = render(<EnvironmentsMapView initialMode={mode === 0 ? 'map' : 'list'} initialData={data} />);
+      expect(html.match(/aria-label="Pair Build box"/g)).toHaveLength(1);
+    }
+    const list = render(<EnvironmentsMapView initialMode="list" initialData={data} />);
+    expect(list).toContain('aria-label="Linked in T3 from Home lab"');
+    expect(list).not.toContain('aria-label="Linked in T3 from Studio"');
+  });
+
+  it('shows the same machines linked in T3 in the map and the list for a search', () => {
+    const other = { ...linked, environmentId: 'render-box', label: 'Render box', routeHints: [] };
+    const machines = [{ ...host, linkedEnvironments: [linked, other] }];
+    const shown = (search: string) => ({
+      map: discoveredMatches(machines, search).map(({ link }) => link.label),
+      list: listMatches(machines, search).flatMap((m) => (m.linkedEnvironments ?? []).map((link) => link.label)),
+    });
+    // A search for the machine that reports them shows all it reports, in both.
+    expect(shown('studio')).toEqual({ map: ['Build box', 'Render box'], list: ['Build box', 'Render box'] });
+    expect(shown('render')).toEqual({ map: ['Render box'], list: ['Render box'] });
+    expect(shown('nothing')).toEqual({ map: [], list: [] });
   });
 
   it('pairs this device with its own ID, and a linked machine only on the tabs that reach it', () => {
@@ -105,6 +135,16 @@ describe('Connections', () => {
     expect(html).not.toContain('data-environments-map');
   });
 
+  it('offers local history only on this device, never on another T3 reached over its loopback', () => {
+    const local = { ...route, kind: 'local' as const, origin: 'http://127.0.0.1:3773' };
+    const here: Machine = { ...host, id: 'env-here', name: 'Here', thisDevice: true, routes: [local], activeRoute: 'local', preferredRoute: null };
+    const other: Machine = { ...here, id: 'env-other-profile', name: 'Other profile', thisDevice: false };
+    const list = (machines: Machine[]) => render(<EnvironmentsMapView initialMode="list"
+      initialData={{ ...initialData, environments: machines }} />);
+    expect(list([here])).toContain('Use local history and CLI if offline');
+    expect(list([other])).not.toContain('Use local history and CLI if offline');
+  });
+
   it('offers a first connection without rendering sample machines', () => {
     const html = render(<EnvironmentsMapView initialData={{ ...initialData, environments: [],
       summary: { online: 0, total: 0, disabled: 0, degraded: 0, links: 0, discovered: 0 } }} />);
@@ -148,6 +188,30 @@ describe('Connections', () => {
     expect(html).toContain('Pairing code');
     expect(html).toContain('type="password"');
   });
+  describe('a reported address and a pairing link', () => {
+    afterEach(async () => {
+      await unmountAll();
+      vi.unstubAllGlobals();
+    });
+    const routeOf = (view: unknown) => findAll(view, (el) => el.props.name === 'route')[0]?.props.value;
+
+    it('lets a pairing link read its own route instead of keeping the one another machine reported', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      stubWindow();
+      const modal = await mount(() => AddEnvironmentModal({ ...props, discovered: { link: linked, via: host } }));
+      expect(routeOf(modal.view())).toBe('tailscale');
+      await click(byAttr(modal.view(), 'data-env-pair-form', true));
+      expect(modal.markup()).toContain('Pairing link');
+      // A .local link on Tailscale is refused by the server; Automatic reads the route from the link.
+      expect(routeOf(modal.view())).toBe('');
+      expect(modal.markup()).toMatch(/<select name="route"><option value="" selected="">Automatic<\/option>/);
+      // Back on the code form, the reported address and its route come back together.
+      await click(byAttr(modal.view(), 'data-env-pair-form', true));
+      expect(modal.markup()).toContain('value="https://build-box.example.ts.net"');
+      expect(routeOf(modal.view())).toBe('tailscale');
+    });
+  });
+
   it('keeps stale and user-only requests out of the reply flow', () => {
     const detail = (overrides: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} card={{
       id: 'card-1', metadata: { environment: { environmentName: 'Studio', linkOut: 'web', ...overrides } },

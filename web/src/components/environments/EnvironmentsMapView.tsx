@@ -3,7 +3,7 @@ import { Cloud, Laptop, Link2, List, Map as MapIcon, Network, Plus, RefreshCw, S
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import {
-  discoveredMachines, environmentsApi as api, linkStatusLabel, listMatches, routeLabels, type Discovered, type Machine, type MachineList,
+  discoveredMatches, environmentsApi as api, linkStatusLabel, listMatches, routeLabels, type Discovered, type Machine, type MachineList,
   type RouteKind,
 } from '@/lib/environments-api';
 import { EnvironmentsListView, MachineActions, MachineName, type Controls } from './EnvironmentsListView';
@@ -120,7 +120,7 @@ export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
   };
   const search = query.toLowerCase().trim();
   const machines = (data?.environments ?? []).filter((m) => m.name.toLowerCase().includes(search));
-  const discovered = discoveredMachines(data?.environments ?? []).filter((d) => d.link.label.toLowerCase().includes(search));
+  const discovered = discoveredMatches(data?.environments ?? [], search);
   const listed = listMatches(data?.environments ?? [], search);
   const summary = data?.summary;
   const empty = <p className="py-10 text-center">{query ? 'No matching machines.' : 'No machines linked yet.'}</p>;

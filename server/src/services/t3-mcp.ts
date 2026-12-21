@@ -131,6 +131,8 @@ export function createDefaultT3McpTransport(): T3McpTransport {
 
     async resolveMcpUrl(config) {
       const base = t3CliBaseArgs(config);
+      // A folder the command cannot be pointed at would give the URL of another T3.
+      if (!base) return null;
       for (const args of [['mcp', 'url', ...base], ['mcp', 'url', ...base, '--json']]) {
         try {
           const { stdout } = await execFileAsync(config.t3CliBin, args, {
@@ -155,6 +157,8 @@ export function createDefaultT3McpTransport(): T3McpTransport {
     },
 
     async issueSessionToken(config) {
+      const base = t3CliBaseArgs(config);
+      if (!base) return null;
       try {
         const { stdout } = await execFileAsync(
           config.t3CliBin,
@@ -162,7 +166,7 @@ export function createDefaultT3McpTransport(): T3McpTransport {
             'auth',
             'session',
             'issue',
-            ...t3CliBaseArgs(config),
+            ...base,
             '--scope',
             'orchestration:read',
             '--scope',
@@ -201,10 +205,12 @@ export function createDefaultT3McpTransport(): T3McpTransport {
 
     async revokeSession(config, sessionId) {
       if (!sessionId || !/^[A-Za-z0-9._:-]{4,128}$/.test(sessionId)) return;
+      const base = t3CliBaseArgs(config);
+      if (!base) return;
       try {
         await execFileAsync(
           config.t3CliBin,
-          ['auth', 'session', 'revoke', ...t3CliBaseArgs(config), sessionId],
+          ['auth', 'session', 'revoke', ...base, sessionId],
           { timeout: 3_000, maxBuffer: MAX_CLI_BYTES }
         );
       } catch {

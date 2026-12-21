@@ -204,6 +204,8 @@ interface BaseScan {
   clusters: WorkspaceCluster[];
   maintenance: ScanPreviewResult['maintenance'];
   notes: string[];
+  /** A paired machine was still sending its threads, so this scan is not reused. */
+  connecting?: boolean;
 }
 
 export interface OnboardingScannerDeps {
@@ -240,7 +242,9 @@ export interface OnboardingScannerDeps {
  */
 export class OnboardingScanner {
   private cache: { at: number; scan: BaseScan } | null = null;
-  private inFlight: Promise<BaseScan> | null = null;
+  /** The newest scan started, which a call that accepts a cached answer joins. */
+  private inFlight: { seq: number; scan: Promise<BaseScan> } | null = null;
+  private started = 0;
   private readonly runSql: SqlRunner;
   private readonly now: () => Date;
   private readonly ttl: number;
@@ -263,13 +267,21 @@ export class OnboardingScanner {
       scan = this.cache.scan;
       cached = true;
     } else {
-      if (!this.inFlight) {
-        this.inFlight = this.scan().finally(() => {
-          this.inFlight = null;
+      // A refresh reads again even while a scan runs: that scan may have started before a machine
+      // was paired, and would answer with the sample.
+      if (options.refresh || !this.inFlight) {
+        const seq = ++this.started;
+        const running = this.scan().then((result) => {
+          // Only the newest scan is kept. One taken while a paired machine was connecting is not, and
+          // the older answer it replaces goes too, so no read reuses either.
+          if (seq === this.started) this.cache = result.connecting ? null : { at: this.now().getTime(), scan: result };
+          return result;
+        }).finally(() => {
+          if (this.inFlight?.seq === seq) this.inFlight = null;
         });
+        this.inFlight = { seq, scan: running };
       }
-      scan = await this.inFlight;
-      this.cache = { at: this.now().getTime(), scan };
+      scan = await this.inFlight!.scan;
     }
     return {
       source: scan.source === 'synthetic' ? 'synthetic' : cached ? 'cached' : 'live',
@@ -280,6 +292,7 @@ export class OnboardingScanner {
       clusters: applyClusterOverrides(scan.clusters, options.overrides ?? []),
       maintenance: structuredClone(scan.maintenance),
       notes: [...scan.notes],
+      ...(scan.connecting ? { connecting: true } : {}),
     };
   }
 
@@ -435,14 +448,27 @@ export class OnboardingScanner {
    * The paired machines' live thread lists, when T3's database cannot be read here. The lists carry
    * no T3 project, so each machine is one suggested workspace. They hold only threads a person
    * started that are not archived or settled, so those counts stay at zero, and buried asks are not
-   * counted. A connected machine with no threads is a real, empty T3. Null only when no machine is
-   * connected and none has listed a thread, so the preview falls back to its sample.
+   * counted. A connected machine with no threads is a real, empty T3. A machine still connecting
+   * after the wait has its threads on the way: the scan says so, and is read again, never shown as
+   * the sample. Null only when no machine is connected or connecting and none has listed a thread,
+   * so the preview falls back to its sample.
    */
   private async pairedThreads(): Promise<Omit<BaseScan, 'scannedAt' | 'maintenance'> | null> {
     await this.deps.machinesSettled?.();
     const machines = this.deps.machineThreads?.() ?? [];
+    const connecting = machines.some((machine) => machine.connecting);
     const lists = machines.filter((list) => list.threads.length > 0);
     if (!lists.length) {
+      if (connecting) {
+        return {
+          source: 'live',
+          t3Connected: machines.some((machine) => machine.connected),
+          connecting: true,
+          totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+          clusters: [],
+          notes: ['T3 is paired and still sending its threads.'],
+        };
+      }
       if (!machines.some((machine) => machine.connected)) return null;
       return {
         source: 'live',
@@ -470,6 +496,7 @@ export class OnboardingScanner {
     return {
       source: 'live',
       t3Connected: true,
+      ...(connecting ? { connecting: true } : {}),
       totals: {
         userThreads: list.reduce((sum, cluster) => sum + cluster.threadCount, 0),
         buriedAsks: 0,

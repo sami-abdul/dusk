@@ -18,13 +18,13 @@ import type { LocalMachine, OnboardingEnvironment, OnboardingMode, T3McpSummary 
 export const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
 
 /**
- * Machines for the map. A machine reached over the `local` route is this device, which the map
- * always shows on its own, so it is left out here.
+ * Machines for the map. This device, as the server marks it, is shown on its own, so it is left out
+ * here. Another T3 reached over this device's loopback is listed like any other machine.
  */
 export function toOnboardingEnvironments(list: Pick<EnvironmentList, 'environments'>): OnboardingEnvironment[] {
   const out: OnboardingEnvironment[] = [];
   for (const machine of list.environments) {
-    if (machine.routes.some((route) => route.kind === 'local')) continue;
+    if (machine.thisDevice) continue;
     const routes = machine.routes.map((route) => route.kind);
     if (routes.length === 0) continue;
     const pick = [machine.activeRoute, machine.preferredRoute].find((kind) => kind !== null && routes.includes(kind));
@@ -42,7 +42,7 @@ export function toOnboardingEnvironments(list: Pick<EnvironmentList, 'environmen
 
 /** This device as Connections lists it, or null when it is not paired yet. */
 export function toLocalMachine(list: Pick<EnvironmentList, 'environments'>): LocalMachine | null {
-  const machine = list.environments.find((m) => m.routes.some((route) => route.kind === 'local'));
+  const machine = list.environments.find((m) => m.thisDevice);
   return machine ? { name: machine.name, status: machine.status } : null;
 }
 

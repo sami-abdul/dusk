@@ -25,7 +25,7 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 You need:
 
 - Node.js 24 or newer. The server uses `node:sqlite`, and `pnpm start` stops with a plain message on an older Node.js.
-- pnpm 10, 11 or 12. `corepack enable` installs it.
+- pnpm 10, 11 or 12. If `pnpm --version` finds none, run `npm install -g pnpm`, which works on Node.js 24 and later. Node.js 25 and later ship without Corepack, so `corepack enable` is not there to run.
 - T3 Code, started at least once on this machine so it has written its data folder.
 
 ```bash

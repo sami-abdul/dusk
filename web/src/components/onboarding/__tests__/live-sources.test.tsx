@@ -25,7 +25,7 @@ const machine = (patch: Partial<EnvironmentView> = {}): EnvironmentView => ({
   id: 'env-build', name: 'Build server', kind: 'server', enabled: true, localFallback: false, linkOut: 'app',
   preferredRoute: null, activeRoute: 'tailscale', addedAt: '2026-12-20T00:00:00.000Z', t3Version: null, switchedAt: 0,
   routes: [route('lan'), route('tailscale')], status: 'online', suggestedRoutes: [], lastSyncedAt: null,
-  linkedEnvironments: [], ...patch,
+  linkedEnvironments: [], thisDevice: false, ...patch,
 });
 
 const list = (environments: EnvironmentView[], connectAvailable = true): EnvironmentList => ({
@@ -41,7 +41,7 @@ const t3Server = (patch: Partial<T3McpReuseEntry> = {}): T3McpReuseEntry => ({
 
 describe('machines for the map', () => {
   it('leaves out this device, keeps each route and shows status in words', () => {
-    const local = machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local' });
+    const local = machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local', thisDevice: true });
     const offline = machine({ id: 'env-lab', name: 'Home lab', status: 'degraded', activeRoute: null, preferredRoute: 'lan' });
     const off = machine({ id: 'env-off', name: 'Old box', enabled: false, status: 'disabled' });
     const unrouted = machine({ id: 'env-none', routes: [], activeRoute: null });
@@ -52,9 +52,21 @@ describe('machines for the map', () => {
     ]);
   });
 
-  it('finds this device by its local route, and reports nothing until it is paired', () => {
-    const local = machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local', status: 'compatibility' });
-    expect(toLocalMachine(list([machine(), local]))).toEqual({ name: 'This laptop', status: 'compatibility' });
+  it('lists another T3 reached on this device like any machine, since only the server\'s mark makes this device', () => {
+    const other = machine({ id: 'env-other-profile', name: 'Other profile', routes: [route('local')], activeRoute: 'local' });
+    expect(toOnboardingEnvironments(list([other]))).toEqual([
+      { id: 'env-other-profile', label: 'Other profile', detail: 'Online', routes: ['local'], activeRoute: 'local', online: true },
+    ]);
+  });
+
+  it('finds this device by the server\'s mark, not by a local route, and reports nothing until it is paired', () => {
+    const other = machine({ id: 'env-other-profile', name: 'Other profile', routes: [route('local')], activeRoute: 'local' });
+    const local = machine({
+      id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local', status: 'compatibility', thisDevice: true,
+    });
+    expect(toLocalMachine(list([machine(), other, local]))).toEqual({ name: 'This laptop', status: 'compatibility' });
+    // A T3 on this device that the server does not read is not this device.
+    expect(toLocalMachine(list([machine(), other]))).toBeNull();
     expect(toLocalMachine(list([machine()]))).toBeNull();
   });
 
@@ -225,7 +237,7 @@ describe('setup with live sources', () => {
     const { box } = await mountSources('first-run');
     expect(box.sources!.thisDevice).toBeNull();
     // The server paired this device on its own after the screen loaded its list.
-    const here = machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local' });
+    const here = machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local', thisDevice: true });
     const answer = http.getMockImplementation()!;
     http.mockImplementation(async (url, init) => {
       if (`${init?.method ?? 'GET'} ${String(url)}` === 'GET /api/environments') {

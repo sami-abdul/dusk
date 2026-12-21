@@ -1,12 +1,16 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { BRAND } from '@dusk/shared/brand';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { localHistoryPresent, localHistoryReadable, t3HistoryDbArgs } from '../adapters/t3-history.js';
+import { configureT3Thread, dispatchToT3Thread, getT3ThreadMessages, startT3Thread } from '../actions/t3-dispatch.js';
+import { T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
+import { localHistoryPresent, localHistoryReadable, localHistoryState, recordLocalHistoryCheck, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { checkLocalHistory, runT3Sql } from '../collectors/t3.js';
 import { isExecutableFile, loadConfig, readEnvironmentId, resolveT3Cli, resolveT3DataDir } from '../config.js';
 import { detectLocalT3 } from '../onboarding/routes.js';
+import { createDefaultT3McpTransport } from '../services/t3-mcp.js';
 import { MIN_NODE_MAJOR, nodeVersionProblem } from '../start.js';
 import { localCredential, t3BaseDir } from '../t3-host/adapter.js';
 import { HostError } from '../t3-host/types.js';
@@ -159,6 +163,102 @@ describe('Pairing this device with its own t3 command', () => {
   });
 });
 
+describe('Running the t3 command on the T3 this server reads', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  /** A `t3` that logs each call's arguments, one JSON line each, and answers like the real command. */
+  function loggingCli(dir: string) {
+    const log = path.join(dir, 'calls.jsonl');
+    const cli = put(dir, 't3', `#!/usr/bin/env node
+const args = process.argv.slice(2);
+require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+const has = (...words) => words.every((w) => args.includes(w));
+if (has('thread', 'start')) process.stdout.write(JSON.stringify({ threadId: 'thread-new' }));
+else if (has('thread', 'show')) process.stdout.write(JSON.stringify({ messages: [] }));
+else if (has('mcp', 'url')) process.stdout.write('http://127.0.0.1:4100/mcp');
+else if (has('session', 'issue')) process.stdout.write(JSON.stringify({ token: 'token-1', sessionId: 'session-1' }));
+else process.stdout.write('{}');
+`, 0o755);
+    const calls = () => {
+      try {
+        return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]);
+      } catch {
+        return [];
+      }
+    };
+    return { cli, calls };
+  }
+
+  /** Each of the seven operations that run the command, with what each answered. */
+  async function everyOperation(config: RuntimeConfig) {
+    const transport = createDefaultT3McpTransport();
+    return {
+      send: await dispatchToT3Thread(config, 'thread-1', 'hello'),
+      configure: await configureT3Thread(config, 'thread-1', 'codex', 'gpt-5'),
+      start: await startT3Thread(config, { projectId: 'project-1', message: 'hello' }),
+      show: await getT3ThreadMessages(config, 'thread-1'),
+      url: await transport.resolveMcpUrl(config),
+      issue: await transport.issueSessionToken!(config),
+      revoke: await transport.revokeSession!(config, 'session-1'),
+    };
+  }
+
+  it('names the folder to the command only when it is a userdata folder, and refuses any other', () => {
+    const home = temporary();
+    expect(t3CliBaseArgs({ t3DataDir: path.join(home, '.t3', 'userdata') }, {}, home)).toEqual([]);
+    expect(t3CliBaseArgs({ t3DataDir: '/srv/t3/userdata' }, {}, home)).toEqual(['--base-dir', '/srv/t3']);
+    expect(t3CliBaseArgs({ t3DataDir: undefined }, {}, home)).toEqual([]);
+    // T3 keeps its state in userdata under the folder the command takes: no flag reaches custom-state.
+    expect(t3CliBaseArgs({ t3DataDir: '/srv/t3/custom-state' }, {}, home)).toBeNull();
+    expect(t3CliBaseArgs({ t3DataDir: path.join(home, '.t3', 'custom-state') }, {}, home)).toBeNull();
+  });
+
+  it('runs none of the seven operations for a T3 folder the command cannot be pointed at', async () => {
+    const home = temporary();
+    vi.stubEnv('T3CODE_HOME', path.join(home, 'default-t3'));
+    const { cli, calls } = loggingCli(home);
+    const config = { ...loadConfig(home, { PATH: '' }, 'linux'), t3DataDir: path.join(home, 'custom-state'), t3CliBin: cli };
+
+    const result = await everyOperation(config);
+    expect(calls()).toEqual([]);
+    expect(result.send).toEqual({ ok: false, stdout: '', stderr: T3_FOLDER_UNREACHABLE, failedBeforeDelivery: true });
+    expect(result.configure).toEqual({ ok: false, stdout: '', stderr: T3_FOLDER_UNREACHABLE });
+    expect(result.start).toEqual({ ok: false, threadId: null, stdout: '', stderr: T3_FOLDER_UNREACHABLE, failedBeforeDelivery: true });
+    expect(result.show).toEqual({ ok: false, data: null, error: T3_FOLDER_UNREACHABLE });
+    expect(result.url).toBeNull();
+    expect(result.issue).toBeNull();
+    expect(result.revoke).toBeUndefined();
+  });
+
+  it('points all seven operations at a userdata folder away from the default', async () => {
+    const home = temporary();
+    vi.stubEnv('T3CODE_HOME', path.join(home, 'default-t3'));
+    const { cli, calls } = loggingCli(home);
+    const base = path.join(home, 'elsewhere');
+    const config = { ...loadConfig(home, { PATH: '' }, 'linux'), t3DataDir: path.join(base, 'userdata'), t3CliBin: cli };
+
+    const result = await everyOperation(config);
+    expect(result.send.ok).toBe(true);
+    expect(result.configure.ok).toBe(true);
+    expect(result.start).toMatchObject({ ok: true, threadId: 'thread-new' });
+    expect(result.show.ok).toBe(true);
+    expect(result.url).toBe('http://127.0.0.1:4100/mcp');
+    expect(result.issue).toMatchObject({ token: 'token-1', sessionId: 'session-1' });
+    const ran = calls();
+    expect(ran.map((args) => args.slice(0, 2).join(' '))).toEqual([
+      'thread send', 'thread configure', 'thread start', 'thread show', 'mcp url', 'auth session', 'auth session',
+    ]);
+    for (const args of ran) {
+      const at = args.indexOf('--base-dir');
+      expect(at).toBeGreaterThan(0);
+      expect(args[at + 1]).toBe(base);
+    }
+    expect(ran.at(-1)).toContain('revoke');
+  });
+});
+
 describe('Without the history reader', () => {
   it('answers with an error and starts nothing, so a sync keeps every stored card', async () => {
     const home = temporary();
@@ -197,7 +297,8 @@ describe('The history reader reads the folder this server found', () => {
     const reader = put(
       tools,
       't3-history',
-      "#!/usr/bin/env node\nrequire('node:fs').writeFileSync(require('node:path').join(__dirname, 'args.json'), JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write('[]');\n",
+      "#!/usr/bin/env node\nrequire('node:fs').writeFileSync(require('node:path').join(__dirname, 'args.json'), JSON.stringify(process.argv.slice(2)));\n" +
+        "process.stdout.write(process.argv.at(-1).includes(\"'ok' AS reader\") ? '[{\"reader\":\"ok\"}]' : '[]');\n",
       0o755
     );
     const args = () => JSON.parse(readFileSync(path.join(tools, 'args.json'), 'utf8')) as string[];
@@ -232,6 +333,86 @@ describe('The history reader reads the folder this server found', () => {
     put(tools, 't3-history', '#!/bin/sh\necho "database is locked" >&2\nexit 2\n', 0o755);
     expect(await checkLocalHistory(broken)).toBe(false);
     expect(localHistoryReadable(broken)).toBe(false);
+  });
+});
+
+describe('The reader check reads T3\'s own tables', () => {
+  /** A history reader that runs each query on the database it is given, read-only, as the real one does. */
+  const SQL_READER = `#!/usr/bin/env node
+process.removeAllListeners('warning');
+const args = process.argv.slice(2);
+try {
+  const { DatabaseSync } = require('node:sqlite');
+  const rows = new DatabaseSync(args[args.indexOf('--db') + 1], { readOnly: true }).prepare(args[args.length - 1]).all();
+  process.stdout.write(JSON.stringify(rows));
+  process.exitCode = rows.length ? 0 : 1;
+} catch (error) {
+  process.stderr.write('t3-history: SQLite: ' + error.message + '\\n');
+  process.exitCode = 2;
+}
+`;
+
+  it('counts history readable only when the tables and columns the sync reads answer, not any SQLite file', async () => {
+    const home = temporary();
+    const data = path.join(home, 'custom-state');
+    const reader = put(home, 'bin/t3-history', SQL_READER, 0o755);
+    const config = { ...loadConfig(home, { PATH: '' }, 'linux'), t3HistoryBin: reader, t3DataDir: data };
+    mkdirSync(data, { recursive: true });
+    const db = new DatabaseSync(path.join(data, 'statev2.sqlite'));
+    cleanup.push(() => db.close());
+    db.exec('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)');
+    // Any SQLite file answers a bare query, so that proves nothing about T3's history.
+    expect(await runT3Sql(config, 'SELECT 1 AS ok')).toEqual({ rows: [{ ok: 1 }], error: null });
+    expect(await checkLocalHistory(config)).toBe(false);
+    expect(localHistoryReadable(config)).toBe(false);
+
+    // T3's tables, short of a column the thread query reads.
+    db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, default_provider TEXT,
+        updated_at TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT);
+      CREATE TABLE orchestration_v2_projection_messages (thread_id TEXT, role TEXT, created_at TEXT, message_id TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, completed_at TEXT, status TEXT)`);
+    expect(await checkLocalHistory(config)).toBe(false);
+
+    db.exec('ALTER TABLE orchestration_v2_projection_threads ADD COLUMN provider_instance_id TEXT');
+    expect(await checkLocalHistory(config)).toBe(true);
+    expect(localHistoryReadable(config)).toBe(true);
+    // Empty tables still read: the check's own row answers, not the history's.
+    expect((await runT3Sql(config, 'SELECT thread_id FROM orchestration_v2_projection_threads')).rows).toEqual([]);
+  });
+
+  it('fails a reader that answers with no rows, whatever it is asked', async () => {
+    const home = temporary();
+    const data = path.join(home, 'custom-state');
+    put(data, 'statev2.sqlite');
+    const reader = put(home, 'bin/t3-history', "#!/bin/sh\nprintf '[]'\nexit 1\n", 0o755);
+    const config = { ...loadConfig(home, { PATH: '' }, 'linux'), t3HistoryBin: reader, t3DataDir: data };
+    expect(await checkLocalHistory(config)).toBe(false);
+    // An exit 0 with a row that is not the check's own fails too.
+    put(home, 'bin/t3-history', "#!/bin/sh\nprintf '[{\"ok\":1}]'\n", 0o755);
+    expect(await checkLocalHistory(config)).toBe(false);
+  });
+
+  it('keeps no answer from a check whose reader was removed while it ran, and shares one check between callers', async () => {
+    const home = temporary();
+    const data = path.join(home, 'userdata');
+    put(data, 'statev2.sqlite');
+    const reader = executable(home, 'bin/t3-history');
+    const config = { t3HistoryBin: reader, t3DataDir: data };
+    let finish!: (worked: boolean) => void;
+    const read = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    const first = recordLocalHistoryCheck(config, read);
+    const second = recordLocalHistoryCheck(config, read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(localHistoryState(config)).toBe('unknown');
+    // The reader goes away, then the check that began before answers that it read.
+    rmSync(reader);
+    finish(true);
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(localHistoryState(config)).toBe('unreadable');
+    // A reader installed again is unknown until its own check answers, not readable on the old answer.
+    executable(home, 'bin/t3-history');
+    expect(localHistoryState(config)).toBe('unknown');
   });
 });
 

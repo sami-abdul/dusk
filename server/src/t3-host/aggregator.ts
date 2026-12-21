@@ -1,4 +1,4 @@
-import { localHistoryReadable } from '../adapters/t3-history.js';
+import { localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
@@ -61,6 +61,8 @@ export interface MachineThreadList {
   label: string;
   /** The machine's stream is up, so an empty list means it has no threads, not that none arrived. */
   connected: boolean;
+  /** The machine is paired and its stream is not up yet, so its threads are still on the way. */
+  connecting: boolean;
   threads: { id: string; title: string }[];
 }
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
@@ -447,24 +449,31 @@ export class EnvironmentAggregator {
     }
   }
 
-  private readable = { value: false, at: 0 };
+  private readable: { value: LocalHistoryState; at: number } = { value: 'unreadable', at: -Infinity };
 
-  /** Whether the local reader reads this device's history now. Checked at most once a second. */
+  /** What is known about the local reader reading this device's history. Looked up at most once a second. */
   private localReader() {
     const now = Date.now();
-    if (now - this.readable.at >= 1000) this.readable = { value: localHistoryReadable(this.config), at: now };
+    if (now - this.readable.at >= 1000) this.readable = { value: localHistoryState(this.config), at: now };
     return this.readable.value;
+  }
+
+  /** The reader was just checked: the next look reads the answer, not one kept from before it. */
+  readerChecked() {
+    this.readable.at = -Infinity;
   }
 
   /**
    * This device's own store holds the ask. While the local reader reads this device's history, the
    * store is the only source of this device's asks, so its paired stream adds none: an ask the
-   * reader has not filed yet, or a failed run it files under another name, cannot show twice.
-   * Without the reader, the store holds only cards it already has for the same ask, in any state.
+   * reader has not filed yet, or a failed run it files under another name, cannot show twice. Until
+   * the reader's first check answers, as in the first moments after a start, the stream's asks wait
+   * for it too, so none shows or alerts and then goes. Without the reader, the store holds only
+   * cards it already has for the same ask, in any state.
    */
   private heldLocally(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId'>) {
     if (ask.environmentId !== this.config.t3EnvironmentId) return false;
-    return this.localReader() || this.asks.heldLocally(ask.nativeThreadId, ask.askId);
+    return this.localReader() !== 'unreadable' || this.asks.heldLocally(ask.nativeThreadId, ask.askId);
   }
 
   /**
@@ -567,6 +576,7 @@ export class EnvironmentAggregator {
         environmentId: adapter.host.id,
         label: adapter.host.name,
         connected: adapter.status === 'online',
+        connecting: adapter.status === 'connecting',
         threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),
       }));
   }

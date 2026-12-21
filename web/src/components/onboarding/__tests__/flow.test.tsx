@@ -4,7 +4,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
-import { OnboardingFlow, SAVE_DELAY_MS } from '../OnboardingFlow';
+import { CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS } from '../OnboardingFlow';
 import { onboardingApi } from '../onboarding-api';
 import {
   defaultOnboardingPreferences,
@@ -419,10 +419,66 @@ describe('the setup flow', () => {
     await settle();
     expect(onConnectLocal).toHaveBeenCalledTimes(1);
     expect(step(flow)).toBe(2);
-    expect(flow.markup()).toContain('The t3 command was not found. Continue again to go on without it.');
+    expect(flow.markup()).toContain('The t3 command was not found. ');
+    expect(flow.markup()).toContain('or continue to go on without it.');
     await call(byType(flow.view(), ConnectT3Step).onContinue);
     await settle();
     expect(step(flow)).toBe(3);
+    expect(onConnectLocal).toHaveBeenCalledTimes(1);
+  });
+
+  it('pairs again from Try again once T3 is started, after a pairing failed', async () => {
+    const onConnectLocal = vi.fn()
+      .mockRejectedValueOnce(new Error('Start T3 on this device and try again.'))
+      .mockResolvedValueOnce('Connected build-host.');
+    const flow = await atConnect({ onConnectLocal });
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await settle();
+    expect(step(flow)).toBe(2);
+    expect(flow.markup()).toContain('data-onb-local-retry');
+    // The operator starts T3, then presses Try again.
+    await call(byType(flow.view(), ConnectT3Step).onRetryConnect);
+    await settle();
+    expect(onConnectLocal).toHaveBeenCalledTimes(2);
+    expect(step(flow)).toBe(3);
+    expect(byType(flow.view(), ImportPreviewStep)).toBeTruthy();
+  });
+
+  it('pairs again on a later visit to the connect screen after going on without this device', async () => {
+    const onConnectLocal = vi.fn()
+      .mockRejectedValueOnce(new Error('Start T3 on this device and try again.'))
+      .mockResolvedValueOnce('Connected build-host.');
+    const flow = await atConnect({ onConnectLocal });
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await settle();
+    expect(step(flow)).toBe(3);
+    expect(onConnectLocal).toHaveBeenCalledTimes(1);
+    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    expect(step(flow)).toBe(2);
+    expect(flow.markup()).not.toContain('data-onb-local-connect');
+    expect(byType(flow.view(), ConnectT3Step).localConnect).toEqual({ status: 'idle' });
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    await settle();
+    expect(onConnectLocal).toHaveBeenCalledTimes(2);
+    expect(step(flow)).toBe(3);
+  });
+
+  it('stays where the operator went when a pairing finishes after they pressed Back', async () => {
+    let finish!: () => void;
+    const onConnectLocal = vi.fn(() => new Promise<string>((resolve) => { finish = () => resolve('Connected build-host.'); }));
+    const flow = await atConnect({ onConnectLocal });
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect(byType(flow.view(), ConnectT3Step).localConnect).toEqual({ status: 'connecting' });
+    await call(byType(flow.view(), ConnectT3Step).onBack);
+    expect(step(flow)).toBe(1);
+    await act(async () => finish());
+    await settle();
+    expect(step(flow)).toBe(1);
     expect(onConnectLocal).toHaveBeenCalledTimes(1);
   });
 
@@ -507,6 +563,48 @@ describe('the setup flow', () => {
     await settle();
     expect(step(failing)).toBe(3);
     expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+  });
+
+  it('reads T3 again quietly while a paired machine is still sending its threads, and shows them once they arrive', async () => {
+    vi.useFakeTimers();
+    const waiting = scanResult({
+      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+      notes: ['T3 is paired and still sending its threads. This preview updates when they arrive.'],
+    });
+    const second = hold();
+    const answers: (() => Response | Promise<Response>)[] = [() => reply({ ok: true, preview: waiting }), () => second.response];
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => (answers.shift() ?? (() => reply({ ok: true, preview: scanResult() })))(),
+    });
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto({ status: 'in_progress', currentStep: 3 }), dark: false, onToggleTheme,
+      onDone: (r) => done.push(r), thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await settle();
+    const scans = () => sent('POST /api/onboarding/scan-preview');
+    const preview = () => byType(flow.view(), ImportPreviewStep);
+    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
+    // The counts wait for the machine: no sample, no zeros, only the note.
+    expect(flow.markup()).toContain('Scanning T3');
+    expect(flow.markup()).toContain('still sending its threads');
+    expect(flow.markup()).not.toContain('You opened');
+
+    await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS));
+    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
+    // The read is quiet: the screen keeps the note until the answer comes.
+    expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
+    second.release(reply({ ok: true, preview: scanResult() }));
+    await settle();
+    const scan = preview().scan as { status: string; result: { connecting?: boolean } | null };
+    expect(scan.status).toBe('ready');
+    expect(scan.result?.connecting).toBeUndefined();
+    expect(flow.markup()).toContain('Payments API');
+    expect(flow.markup()).not.toContain('Scanning T3');
+    // Once the threads are in, nothing more is read on its own.
+    await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS * 5));
+    expect(scans()).toHaveLength(2);
   });
 
   it('jumps back through the step dashes but not ahead', async () => {
