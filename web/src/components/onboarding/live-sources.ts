@@ -6,7 +6,7 @@ import { connectorsApi } from '@/lib/connectors-api';
 import { environmentsApi, statusLabel } from '@/lib/environments-api';
 import type { ConnectSignInHandler, ConnectSignInSession, DirectPairRequest } from './ConnectT3Step';
 import { emptyMapSelection, type MapSelection } from './environments';
-import type { OnboardingEnvironment, OnboardingMode, T3McpSummary } from './onboarding-types';
+import type { LocalMachine, OnboardingEnvironment, OnboardingMode, T3McpSummary } from './onboarding-types';
 
 /*
  * Setup's live sources: the machines from Connections (Phase 2) for the connect screen, and the
@@ -18,13 +18,13 @@ import type { OnboardingEnvironment, OnboardingMode, T3McpSummary } from './onbo
 export const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
 
 /**
- * Machines for the map. A machine reached over the `local` route is this device, which the map
- * always shows on its own, so it is left out here.
+ * Machines for the map. This device, as the server marks it, is shown on its own, so it is left out
+ * here. Another T3 reached over this device's loopback is listed like any other machine.
  */
 export function toOnboardingEnvironments(list: Pick<EnvironmentList, 'environments'>): OnboardingEnvironment[] {
   const out: OnboardingEnvironment[] = [];
   for (const machine of list.environments) {
-    if (machine.routes.some((route) => route.kind === 'local')) continue;
+    if (machine.thisDevice) continue;
     const routes = machine.routes.map((route) => route.kind);
     if (routes.length === 0) continue;
     const pick = [machine.activeRoute, machine.preferredRoute].find((kind) => kind !== null && routes.includes(kind));
@@ -38,6 +38,12 @@ export function toOnboardingEnvironments(list: Pick<EnvironmentList, 'environmen
     });
   }
   return out;
+}
+
+/** This device as Connections lists it, or null when it is not paired yet. */
+export function toLocalMachine(list: Pick<EnvironmentList, 'environments'>): LocalMachine | null {
+  const machine = list.environments.find((m) => m.thisDevice);
+  return machine ? { name: machine.name, status: machine.status } : null;
 }
 
 /** T3 servers offered for reuse. Servers T3 reports as unavailable are not offered. */
@@ -147,9 +153,18 @@ export interface OnboardingSources {
   onEnvironmentsChange: (selection: MapSelection) => void;
   onSignInT3Connect?: ConnectSignInHandler;
   onDirectPair?: (request: DirectPairRequest) => Promise<string>;
+  /** False when this server has no T3 Connect client ID. Undefined while loading. */
+  connectAvailable?: boolean;
+  /** This device in Connections, null when it is not paired, undefined while loading. */
+  thisDevice?: LocalMachine | null;
+  /** Pairs this device with its own T3. Only a first run has it. */
+  onConnectLocal?: () => Promise<string>;
   /** Applies the map's choices after a first run is committed. Resolves with a problem, or null. */
   applyChoices: () => Promise<string | null>;
 }
+
+/** How soon setup reads the machine list again while a machine is still connecting. */
+export const LIST_RECHECK_MS = 2_000;
 
 /** Loads the live sources while setup is open, and keeps the map's choices until setup ends. */
 export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSources {
@@ -187,6 +202,15 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
     };
   }, [mode]);
 
+  // A machine still connecting changes on its own: read the list again until none is, so the map
+  // and this device's state keep up with the import screen.
+  const connecting = Boolean(mode && list?.environments.some((machine) => machine.enabled && machine.status === 'connecting'));
+  useEffect(() => {
+    if (!connecting) return;
+    const timer = setInterval(() => void refresh(), LIST_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [connecting, refresh]);
+
   const machines = useMemo(() => (list ? toOnboardingEnvironments(list) : null), [list]);
   machinesRef.current = machines ?? [];
   const servers = useMemo(() => (bridge ? toT3McpSummaries(bridge) : null), [bridge]);
@@ -222,6 +246,17 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
     [refresh]
   );
 
+  const onConnectLocal = useCallback(async () => {
+    // The list may not have loaded when the step is left, and each pairing adds a client in T3:
+    // a device the server already lists is not paired again.
+    const latest = await refresh();
+    const listed = latest ? toLocalMachine(latest) : null;
+    if (listed) return `Connected ${listed.name}.`;
+    const { environment } = await environmentsApi.pair({ mode: 'local' });
+    await refresh();
+    return `Connected ${environment.name}.`;
+  }, [refresh]);
+
   const applyChoices = useCallback(async () => {
     const patches = appliesRef.current ? selectionPatches(selectionRef.current, machinesRef.current) : [];
     selectionRef.current = emptyMapSelection;
@@ -248,6 +283,9 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
     onEnvironmentsChange,
     onSignInT3Connect: firstRun ? onSignInT3Connect : undefined,
     onDirectPair: firstRun ? onDirectPair : undefined,
+    connectAvailable: list?.connectAvailable,
+    thisDevice: list ? toLocalMachine(list) : undefined,
+    onConnectLocal: firstRun ? onConnectLocal : undefined,
     applyChoices,
   };
 }

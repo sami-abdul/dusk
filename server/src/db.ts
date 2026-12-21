@@ -498,6 +498,10 @@ export class Store {
       .run(key, value);
   }
 
+  deleteMeta(key: string): void {
+    this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(key);
+  }
+
   close(): void {
     this.db.close();
   }

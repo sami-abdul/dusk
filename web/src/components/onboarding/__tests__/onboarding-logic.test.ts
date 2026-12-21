@@ -179,6 +179,10 @@ describe('environments map', () => {
     const supplied = Array.from({ length: 6 }, (_, i) => ({ ...SAMPLE_ENVIRONMENTS[0], id: `m${i}` }));
     expect(mapEnvironments(local, supplied, 'first-run')).toHaveLength(4);
     expect(localEnvironment({ localT3Detected: false, hostLabel: 'x' })).toMatchObject({ online: false, detail: 'No T3 server found' });
+    // Found is not live: T3 may be stopped, and only a pairing says this device answers.
+    expect(local).toMatchObject({ online: false, detail: 'build-host' });
+    expect(localEnvironment({ localT3Detected: true, hostLabel: 'build-host' }, { name: 'build-host', status: 'online' }).online).toBe(true);
+    expect(localEnvironment({ localT3Detected: true, hostLabel: 'build-host' }, { name: 'build-host', status: 'degraded' }).online).toBe(false);
   });
 
   it('picks routes a machine offers and never leaves this device out', () => {
@@ -191,7 +195,8 @@ describe('environments map', () => {
     const out = toggleEnvironment(emptyMapSelection, build.id);
     expect(out.excluded).toEqual([build.id]);
     expect(toggleEnvironment(out, build.id).excluded).toEqual([]);
-    expect(liveCount([local, build], out)).toBe(1);
+    expect(liveCount([local, build], emptyMapSelection)).toBe(1);
+    expect(liveCount([local, build], out)).toBe(0);
   });
 
   it('draws one line per machine from the hub', () => {

@@ -4,7 +4,7 @@ import { request as http } from 'node:http';
 import { request as https } from 'node:https';
 import { BlockList, isIPv4, type LookupFunction } from 'node:net';
 import { z } from 'zod';
-import { AuthError, HostError, authSession, descriptor, pairingCredential, ticket,
+import { AuthError, BASE_SCOPES, HostError, authSession, descriptor, pairingCredential, ticket,
   type AuthSession, type PairRequest, type RouteKind } from './types.js';
 
 export type Target = { origin: string; kind: RouteKind };
@@ -164,13 +164,15 @@ export const tokenExchange = {
   requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
 };
 
-export async function exchange(to: Target, code: string, signal: AbortSignal, key?: string) {
+export async function exchange(
+  to: Target, code: string, signal: AbortSignal, key?: string, requested: readonly string[] = BASE_SCOPES,
+) {
   const raw = await checkedJson(to, '/oauth/token', signal, {
     headers: key ? { DPoP: proof(key, 'POST', to.origin + '/oauth/token') } : {},
     body: new URLSearchParams({
       ...tokenExchange, subject_token_type: 'urn:t3:params:oauth:token-type:environment-bootstrap',
       subject_token: code, client_label: 'Inbox', client_device_type: 'desktop',
-      scope: 'orchestration:read orchestration:operate',
+      scope: requested.join(' '),
     }),
   });
   const result = z.object({

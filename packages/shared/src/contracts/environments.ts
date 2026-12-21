@@ -16,6 +16,15 @@ export const ROUTE_LABELS: Readonly<Record<RouteKind, string>> = {
   t3_connect: 'T3 Connect',
 };
 
+/**
+ * A route's name on one machine. The loopback route is "This device" only on the machine the server
+ * marks as this device. Another T3 reached over the loopback, such as a profile the server read
+ * before, is on a local address.
+ */
+export function routeLabel(kind: RouteKind, thisDevice: boolean): string {
+  return kind === 'local' && !thisDevice ? 'Local address' : ROUTE_LABELS[kind];
+}
+
 export const ROUTE_HEALTHS = ['unknown', 'healthy', 'offline', 'unauthorized'] as const;
 export type RouteHealth = (typeof ROUTE_HEALTHS)[number];
 
@@ -112,11 +121,34 @@ export interface RouteSuggestion {
   origin: string;
 }
 
+/** How the source machine last found a linked environment. `unknown` when it only named it. */
+export const LINKED_ENVIRONMENT_STATUSES = ['reachable', 'unreachable', 'expired', 'unknown'] as const;
+export type LinkedEnvironmentStatus = (typeof LINKED_ENVIRONMENT_STATUSES)[number];
+
+/**
+ * An environment that a paired machine links to in T3 and that is not paired here yet. Its
+ * addresses come from that machine, so they are hints: pairing still needs the target's own code.
+ */
+export interface LinkedEnvironment {
+  environmentId: string;
+  label: string;
+  status: LinkedEnvironmentStatus;
+  routeHints: RouteSuggestion[];
+}
+
 /** An environment as `GET /api/environments` shows it. */
 export interface EnvironmentView extends T3Environment {
   status: HostStatus;
   suggestedRoutes: RouteSuggestion[];
   lastSyncedAt: string | null;
+  /** Environments this machine links to in T3 that are not paired here. */
+  linkedEnvironments: LinkedEnvironment[];
+  /**
+   * True for this device's own T3: the one whose history this server reads and whose `t3` command
+   * it runs. Decided by T3's environment ID alone, never by a route, so another T3 on this device
+   * is a machine like any other.
+   */
+  thisDevice: boolean;
 }
 
 export interface EnvironmentLink {
@@ -132,7 +164,8 @@ export interface EnvironmentList {
   links: EnvironmentLink[];
   /** False when this server has no T3 Connect client ID, so only direct pairing works. */
   connectAvailable: boolean;
-  summary: { total: number; links: number; online: number; degraded: number; disabled: number };
+  /** `discovered` counts distinct linked environments that are not paired here. */
+  summary: { total: number; links: number; online: number; degraded: number; disabled: number; discovered: number };
 }
 
 /** `POST /api/environments/discover-local`. */

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { ArrowLeft, Check, CircleAlert, ExternalLink, Link2, Plus, Sparkles } from 'lucide-react';
+import { ArrowLeft, Check, CircleAlert, ExternalLink, Link2, LoaderCircle, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import {
@@ -16,7 +16,7 @@ import {
   type MapSelection,
   type RouteId,
 } from './environments';
-import type { OnboardingEnvironment, OnboardingMode } from './onboarding-types';
+import type { LocalConnectState, LocalMachine, OnboardingEnvironment, OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
 const ROUTE_PILLS: Record<RouteId, string> = { local: 'Local', lan: 'LAN', tailscale: 'Tailscale', t3_connect: 'Connect' };
@@ -60,7 +60,7 @@ function safeLink(url: string): string | null {
 /**
  * Screen 2: where T3 runs. This device is found on its own; other machines, T3 Connect sign-in
  * and direct pairing come from Connections through the optional props. A preview pairs nothing,
- * and says so.
+ * and says so. In a first run, continuing pairs this device; `localConnect` says how that went.
  */
 export function ConnectT3Step({
   mode,
@@ -70,8 +70,12 @@ export function ConnectT3Step({
   onDirectPair,
   selection: keptSelection,
   onEnvironmentsChange,
+  connectAvailable,
+  thisDevice,
+  localConnect = { status: 'idle' },
   touch,
   onContinue,
+  onRetryConnect,
   onBack,
 }: {
   mode: OnboardingMode;
@@ -85,8 +89,15 @@ export function ConnectT3Step({
    */
   selection?: MapSelection;
   onEnvironmentsChange?: (selection: MapSelection) => void;
+  /** False when this server has no T3 Connect client ID: sign-in is not offered, direct pairing is. */
+  connectAvailable?: boolean;
+  /** This device in Connections, null when it is not paired yet. */
+  thisDevice?: LocalMachine | null;
+  localConnect?: LocalConnectState;
   touch: boolean;
   onContinue: () => void;
+  /** Pairs this device again after a pairing failed, such as once T3 was started. */
+  onRetryConnect?: () => void;
   onBack: () => void;
 }) {
   const [ownSelection, setOwnSelection] = useState<MapSelection>(emptyMapSelection);
@@ -103,7 +114,9 @@ export function ConnectT3Step({
   // Leaving the screen stops a sign-in that is still waiting.
   useEffect(() => () => signInRef.current?.abort(), []);
 
-  const envs = mapEnvironments(localEnvironment(environment), environments, mode);
+  const envs = mapEnvironments(localEnvironment(environment, thisDevice), environments, mode);
+  const connecting = localConnect.status === 'connecting';
+  const connectOff = connectAvailable === false;
   const lines = mapLines(envs.length);
   const live = liveCount(envs, selection);
 
@@ -205,9 +218,15 @@ export function ConnectT3Step({
       copy="Local, LAN, Tailscale and T3 Connect, failing over across every machine."
       extra={
         <>
-          <button type="button" className="onb-btn" data-variant="ink" data-onb-signin disabled={busy} onClick={() => void signIn()}>
-            <Sparkles aria-hidden="true" /> Sign in with T3 Connect
-          </button>
+          {connectOff ? (
+            <p className="onb-status" data-onb-connect-off>
+              <Link2 aria-hidden="true" /> T3 Connect sign-in is off on this server. Pair other machines with a link or code from T3.
+            </p>
+          ) : (
+            <button type="button" className="onb-btn" data-variant="ink" data-onb-signin disabled={busy} onClick={() => void signIn()}>
+              <Sparkles aria-hidden="true" /> Sign in with T3 Connect
+            </button>
+          )}
           <button
             type="button"
             className="onb-link"
@@ -397,14 +416,46 @@ export function ConnectT3Step({
             </div>
           </div>
         </div>
-        {!environment.localT3Detected && (
+        {!environment.localT3Detected && !thisDevice && (
           <p className="onb-status mt-1" data-tone="warn" data-onb-no-local>
             <CircleAlert aria-hidden="true" /> No T3 server answered on this device. The next screen shows a sample.
           </p>
         )}
+        {connecting && (
+          <p className="onb-status mt-1" role="status" data-onb-local-connect="connecting">
+            <LoaderCircle className="animate-spin" aria-hidden="true" /> Connecting this device to its T3…
+          </p>
+        )}
+        {localConnect.status === 'failed' && (
+          // The reason on its own line, then what to do: the status row lays its children side by side.
+          <div className="mt-1 flex flex-col items-start gap-2" data-onb-local-connect="failed">
+            <p className="onb-status" data-tone="warn" role="status">
+              <CircleAlert aria-hidden="true" />
+              <span>{localConnect.message}</span>
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRetryConnect && (
+                <button type="button" className="onb-btn" data-size="xs" data-onb-local-retry onClick={onRetryConnect}>
+                  <RefreshCw aria-hidden="true" /> Try again
+                </button>
+              )}
+              <span className="onb-note">
+                {onRetryConnect ? 'Or press Scan T3 to go on without this device.' : 'Press Scan T3 again to go on without this device.'}
+              </span>
+            </div>
+          </div>
+        )}
         <div className="onb-float-foot">
           <span className="onb-note">{touch ? 'Tap a route or a machine' : 'Pick a route for each machine'}</span>
-          <button type="button" className="onb-btn" data-variant="glow" data-onb-continue onClick={onContinue}>
+          <button
+            type="button"
+            className="onb-btn"
+            data-variant="glow"
+            data-onb-continue
+            disabled={connecting}
+            aria-busy={connecting || undefined}
+            onClick={onContinue}
+          >
             Scan T3 {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>
         </div>

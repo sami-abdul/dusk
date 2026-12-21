@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { T3_FOLDER_ACTION, T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
 import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -112,9 +113,11 @@ export async function dispatchToT3Thread(
       failedBeforeDelivery: true,
     };
   }
+  const base = t3CliBaseArgs(config);
+  if (!base) return { ok: false, stdout: '', stderr: T3_FOLDER_UNREACHABLE, failedBeforeDelivery: true };
 
   return new Promise((resolve) => {
-    const child = spawn(config.t3CliBin, ['thread', 'send', '--json', threadId, '-'], {
+    const child = spawn(config.t3CliBin, ['thread', 'send', ...base, '--json', threadId, '-'], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -225,6 +228,8 @@ export async function configureT3Thread(
   ) {
     return { ok: false, stdout: '', stderr: 'Invalid thread, provider, or model identifier' };
   }
+  const base = t3CliBaseArgs(config);
+  if (!base) return { ok: false, stdout: '', stderr: T3_FOLDER_ACTION };
 
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -232,6 +237,7 @@ export async function configureT3Thread(
       [
         'thread',
         'configure',
+        ...base,
         '--json',
         threadId,
         '--provider',
@@ -449,7 +455,9 @@ export async function startT3Thread(
     }
   }
 
-  const args: string[] = ['thread', 'start', '--json'];
+  const base = t3CliBaseArgs(config);
+  if (!base) return { ok: false, threadId: null, stdout: '', stderr: T3_FOLDER_ACTION, failedBeforeDelivery: true };
+  const args: string[] = ['thread', 'start', ...base, '--json'];
   const cleanTitle = opts.title?.replace(/[\r\n\0\t]+/g, ' ').trim();
   if (cleanTitle) {
     args.push(`--title=${cleanTitle.slice(0, 160)}`);
@@ -600,10 +608,12 @@ export async function getT3ThreadMessages(
     return { ok: false, data: null, error: 'Invalid thread identifier' };
   }
   const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const base = t3CliBaseArgs(config);
+  if (!base) return { ok: false, data: null, error: T3_FOLDER_ACTION };
   try {
     const { stdout } = await execFileAsync(
       config.t3CliBin,
-      ['thread', 'show', '--json', '--messages', String(safeLimit), threadId],
+      ['thread', 'show', ...base, '--json', '--messages', String(safeLimit), threadId],
       { timeout: 15000, maxBuffer: 8 * 1024 * 1024 }
     );
     return { ok: true, data: JSON.parse(stdout) };
@@ -625,6 +635,8 @@ export async function settleT3Thread(
       error: 'T3 requires settling full-access threads directly in T3. Open the thread in T3 to settle it.',
     };
   }
+  // Nothing was sent, and the reason is the T3 folder, not T3.
+  if (!result.ok && result.unreachable) return { ok: false, requiresT3Action: true, error: result.error };
   if (!result.ok && result.timedOut) {
     return { ok: false, timedOut: true, error: 'T3 MCP timed out. Check the thread in T3 before retrying.' };
   }

@@ -28,6 +28,13 @@ export interface AskContent {
   runId?: string | null;
   /** When that run started, as T3's thread list or run list said, so a report written before it is never taken for its own. */
   runStartedAt?: string | null;
+  /**
+   * For a run's placeholder, the agent's FAILED report that T3 gives nothing to tie to the run: the
+   * report names no run, T3 gives the run no start, and nothing was written after the report. A card
+   * this device's store holds for that report is the failure's one copy, but only for the first run
+   * held for the report: any other run that fails gets its own card.
+   */
+  untiedReport?: string | null;
 }
 
 /**
@@ -154,6 +161,7 @@ export class EnvironmentAskStore {
       );
       CREATE INDEX IF NOT EXISTS idx_environment_asks_thread
         ON environment_asks(environment_id, native_thread_id, status);
+      CREATE INDEX IF NOT EXISTS idx_environment_asks_ask ON environment_asks(native_thread_id, ask_id);
     `);
     const columns = db.prepare('PRAGMA table_info(environment_asks)').all() as { name: string }[];
     if (!columns.some((c) => c.name === 'closure_json')) db.exec('ALTER TABLE environment_asks ADD COLUMN closure_json TEXT');
@@ -317,6 +325,13 @@ export class EnvironmentAskStore {
       !newest || time(ask.askAt) >= time(newest.askAt) ? ask : newest), null);
   }
 
+  /** The machines that hold this ask open, by thread and ask, whichever machine reported it. */
+  openHolders(nativeThreadId: string, askId: string): string[] {
+    return (this.db.prepare(
+      "SELECT DISTINCT environment_id AS id FROM environment_asks WHERE native_thread_id = ? AND ask_id = ? AND status = 'open'"
+    ).all(nativeThreadId, askId) as { id: string }[]).map((row) => row.id);
+  }
+
   /** A disconnected machine takes its asks with it. */
   forget(environmentId: string): void {
     this.db.prepare('DELETE FROM environment_asks WHERE environment_id = ?').run(environmentId);
@@ -341,6 +356,22 @@ export class EnvironmentAskStore {
          OR json_extract(metadata_json, '$.t3RuntimeRequest.turnItemId') = ?
        ) LIMIT 1`
     ).get(nativeThreadId, askId, askId, askId));
+  }
+
+  /**
+   * Whether a FAILED report is another run's: an ask on the thread, other than `except`, filed for the
+   * report or naming it for its run, is stored for a run T3 named that is not `runId`. A report holds
+   * only the run it was first held for, so a later run that fails gets its own card.
+   */
+  reportOfAnotherRun(environmentId: string, nativeThreadId: string, report: string, except: string, runId: string | null): boolean {
+    const rows = this.db.prepare(
+      `SELECT content_json FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'failed'
+         AND id != ? AND (ask_id = ? OR json_extract(content_json, '$.untiedReport') = ?)`
+    ).all(environmentId, nativeThreadId, except, report, report) as { content_json: string }[];
+    return rows.some((row) => {
+      const other = (JSON.parse(row.content_json) as AskContent).runId || null;
+      return Boolean(other && runId && other !== runId);
+    });
   }
 }
 

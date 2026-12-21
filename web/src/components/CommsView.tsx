@@ -27,7 +27,7 @@ import { InputMessage } from '@/components/ui/input-message';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { ApiError, api, formatPktTime, formatRelativeTime } from '@/lib/api';
+import { ApiError, api, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import {
   commsPreviewLine,
   commsSubjectLine,
@@ -1101,7 +1101,7 @@ export function CommsView({
                   {active.contact}
                 </h2>
                 <p className="truncate text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-                  {[active.channel, commsSubjectLine(active), attention?.label, formatPktTime(active.updatedAt)]
+                  {[active.channel, commsSubjectLine(active), attention?.label, formatLocalTime(active.updatedAt)]
                     .filter(Boolean)
                     .join(' · ')}
                 </p>

@@ -44,14 +44,118 @@ const DEFAULT_META_PATTERNS = [
   '^Fleet health$',
 ];
 
-function readEnvironmentId(homeDir: string): string {
-  const envFile = path.join(homeDir, '.t3', 'userdata', 'environment-id');
-  try {
-    if (fs.existsSync(envFile)) {
-      return fs.readFileSync(envFile, 'utf8').trim();
+/** Files T3 writes into its data folder. A folder that holds one of them is T3's. */
+const T3_MARKERS = ['environment-id', 'server-runtime.json', 'statev2.sqlite'] as const;
+
+/** `~` and `~/...` as T3 itself reads them. Any other path is used as it is. */
+export function expandHome(value: string, homeDir: string): string {
+  if (value === '~') return homeDir;
+  return value.startsWith('~/') ? path.join(homeDir, value.slice(2)) : value;
+}
+
+/**
+ * The folder T3 and its tools use when no folder is named to them: `$T3CODE_HOME`, else `~/.t3`.
+ * Its `userdata` holds T3's runtime state.
+ */
+export function defaultT3Home(env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): string {
+  const t3Home = env.T3CODE_HOME?.trim();
+  return t3Home ? expandHome(t3Home, homeDir) : path.join(homeDir, '.t3');
+}
+
+export function hasT3Marker(dir: string): boolean {
+  return T3_MARKERS.some((name) => {
+    try {
+      return fs.statSync(path.join(dir, name)).isFile();
+    } catch {
+      return false;
     }
+  });
+}
+
+/**
+ * T3's data folder. `T3_DATA_DIR` or the settings file name it outright, and `T3CODE_HOME` moves it
+ * the way T3 does. Otherwise it is the first of T3's default folder and, on macOS, the T3 Code
+ * application folders that holds one of T3's own files. These are fixed paths, never a search, and
+ * with no match T3's default is kept, so T3 can create it later.
+ */
+export function resolveT3DataDir(
+  homeDir: string,
+  configured: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): string {
+  // The settings file is written by hand and read without a schema.
+  const explicit = env.T3_DATA_DIR?.trim() || (typeof configured === 'string' ? configured.trim() : '');
+  if (explicit) return expandHome(explicit, homeDir);
+  if (env.T3CODE_HOME?.trim()) return path.join(defaultT3Home(env, homeDir), 'userdata');
+  const fallback = path.join(homeDir, '.t3', 'userdata');
+  const candidates = [
+    fallback,
+    ...(platform === 'darwin'
+      ? ['T3 Code', 't3-code', 't3code'].map((name) => path.join(homeDir, 'Library', 'Application Support', name, 'userdata'))
+      : []),
+  ];
+  return candidates.find(hasT3Marker) ?? fallback;
+}
+
+export function isExecutableFile(file: string): boolean {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
   } catch {
-    // ignore
+    return false;
+  }
+}
+
+/**
+ * The `t3` command. `T3_CLI_BIN` or the settings file name it outright. Otherwise it is the first
+ * executable `t3` in an absolute folder on `PATH`, then in the folders T3's installers use. With no
+ * match the usual install path is kept, and pairing explains that the command is missing.
+ */
+export function resolveT3Cli(
+  homeDir: string,
+  configured: string | undefined,
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const explicit = env.T3_CLI_BIN?.trim() || (typeof configured === 'string' ? configured.trim() : '');
+  if (explicit) return expandHome(explicit, homeDir);
+  const fallback = path.join(homeDir, '.local', 'bin', 't3');
+  // A relative entry such as `.` would run whatever `t3` sits in the working directory.
+  const onPath = (env.PATH ?? '').split(path.delimiter).filter((dir) => path.isAbsolute(dir));
+  const folders = [
+    ...onPath,
+    path.dirname(fallback),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(homeDir, '.t3', 'userdata', 'bin'),
+    path.join(dataDir, 'bin'),
+  ];
+  for (const dir of new Set(folders)) {
+    const file = path.join(dir, 't3');
+    if (isExecutableFile(file)) return file;
+  }
+  return fallback;
+}
+
+/**
+ * This device's identity: the ID of the T3 whose data folder the server reads. A configured ID stands
+ * in only while that folder holds none, and one that disagrees with the folder never stands, so it
+ * never routes an action to another T3.
+ */
+export function thisDeviceIdentity(dataDir: string | undefined, configured: string | undefined): string {
+  const written = dataDir ? readEnvironmentId(dataDir) : 'local';
+  return written !== 'local' ? written : configured?.trim() || 'local';
+}
+
+/** The ID T3 wrote into its data folder, or `local` until it has written one. */
+export function readEnvironmentId(dataDir: string): string {
+  try {
+    const id = fs.readFileSync(path.join(dataDir, 'environment-id'), 'utf8').trim();
+    if (id) return id;
+  } catch {
+    // T3 has not started here yet.
   }
   return 'local';
 }
@@ -77,9 +181,18 @@ export function resolveVaultDir(homeDir: string, configured?: string | null): st
   return fs.existsSync(path.join(fallback, VAULT_MARKER)) ? fallback : '';
 }
 
-export function loadConfig(homeDir: string = os.homedir()): RuntimeConfig {
+/**
+ * The server's settings: the environment, then the settings file, then defaults. Fields in `given`
+ * win over all three. This device's identity is settled last, from the folder the result reads.
+ */
+export function loadConfig(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  given: Partial<RuntimeConfig> = {}
+): RuntimeConfig {
   const configPath =
-    process.env.COMMAND_INBOX_CONFIG ?? settingsFile(homeDir, 'workspaces.json');
+    env.COMMAND_INBOX_CONFIG ?? settingsFile(homeDir, 'workspaces.json');
 
   let userOverrides: Partial<RuntimeConfig> = {};
   try {
@@ -91,24 +204,26 @@ export function loadConfig(homeDir: string = os.homedir()): RuntimeConfig {
   }
 
   const vaultDir = resolveVaultDir(homeDir, userOverrides.vaultDir);
-  const port = Number(process.env.COMMAND_INBOX_PORT ?? userOverrides.port ?? 8470);
-  const host = process.env.COMMAND_INBOX_HOST ?? userOverrides.host ?? '127.0.0.1';
+  const port = Number(env.COMMAND_INBOX_PORT ?? userOverrides.port ?? 8470);
+  const host = env.COMMAND_INBOX_HOST ?? userOverrides.host ?? '127.0.0.1';
+  const t3DataDir = resolveT3DataDir(homeDir, userOverrides.t3DataDir, env, platform);
+  const t3Cli = env.T3_CLI_BIN?.trim() || (typeof userOverrides.t3CliBin === 'string' ? userOverrides.t3CliBin.trim() : '');
 
-  return {
+  const config: RuntimeConfig = {
     port,
     host,
     tailscaleUrl:
-      process.env.COMMAND_INBOX_TAILSCALE_URL ??
+      env.COMMAND_INBOX_TAILSCALE_URL ??
       userOverrides.tailscaleUrl ??
       `http://${host}:${port}`,
-    apiToken: process.env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
-    allowInsecureLan: process.env.COMMAND_INBOX_ALLOW_INSECURE_LAN === '1' || userOverrides.allowInsecureLan === true,
-    t3EnvironmentId: userOverrides.t3EnvironmentId ?? readEnvironmentId(homeDir),
-    t3DataDir: userOverrides.t3DataDir ?? path.join(homeDir, '.t3', 'userdata'),
+    apiToken: env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
+    allowInsecureLan: env.COMMAND_INBOX_ALLOW_INSECURE_LAN === '1' || userOverrides.allowInsecureLan === true,
+    t3EnvironmentId: 'local',
+    t3DataDir,
     t3HistoryBin:
       userOverrides.t3HistoryBin ??
       path.join(homeDir, '.config', 'wattson-t3', 'global', 'bin', 't3-history'),
-    t3CliBin: userOverrides.t3CliBin ?? path.join(homeDir, '.local', 'bin', 't3'),
+    t3CliBin: resolveT3Cli(homeDir, t3Cli, t3DataDir, env),
     t3WatchEntry:
       userOverrides.t3WatchEntry ?? path.join(homeDir, 'Projects', 't3-watch', 'bin', 't3-watch.js'),
     wattsonDir: userOverrides.wattsonDir ?? path.join(homeDir, '.config', 'wattson-t3'),
@@ -135,13 +250,36 @@ export function loadConfig(homeDir: string = os.homedir()): RuntimeConfig {
         ? userOverrides.mediaRoots
         : [
             ...(vaultDir ? [path.join(vaultDir, 'meetings'), path.join(vaultDir, 'assets')] : []),
-            path.join(homeDir, '.t3', 'userdata', 'attachments'),
+            path.join(t3DataDir, 'attachments'),
           ],
     workspaces:
       userOverrides.workspaces && userOverrides.workspaces.length > 0
         ? userOverrides.workspaces
         : DEFAULT_WORKSPACES,
   };
+  if (!t3Cli) lookUpOnUse(config, () => resolveT3Cli(homeDir, undefined, config.t3DataDir || t3DataDir, env));
+  // Assigned, not spread, so a `t3` command looked up on use stays looked up on use.
+  Object.assign(config, given);
+  // The T3 whose folder this server reads names this device. A configured ID stands in only while
+  // that folder holds none, so a folder given here is read for its own ID.
+  config.t3EnvironmentId = thisDeviceIdentity(config.t3DataDir, given.t3EnvironmentId ?? userOverrides.t3EnvironmentId);
+  return config;
+}
+
+/**
+ * Makes `t3CliBin` a lookup done each time it is read, so a `t3` installed after the server started,
+ * in a folder on `PATH`, is found without a restart. Setting the field names the command outright.
+ */
+function lookUpOnUse(config: RuntimeConfig, find: () => string) {
+  let named: string | null = null;
+  Object.defineProperty(config, 't3CliBin', {
+    enumerable: true,
+    configurable: true,
+    get: () => named ?? find(),
+    set: (value: string) => {
+      named = value;
+    },
+  });
 }
 
 /** The context a workspace names in workspaces.json, or null when it stands on its own. */

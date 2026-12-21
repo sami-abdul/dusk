@@ -34,7 +34,8 @@ function bars(count: number): number {
 }
 
 function editorialCopy(scan: ScanState): string {
-  if (scan.status !== 'ready' || !scan.result) return 'Reading your T3 threads. Nothing is changed.';
+  if (scan.status === 'error') return 'No threads were read. Nothing is changed.';
+  if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return 'Reading your T3 threads. Nothing is changed.';
   const buried = scan.result.totals.buriedAsks;
   if (buried === 0) return 'Nothing is buried right now. Pick one T3 plan to keep things tidy.';
   return `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under worker turns. Pick one T3 plan to keep things tidy.`;
@@ -80,6 +81,8 @@ export function ImportPreviewStep({
   }, [mergeOpen]);
 
   const result = scan.status === 'ready' ? scan.result : null;
+  // A paired machine is still sending its threads: the counts wait for them, and setup reads again.
+  const reading = scan.status === 'idle' || scan.status === 'loading' || Boolean(result?.connecting);
   const overrides = prefs.workspaceOverrides;
   const clusters = result ? applyClusterOverrides(result.clusters, overrides) : [];
   const candidates = result?.maintenance.candidates ?? [];
@@ -160,7 +163,7 @@ export function ImportPreviewStep({
         </button>
       }
     >
-      <div className="onb-float" data-fit data-onb-import aria-busy={scan.status === 'loading' || scan.status === 'idle'}>
+      <div className="onb-float" data-fit data-onb-import aria-busy={reading}>
         <div className="onb-float-head">
           <span className="inline-flex items-center gap-1.5">
             <span className="onb-float-title">Your T3 snapshot</span>
@@ -170,7 +173,7 @@ export function ImportPreviewStep({
               </span>
             )}
           </span>
-          {result && (
+          {result && !result.connecting && (
             <span
               className="onb-note"
               title={`${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived, ${result.totals.excluded.filtered} filtered`}
@@ -181,7 +184,7 @@ export function ImportPreviewStep({
         </div>
 
         <div className="onb-float-body">
-          {(scan.status === 'idle' || scan.status === 'loading') && (
+          {reading && (
             <div className="flex flex-col gap-2 py-2" aria-label="Scanning T3">
               <div className="onb-skeleton" style={{ height: 76 }} />
               <div className="onb-skeleton" style={{ height: 26, width: '70%' }} />
@@ -195,25 +198,27 @@ export function ImportPreviewStep({
                 <CircleAlert aria-hidden="true" /> {scan.error ?? 'The scan did not finish.'}
               </p>
               <button type="button" className="onb-btn" data-size="xs" data-onb-retry onClick={onRescan}>
-                <RefreshCw aria-hidden="true" /> Try again
+                <RefreshCw aria-hidden="true" /> Scan again
               </button>
             </div>
           )}
 
           {result && (
             <>
-              <div className="onb-led-strip">
-                <Led tone="emerald" label="Threads" value={String(result.totals.userThreads)} sub="You opened" on={bars(Math.ceil(result.totals.userThreads / 4))} />
-                <Led tone="coral" label="Buried asks" value={String(result.totals.buriedAsks)} sub="Found now" on={bars(result.totals.buriedAsks)} />
-                <Led tone="sky" label="Workspaces" value={String(clusters.length)} sub={clusterSummary(clusters)} on={bars(clusters.length)} />
-              </div>
+              {!result.connecting && (
+                <div className="onb-led-strip">
+                  <Led tone="emerald" label="Threads" value={String(result.totals.userThreads)} sub="You opened" on={bars(Math.ceil(result.totals.userThreads / 4))} />
+                  <Led tone="coral" label="Buried asks" value={String(result.totals.buriedAsks)} sub="Found now" on={bars(result.totals.buriedAsks)} />
+                  <Led tone="sky" label="Workspaces" value={String(clusters.length)} sub={clusterSummary(clusters)} on={bars(clusters.length)} />
+                </div>
+              )}
               {result.notes.map((note) => (
                 <p key={note} className="onb-note mb-2" data-onb-scan-note>
                   {note}
                 </p>
               ))}
 
-              {clusters.length > 0 && (
+              {!result.connecting && clusters.length > 0 && (
                 <>
                   <div className="onb-section-label">Workspaces</div>
                   <div className="onb-clusters" role="list">

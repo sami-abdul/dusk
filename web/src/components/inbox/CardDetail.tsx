@@ -36,7 +36,7 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { ApiError, api, formatPktTime, tomorrowMorningPktIso, tomorrowPktDate } from '@/lib/api';
+import { ApiError, api, formatLocalTime, tomorrowMorningIso, tomorrowLocalDate } from '@/lib/api';
 import { cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
@@ -815,7 +815,7 @@ export function CardDetail({
           ...buildCardStatusGuard(card),
         });
         onSnapshot(res.snapshot);
-        cardToast('Card snoozed', { ...toastLink, description: `Returns ${formatPktTime(until)}` });
+        cardToast('Card snoozed', { ...toastLink, description: `Returns ${formatLocalTime(until)}` });
       },
       {
         onError: (err) => handleCardMutationError('Snooze failed', err),
@@ -988,7 +988,7 @@ export function CardDetail({
       async () => {
         const res = await api.mutateTracker(
           item.id,
-          action === 'close' ? { close: true } : { dueDate: tomorrowPktDate() }
+          action === 'close' ? { close: true } : { dueDate: tomorrowLocalDate() }
         );
         onSnapshot(res.snapshot);
         cardToast.success(
@@ -1084,7 +1084,7 @@ export function CardDetail({
       (runtimeRequest.requestId || runtimeRequest.id) &&
       runtimeRequest.questionsHash
   );
-  const meta = [KIND_META[card.kind].label, workspaceLabel, formatPktTime(card.askCreatedAt)].filter(Boolean).join(' · ');
+  const meta = [KIND_META[card.kind].label, workspaceLabel, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
@@ -1170,7 +1170,7 @@ export function CardDetail({
                       <DropdownLabel>Snooze until</DropdownLabel>
                       <MenuItem index={0} label="In 1 hour" onSelect={() => void snooze(new Date(Date.now() + 3600_000).toISOString())} />
                       <MenuItem index={1} label="In 4 hours" onSelect={() => void snooze(new Date(Date.now() + 4 * 3600_000).toISOString())} />
-                      <MenuItem index={2} label="Tomorrow 09:00 PKT" onSelect={() => void snooze(tomorrowMorningPktIso())} />
+                      <MenuItem index={2} label="Tomorrow 09:00" onSelect={() => void snooze(tomorrowMorningIso())} />
                       <MenuItem index={3} label="In 24 hours" onSelect={() => void snooze(new Date(Date.now() + 24 * 3600_000).toISOString())} />
                     </DropdownContent>
                   </DropdownMenu>
@@ -1545,7 +1545,7 @@ export function CardDetail({
               <span>
                 Status: {STATUS_LABELS[card.status]}
                 {card.resolutionNote ? ` · ${card.resolutionNote.replace(/_/g, ' ')}` : ''}
-                {card.snoozedUntil ? ` · until ${formatPktTime(card.snoozedUntil)}` : ''}
+                {card.snoozedUntil ? ` · until ${formatLocalTime(card.snoozedUntil)}` : ''}
               </span>
               <Button
                 type="button"

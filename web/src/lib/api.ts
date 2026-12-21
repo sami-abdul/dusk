@@ -702,42 +702,57 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   return `${Math.round(hrs / 24)}d ago`;
 }
 
-export function formatPktTime(iso: string | null | undefined): string {
+/** A time on the viewer's own clock, such as `21 Dec, 14:05`. Pass `timeZone` to show another zone. */
+export function formatLocalTime(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '';
   try {
     return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Karachi',
+      timeZone,
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
-    }).format(new Date(iso)) + ' PKT';
+    }).format(new Date(iso));
   } catch {
     return iso;
   }
 }
 
-export function pktDateOffset(days: number, nowMs = Date.now()): string {
-  const pkt = new Date(nowMs + 5 * 3600 * 1000 + days * 24 * 3600 * 1000);
-  return pkt.toISOString().slice(0, 10);
+const pad2 = (value: number) => String(value).padStart(2, '0');
+
+/** The viewer's calendar date `days` from now, as `YYYY-MM-DD`. */
+export function localDateOffset(days: number, nowMs = Date.now()): string {
+  const day = new Date(nowMs);
+  day.setDate(day.getDate() + days);
+  return `${day.getFullYear()}-${pad2(day.getMonth() + 1)}-${pad2(day.getDate())}`;
 }
 
-export function tomorrowPktDate(): string {
-  return pktDateOffset(1);
+export function tomorrowLocalDate(nowMs = Date.now()): string {
+  return localDateOffset(1, nowMs);
 }
 
-export function tomorrowMorningPktIso(): string {
-  // PKT is fixed UTC+5 with no DST; 04:00 UTC is 09:00 PKT.
-  return `${tomorrowPktDate()}T04:00:00.000Z`;
+/** 09:00 tomorrow on the viewer's clock, as an instant. */
+export function tomorrowMorningIso(nowMs = Date.now()): string {
+  const morning = new Date(nowMs);
+  morning.setDate(morning.getDate() + 1);
+  morning.setHours(9, 0, 0, 0);
+  return morning.toISOString();
 }
 
-export function nextMondayPktDate(): string {
-  const nowMs = Date.now();
-  const pkt = new Date(nowMs + 5 * 3600 * 1000);
-  const dow = pkt.getUTCDay(); // 0=Sun .. 6=Sat
-  const daysUntilMon = dow === 0 ? 1 : 8 - dow;
-  return pktDateOffset(daysUntilMon, nowMs);
+export function nextMondayLocalDate(nowMs = Date.now()): string {
+  const weekday = new Date(nowMs).getDay(); // 0=Sun .. 6=Sat
+  return localDateOffset(weekday === 0 ? 1 : 8 - weekday, nowMs);
+}
+
+/**
+ * A whole hour in Pakistan time, the way the push gate stores quiet hours, on the viewer's clock
+ * today: hour 22 is `22:00` in Karachi and `17:00` in London.
+ */
+export function pktHourOnLocalClock(hour: number, nowMs = Date.now()): string {
+  const today = new Date(nowMs);
+  const instant = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), hour - 5));
+  return `${pad2(instant.getHours())}:${pad2(instant.getMinutes())}`;
 }
 
 export function safeHttpUrl(raw: string | null | undefined): string | null {

@@ -1,6 +1,3 @@
-/** Pakistan time is a fixed UTC+5 with no daylight saving, so day math is plain arithmetic. */
-const PKT_OFFSET_MS = 5 * 3600 * 1000;
-const DAY_MS = 24 * 3600 * 1000;
 
 /** Messages from one sender this close together read as one burst and share a group. */
 export const GROUP_WINDOW_MS = 5 * 60 * 1000;
@@ -40,35 +37,40 @@ function timeOf(iso: string | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** The calendar day in Pakistan time, as `YYYY-MM-DD`. Null when the time is missing or bad. */
-export function pktDayKey(iso: string | null): string | null {
+const pad2 = (value: number) => String(value).padStart(2, '0');
+const dayOf = (at: Date) => `${at.getFullYear()}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())}`;
+
+/** The calendar day on the viewer's clock, as `YYYY-MM-DD`. Null when the time is missing or bad. */
+export function localDayKey(iso: string | null): string | null {
   const ms = timeOf(iso);
   if (ms === null) return null;
-  return new Date(ms + PKT_OFFSET_MS).toISOString().slice(0, 10);
+  return dayOf(new Date(ms));
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** `Today`, `Yesterday`, or a short date such as `17 Dec` (with the year when it is not this one). */
 export function datePillLabel(dayKey: string, nowMs: number = Date.now()): string {
-  const today = new Date(nowMs + PKT_OFFSET_MS).toISOString().slice(0, 10);
+  const now = new Date(nowMs);
+  const today = dayOf(now);
   if (dayKey === today) return 'Today';
-  const yesterday = new Date(nowMs + PKT_OFFSET_MS - DAY_MS).toISOString().slice(0, 10);
-  if (dayKey === yesterday) return 'Yesterday';
+  now.setDate(now.getDate() - 1);
+  if (dayKey === dayOf(now)) return 'Yesterday';
   const [year, month, day] = dayKey.split('-').map(Number);
   const label = `${day} ${MONTHS[month - 1] ?? ''}`.trim();
   return year === Number(today.slice(0, 4)) ? label : `${label} ${year}`;
 }
 
-/** Clock time in Pakistan time, 24 hour: `14:05`. Empty when the time is missing or bad. */
-export function pktClock(iso: string | null): string {
+/** Clock time on the viewer's clock, 24 hour: `14:05`. Empty when the time is missing or bad. */
+export function localClock(iso: string | null): string {
   const ms = timeOf(iso);
   if (ms === null) return '';
-  return new Date(ms + PKT_OFFSET_MS).toISOString().slice(11, 16);
+  const at = new Date(ms);
+  return `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
 }
 
 /**
- * Lay a conversation out as rows: a date row wherever the Pakistan-time day changes, then the
+ * Lay a conversation out as rows: a date row wherever the viewer's calendar day changes, then the
  * messages, each marked first and last of its group. A group is one sender's run of messages
  * with no more than five minutes between neighbours. An ask or a draft always stands alone.
  * Messages keep the order they came in: the server sends them oldest first.
@@ -79,7 +81,7 @@ export function groupChatMessages(messages: ChatMessage[], nowMs: number = Date.
   let previous: { message: ChatMessage; row: Extract<ChatRow, { type: 'message' }>; at: number | null } | null = null;
 
   for (const message of messages) {
-    const day = pktDayKey(message.sentAt);
+    const day = localDayKey(message.sentAt);
     const at = timeOf(message.sentAt);
     let dayChanged = false;
     if (day && day !== lastDay) {

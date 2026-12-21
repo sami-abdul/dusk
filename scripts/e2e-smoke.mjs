@@ -474,7 +474,7 @@ async function main() {
       await cdp.waitFor(`Boolean(document.querySelector('[role="menu"]'))`, 'snooze menu');
       await sleep(400);
       const snoozeItems = await text('[role="menu"]');
-      for (const label of ['In 1 hour', 'In 4 hours', 'Tomorrow 09:00 PKT', 'In 24 hours']) {
+      for (const label of ['In 1 hour', 'In 4 hours', 'Tomorrow 09:00', 'In 24 hours']) {
         check(snoozeItems.includes(label), `snooze offers "${label}"`);
       }
       await cdp.press('Escape');

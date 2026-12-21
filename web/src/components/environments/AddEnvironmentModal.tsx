@@ -3,27 +3,49 @@ import { ExternalLink, Laptop, Link2, ScanSearch, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import {
-  environmentsApi as api, routeLabels, type ConnectedMachine, type Discovery, type Machine,
+  environmentsApi as api, routeLabels, type ConnectedMachine, type Discovered, type Discovery, type Machine,
   type PairRequest, type RouteKind, type SignIn, type Suggestion,
 } from '@/lib/environments-api';
 
-export type PairOptions = { machine?: Machine; suggestion?: Suggestion; several?: boolean; initialTab?: number };
+/**
+ * What the dialog opens with. `discovered` is a machine a paired machine links to in T3: the dialog
+ * opens on direct pairing with its name, the address that machine reported and its ID filled in, so
+ * the pairing is refused if the code belongs to another machine.
+ */
+export type PairOptions = {
+  machine?: Machine; suggestion?: Suggestion; several?: boolean; initialTab?: number; discovered?: Discovered;
+};
 type Props = PairOptions & { connectAvailable: boolean; onClose(): void; onLinked(): void };
 const tabs = ['This device', 'T3 Connect', 'Direct pair'];
+
+/**
+ * The machine a pairing on a tab must reach, when the dialog was opened for one. "This device" never
+ * takes the ID of a machine linked in T3: that machine is another one.
+ */
+export function expectedMachine(tab: number, machine?: Machine, discovered?: Discovered): string | undefined {
+  return tab === 0 ? machine?.id : machine?.id ?? discovered?.link.environmentId;
+}
 const errorText = (err: unknown) => err instanceof Error ? err.message : 'Check the connection and try again.';
 
-export function AddEnvironmentModal({ machine, suggestion, several, initialTab, connectAvailable, onLinked, onClose }: Props) {
+export function AddEnvironmentModal({
+  machine, suggestion, several, initialTab, discovered, connectAvailable, onLinked, onClose,
+}: Props) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState(initialTab ?? (suggestion || machine || several ? 2 : 0));
+  const hint = suggestion ?? discovered?.link.routeHints[0];
+  const [tab, setTab] = useState(initialTab ?? (hint || machine || several || discovered ? 2 : 0));
   const [local, setLocal] = useState<Discovery>();
   const [flow, setFlow] = useState<SignIn>();
   const [choices, setChoices] = useState<ConnectedMachine[]>();
-  const [code, setCode] = useState(Boolean(suggestion));
+  const [code, setCode] = useState(Boolean(hint));
+  // A reported address comes with the route it was reported on. A pairing link carries its own
+  // address, so its route starts on Automatic, which reads the route from that address.
+  const [route, setRoute] = useState<RouteKind | ''>(hint?.kind ?? '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const dialog = ref.current!;
+    const dialog = ref.current;
+    if (!dialog) return;
     dialog.showModal();
     return () => dialog.close();
   }, []);
@@ -36,7 +58,8 @@ export function AddEnvironmentModal({ machine, suggestion, several, initialTab, 
       try {
         const result = await api.poll(flow!.flowId);
         if (!active) return;
-        if (result.machines) setChoices(result.machines.filter((m) => !machine || machine.id === m.environmentId));
+        const wanted = expectedMachine(1, machine, discovered);
+        if (result.machines) setChoices(result.machines.filter((m) => !wanted || m.environmentId === wanted));
         else timer = setTimeout(poll, result.retryMs ?? flow!.retryMs);
       } catch (err) {
         if (active) { setError(errorText(err)); setFlow(undefined); }
@@ -44,7 +67,7 @@ export function AddEnvironmentModal({ machine, suggestion, several, initialTab, 
     }
     timer = setTimeout(poll, flow.retryMs);
     return () => { active = false; clearTimeout(timer); };
-  }, [flow, tab, choices, machine]);
+  }, [flow, tab, choices, machine, discovered]);
 
   async function act(action: () => Promise<void>) {
     setBusy(true);
@@ -60,7 +83,7 @@ export function AddEnvironmentModal({ machine, suggestion, several, initialTab, 
     const data = new FormData(form);
     const value = (name: string) => String(data.get(name) ?? '').trim();
     const name = value('name') || undefined;
-    const environmentId = machine?.id;
+    const environmentId = expectedMachine(tab, machine, discovered);
     const kind = value('kind') as Machine['kind'] || undefined;
     await act(async () => {
       if (several) {
@@ -96,7 +119,8 @@ export function AddEnvironmentModal({ machine, suggestion, several, initialTab, 
       onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}>
       <header className="mb-5 flex items-center justify-between gap-4">
         <h2 id="env-dialog-title" className="break-words text-lg font-semibold">
-          {several ? 'Link several machines' : machine ? 'Add a link to ' + machine.name : 'Add environment'}
+          {several ? 'Link several machines' : machine ? 'Add a link to ' + machine.name
+            : discovered ? 'Pair ' + discovered.link.label : 'Add environment'}
         </h2>
         <button className="env-icon" type="button" aria-label="Close" disabled={busy} onClick={onClose}><X /></button>
       </header>
@@ -117,7 +141,7 @@ export function AddEnvironmentModal({ machine, suggestion, several, initialTab, 
           </TabsPanel>
           <TabsPanel index={1} selectedIndex={tab} idPrefix="pair">
             {!connectAvailable ? <>
-              <p>Sign-in needs the T3 Connect OAuth client ID on this server. You can also use a pairing link from T3.</p>
+              <p>T3 Connect sign-in is off on this server. Pair with a link or code from T3 instead: it works the same way.</p>
               <Button type="button" variant="secondary" leadingIcon={Link2} onClick={() => setTab(2)}>Use direct pairing</Button>
             </> : !flow ? <>
               <p>Sign in to choose a machine from your T3 account.</p>
@@ -135,15 +159,22 @@ export function AddEnvironmentModal({ machine, suggestion, several, initialTab, 
           <TabsPanel index={2} selectedIndex={tab} idPrefix="pair">
             {several ? <label>Paste one T3 pairing link per line<textarea name="links" rows={5} spellCheck={false} required /></label>
               : <>
-                <p>In T3, create a pairing link or code on the machine you want to add.</p>
+                <p>{discovered
+                  ? discovered.via.name + ' links to ' + discovered.link.label + ' in T3. In T3 on ' + discovered.link.label
+                    + ', open Settings, Sharing & access, and create a pairing code or link.'
+                  : 'In T3, create a pairing link or code on the machine you want to add.'}</p>
                 {code ? <>
-                  <label>Server address<input name="url" type="url" required placeholder="http://workstation.local:3773"
-                    defaultValue={suggestion?.origin} autoCapitalize="none" /></label>
+                  <label>Server address<input name="url" type="url" required placeholder="https://workstation.example.ts.net"
+                    defaultValue={hint?.origin} autoCapitalize="none" /></label>
                   <label>Pairing code<input name="code" type="password" required autoComplete="off" /></label>
                 </> : <label>Pairing link<input name="link" type="password" required autoComplete="off" /></label>}
-                <button type="button" className="env-link" onClick={() => setCode(!code)}>{code ? 'Use a pairing link' : 'Use a code instead'}</button>
+                <button type="button" className="env-link" data-env-pair-form onClick={() => {
+                  setCode(!code);
+                  setRoute(code ? '' : hint?.kind ?? '');
+                }}>{code ? 'Use a pairing link' : 'Use a code instead'}</button>
                 <div className="flex gap-3">
-                  <label className="flex-1">Route<select name="route" defaultValue={suggestion?.kind ?? ''}>
+                  <label className="flex-1">Route<select name="route" value={route}
+                    onChange={(e) => setRoute(e.target.value as RouteKind | '')}>
                     <option value="">Automatic</option>
                     {Object.entries(routeLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                   </select></label>
@@ -155,7 +186,8 @@ export function AddEnvironmentModal({ machine, suggestion, several, initialTab, 
               </>}
           </TabsPanel>
           {ready && !several && !machine && <label>Display name <span className="font-normal">· optional</span>
-            <input name="name" maxLength={80} placeholder={local && tab === 0 ? local.name : 'Use the machine name'} /></label>}
+            <input key={tab} name="name" maxLength={80} defaultValue={tab === 2 ? discovered?.link.label : undefined}
+              placeholder={local && tab === 0 ? local.name : 'Use the machine name'} /></label>}
         </fieldset>
         {error && <p role="alert" className="mt-4 text-[var(--u-urgent-ink)]">{error}</p>}
         <footer className="mt-6 flex justify-end gap-2">

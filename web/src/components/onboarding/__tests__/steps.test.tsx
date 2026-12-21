@@ -349,7 +349,8 @@ describe('screen 2: connect T3', () => {
     const screen = await mountConnect();
     const html = screen.markup();
     expect(html).toContain('build-host');
-    expect(html).toContain('1 live');
+    // Found is not live until a pairing says T3 answers.
+    expect(html).toContain('0 live');
     expect(html).not.toContain('Build server');
     expect(hasAttr(screen.view(), 'data-onb-no-local')).toBe(false);
   });
@@ -363,12 +364,12 @@ describe('screen 2: connect T3', () => {
   it('switches routes and machines on the map in a replay', async () => {
     const onEnvironmentsChange = vi.fn();
     const screen = await mountConnect({ mode: 'preview', onEnvironmentsChange });
-    expect(screen.markup()).toContain('3 live');
+    expect(screen.markup()).toContain('2 live');
     await click(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan'));
     expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(true);
     expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:tailscale')['aria-pressed']).toBe(false);
     await click(byAttr(screen.view(), 'data-onb-env', 'sample-lab'));
-    expect(screen.markup()).toContain('2 live');
+    expect(screen.markup()).toContain('1 live');
     expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
   });
 
@@ -376,12 +377,49 @@ describe('screen 2: connect T3', () => {
     const onEnvironmentsChange = vi.fn();
     const kept = { routes: {}, excluded: ['sample-lab'] };
     const screen = await mountConnect({ mode: 'preview', selection: kept, onEnvironmentsChange });
-    expect(screen.markup()).toContain('2 live');
+    expect(screen.markup()).toContain('1 live');
     expect(byAttr(screen.view(), 'data-onb-env', 'sample-lab')['aria-pressed']).toBe(false);
     await click(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan'));
     expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
     // The caller has not passed the change back, so the map still shows what it holds.
     expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(false);
+  });
+
+  it('offers direct pairing calmly when this server has no T3 Connect client ID', async () => {
+    const screen = await mountConnect({ connectAvailable: false });
+    expect(hasAttr(screen.view(), 'data-onb-signin')).toBe(false);
+    expect(screen.markup()).toContain('T3 Connect sign-in is off on this server.');
+    expect(hasAttr(screen.view(), 'data-onb-pair-toggle', true)).toBe(true);
+  });
+
+  it('shows this device as Connections lists it, and how pairing it went', async () => {
+    const paired = await mountConnect({ thisDevice: { name: 'build-host', status: 'online' } });
+    expect(paired.markup()).toContain('Connected · build-host');
+    expect(paired.markup()).toContain('1 live');
+    const history = await mountConnect({
+      environment: { localT3Detected: false, hostLabel: 'x' },
+      thisDevice: { name: 'build-host', status: 'compatibility' },
+    });
+    expect(history.markup()).toContain('Local history · build-host');
+    expect(hasAttr(history.view(), 'data-onb-no-local')).toBe(false);
+    const connecting = await mountConnect({ localConnect: { status: 'connecting' } });
+    expect(hasAttr(connecting.view(), 'data-onb-local-connect', 'connecting')).toBe(true);
+    expect(byAttr(connecting.view(), 'data-onb-continue', true).disabled).toBe(true);
+    const failed = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' } });
+    expect(failed.markup()).toContain('<span>T3 did not answer.</span>');
+    expect(failed.markup()).toContain('Press Scan T3 again to go on without this device.');
+    expect(byAttr(failed.view(), 'data-onb-continue', true).disabled).toBe(false);
+    expect(hasAttr(failed.view(), 'data-onb-local-retry')).toBe(false);
+    // With a way to pair again, the reason keeps its own line, and the button and the way on sit below it.
+    const onRetryConnect = vi.fn();
+    const retry = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' }, onRetryConnect });
+    const reason = /<p class="onb-status"[^>]*role="status"[^>]*>(.*?)<\/p>/.exec(retry.markup());
+    expect(reason?.[1]).toContain('<span>T3 did not answer.</span>');
+    expect(reason?.[1]).not.toContain('data-onb-local-retry');
+    expect(retry.markup()).toMatch(/<\/p><div[^>]*><button[^>]*data-onb-local-retry[^>]*>.*Try again<\/button><span class="onb-note">Or press Scan T3 to go on without this device\.<\/span>/);
+    expect(retry.markup()).not.toMatch(/[Cc]ontinue (again )?to go on/);
+    await click(byAttr(retry.view(), 'data-onb-local-retry', true));
+    expect(onRetryConnect).toHaveBeenCalledTimes(1);
   });
 
   it('is honest about T3 Connect and direct pairing when this build lacks them', async () => {

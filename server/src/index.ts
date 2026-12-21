@@ -35,6 +35,7 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
+import { stopReaders } from './adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
@@ -544,6 +545,9 @@ function buildCommsConfirmReceiptKeys(
   return keys;
 }
 
+/** The longest a setup preview waits for a machine paired a moment ago to send its first thread list. */
+const MACHINE_SETTLE_MS = 4_000;
+
 export async function createApp(opts?: {
   dbPath?: string;
   uploadsDir?: string;
@@ -564,7 +568,7 @@ export async function createApp(opts?: {
     >
   >;
 }) {
-  const config: RuntimeConfig = { ...loadConfig(), ...(opts?.configOverride ?? {}) };
+  const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
   const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
@@ -577,8 +581,14 @@ export async function createApp(opts?: {
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
+  // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
+  // new install waits until the operator finishes setup.
+  const t3Consented = () => {
+    const state = onboarding.read();
+    return state.installKind === 'existing' || state.status === 'completed';
+  };
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
-  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
+  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
 
   // A configured reader can serve an external projection. Even on cold start
   // a missing or inaccessible reader must fail the live check before sending.
@@ -1019,6 +1029,7 @@ export async function createApp(opts?: {
   }>();
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
+    autoRegister: t3Consented,
   });
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
     for (const client of Array.from(sseClients)) {
@@ -1601,6 +1612,7 @@ export async function createApp(opts?: {
       config,
       store,
       machineThreads: () => environments.threadLists(),
+      machinesSettled: () => environments.settled(MACHINE_SETTLE_MS),
       getCatalog: async () => {
         const { providers, changed } = await catalogService.getCatalog(store);
         if (changed) broadcastCatalog(providers);
@@ -1614,6 +1626,9 @@ export async function createApp(opts?: {
     config,
     onCommit: async (preferences) => {
       applyQuietHours(config, preferences);
+      // Finishing setup is the operator's consent to add this device. It runs in the background:
+      // T3 may still be starting, and the next tries wait for it.
+      void environments.registerLocal();
       const maintenance = maintenanceToAutomationPatch(preferences.maintenanceModel);
       if (maintenance) {
         automation.update(automationSettingsPatch.parse(maintenance));
@@ -3377,7 +3392,7 @@ export async function createApp(opts?: {
       if (!readRes.ok && !readRes.runtimeModeEscalationDenied) {
         if (readRes.unavailable) {
           return reply.code(503).send({
-            error: 'T3 MCP endpoint is unavailable right now. Open the thread in T3 to respond.',
+            error: readRes.unreachable ? readRes.error : 'T3 MCP endpoint is unavailable right now. Open the thread in T3 to respond.',
             requiresT3Action: true,
             threadLink,
             dispatchFailedBeforeDelivery: true,
@@ -4321,6 +4336,9 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    // The pass running ends after its T3 read, and every history reader this server started stops now.
+    sync.halt();
+    stopReaders(config);
     for (const client of Array.from(sseClients)) client.cleanup();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
@@ -4339,7 +4357,7 @@ export async function createApp(opts?: {
     store.close();
   });
 
-  return { app, store, sync, config };
+  return { app, store, sync, config, environments };
 }
 
 export function installShutdownHandlers(app: { close(): Promise<void> }): void {
@@ -4361,10 +4379,13 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   process.on('SIGINT', shutdown);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+/** Starts the server with the settings from this machine, as `pnpm start` does. */
+export async function startServer(): Promise<void> {
   const { app, config } = await createApp();
   installShutdownHandlers(app);
   await app.listen({ port: config.port, host: config.host });
   console.log(`${BRAND.name} listening on http://${config.host}:${config.port}`);
 }
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) await startServer();

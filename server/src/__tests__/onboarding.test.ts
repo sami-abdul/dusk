@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
@@ -33,6 +33,7 @@ import {
 } from '../onboarding/store.js';
 import { defaultOnboardingPreferences, onboardingStatePatchSchema, type WorkspaceCluster } from '../onboarding/types.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
+import type { MachineThreadList } from '../t3-host/aggregator.js';
 import { PushService } from '../services/push.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
@@ -140,6 +141,38 @@ describe('onboarding store: install detection', () => {
     const again = new OnboardingStore(reopened);
     expect(again.read()).toMatchObject({ installKind: 'fresh', autoStart: true });
     reopened.close();
+  });
+
+  it('keeps the hours of quiet hours an earlier build committed without a zone, and pins them only once', () => {
+    const dbPath = file('upgraded.sqlite');
+    const earlier = new Store(dbPath);
+    const before = new OnboardingStore(earlier);
+    const noZone = { enabled: true, start: '23:00', end: '07:00', timezone: null };
+    before.complete({ expectedVersion: before.read().version, preferences: { quietHours: noZone } });
+    // An earlier build left no marker: it read these hours in PKT.
+    earlier.deleteMeta('onboarding_quiet_zone_pinned');
+    earlier.close();
+
+    const upgraded = new Store(dbPath);
+    const after = new OnboardingStore(upgraded);
+    expect(after.committedPreferences()?.quietHours).toEqual({ ...noZone, timezone: 'Asia/Karachi' });
+    // The draft is not in force: setup fills in the browser's zone when it is completed.
+    expect(after.read().preferences.quietHours.timezone).toBeNull();
+    // Hours committed by this build without a zone read in the server's own zone, and stay that way.
+    after.complete({ expectedVersion: after.read().version, preferences: { quietHours: noZone } });
+    upgraded.close();
+
+    const restarted = new Store(dbPath);
+    expect(new OnboardingStore(restarted).committedPreferences()?.quietHours).toEqual(noZone);
+    restarted.close();
+  });
+
+  it('leaves a fresh install\'s choices without a zone', () => {
+    const store = new Store(':memory:');
+    const onboarding = new OnboardingStore(store);
+    expect(onboarding.committedPreferences()).toBeNull();
+    expect(store.getMeta('onboarding_quiet_zone_pinned')).toBe('1');
+    store.close();
   });
 
   it('lets fixtures that seed after startup keep onboarding closed', () => {
@@ -385,7 +418,9 @@ describe('onboarding store: mobile pairing codes', () => {
 describe('committed preferences in the running inbox', () => {
   it('maps quiet hours in the operator zone to whole PKT hours, growing the window when rounding', () => {
     const at = new Date('2026-01-15T12:00:00.000Z');
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at)).toEqual({ start: 22, end: 8 });
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22, end: 8 });
+    // On a server kept in UTC, the same hours without a zone are five hours later in PKT.
+    expect(quietHoursToPkt({ enabled: true, start: '23:00', end: '06:00', timezone: null }, at, 'UTC')).toEqual({ start: 4, end: 11 });
     expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at)).toEqual({
       start: 22,
       end: 8,
@@ -401,15 +436,47 @@ describe('committed preferences in the running inbox', () => {
       start: 21,
       end: 8,
     });
-    expect(quietHoursToPkt({ enabled: false, start: '22:00', end: '08:00', timezone: null }, at)).toEqual({ start: 0, end: 0 });
-    expect(quietHoursToPkt({ enabled: true, start: '09:00', end: '09:00', timezone: null }, at)).toEqual({ start: 0, end: 0 });
+    expect(quietHoursToPkt({ enabled: false, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
+    expect(quietHoursToPkt({ enabled: true, start: '09:00', end: '09:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
     // A window just short of a day rounds to the whole day, never to equal hours the gate reads as never quiet.
     const always = { start: 0, end: 24 };
-    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at)).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '00:00', end: '23:30', timezone: null }, at)).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at, 'Asia/Karachi')).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '00:00', end: '23:30', timezone: null }, at, 'Asia/Karachi')).toEqual(always);
     expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '21:30', timezone: 'Asia/Kolkata' }, at)).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at)).toEqual({ start: 23, end: 0 });
+    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 23, end: 0 });
     expect(timeZoneOffsetMinutes('America/New_York', new Date('2026-07-01T12:00:00.123Z'))).toBe(-240);
+  });
+
+  it('reads quiet hours saved without a zone in the server zone, and survives an unknown zone name', () => {
+    const at = new Date('2026-01-15T12:00:00.000Z');
+    // A server in UTC: 22:00 to 08:00 there is 03:00 to 13:00 PKT.
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'UTC')).toEqual({
+      start: 3,
+      end: 13,
+    });
+    // A server in New York: 22:00 to 08:00 there is 08:00 to 18:00 PKT.
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'America/New_York')).toEqual({
+      start: 8,
+      end: 18,
+    });
+    // A saved zone wins over the server zone.
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at, 'UTC')).toEqual({
+      start: 22,
+      end: 8,
+    });
+    // A zone this runtime does not know falls back to the server zone instead of throwing.
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Not/AZone' }, at, 'UTC')).toEqual({
+      start: 3,
+      end: 13,
+    });
+    // With no zone anywhere, the process clock's own offset applies.
+    const local = -at.getTimezoneOffset();
+    const inPkt = (minutes: number) => (((minutes - local + 300) % 1440) + 1440) % 1440;
+    const start = Math.floor(inPkt(22 * 60) / 60);
+    const end = Math.ceil(inPkt(8 * 60) / 60) % 24;
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, null)).toEqual(
+      start === end ? { start: 0, end: 24 } : { start, end }
+    );
   });
 
   it('maps the maintenance choice to automation settings, with rules-only clearing the model', () => {
@@ -445,9 +512,12 @@ describe('committed preferences in the running inbox', () => {
     expect(await push.notifyForCard(card, NOW)).toBe(false);
     expect(base).toHaveBeenCalledTimes(1);
 
-    committed = { ...prefs, quietHours: { enabled: true, start: '23:00', end: '06:00', timezone: null } };
+    const quiet = { enabled: true, start: '23:00', end: '06:00', timezone: null };
+    committed = { ...prefs, quietHours: quiet };
     expect(await push.notifyForCard(card, NOW)).toBe(true);
-    expect(config.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    // Saved without a zone, the hours read in the server's own zone, whichever zone the tests run in.
+    const serverZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(config.quietHoursPkt).toEqual(quietHoursToPkt({ ...quiet, timezone: serverZone }, NOW));
     store.close();
   });
 });
@@ -654,10 +724,10 @@ describe('onboarding scan preview', () => {
   });
 
   it('previews the paired machines\' live threads when t3-history cannot answer', async () => {
-    let lists = [
-      { environmentId: 'env-build', label: 'Build server', threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
-      { environmentId: 'env-lab', label: 'Home lab', threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
-      { environmentId: 'env-idle', label: 'Laptop', threads: [] },
+    let lists: MachineThreadList[] = [
+      { environmentId: 'env-build', label: 'Build server', connected: true, threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
+      { environmentId: 'env-lab', label: 'Home lab', connected: true, threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
+      { environmentId: 'env-idle', label: 'Laptop', connected: false, threads: [] },
     ];
     const scanner = new OnboardingScanner({
       config: testConfig(),
@@ -681,9 +751,157 @@ describe('onboarding scan preview', () => {
     const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:build-server', mergeInto: 'ws:home-lab' }] });
     expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab', threadCount: 3, mergedFrom: ['ws:build-server'] }]);
 
-    // No machine has listed a thread: the sample, as before.
-    lists = [{ environmentId: 'env-idle', label: 'Laptop', threads: [] }];
-    expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'synthetic', t3Connected: false });
+    // The machine still sending is named beside the lists that arrived, and holds none of them back.
+    expect(preview.connecting).toBeUndefined();
+    expect(preview.notes).toContain('Laptop has not sent its threads yet. Scan again to include them.');
+
+    // A paired machine that has listed nothing yet, however long it takes: its threads are on the way, never the sample.
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: false, threads: [] }];
+    expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'live', connecting: true, t3Connected: false, clusters: [] });
+
+    // A connected T3 with no threads is an empty T3, not a reason to show the sample.
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: true, threads: [] }];
+    const empty = await scanner.preview({ refresh: true });
+    expect(empty).toMatchObject({ source: 'live', t3Connected: true, clusters: [], totals: { userThreads: 0, buriedAsks: 0 } });
+    expect(empty.notes.join(' ')).toMatch(/no threads yet/);
+  });
+
+  it('Rule 3: never shows the sample once a machine is paired, whatever the reader does or how long the machine takes', async () => {
+    let lists: MachineThreadList[] = [];
+    let reads = true;
+    // A reader that answers every query with no rows: trusted only while it passes its check.
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: null }),
+      readerReads: async () => reads,
+      machineThreads: () => lists,
+      cacheTtlMs: 60_000,
+    });
+    // Nothing paired and nothing read: the sample, and it is never kept.
+    reads = false;
+    expect(await scanner.preview()).toMatchObject({ source: 'synthetic' });
+
+    const machine = (connected: boolean, threads: string[] = [], label = 'Build server'): MachineThreadList => ({
+      environmentId: 'env-' + label, label, connected, threads: threads.map((id) => ({ id, title: 'Thread ' + id })),
+    });
+    const states: Record<string, { lists: MachineThreadList[]; expect: object }> = {
+      'connecting, nothing listed yet': { lists: [machine(false)], expect: { source: 'live', connecting: true, clusters: [] } },
+      'online and empty': { lists: [machine(true)], expect: { source: 'live', t3Connected: true, totals: { userThreads: 0 } } },
+      'online with a thread': { lists: [machine(true, ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
+      'offline with a thread it sent before': { lists: [machine(false, ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
+      'online with a thread beside one still connecting': {
+        lists: [machine(true, ['a']), machine(false, [], 'Home lab')], expect: { source: 'live', totals: { userThreads: 1 } },
+      },
+    };
+    for (const [name, state] of Object.entries(states)) {
+      lists = state.lists;
+      // An ordinary read first, as a screen that opened before the pairing makes, then a fresh one.
+      for (const refresh of [false, true]) {
+        expect((await scanner.preview({ refresh })).source, name).not.toBe('synthetic');
+      }
+      // A reader that fails its check is not read, even when it answers: the machines' lists are.
+      reads = false;
+      expect(await scanner.preview({ refresh: true }), name).toMatchObject(state.expect);
+      // A reader that passes its check is read, so its answer stands, and it is never the sample.
+      reads = true;
+      expect((await scanner.preview({ refresh: true })).source, name).not.toBe('synthetic');
+      reads = false;
+    }
+  });
+
+  it('never shows the sample while a paired machine is still sending its threads, and never reuses that scan', async () => {
+    let lists: MachineThreadList[] = [
+      { environmentId: 'env-new', label: 'Build server', connected: false, threads: [] },
+    ];
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 60_000,
+    });
+    const waiting = await scanner.preview({ refresh: true });
+    expect(waiting).toMatchObject({ source: 'live', connecting: true, t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+    expect(waiting.notes.join(' ')).toMatch(/still sending its threads/);
+    expect(waiting.notes.join(' ')).not.toMatch(/sample/);
+
+    // Its list arrives: the next read, even one that takes a cached answer, shows it.
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true,
+      threads: [{ id: 'a', title: 'Fix login' }] }];
+    const arrived = await scanner.preview();
+    expect(arrived).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
+    expect(arrived.connecting).toBeUndefined();
+    expect((await scanner.preview()).source).toBe('cached');
+
+    // One machine has listed its threads and another is still connecting: the list that arrived is
+    // the result, and it names the other, so a machine that stays offline never hides it.
+    lists = [...lists, { environmentId: 'env-lab', label: 'Home lab', connected: false, threads: [] }];
+    const partial = await scanner.preview({ refresh: true });
+    expect(partial).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
+    expect(partial.connecting).toBeUndefined();
+    expect(partial.notes).toContain('Home lab has not sent its threads yet. Scan again to include them.');
+  });
+
+  it('reads again on a refresh while a scan that began before a machine was paired still runs', async () => {
+    let lists: MachineThreadList[] = [];
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let catalogs = 0;
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      // The first scan reads the machine lists at once and waits on the model list.
+      getCatalog: async () => { if (catalogs++ === 0) await slow; return []; },
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 60_000,
+    });
+    const before = scanner.preview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true,
+      threads: [{ id: 'a', title: 'Fix login' }] }];
+    const after = await scanner.preview({ refresh: true });
+    expect(after).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    release();
+    expect((await before).source).toBe('synthetic');
+    // The older scan ends last, and the newer one is what stays.
+    expect(await scanner.preview()).toMatchObject({ source: 'cached', totals: { userThreads: 1 } });
+  });
+
+  it('never lets an ordinary read join or reuse a scan from before a pairing or a change in Connections', async () => {
+    let lists: MachineThreadList[] = [];
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let catalogs = 0;
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      // The scan that starts before the pairing waits on the model list, as a slow `t3 mcp url` makes it.
+      getCatalog: async () => { if (catalogs++ === 0) await slow; return []; },
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 60_000,
+    });
+    const before = scanner.preview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true,
+      threads: [{ id: 'a', title: 'Fix login' }] }];
+    // An ordinary read after the pairing, as a screen that opened before it makes, scans again.
+    const after = scanner.preview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    expect(await after).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    expect((await before).source).toBe('synthetic');
+    expect(await scanner.preview()).toMatchObject({ source: 'cached', totals: { userThreads: 1 } });
+
+    // Turned off in Connections: the kept scan, which listed its thread, is not reused.
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: false, off: true, threads: [] }];
+    const off = await scanner.preview();
+    expect(off).toMatchObject({ source: 'live', t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+    expect(off.notes).toContain('Build server is turned off in Connections. Turn it on to include its threads.');
   });
 
   it('refuses any statement that could write', () => {
@@ -1082,11 +1300,24 @@ describe('onboarding API', () => {
     expect((await inject('POST', '/api/onboarding/scan-preview', { refresh: 'yes' })).statusCode).toBe(400);
   });
 
-  it('reads a live T3 through the history reader', async () => {
+  it('reads a live T3 through the history reader, and only once the reader passes its check', async () => {
     const reader = file('reader.sh');
+    // The database the reader is pointed at. The check reads it, so history needs it.
+    const database = path.join(directory, 'statev2.sqlite');
+    fs.writeFileSync(database, '');
+    onTestFinished(() => fs.rmSync(database, { force: true }));
+    // Answers every query with no rows: a reader that cannot pass its check is not trusted with an empty T3.
     fs.writeFileSync(reader, '#!/bin/sh\necho "[]"\n', { mode: 0o700 });
     server = await start({ reader });
-    const { preview } = (await inject('POST', '/api/onboarding/scan-preview', {})).json();
+    expect((await inject('POST', '/api/onboarding/scan-preview', {})).json().preview).toMatchObject({ source: 'synthetic' });
+    fs.writeFileSync(reader, `#!/bin/sh
+for last; do :; done
+case "$last" in
+  *"'ok' AS reader"*) printf '[{"reader":"ok","threads":0,"messages":0,"runs":0,"json":1}]' ;;
+  *) echo "[]" ;;
+esac
+`, { mode: 0o700 });
+    const { preview } = (await inject('POST', '/api/onboarding/scan-preview', { refresh: true })).json();
     expect(preview).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 0 } });
   });
 

@@ -199,9 +199,14 @@ export interface OnboardingStoreOptions {
   now?: () => Date;
 }
 
+/** Set once committed quiet hours without a zone have been pinned to the zone earlier builds read. */
+const QUIET_ZONE_PINNED_KEY = 'onboarding_quiet_zone_pinned';
+/** The zone earlier builds read quiet hours in when none was saved. */
+const EARLIER_QUIET_ZONE = 'Asia/Karachi';
+
 /**
- * Onboarding progress and the operator's choices. It owns its own two tables and never writes
- * any other table, so replaying onboarding cannot disturb live inbox data.
+ * Onboarding progress and the operator's choices. It owns its own two tables, and one marker in
+ * kv_meta, and never writes any other table, so replaying onboarding cannot disturb live inbox data.
  */
 export class OnboardingStore {
   private readonly now: () => Date;
@@ -212,6 +217,7 @@ export class OnboardingStore {
   ) {
     this.now = options.now ?? (() => new Date());
     this.migrate();
+    this.pinEarlierQuietZone();
     this.ensureRow(options.autoStartFreshInstall ?? true);
   }
 
@@ -253,6 +259,26 @@ export class OnboardingStore {
 
       CREATE INDEX IF NOT EXISTS idx_onboarding_pair_codes_short ON onboarding_pair_codes (short_code_hash);
     `);
+  }
+
+  /**
+   * Earlier builds read quiet hours committed without a zone in PKT, and this one reads them in the
+   * server's own zone. Choices committed before the change get PKT written in, once, so their hours
+   * stay where they were. A row this build creates is left alone.
+   */
+  private pinEarlierQuietZone(): void {
+    if (this.store.getMeta(QUIET_ZONE_PINNED_KEY) !== null) return;
+    this.store.transaction(() => {
+      const row = this.db.prepare('SELECT committed_json FROM onboarding_state WHERE id = 1').get() as
+        | { committed_json: string | null }
+        | undefined;
+      const committed = parseStoredPreferences(row?.committed_json == null ? null : String(row.committed_json));
+      if (committed && committed.quietHours.timezone === null) {
+        const pinned = { ...committed, quietHours: { ...committed.quietHours, timezone: EARLIER_QUIET_ZONE } };
+        this.db.prepare('UPDATE onboarding_state SET committed_json = ? WHERE id = 1').run(JSON.stringify(pinned));
+      }
+      this.store.setMeta(QUIET_ZONE_PINNED_KEY, '1');
+    });
   }
 
   /**

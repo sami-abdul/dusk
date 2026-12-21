@@ -25,7 +25,7 @@ export type MaintenanceModelConfig =
   | { rulesOnly: true }
   | { rulesOnly: false; providerInstanceId: string; model: string; effort: string | null };
 
-/** Quiet hours in the operator's own time zone. `timezone: null` reads the times as PKT. */
+/** Quiet hours in the operator's own time zone. `timezone: null` reads the times in the server's own zone. */
 export interface QuietHoursConfig {
   enabled: boolean;
   start: string;
@@ -158,6 +158,11 @@ export interface ScanPreviewResult {
     reason: string;
   };
   notes: string[];
+  /**
+   * True while a paired machine is still sending its threads: the result is not final, is never
+   * reused from the cache, and a read shortly after shows them. Absent once every machine answered.
+   */
+  connecting?: boolean;
 }
 
 /** A single-use phone pairing code. `payload` is the deep link inside the QR code. */

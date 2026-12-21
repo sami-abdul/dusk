@@ -36,6 +36,21 @@ const detail = z.object({
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(),
 });
 const offline = () => new HostError('The T3 connection closed. Check the thread before retrying.', 503);
+// `peerLinks.list` adds addresses and a status to what `peerLinks.names` gives. Access, dates and
+// errors are not read.
+const peerLink = z.object({
+  environmentId: z.string().max(200), label: z.string().max(400),
+  urls: z.array(z.string().max(2048)).max(32).optional(), status: z.string().max(40).optional(),
+});
+const LINK_STATUSES = ['reachable', 'unreachable', 'expired'] as const;
+
+/** An environment the server links to, as it reported it. The adapter checks the fields before use. */
+export interface PeerLink {
+  environmentId: string;
+  label: string;
+  urls: string[];
+  status: (typeof LINK_STATUSES)[number] | 'unknown';
+}
 
 export function reconnectDelay(attempt: number, random = Math.random) {
   return Math.floor(Math.min(30_000, 400 * 2 ** Math.min(attempt, 8)) * (0.75 + random() * 0.25));
@@ -61,6 +76,8 @@ export class RpcClient {
   /** Threads updated while a read of them was in flight: that read is older news and is dropped. */
   private outdated = new Set<string>();
   private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  /** The server refused `peerLinks.list` on this socket, so only names are asked for. */
+  private linkListRefused = false;
 
   constructor(private readonly options: Options) {}
   get ready() { return this.shellReady && this.configReady && this.socket?.readyState === WebSocket.OPEN; }
@@ -91,6 +108,7 @@ export class RpcClient {
     this.hydration.clear();
     this.reading.clear();
     this.outdated.clear();
+    this.linkListRefused = false;
     for (const pending of this.requests.values()) pending.reject(offline());
     this.requests.clear();
   }
@@ -310,6 +328,34 @@ export class RpcClient {
     const info = z.object({ environment: z.object({ environmentId: z.string() }) }).parse(await this.call('server.getConfig', {}));
     if (info.environment.environmentId !== this.options.environmentId) throw offline();
     return this.options.session.scopes.includes('orchestration:operate');
+  }
+
+  /**
+   * The environments this server links to in T3. `peerLinks.list` needs `access:read`, so a session
+   * without it asks only for names, and a refusal is remembered until the socket reconnects. Call
+   * it only on a server that advertises peer links. `offered` says whether it still does: after a
+   * refused list, names are asked for only while it does.
+   */
+  async peerLinks(offered: () => boolean = () => true): Promise<PeerLink[]> {
+    let raw: unknown;
+    if (!this.linkListRefused && this.options.session.scopes.includes('access:read')) {
+      try {
+        raw = await this.call('peerLinks.list', {});
+      } catch (error) {
+        if (!(error instanceof HostError) || error.status !== 502) throw error;
+        this.linkListRefused = true;
+        if (!offered()) return [];
+      }
+    }
+    raw ??= await this.call('peerLinks.names', {});
+    const links = z.object({ links: z.array(z.unknown()).max(500) }).parse(raw).links;
+    return links.flatMap((entry) => {
+      const parsed = peerLink.safeParse(entry);
+      if (!parsed.success) return [];
+      const { environmentId, label, urls = [], status } = parsed.data;
+      const known = LINK_STATUSES.find((s) => s === status);
+      return [{ environmentId, label, urls, status: known ?? 'unknown' }];
+    });
   }
 
   async timeline(id: string) {

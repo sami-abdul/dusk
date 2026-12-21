@@ -244,7 +244,11 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
   }
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-slice4-'));
+    // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
+    // be pointed at. This test's folder is that home, so the command takes no extra flag.
+    dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-slice4-')), 'userdata');
+    fs.mkdirSync(dir);
+    vi.stubEnv('T3CODE_HOME', path.dirname(dir));
     vi.stubEnv('COMMAND_INBOX_CONFIG', file('config.json'));
     writeJson('config.json', { t3EnvironmentId: 'env-test', t3DataDir: dir });
     fs.writeFileSync(file('t3.cjs'), fixtureCli, { mode: 0o700 });
@@ -298,7 +302,7 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
     await server?.app.close();
     server = undefined;
     projection.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
@@ -429,6 +433,14 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         mcpTransport: mock.transport,
         catalogTtlMs: 30_000,
       });
+
+      // A new install asks T3 nothing until the operator finishes setup: no command runs and no session opens.
+      expect((await server.app.inject({ method: 'GET', url: '/api/providers/catalog' })).statusCode).toBe(200);
+      expect(mock.toolCalls).toEqual([]);
+      expect(mock.issuedCount()).toBe(0);
+      const version = (await server.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json().state.version;
+      const done = await server.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version } });
+      expect(done.statusCode).toBe(200);
 
       const res = await server.app.inject({ method: 'GET', url: '/api/providers/catalog' });
       expect(res.statusCode).toBe(200);

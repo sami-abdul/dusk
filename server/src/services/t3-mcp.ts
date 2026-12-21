@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RuntimeConfig } from '../types.js';
+import { T3_FOLDER_ACTION, t3CliBaseArgs } from '../adapters/t3-cli.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -24,9 +25,9 @@ export interface T3McpAuthSession {
 }
 
 export interface T3McpTransport {
-  resolveMcpUrl(config: Pick<RuntimeConfig, 't3CliBin'>): Promise<string | null>;
-  issueSessionToken?(config: Pick<RuntimeConfig, 't3CliBin'>): Promise<T3McpAuthSession | null>;
-  revokeSession?(config: Pick<RuntimeConfig, 't3CliBin'>, sessionId: string): Promise<void>;
+  resolveMcpUrl(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>): Promise<string | null>;
+  issueSessionToken?(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>): Promise<T3McpAuthSession | null>;
+  revokeSession?(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>, sessionId: string): Promise<void>;
   readonly authOnChallenge?: boolean;
   endSession?(url: string, headers: Record<string, string>): Promise<void>;
   postJson(
@@ -46,6 +47,8 @@ type McpFailure = {
   runtimeModeEscalationDenied?: boolean;
   definitiveRefusal?: boolean;
   timedOut?: boolean;
+  /** Nothing was sent: the `t3` command cannot name the T3 folder this server reads, so it has no endpoint to give. */
+  unreachable?: boolean;
 };
 
 type InitResult = { ok: true } | McpFailure;
@@ -129,7 +132,10 @@ export function createDefaultT3McpTransport(): T3McpTransport {
     get authOnChallenge() { return plainEndpoint; },
 
     async resolveMcpUrl(config) {
-      for (const args of [['mcp', 'url'], ['mcp', 'url', '--json']]) {
+      const base = t3CliBaseArgs(config);
+      // A folder the command cannot be pointed at would give the URL of another T3.
+      if (!base) return null;
+      for (const args of [['mcp', 'url', ...base], ['mcp', 'url', ...base, '--json']]) {
         try {
           const { stdout } = await execFileAsync(config.t3CliBin, args, {
             timeout: 5_000, maxBuffer: MAX_CLI_BYTES,
@@ -153,6 +159,8 @@ export function createDefaultT3McpTransport(): T3McpTransport {
     },
 
     async issueSessionToken(config) {
+      const base = t3CliBaseArgs(config);
+      if (!base) return null;
       try {
         const { stdout } = await execFileAsync(
           config.t3CliBin,
@@ -160,6 +168,7 @@ export function createDefaultT3McpTransport(): T3McpTransport {
             'auth',
             'session',
             'issue',
+            ...base,
             '--scope',
             'orchestration:read',
             '--scope',
@@ -198,10 +207,12 @@ export function createDefaultT3McpTransport(): T3McpTransport {
 
     async revokeSession(config, sessionId) {
       if (!sessionId || !/^[A-Za-z0-9._:-]{4,128}$/.test(sessionId)) return;
+      const base = t3CliBaseArgs(config);
+      if (!base) return;
       try {
         await execFileAsync(
           config.t3CliBin,
-          ['auth', 'session', 'revoke', sessionId],
+          ['auth', 'session', 'revoke', ...base, sessionId],
           { timeout: 3_000, maxBuffer: MAX_CLI_BYTES }
         );
       } catch {
@@ -497,7 +508,7 @@ export class T3McpClient {
   private inFlightInit: Promise<InitResult> | null = null;
 
   constructor(
-    private readonly config: Pick<RuntimeConfig, 't3CliBin'>,
+    private readonly config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>,
     transport?: T3McpTransport
   ) {
     this.transport = transport ?? createDefaultT3McpTransport();
@@ -728,6 +739,8 @@ export class T3McpClient {
   ): Promise<T3McpCallResult<T>> {
     const url = await this.resolveUrl(false);
     if (!url) {
+      // The `t3` command cannot be pointed at the T3 folder this server reads, so it gives no endpoint.
+      if (!t3CliBaseArgs(this.config)) return { ok: false, error: T3_FOLDER_ACTION, unavailable: true, unreachable: true };
       return { ok: false, error: 'T3 MCP endpoint unavailable', unavailable: true };
     }
 

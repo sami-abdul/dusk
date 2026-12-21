@@ -1016,10 +1016,15 @@ export class SyncEngine {
    * with zero subprocesses when the T3 SQLite/WAL signature is unchanged.
    * Run progress and completion are writes to the same projection.
    */
-  async close(): Promise<void> {
+  /** Starts no pass and ends the one running after its T3 read, which then writes nothing. */
+  halt(): void {
     this.closing = true;
     this.queuedResync = false;
     this.queuedNotifyPush = false;
+  }
+
+  async close(): Promise<void> {
+    this.halt();
     const pending: Promise<unknown>[] = [];
     if (this.inFlight) pending.push(this.inFlight.catch(() => undefined));
     if (this.fastInFlight) pending.push(this.fastInFlight.catch(() => undefined));
@@ -1075,6 +1080,8 @@ export class SyncEngine {
           storedOpenCardsByFingerprint,
         }
       );
+      // A server that closed while T3 was read keeps what it had: the read may have been stopped.
+      if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
       if (!t3Res.t3Error && currentSig !== null) {
         this.lastT3DbSignature = currentSig;
       }
@@ -1400,12 +1407,16 @@ export class SyncEngine {
         storedOpenCardsByFingerprint,
       }
     );
+    // A server that closed while T3 was read keeps what it had: the read may have been stopped.
+    if (this.closing) return this.buildSnapshot();
     const dbChanged = prevDbSig !== null && preReadDbSig !== null && prevDbSig !== preReadDbSig;
     if (!t3Res.t3Error && preReadDbSig !== null) {
       this.lastT3DbSignature = preReadDbSig;
     }
     if (t3Res.t3Error) {
-      this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
+      // Without the reader nothing here reads T3 history, so there is no partial coverage to report.
+      if (t3HistoryAvailable(this.config)) this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
+      else this.store.deleteMeta('t3_coverage');
     }
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
     const vaultCommsRes = this.adapters.vault.collectComms();

@@ -29,7 +29,14 @@ export const pairRequest = pairRequestSchema;
 export const descriptor = z.object({
   environmentId, label: displayName, serverVersion: z.string().max(100).optional(), platform: z.object({ machine: z.string().optional() }),
   orchestrationProtocolVersion: z.literal(2).optional(),
+  // Only the flags Dusk acts on. T3 answers a method it does not know with a frame that closes the
+  // socket, so a method is called only when the server advertises it.
+  capabilities: z.object({ peerLinks: z.boolean().optional() }).optional().catch(undefined),
 });
+/** The scopes every pairing asks for. */
+export const BASE_SCOPES = ['orchestration:read', 'orchestration:operate'] as const;
+/** This device's own pairing also reads the addresses of the machines its T3 links to. */
+export const LOCAL_SCOPES = [...BASE_SCOPES, 'access:read'] as const;
 export type Descriptor = z.infer<typeof descriptor>;
 const token = z.string().min(1).max(16384).regex(/^[!-~]+$/);
 export const authSession = z.object({

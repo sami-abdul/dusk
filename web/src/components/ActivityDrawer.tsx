@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import { formatPktTime, formatRelativeTime } from '@/lib/api';
+import { formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { spring } from '@/lib/springs';
 import type { AuditEntry } from '@/lib/types';
 
@@ -97,7 +97,7 @@ export function ActivityDrawer({
               {entries.length === 0 ? (
                 <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] p-6 text-center text-xs leading-relaxed text-[var(--ink-tertiary)]">
                   No actions recorded yet. Replies, defaults taken, account switches, tracker
-                  updates, and confirmed drafts will appear here with exact PKT timestamps.
+                  updates, and confirmed drafts will appear here with exact timestamps.
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--hairline)] overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--canvas)]/60">
@@ -125,7 +125,7 @@ export function ActivityDrawer({
                           <div className="mt-1 flex items-center gap-2 text-[11px] tabular-nums text-[var(--ink-tertiary)]">
                             <span className="first-letter:uppercase">{entry.action.replace(/_/g, ' ')}</span>
                             <span>·</span>
-                            <span>{formatPktTime(entry.createdAt)}</span>
+                            <span>{formatLocalTime(entry.createdAt)}</span>
                           </div>
                         </div>
                       </div>

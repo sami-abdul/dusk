@@ -1,16 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   avatarHue,
   bubbleRadius,
   datePillLabel,
   groupChatMessages,
   initialsOf,
-  pktClock,
-  pktDayKey,
+  localClock,
+  localDayKey,
   type ChatMessage,
 } from '../grouping';
 
-// 19 Dec 2026, 12:00 in Pakistan time
+// 19 Dec 2026, 12:00 in Pakistan time, the zone the tests run in
 const NOW = Date.parse('2026-12-19T07:00:00.000Z');
 
 const msg = (id: string, side: 'in' | 'out', sender: string, sentAt: string | null, extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -22,12 +22,16 @@ const msg = (id: string, side: 'in' | 'out', sender: string, sentAt: string | nu
   ...extra,
 });
 
-describe('Pakistan-time days and clocks', () => {
+describe('days and clocks on the viewer\'s clock', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('rolls the day at 19:00 UTC, which is midnight in Pakistan', () => {
-    expect(pktDayKey('2026-12-18T18:59:59.000Z')).toBe('2026-12-18');
-    expect(pktDayKey('2026-12-18T19:00:00.000Z')).toBe('2026-12-19');
-    expect(pktDayKey(null)).toBeNull();
-    expect(pktDayKey('not a date')).toBeNull();
+    expect(localDayKey('2026-12-18T18:59:59.000Z')).toBe('2026-12-18');
+    expect(localDayKey('2026-12-18T19:00:00.000Z')).toBe('2026-12-19');
+    expect(localDayKey(null)).toBeNull();
+    expect(localDayKey('not a date')).toBeNull();
   });
 
   it('labels today, yesterday and older days', () => {
@@ -39,9 +43,17 @@ describe('Pakistan-time days and clocks', () => {
   });
 
   it('shows the clock in Pakistan time', () => {
-    expect(pktClock('2026-12-19T09:05:00.000Z')).toBe('14:05');
-    expect(pktClock('2026-12-18T19:30:00.000Z')).toBe('00:30');
-    expect(pktClock(null)).toBe('');
+    expect(localClock('2026-12-19T09:05:00.000Z')).toBe('14:05');
+    expect(localClock('2026-12-18T19:30:00.000Z')).toBe('00:30');
+    expect(localClock(null)).toBe('');
+  });
+
+  it('follows a viewer in another zone, day and clock alike', () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    expect(localClock('2026-12-19T09:05:00.000Z')).toBe('04:05');
+    expect(localDayKey('2026-12-19T04:59:00.000Z')).toBe('2026-12-18');
+    expect(localDayKey('2026-12-19T05:00:00.000Z')).toBe('2026-12-19');
+    expect(datePillLabel('2026-12-19', NOW)).toBe('Today');
   });
 });
 

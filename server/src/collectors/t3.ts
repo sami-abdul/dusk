@@ -1,8 +1,6 @@
-import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
@@ -10,6 +8,7 @@ import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
+import { READER_BOUNDS, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -27,7 +26,6 @@ import type {
   Workstream,
 } from '../types.js';
 
-const execFileAsync = promisify(execFile);
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 export interface ParsedClosingBlock {
@@ -2838,31 +2836,71 @@ export function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: stri
 async function runT3SqlDetailed<T>(
   config: RuntimeConfig,
   query: string,
-  maxRows = 400
+  maxRows = 400,
+  ms = READER_BOUNDS.runMs
 ): Promise<{ rows: T[]; error: string | null; stderr: string }> {
   const clampedMaxRows = Math.max(1, Math.min(1000, Math.floor(maxRows)));
-  try {
-    const { stdout } = await execFileAsync(
-      config.t3HistoryBin,
-      ['sql', '--json', '--max-rows', String(clampedMaxRows), '--timeout', '15', query],
-      { maxBuffer: 32 * 1024 * 1024, timeout: 20000 }
-    );
-    const parsed = JSON.parse(stdout);
-    return Array.isArray(parsed)
-      ? { rows: parsed as T[], error: null, stderr: '' }
-      : { rows: [], error: 'Invalid T3 history response', stderr: '' };
-  } catch (err: unknown) {
-    const e = err as { code?: number; stderr?: string; stdout?: string; message?: string };
-    const stderr = (e.stderr ?? '').trim();
-    const stdout = (e.stdout ?? '').trim();
-    // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
-    // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
-    if (e.code === 1 && !stderr && stdout === '[]') {
-      return { rows: [], error: null, stderr: '' };
+  // A host without the reader reads T3 through its own interface. Starting a missing program on
+  // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
+  if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
+  // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
+  const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
+  const run = await runReader(
+    config,
+    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(clampedMaxRows), '--timeout', seconds, query],
+    ms
+  );
+  if (run.failure === 'timeout') return { rows: [], error: 't3-history sql timed out', stderr: '' };
+  if (run.failure) return { rows: [], error: 't3-history sql failed', stderr: '' };
+  const stderr = run.stderr.trim();
+  if (run.code === 0) {
+    try {
+      const parsed = JSON.parse(run.stdout);
+      return Array.isArray(parsed)
+        ? { rows: parsed as T[], error: null, stderr: '' }
+        : { rows: [], error: 'Invalid T3 history response', stderr: '' };
+    } catch {
+      return { rows: [], error: 't3-history sql failed', stderr: '' };
     }
-    // Errors can include a CLI command or a fragment of the response.
-    return { rows: [], error: 't3-history sql failed', stderr };
   }
+  // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
+  // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
+  if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
+  // Errors can include a CLI command or a fragment of the response.
+  return { rows: [], error: 't3-history sql failed', stderr };
+}
+
+/**
+ * The read a check of local history makes: one row that reads every table and column the sync's
+ * thread and message queries need, and JSON. Any SQLite file answers `SELECT 1`; only T3's own
+ * database answers this. The turn items table is left out, because the sync reads an older T3
+ * without it.
+ */
+export const LOCAL_HISTORY_CHECK = `SELECT 'ok' AS reader,
+  (SELECT COUNT(*) FROM (SELECT thread_id, project_id, title, provider_instance_id, default_provider, updated_at,
+    payload_json, archived_at, deleted_at FROM orchestration_v2_projection_threads LIMIT 1)) AS threads,
+  (SELECT COUNT(*) FROM (SELECT thread_id, role, created_at, message_id, payload_json
+    FROM orchestration_v2_projection_messages LIMIT 1)) AS messages,
+  (SELECT COUNT(*) FROM (SELECT thread_id, completed_at, status FROM orchestration_v2_projection_runs LIMIT 1)) AS runs,
+  json_extract('{"a":1}', '$.a') AS json`;
+
+/** The one row the check expects. An answer without every column, such as a reader that answers anything with `reader: ok`, is no read. */
+function readsT3Tables(row: Record<string, unknown> | undefined): boolean {
+  if (!row || row.reader !== 'ok' || row.json !== 1) return false;
+  return [row.threads, row.messages, row.runs].every((count) => count === 0 || count === 1);
+}
+
+/**
+ * Reads this device's T3 history once through the reader and records whether that worked. Only a
+ * reader that reads T3's own tables within the check's bound counts as working: one that is
+ * installed but fails, hangs, a database without T3's tables, or an answer that is not the check's
+ * row, is not used for compatibility mode or a pairing's local history.
+ */
+export function checkLocalHistory(config: RuntimeConfig): Promise<boolean> {
+  return recordLocalHistoryCheck(config, async () => {
+    const { rows, error } = await runT3SqlDetailed<Record<string, unknown>>(config, LOCAL_HISTORY_CHECK, 1, READER_BOUNDS.checkMs);
+    return error === null && rows.length === 1 && readsT3Tables(rows[0]);
+  });
 }
 
 export async function runT3Sql<T>(
@@ -6456,7 +6494,41 @@ async function filterInactiveAndQueuedT3Messages(
   };
 }
 
-export async function collectFromT3(
+/**
+ * Reads T3's history through the reader. A reader whose rows lack the columns a query asked for,
+ * such as one that answers every query with a row of its own, fails the read: the sync reports the
+ * reader as broken and keeps every stored card, and never throws.
+ */
+export async function collectFromT3(...args: Parameters<typeof readT3History>): Promise<T3CollectionResult> {
+  try {
+    return await readT3History(...args);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
+      new Map(), 'the reader answered rows the sync cannot read (' + reason + ')');
+  }
+}
+
+function failedRead(coverage: T3Coverage, pullRequestsByThread: Map<string, PullRequestState[]>, t3Error: string): T3CollectionResult {
+  return {
+    cards: [],
+    workstreams: [],
+    projects: [],
+    projectsOk: false,
+    draftComms: [],
+    providerRuns24h: new Map(),
+    activeRunsByThread: new Map(),
+    threadVersions: new Map(),
+    latestHumanReplyByThread: new Map(),
+    latestHumanMessageByThread: new Map(),
+    latestAuthConfirmByThread: new Map(),
+    latestProgressAfterReplyByThread: new Map(),
+    latestDoneAtByThread: new Map(),
+    coverage, pullRequestsByThread, t3Error,
+  };
+}
+
+async function readT3History(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
   runtimeThreadIds: ReadonlySet<string> = new Set(),
@@ -6541,24 +6613,7 @@ export async function collectFromT3(
     if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) break;
   }
 
-  if (threadError) {
-    return {
-      cards: [],
-      workstreams: [],
-      projects: [],
-      projectsOk: false,
-      draftComms: [],
-      providerRuns24h: new Map(),
-      activeRunsByThread: new Map(),
-      threadVersions: new Map(),
-      latestHumanReplyByThread: new Map(),
-      latestHumanMessageByThread: new Map(),
-      latestAuthConfirmByThread: new Map(),
-      latestProgressAfterReplyByThread: new Map(),
-      latestDoneAtByThread: new Map(),
-      coverage, pullRequestsByThread, t3Error: threadError,
-    };
-  }
+  if (threadError) return failedRead(coverage, pullRequestsByThread, threadError);
 
   // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');

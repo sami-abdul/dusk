@@ -83,19 +83,19 @@ Default: none
 
   it('extracts Draft for contact blocks without swallowing closing blocks', () => {
     const sample = `
-**Draft for Alex Morgan, WhatsApp**
+**Draft for Quinn Morgan, WhatsApp**
 
 The fix is live on staging now. Ready for your quick check whenever you have 5 minutes.
 
 Used: clients/acme/overview.md (2026-12-17)
 
 NEEDS YOU
-Needs operator: review and send draft to Alex Morgan
+Needs operator: review and send draft to Quinn Morgan
 Default: wait
     `;
     const drafts = extractDraftBlocks(sample);
     expect(drafts).toHaveLength(1);
-    expect(drafts[0].contact).toBe('Alex Morgan');
+    expect(drafts[0].contact).toBe('Quinn Morgan');
     expect(drafts[0].channel).toBe('WhatsApp');
     expect(drafts[0].body).toContain('fix is live on staging');
     expect(drafts[0].body).not.toContain('NEEDS YOU');
@@ -118,15 +118,15 @@ Default: wait
 
   it('parses WhatsApp bridge code-fenced transcripts and Missive JSON payloads cleanly', () => {
     const waDoc = `---
-title: "Alex Morgan on WhatsApp, 17 December 2026"
+title: "Quinn Morgan on WhatsApp, 17 December 2026"
 ---
-# Alex Morgan on WhatsApp, 17 December 2026
+# Quinn Morgan on WhatsApp, 17 December 2026
 
 Filed by the WhatsApp bridge in .claude/scripts/whatsapp/.
 
 \`\`\`text
-[2026-12-17 22:47:55 +03:00] [id 3B0EA44C879D77BC5B35] Alex Morgan: Can we review the rollout plan?
-[2026-12-17 22:50:44 +03:00] [id AC2FA368D85EF8B4B50C] Operator: Sure, let us check in the morning.
+[2026-12-17 22:47:55 +03:00] [id TEST0000000000000001] Quinn Morgan: Can we review the rollout plan?
+[2026-12-17 22:50:44 +03:00] [id TEST0000000000000002] Operator: Sure, let us check in the morning.
 \`\`\`
 `;
     const parsedWa = extractLastMessages(waDoc, 'WhatsApp', ['operator', 'me']);
@@ -135,7 +135,7 @@ Filed by the WhatsApp bridge in .claude/scripts/whatsapp/.
     expect(parsedWa!.isOperatorLast).toBe(true);
     expect(parsedWa!.lastLine).toContain('check in the morning');
     expect(parsedWa!.tailBlock).not.toContain('```');
-    expect(parsedWa!.tailBlock).not.toContain('3B0EA44C879D77BC5B35');
+    expect(parsedWa!.tailBlock).not.toContain('TEST0000000000000001');
 
     const missiveDoc = `---
 title: "Team Missive comments"
@@ -541,7 +541,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       channel: 'WhatsApp',
       direction: 'outbound_draft',
       state: 'pending_review',
-      contact: 'Alex Morgan',
+      contact: 'Quinn Morgan',
       subject: 'Draft',
       preview: 'Hello',
       fullText: 'Hello there',
@@ -574,11 +574,11 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       channel: 'WhatsApp',
       direction: 'inbound',
       state: 'needs_reply',
-      contact: 'Alex Morgan',
-      subject: 'Alex · 2026-12-17',
-      preview: 'Alex: Morning update',
-      fullText: 'Alex: Morning update',
-      sourceFile: '2026-12-17-alex-whatsapp.md',
+      contact: 'Quinn Morgan',
+      subject: 'Quinn · 2026-12-17',
+      preview: 'Quinn: Morning update',
+      fullText: 'Quinn: Morning update',
+      sourceFile: '2026-12-17-quinn-whatsapp.md',
       threadId: null,
       threadLink: null,
       createdAt: '2026-12-17T10:00:00Z',
@@ -591,11 +591,11 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       channel: 'WhatsApp',
       direction: 'inbound',
       state: 'needs_reply',
-      contact: 'Alex Morgan',
-      subject: 'Alex · 2026-12-17',
-      preview: 'Alex: Follow-up question at 14:00',
-      fullText: 'Alex: Follow-up question at 14:00',
-      sourceFile: '2026-12-17-alex-whatsapp.md',
+      contact: 'Quinn Morgan',
+      subject: 'Quinn · 2026-12-17',
+      preview: 'Quinn: Follow-up question at 14:00',
+      fullText: 'Quinn: Follow-up question at 14:00',
+      sourceFile: '2026-12-17-quinn-whatsapp.md',
       threadId: null,
       threadLink: null,
       createdAt: '2026-12-17T10:00:00Z',
@@ -850,7 +850,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       channel: 'WhatsApp',
       direction: 'outbound_draft',
       state: 'pending_review',
-      contact: 'Alex Morgan',
+      contact: 'Quinn Morgan',
       subject: 'Draft v1',
       preview: 'v1',
       fullText: 'v1',
@@ -877,7 +877,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       updatedAt: '2026-12-17T10:00:00Z',
     });
     store.retireSupersededThreadDrafts(
-      [{ id: 'draft_new_2', threadId: 'thread-123', contact: 'Alex Morgan' }],
+      [{ id: 'draft_new_2', threadId: 'thread-123', contact: 'Quinn Morgan' }],
       new Map()
     );
     expect(store.getCommsById('draft_old_1')!.state).toBe('archived');
@@ -973,13 +973,13 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       inferCardKindAndPriority('NEEDS YOU', 'Post the status update on Plane', false)
     ).toEqual({ kind: 'decision', priority: 'normal' });
     expect(
-      inferCardKindAndPriority('NEEDS YOU', 'Send the message to Alex on WhatsApp', false)
+      inferCardKindAndPriority('NEEDS YOU', 'Send the message to Quinn on WhatsApp', false)
     ).toEqual({ kind: 'outbound_draft', priority: 'high' });
     expect(
       inferCardKindAndPriority('NEEDS YOU', 'Ask Sara on WhatsApp whether Thursday works', false)
     ).toEqual({ kind: 'outbound_draft', priority: 'high' });
     expect(
-      inferCardKindAndPriority('NEEDS YOU', 'Reply to Ahmed on the invoice thread', false)
+      inferCardKindAndPriority('NEEDS YOU', 'Reply to Avery on the invoice thread', false)
     ).toEqual({ kind: 'outbound_draft', priority: 'high' });
     expect(
       inferCardKindAndPriority(
@@ -1156,31 +1156,31 @@ title: Client Reply
 
 From the call notes we agreed on Thursday.
 
-On Tue, 17 Dec 2026 Alex wrote:
-From: Alex <alex@team.example>
+On Tue, 17 Dec 2026 Quinn wrote:
+From: Quinn <quinn@team.example>
 Subject: Old thread
 Sounds good!
 `;
     const parsedQuotedEmail = extractLastMessages(
       quotedReplyEmail,
       'Email',
-      ['Alex'],
-      'alex@team.example'
+      ['Quinn'],
+      'quinn@team.example'
     );
     expect(parsedQuotedEmail).not.toBeNull();
     expect(parsedQuotedEmail!.lastSender).toContain('Casey');
     expect(parsedQuotedEmail!.isOperatorLast).toBe(false);
     // Plain-text quoted reply chain must be stripped from tailBlock too
     expect(parsedQuotedEmail!.tailBlock).toContain('From the call notes we agreed on Thursday.');
-    expect(parsedQuotedEmail!.tailBlock).not.toContain('On Tue, 17 Dec 2026 Alex wrote:');
+    expect(parsedQuotedEmail!.tailBlock).not.toContain('On Tue, 17 Dec 2026 Quinn wrote:');
     expect(parsedQuotedEmail!.tailBlock).not.toContain('Sounds good!');
 
-    // External contact sharing operator first name (alex@client.example) must stay inbound (isOperatorLast = false)
+    // External contact sharing operator first name (quinn@client.example) must stay inbound (isOperatorLast = false)
     const externalSameFirstName = `---
 source: gmail
 title: External Inquiry
 ---
-- Sender: Alex <alex@client.example>
+- Sender: Quinn <quinn@client.example>
 - Subject: Project scope
 
 Can we review the milestone schedule?
@@ -1188,8 +1188,8 @@ Can we review the milestone schedule?
     const parsedExt = extractLastMessages(
       externalSameFirstName,
       'Email',
-      ['Alex'],
-      'alex@team.example'
+      ['Quinn'],
+      'quinn@team.example'
     );
     expect(parsedExt).not.toBeNull();
     expect(parsedExt!.isOperatorLast).toBe(false);
@@ -1206,7 +1206,7 @@ Can we review the milestone schedule?
 
     // Missive plain text with literal '<' and '>' is NEVER mangled as HTML
     const missiveMath = `---\ntitle: Budget Missive\n---\n~~~json\n{"external_messages":[{"delivered_at":1766041200,"from_field":{"name":"Taylor"},"preview":"Budget < 5k, delivery > Friday"}]}\n~~~`;
-    const parsedMath = extractLastMessages(missiveMath, 'Missive', ['Alex']);
+    const parsedMath = extractLastMessages(missiveMath, 'Missive', ['Quinn']);
     expect(parsedMath).not.toBeNull();
     expect(parsedMath!.lastLine).toBe('Budget < 5k, delivery > Friday');
 
@@ -1220,7 +1220,7 @@ title: Acme Partner Update
 ~~~json
 {"htmlContent":"<div><p>Can we move the launch to Thursday?</p><blockquote><p>Previous quote</p></blockquote></div>"}
 ~~~`;
-    const parsedEmail = extractLastMessages(zohoNote, 'Email', ['Alex'], 'alex@team.example');
+    const parsedEmail = extractLastMessages(zohoNote, 'Email', ['Quinn'], 'quinn@team.example');
     expect(parsedEmail).not.toBeNull();
     expect(parsedEmail!.lastSender).toContain('Casey');
     expect(parsedEmail!.tailBlock).toContain('Can we move the launch to Thursday?');
@@ -1245,7 +1245,7 @@ Summary intro paragraph for the weekly call.
 
 00:00 Speaker A: This raw transcript wall should not appear in the preview card.
 `;
-    const parsedCall = extractLastMessages(callNote, 'Calls', ['Alex']);
+    const parsedCall = extractLastMessages(callNote, 'Calls', ['Quinn']);
     expect(parsedCall).not.toBeNull();
     expect(parsedCall!.lastLine).toContain('Shipping plan locked.');
     expect(parsedCall!.tailBlock).toContain('Billing audit.');
@@ -1326,8 +1326,8 @@ Summary intro paragraph for the weekly call.
         planeEnvFile: '',
         planeBaseUrl: '',
         planeWorkspaceSlug: '',
-        operatorNames: ['Alex'],
-        operatorEmail: 'alex@team.example',
+        operatorNames: ['Quinn'],
+        operatorEmail: 'quinn@team.example',
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         prReviewerRules: [],

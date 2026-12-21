@@ -2,3 +2,19 @@ packages:
   - "packages/*"
   - "server"
   - "web"
+
+# esbuild runs an install script. pnpm 11 and later read allowBuilds and stop
+# the install with ERR_PNPM_IGNORED_BUILDS without it; pnpm 10 reads
+# onlyBuiltDependencies.
+allowBuilds:
+  esbuild: true
+
+onlyBuiltDependencies:
+  - esbuild
+
+# @ui-sdk/core ships agent skills, which the app does not use. pnpm 12 lists
+# them as awaiting approval at the end of every install without this; pnpm 10
+# and 11 do not read it.
+permissions:
+  "@ui-sdk/core":
+    skills: false

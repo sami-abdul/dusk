@@ -1484,6 +1484,9 @@ export function App() {
                     onEnvironmentsChange={onboardingSources.onEnvironmentsChange}
                     onSignInT3Connect={onboardingSources.onSignInT3Connect}
                     onDirectPair={onboardingSources.onDirectPair}
+                    connectAvailable={onboardingSources.connectAvailable}
+                    thisDevice={onboardingSources.thisDevice}
+                    onConnectLocal={onboardingSources.onConnectLocal}
                     t3Mcps={onboardingSources.t3Mcps}
                   />
                 </Suspense>

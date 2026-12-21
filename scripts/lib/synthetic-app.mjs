@@ -39,11 +39,18 @@ export function findFreePort() {
 }
 
 export function findChromeBin() {
+  const mac = (app, binary) => [
+    path.join('/Applications', app, 'Contents', 'MacOS', binary),
+    path.join(os.homedir(), 'Applications', app, 'Contents', 'MacOS', binary),
+  ];
   const candidates = [
     process.env.CHROME_BIN,
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
+    ...mac('Google Chrome.app', 'Google Chrome'),
+    ...mac('Chromium.app', 'Chromium'),
+    ...mac('Microsoft Edge.app', 'Microsoft Edge'),
   ].filter(Boolean);
   for (const bin of candidates) {
     if (fs.existsSync(bin)) return bin;
@@ -1426,6 +1433,8 @@ export async function bootSyntheticApp() {
     media: path.join(tmpRoot, 'media'),
     bin: path.join(tmpRoot, 'bin'),
     wattson: path.join(tmpRoot, 'wattson'),
+    // An empty T3 folder, so the run never reads the T3 installed on this machine.
+    t3: path.join(tmpRoot, 't3', 'userdata'),
   };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
 
@@ -1450,6 +1459,7 @@ export async function bootSyntheticApp() {
     tailscaleUrl: `http://127.0.0.1:${port}`,
     apiToken: null,
     t3EnvironmentId: 'env-e2e',
+    t3DataDir: dirs.t3,
     t3HistoryBin: path.join(dirs.bin, 't3-history'),
     t3CliBin: path.join(dirs.bin, 't3'),
     t3WatchEntry: path.join(tmpRoot, 'no-watch.js'),
