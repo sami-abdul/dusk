@@ -20,7 +20,7 @@ export function readEnvValue(filePath: string, keyNames: string[]): string | nul
   return null;
 }
 
-type TrackerKeyConfig = Pick<RuntimeConfig, 'linearEnvFile' | 'linearEnvVar' | 'planeEnvFile' | 'trackerFileKeyIgnored'>;
+type TrackerKeyConfig = Pick<RuntimeConfig, 'linearEnvFile' | 'linearEnvVar' | 'planeEnvFile' | 'trackerFileKeyIgnored' | 'trackerAccessGeneration'>;
 
 /**
  * The key in a tracker's settings file, unless the person disconnected that tracker in Connectors.
@@ -40,4 +40,49 @@ export function readTrackerFileKey(
 /** Whether the person disconnected this tracker, so a read with no key is a Disconnect, not a setup gap. */
 export function trackerDisconnected(config: Pick<RuntimeConfig, 'trackerFileKeyIgnored'>, tracker: 'linear' | 'plane'): boolean {
   return Boolean(config.trackerFileKeyIgnored?.(tracker));
+}
+
+/** Thrown when a tracker's account was disconnected or replaced between two requests of one task. */
+export class TrackerAccessChangedError extends Error {
+  constructor(tracker: 'linear' | 'plane') {
+    const name = tracker === 'linear' ? 'Linear' : 'Plane';
+    super(`${name} was disconnected or connected to another account while this was running, so nothing more was sent.`);
+    this.name = 'TrackerAccessChangedError';
+  }
+}
+
+export interface TrackerAccessGuard {
+  /** Throws TrackerAccessChangedError when the account is no longer the one this task started with. */
+  check(): void;
+  /** `fetch`, after `check()`. Every request of a task that sends more than one goes through this. */
+  fetch: typeof fetch;
+}
+
+/**
+ * Pins a task to the tracker account it started with. Before each request, the connector must still
+ * be in the same generation (no Disconnect, no new sign-in or key since), and a key that came from
+ * the settings file must still be that file's key and not ignored.
+ */
+export function trackerAccessGuard(
+  config: TrackerKeyConfig,
+  tracker: 'linear' | 'plane',
+  keyInUse: { fromFile: boolean; key: string | null; generation?: number },
+  read: typeof readEnvValue = readEnvValue,
+  send: typeof fetch = (...args) => fetch(...args)
+): TrackerAccessGuard {
+  // A linked key brings the generation it was taken in, so a gap before this call cannot hide a
+  // Disconnect. Without a generation source there is nothing to pin.
+  const current = config.trackerAccessGeneration;
+  const pinned = current ? (keyInUse.generation ?? current(tracker)) : null;
+  const check = () => {
+    if (current && current(tracker) !== pinned) throw new TrackerAccessChangedError(tracker);
+    if (keyInUse.fromFile && readTrackerFileKey(config, tracker, read) !== keyInUse.key) throw new TrackerAccessChangedError(tracker);
+  };
+  return {
+    check,
+    fetch: ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      check();
+      return send(input, init);
+    }) as typeof fetch,
+  };
 }

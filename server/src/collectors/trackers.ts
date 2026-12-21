@@ -1,5 +1,5 @@
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
-import { readTrackerFileKey, trackerDisconnected } from './tracker-credentials.js';
+import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
   type TrackerEntity, type TrackerGroup,
@@ -99,8 +99,12 @@ function noKey(config: RuntimeConfig, tracker: 'linear' | 'plane', error: string
 export async function collectLinearTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
   // The settings file wins, so a host set up by hand reads as it always has, unless the person
   // disconnected Linear in Connectors.
-  const apiKey = readTrackerFileKey(config, 'linear') ?? linked?.authorization ?? null;
+  const fileKey = readTrackerFileKey(config, 'linear');
+  const apiKey = fileKey || linked?.authorization || null;
   if (!apiKey) return noKey(config, 'linear', 'Linear API key file not configured');
+  // Every request of this read is sent for the account it started with, or not at all.
+  const guard = trackerAccessGuard(config, 'linear', { fromFile: Boolean(fileKey), key: fileKey, generation: fileKey ? undefined : linked?.generation });
+  const fetch = guard.fetch;
 
   const todayPkt = getTodayPkt();
   // Initiatives are read only when a workspace claims issues by initiative.
@@ -378,8 +382,10 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
         ownerScopes,
       });
     }
+    guard.check();
     return { items, error: null };
   } catch (err) {
+    if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     return { items: [], error: `Linear fetch error: ${(err as Error).message}` };
   }
 }
@@ -399,7 +405,7 @@ interface PlaneMemberRaw {
 function resolvePlaneAccess(
   config: RuntimeConfig,
   linked?: LinkedTrackerAccess | null
-): { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean } | { error: string } {
+): { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean; fileKey: string | null } | { error: string } {
   const fileKey = readTrackerFileKey(config, 'plane');
   const useLinked = !fileKey && Boolean(linked?.headers);
   const baseUrl = (useLinked ? linked?.baseUrl : null) || config.planeBaseUrl || (useLinked ? 'https://api.plane.so' : '');
@@ -407,7 +413,7 @@ function resolvePlaneAccess(
   if (!baseUrl || !workspace) return { error: 'Plane workspace not configured' };
   if (!fileKey && !useLinked) return { error: 'Plane API key file not configured' };
   const headers: Record<string, string> = fileKey ? { 'X-API-Key': fileKey } : { ...linked!.headers };
-  return { baseUrl, workspace, headers, linkedKey: useLinked };
+  return { baseUrl, workspace, headers, linkedKey: useLinked, fileKey: useLinked ? null : fileKey };
 }
 
 export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
@@ -417,6 +423,23 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
     const keyed = Boolean(readTrackerFileKey(config, 'plane')) || Boolean(linked?.headers);
     return keyed ? { items: [], error: access.error } : noKey(config, 'plane', access.error);
   }
+  // Every request of this read is sent for the account it started with, or not at all.
+  const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
+  try {
+    const result = await readPlane(config, access, guard.fetch);
+    guard.check();
+    return result;
+  } catch (err) {
+    if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
+    throw err;
+  }
+}
+
+async function readPlane(
+  config: RuntimeConfig,
+  access: { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean },
+  fetch: typeof globalThis.fetch
+): Promise<TrackerReadResult> {
   const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders, linkedKey } = access;
 
   const todayPkt = getTodayPkt();
@@ -443,6 +466,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
       try {
         res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
       } catch (err) {
+        if (err instanceof TrackerAccessChangedError) throw err;
         return { status: null, error: (err as Error).message };
       }
       if (!res.ok) return { status: res.status, error: `HTTP ${res.status}` };
@@ -795,46 +819,52 @@ export async function mutateLinearIssue(
   linked?: LinkedTrackerAccess | null
 ): Promise<{ ok: boolean; detail: string }> {
   // The same key the collector read the item with: the settings file, else a linked account's.
-  const apiKey = readTrackerFileKey(config, 'linear') ?? linked?.authorization ?? null;
+  const fileKey = readTrackerFileKey(config, 'linear');
+  const apiKey = fileKey || linked?.authorization || null;
   if (!apiKey) return { ok: false, detail: 'Linear API key missing' };
   const rawId = issueId.replace(/^linear:/, '');
+  // The write goes out only for the account the lookup used: a Disconnect or a new account in
+  // between stops it.
+  const fetch = trackerAccessGuard(config, 'linear', { fromFile: Boolean(fileKey), key: fileKey, generation: fileKey ? undefined : linked?.generation }).fetch;
+  return stopWhenAccessChanges(async () => {
 
-  let stateId: string | undefined;
-  if (mutation.close) {
-    const lookupRes = await fetch('https://api.linear.app/graphql', {
+    let stateId: string | undefined;
+    if (mutation.close) {
+      const lookupRes = await fetch('https://api.linear.app/graphql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: apiKey },
+        body: JSON.stringify({
+          query: `query($id: String!) { issue(id: $id) { team { states { nodes { id type } } } } }`,
+          variables: { id: rawId },
+        }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      const lookup = (await lookupRes.json()) as {
+        data?: { issue?: { team?: { states?: { nodes: { id: string; type: string }[] } } } };
+      };
+      stateId = lookup.data?.issue?.team?.states?.nodes.find((s) => s.type === 'completed')?.id;
+      if (!stateId) return { ok: false, detail: 'Could not resolve Linear completed state' };
+    }
+
+    const input: Record<string, unknown> = {};
+    if (mutation.dueDate) input.dueDate = mutation.dueDate;
+    if (stateId) input.stateId = stateId;
+
+    const res = await fetch('https://api.linear.app/graphql', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: apiKey },
       body: JSON.stringify({
-        query: `query($id: String!) { issue(id: $id) { team { states { nodes { id type } } } } }`,
-        variables: { id: rawId },
+        query: `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`,
+        variables: { id: rawId, input },
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
     });
-    const lookup = (await lookupRes.json()) as {
-      data?: { issue?: { team?: { states?: { nodes: { id: string; type: string }[] } } } };
-    };
-    stateId = lookup.data?.issue?.team?.states?.nodes.find((s) => s.type === 'completed')?.id;
-    if (!stateId) return { ok: false, detail: 'Could not resolve Linear completed state' };
-  }
-
-  const input: Record<string, unknown> = {};
-  if (mutation.dueDate) input.dueDate = mutation.dueDate;
-  if (stateId) input.stateId = stateId;
-
-  const res = await fetch('https://api.linear.app/graphql', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: apiKey },
-    body: JSON.stringify({
-      query: `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`,
-      variables: { id: rawId, input },
-    }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
+    const out = (await res.json()) as { data?: { issueUpdate?: { success: boolean } } };
+    const ok = Boolean(out.data?.issueUpdate?.success);
+    return { ok, detail: ok ? 'Linear issue updated' : 'Linear update rejected' };
   });
-  const out = (await res.json()) as { data?: { issueUpdate?: { success: boolean } } };
-  const ok = Boolean(out.data?.issueUpdate?.success);
-  return { ok, detail: ok ? 'Linear issue updated' : 'Linear update rejected' };
 }
 
 export async function mutatePlaneIssue(
@@ -851,42 +881,55 @@ export async function mutatePlaneIssue(
   const parts = compositeId.split(':');
   if (parts.length !== 3) return { ok: false, detail: 'Invalid Plane item id' };
   const [, projectId, issueId] = parts;
+  const fetch = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation }).fetch;
+  return stopWhenAccessChanges(async () => {
 
-  const base = `${access.baseUrl.replace(/\/$/, '')}/api/v1/workspaces/${encodeURIComponent(access.workspace)}/projects/${projectId}`;
-  const headers = {
-    ...access.headers,
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
+    const base = `${access.baseUrl.replace(/\/$/, '')}/api/v1/workspaces/${encodeURIComponent(access.workspace)}/projects/${projectId}`;
+    const headers = {
+      ...access.headers,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
 
-  const patch: Record<string, unknown> = {};
-  if (mutation.dueDate) patch.target_date = mutation.dueDate;
+    const patch: Record<string, unknown> = {};
+    if (mutation.dueDate) patch.target_date = mutation.dueDate;
 
-  if (mutation.close) {
-    const stRes = await fetch(`${base}/states/`, {
+    if (mutation.close) {
+      const stRes = await fetch(`${base}/states/`, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (stRes.ok) {
+        const stJson = (await stRes.json()) as {
+          results?: { id: string; group: string }[];
+        };
+        const doneState = (stJson.results ?? []).find((s) => s.group === 'completed');
+        if (doneState) patch.state = doneState.id;
+      }
+      if (!patch.state) return { ok: false, detail: 'Could not resolve Plane completed state' };
+    }
+
+    const res = await fetch(`${base}/issues/${issueId}/`, {
+      method: 'PATCH',
       headers,
+      body: JSON.stringify(patch),
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
     });
-    if (stRes.ok) {
-      const stJson = (await stRes.json()) as {
-        results?: { id: string; group: string }[];
-      };
-      const doneState = (stJson.results ?? []).find((s) => s.group === 'completed');
-      if (doneState) patch.state = doneState.id;
-    }
-    if (!patch.state) return { ok: false, detail: 'Could not resolve Plane completed state' };
-  }
-
-  const res = await fetch(`${base}/issues/${issueId}/`, {
-    method: 'PATCH',
-    headers,
-    body: JSON.stringify(patch),
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
+    return {
+      ok: res.ok,
+      detail: res.ok ? 'Plane work item updated' : `Plane PATCH HTTP ${res.status}`,
+    };
   });
-  return {
-    ok: res.ok,
-    detail: res.ok ? 'Plane work item updated' : `Plane PATCH HTTP ${res.status}`,
-  };
+}
+
+/** Runs a tracker change, and turns an account change between its requests into a plain refusal. */
+async function stopWhenAccessChanges(run: () => Promise<{ ok: boolean; detail: string }>): Promise<{ ok: boolean; detail: string }> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof TrackerAccessChangedError) return { ok: false, detail: err.message };
+    throw err;
+  }
 }

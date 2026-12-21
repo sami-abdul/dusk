@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
   dedupeKeyForVaultFilename,
   deriveStoredConversationKey,
@@ -60,7 +61,7 @@ function legacyCommsEventKey(item: CommsItem): string {
 
 // File timestamps change when a snapshot is copied. Use the source event, including repeated text
 // and material edits to any inbound message at a stable event ID and timestamp.
-export function commsEventKey(item: CommsItem): string {
+export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
   const msgs = item.messages ?? [];
   const message = msgs.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
@@ -71,7 +72,8 @@ export function commsEventKey(item: CommsItem): string {
   if (msgs.length > 0) {
     const allInbound = msgs.filter((m) => !m.isOperator);
     if (allInbound.length > 0) {
-      inboundTexts = allInbound.map((m) => normalizeCommsEventText(m.text));
+      const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
+      inboundTexts = allInbound.map((m) => normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(m.text) : m.text));
     }
   }
   const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
@@ -2700,8 +2702,10 @@ export class Store {
     const inbound = item.direction === 'inbound' && item.state === 'needs_reply' && normalizedChannel !== 'Calls';
     // Treat rows saved before content hashing upgraded as equivalent when their stored key matches
     // the legacy formula, so upgrades preserve archived/suppressed rows unless content actually changed.
+    // Mac WhatsApp rows saved between the caption note and the key that drops it also match.
+    const notedKey = existing && isWhatsAppMacConversation(existing.conversationKey) ? commsEventKey(existing, true) : null;
     const existingEventKey = existing
-      ? (prior?.event_key && prior.event_key !== legacyCommsEventKey(existing)
+      ? (prior?.event_key && prior.event_key !== legacyCommsEventKey(existing) && prior.event_key !== notedKey
           ? prior.event_key
           : commsEventKey(existing))
       : null;
@@ -2717,7 +2721,7 @@ export class Store {
       (storedSuppression === eventKey ||
         (storedSuppression !== null &&
           existing &&
-          storedSuppression === legacyCommsEventKey(existing) &&
+          (storedSuppression === legacyCommsEventKey(existing) || storedSuppression === notedKey) &&
           commsEventKey(existing) === eventKey))
     );
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
