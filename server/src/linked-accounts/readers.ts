@@ -23,6 +23,11 @@ function failed(res: LinkedHttpResponse): LinkedReadResult | null {
   return null;
 }
 
+/** A success whose body is not the expected list, such as a cut-off answer, is a failed read, never an empty one. */
+const UNREADABLE: LinkedReadResult = { items: [], error: 'sent an answer that could not be read' };
+
+const PAGE_SIZE = 30;
+
 /** A GitHub search: review requests and open issues or pull requests assigned to the user. */
 const GITHUB_QUERIES = [
   { reason: 'Review requested', q: 'is:open is:pr review-requested:@me archived:false' },
@@ -31,12 +36,13 @@ const GITHUB_QUERIES = [
 
 export const readGitHub: LinkedReader = async (cred, ctx) => {
   const items = new Map<string, LinkedItem>();
+  let truncated = false;
   for (const { reason, q } of GITHUB_QUERIES) {
-    const path = `search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=30`;
+    const path = `search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${PAGE_SIZE}`;
     let res: LinkedHttpResponse | null;
     if (cred.via === 'gh_cli') {
       res = await ctx.ghApi(path);
-      if (!res) return { items: [], error: 'needs the GitHub CLI, which is not installed here' };
+      if (!res) return { items: [], unavailable: true };
     } else {
       res = await ctx.http({
         url: `https://api.github.com/${path}`,
@@ -50,7 +56,11 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
     }
     const bad = failed(res);
     if (bad) return bad;
-    for (const raw of list(rec(res.body).items)) {
+    const body = rec(res.body);
+    if (!Array.isArray(body.items)) return UNREADABLE;
+    const total = typeof body.total_count === 'number' ? body.total_count : body.items.length;
+    if (body.incomplete_results === true || total > body.items.length) truncated = true;
+    for (const raw of body.items) {
       const row = rec(raw);
       const url = str(row.html_url);
       const title = str(row.title);
@@ -70,7 +80,7 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
       });
     }
   }
-  return { items: [...items.values()] };
+  return { items: [...items.values()], truncated };
 };
 
 const GITLAB_ACTIONS: Record<string, string> = {
@@ -89,11 +99,12 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
   const base = (cred.settings.baseUrl ?? 'https://gitlab.com').replace(/\/+$/, '');
   const headers: Record<string, string> =
     cred.via === 'oauth' ? { Authorization: `Bearer ${cred.token ?? ''}` } : { 'PRIVATE-TOKEN': cred.token ?? '' };
-  const res = await ctx.http({ url: `${base}/api/v4/todos?state=pending&per_page=30`, method: 'GET', headers });
+  const res = await ctx.http({ url: `${base}/api/v4/todos?state=pending&per_page=${PAGE_SIZE}`, method: 'GET', headers });
   const bad = failed(res);
   if (bad) return bad;
+  if (!Array.isArray(res.body)) return UNREADABLE;
   const items: LinkedItem[] = [];
-  for (const raw of list(res.body)) {
+  for (const raw of res.body) {
     const row = rec(raw);
     const id = row.id;
     const target = rec(row.target);
@@ -112,7 +123,8 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
       urgent: action === 'build_failed' || action === 'unmergeable',
     });
   }
-  return { items };
+  // A full page may have more behind it.
+  return { items, truncated: res.body.length >= PAGE_SIZE };
 };
 
 /** Issues assigned to the user that are due by tomorrow or marked highest or high. */
@@ -134,7 +146,7 @@ export const readJira: LinkedReader = async (cred, ctx) => {
     if (bad) return bad;
     const first = rec(list(sites.body)[0]);
     const cloudId = str(first.id);
-    if (!cloudId) return { items: [] };
+    if (!cloudId) return { items: [], error: 'has no Jira site this sign-in can reach' };
     base = `https://api.atlassian.com/ex/jira/${encodeURIComponent(cloudId)}`;
     site = str(first.url) ?? base;
     auth = `Bearer ${cred.token ?? ''}`;
@@ -145,7 +157,7 @@ export const readJira: LinkedReader = async (cred, ctx) => {
     site = base;
     auth = `Basic ${Buffer.from(`${cred.settings.email}:${cred.token ?? ''}`).toString('base64')}`;
   }
-  const query = new URLSearchParams({ jql: JIRA_JQL, fields: 'summary,duedate,priority,updated,reporter,project', maxResults: '30' });
+  const query = new URLSearchParams({ jql: JIRA_JQL, fields: 'summary,duedate,priority,updated,reporter,project', maxResults: String(PAGE_SIZE) });
   const res = await ctx.http({
     url: `${base}/rest/api/3/search/jql?${query}`,
     method: 'GET',
@@ -153,9 +165,11 @@ export const readJira: LinkedReader = async (cred, ctx) => {
   });
   const bad = failed(res);
   if (bad) return bad;
+  const body = rec(res.body);
+  if (!Array.isArray(body.issues)) return UNREADABLE;
   const today = new Date().toISOString().slice(0, 10);
   const items: LinkedItem[] = [];
-  for (const raw of list(rec(res.body).issues)) {
+  for (const raw of body.issues) {
     const row = rec(raw);
     const key = str(row.key);
     const fields = rec(row.fields);
@@ -176,7 +190,9 @@ export const readJira: LinkedReader = async (cred, ctx) => {
       urgent: overdue,
     });
   }
-  return { items };
+  // The search answers `isLast: false` or a next page token while more issues match.
+  const truncated = body.isLast === false || Boolean(str(body.nextPageToken));
+  return { items, truncated };
 };
 
 /** The readers this module provides, by connector id. */

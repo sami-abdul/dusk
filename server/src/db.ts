@@ -1033,6 +1033,9 @@ export class Store {
       ]);
       const hasAddedOrUpdatedUnansweredItems =
         !input.metadata.t3RuntimeRequest &&
+        // A linked item reopens only when it came back at its service. A new title or reason, such
+        // as Due turning Overdue, does not reopen one the user closed.
+        input.kind !== 'linked_item' &&
         input.status === 'open' &&
         existing.status === 'done' &&
         sameAskMessageEarly &&

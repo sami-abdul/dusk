@@ -65,6 +65,10 @@ export interface LinkedReadResult {
   authFailed?: boolean;
   /** Any other failure, in words. Items from a failed read are left as they were. */
   error?: string | null;
+  /** Set when the service had more than one page held, so an item missing here may still be open. */
+  truncated?: boolean;
+  /** Set when the tool it needs is not on this host, such as the GitHub CLI. Nothing is shown or closed. */
+  unavailable?: boolean;
 }
 
 export interface LinkedReaderContext {

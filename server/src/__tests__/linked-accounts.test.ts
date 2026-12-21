@@ -149,6 +149,28 @@ describe('linked-account readers', () => {
     expect(res.items).toHaveLength(1);
   });
 
+  it('a host without the GitHub CLI shows nothing and closes nothing', async () => {
+    const { http } = fakeHttp(() => ({ status: 500, body: null }));
+    expect(await readGitHub(cred('github', { via: 'gh_cli', token: null }), { http, ghApi: noGh })).toEqual({ items: [], unavailable: true });
+    const res = await collectLinkedAccounts(
+      { workspaces: [] },
+      {
+        credentials: { list: () => [cred('github', { via: 'gh_cli', token: null })] },
+        readers: { github: readGitHub }, knownConnectorIds: ['github'], signInAlerts: () => [],
+        route: () => ({ mode: 'all', workspaceIds: [], updatedAt: null }), http, ghApi: noGh,
+      }
+    );
+    expect(res.health).toEqual([]);
+    expect(res.settledConnectorIds.size).toBe(0);
+  });
+
+  it('a success whose body is not a list is a failed read, and a cut-short list keeps cards open', async () => {
+    const bad = fakeHttp(() => ({ status: 200, body: null }));
+    expect((await readGitHub(cred('github'), { http: bad.http, ghApi: noGh })).error).toBeTruthy();
+    const more = fakeHttp(() => ({ status: 200, body: { total_count: 99, items: [] } }));
+    expect((await readGitHub(cred('github'), { http: more.http, ghApi: noGh })).truncated).toBe(true);
+  });
+
   it('a refused credential is reported as a sign-in failure, with no items', async () => {
     const { http } = fakeHttp(() => ({ status: 401, body: { message: 'Bad credentials' } }));
     expect(await readGitHub(cred('github'), { http, ghApi: noGh })).toEqual({ items: [], authFailed: true });

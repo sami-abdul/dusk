@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import type { HealthCheck } from '@dusk/shared/types';
 import type { RuntimeConfig } from '../types.js';
 import {
@@ -17,9 +16,11 @@ import type {
   LinkedReader,
 } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
+import { runGhApi } from '../adapters/gh-api.js';
 
 const MAX_ITEMS_PER_ACCOUNT = 30;
 const READ_TIMEOUT_MS = 10_000;
+export { runGhApi };
 
 export interface LinkedFeedResult {
   cards: NewCard[];
@@ -64,30 +65,6 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   return { status: res.status, body };
 };
 
-/** `gh api <path>` with the GitHub CLI's own sign-in. The token never leaves `gh`. */
-export const runGhApi: GhApi = (path) =>
-  new Promise((resolve) => {
-    execFile(
-      'gh',
-      ['api', '--include', path],
-      { timeout: READ_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
-      (error, stdout) => {
-        const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
-        if (err && err.code === 'ENOENT') return resolve(null);
-        const text = String(stdout);
-        const status = Number(/^HTTP\/[\d.]+ (\d{3})/.exec(text)?.[1] ?? (err ? 500 : 200));
-        const split = text.search(/\r?\n\r?\n/);
-        let body: unknown = null;
-        try {
-          body = JSON.parse(split >= 0 ? text.slice(split).trim() : text);
-        } catch {
-          body = null;
-        }
-        resolve({ status, body });
-      }
-    );
-  });
-
 function refusedSummary(connectorId: string): string {
   return `${connectorName(connectorId)} no longer accepts this sign-in. Sign in again in Settings, Connectors.`;
 }
@@ -131,6 +108,8 @@ export async function collectLinkedAccounts(
 
   for (const { cred, res } of reads) {
     const id = cred.connectorId;
+    // A tool this host does not have: nothing to show and nothing to close.
+    if (res.unavailable) continue;
     if (res.authFailed) {
       const summary = refusedSummary(id);
       deps.onAuthFailed?.(id, summary);
@@ -144,7 +123,8 @@ export async function collectLinkedAccounts(
     const route = deps.route(id);
     const items = res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
     for (const item of items) cards.push(linkedItemCard(item, linkedItemWorkspace(config, route, item), nowIso));
-    settled.add(id);
+    // A list cut short at the service or here is not proof that a missing item cleared.
+    if (!res.truncated && res.items.length <= MAX_ITEMS_PER_ACCOUNT) settled.add(id);
     const count = items.length;
     health.push(
       linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)

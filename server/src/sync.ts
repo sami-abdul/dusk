@@ -1428,7 +1428,13 @@ export class SyncEngine {
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = this.whatsapp?.collect().items ?? [];
-    const linkedTrackers = this.linkedAccounts?.trackerAccess() ?? { linear: null, plane: null };
+    // A token vault that cannot be read leaves the trackers on their settings files, not the sync stopped.
+    let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> = { linear: null, plane: null };
+    try {
+      linkedTrackers = this.linkedAccounts?.trackerAccess() ?? linkedTrackers;
+    } catch {
+      // Keep the settings files only.
+    }
     const [linearRes, planeRes, linkedRes] = await Promise.all([
       collectLinearTrackers(this.config, linkedTrackers.linear),
       collectPlaneTrackers(this.config, linkedTrackers.plane),

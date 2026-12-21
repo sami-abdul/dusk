@@ -55,7 +55,8 @@ export function createLinkedAccountsProvider(
           : null,
       };
     },
-    collect(config) {
+    // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the sync.
+    async collect(config) {
       // Marks tokens that ran out, so their sign-in alerts are current before the read.
       runtime.healthMonitor.scanAllConnectors();
       return collectLinkedAccounts(config, {

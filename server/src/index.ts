@@ -116,7 +116,9 @@ import {
   registerConnectorRoutes,
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
-import { createLinkedAccountsProvider, type LinkedAccountsOptions } from './linked-accounts/index.js';
+import {
+  createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
+} from './linked-accounts/index.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
@@ -4074,10 +4076,17 @@ export async function createApp(opts?: {
     const item = store.getTrackerItemById(id);
     if (!item) return reply.code(404).send({ error: 'Tracker item not found' });
 
+    // An item read with a linked account's key is changed with that key too.
+    let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> | null = null;
+    try {
+      linkedTrackers = sync.linkedAccounts?.trackerAccess() ?? null;
+    } catch {
+      linkedTrackers = null;
+    }
     const res =
       item.source === 'linear'
-        ? await mutateLinearIssue(config, item.id, body)
-        : await mutatePlaneIssue(config, item.id, body);
+        ? await mutateLinearIssue(config, item.id, body, linkedTrackers?.linear)
+        : await mutatePlaneIssue(config, item.id, body, linkedTrackers?.plane);
 
     if (!res.ok) {
       return reply.code(502).send({ error: res.detail });
