@@ -12,6 +12,7 @@ import {
 import { connectorsApi } from '@/lib/connectors-api';
 import { ConnectPanel, type ConnectValues } from '../connectors/ConnectPanel';
 import { ServiceLogo } from '../connectors/service-logos';
+import { WhatsAppSetupRow } from '../whatsapp/WhatsAppSetupRow';
 import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
@@ -292,6 +293,7 @@ export function ConnectorsStep({
                 </li>
               );
             })}
+            {setup && <WhatsAppSetupRow previewText={mode === 'preview' ? PREVIEW_TEXT : null} />}
           </ul>
         </div>
 
