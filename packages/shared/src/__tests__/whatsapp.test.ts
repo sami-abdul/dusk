@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   hasWhatsAppMedia,
+  withoutWhatsAppMediaNote,
   isWhatsAppMediaLabel,
   WHATSAPP_MEDIA_LABELS,
   isWhatsAppMacConversation, whatsappMacConversationKey, whatsappPhoneFromChatId, whatsappReplyTarget,
@@ -55,5 +56,8 @@ describe('WhatsApp reply target', () => {
     expect(hasWhatsAppMedia('see [Photo] below')).toBe(false);
     expect(isWhatsAppMediaLabel('[Sticker]')).toBe(false);
     expect(hasWhatsAppMedia('[Sticker]')).toBe(false);
+    expect(withoutWhatsAppMediaNote('[Photo] the receipt')).toBe('the receipt');
+    expect(withoutWhatsAppMediaNote('[Voice note]')).toBe('[Voice note]');
+    expect(withoutWhatsAppMediaNote('see [Photo] below')).toBe('see [Photo] below');
   });
 });

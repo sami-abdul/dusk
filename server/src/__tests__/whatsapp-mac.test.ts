@@ -9,7 +9,7 @@ import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
 import { buildReconcileCommsEvidence } from '../services/automation.js';
 import * as llm from '../services/automation-llm.js';
-import { Store } from '../db.js';
+import { commsEventKey, Store } from '../db.js';
 import { createApp } from '../index.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import { fullDiskAccessHelp, WhatsAppIntake } from '../whatsapp/intake.js';
@@ -409,6 +409,75 @@ describe('WhatsApp intake', () => {
     expect(item.messages?.at(-1)?.text).toBe('[Photo] the receipt');
   });
 
+  it('keeps a chat archived, or cleared, before the update that put the note in front of a caption', () => {
+    buildFixture();
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(32, 2, 0, 'the receipt', minutesAgo(1), 1, null, 'S32');
+    db.close();
+    const mac = intake();
+    mac.connect();
+    mac.setSelection({ allChats: false, chatIds: [OTHER] });
+    const [item] = mac.collect(NOW).items;
+    // The same chat as the build before this one stored it: the caption with no note.
+    const strip = (text: string) => text.replace('[Photo] the receipt', 'the receipt');
+    const before: CommsItem = {
+      ...item,
+      preview: strip(item.preview),
+      fullText: strip(item.fullText),
+      messages: item.messages?.map((message) => ({ ...message, text: strip(message.text) })),
+    };
+    store.upsertCommsItem(before);
+    store.updateCommsState(before.id, 'archived');
+    store.upsertCommsItem(item);
+    expect(store.getCommsById(item.id)?.state).toBe('archived');
+
+    store.updateCommsState(before.id, 'needs_reply');
+    store.upsertCommsItem(before);
+    expect(store.resolveCommsEvent(store.getCommsById(before.id)!, 'resolved_by_reconciler')).toBe(true);
+    store.upsertCommsItem(item);
+    expect(store.getCommsById(item.id)).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+  });
+
+  it('keeps a chat archived, or cleared, on the build that stored the note in its key', () => {
+    buildFixture();
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(32, 2, 0, 'the receipt', minutesAgo(1), 1, null, 'S32');
+    db.close();
+    const mac = intake();
+    mac.connect();
+    mac.setSelection({ allChats: false, chatIds: [OTHER] });
+    const [item] = mac.collect(NOW).items;
+    const noted = commsEventKey(item, true);
+    expect(noted).not.toBe(commsEventKey(item));
+    store.upsertCommsItem(item);
+    store.updateCommsState(item.id, 'archived');
+    // As the earlier build saved it: the key with the note in it.
+    store.db.prepare('UPDATE comms_items SET event_key = ? WHERE id = ?').run(noted, item.id);
+    store.upsertCommsItem(item);
+    expect(store.getCommsById(item.id)?.state).toBe('archived');
+
+    store.updateCommsState(item.id, 'needs_reply');
+    expect(store.resolveCommsEvent(store.getCommsById(item.id)!, 'resolved_by_reconciler')).toBe(true);
+    store.db.prepare("UPDATE kv_meta SET value = ? WHERE key LIKE 'comms_suppression:%'").run(noted);
+    store.db.prepare('UPDATE comms_items SET event_key = ? WHERE id = ?').run(noted, item.id);
+    store.upsertCommsItem(item);
+    expect(store.getCommsById(item.id)).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+  });
+
+  it('reads a chat that holds only what the user sent', () => {
+    buildFixture();
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWACHATSESSION VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(9, '15550009999@s.whatsapp.net', 'New Person', minutesAgo(1), 0, 0, 0, 0);
+    db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(40, 9, 1, null, minutesAgo(1), 15, null, 'S40');
+    db.close();
+    const mac = intake();
+    mac.connect();
+    mac.setSelection({ allChats: false, chatIds: ['15550009999@s.whatsapp.net'] });
+    const [item] = mac.collect(NOW).items;
+    expect(item).toMatchObject({ contact: 'New Person' });
+    expect(item.state).not.toBe('needs_reply');
+  });
+
   it('drops conversations read before a Disconnect or a changed choice', () => {
     buildFixture();
     const mac = intake();
@@ -495,6 +564,45 @@ describe('WhatsApp routes', () => {
     expect(off.json()).toMatchObject({ state: 'not_connected' });
     const after = (await app.inject({ method: 'GET', url: '/api/snapshot' })).json() as { comms: CommsItem[] };
     expect(after.comms.filter((item) => item.conversationKey?.startsWith('whatsapp-mac:'))).toEqual([]);
+  });
+
+  it('lets only the person who sent media withdraw it in a group', () => {
+    const msg = (id: string, sender: string, text: string) => ({ id, sender, isOperator: false, sentAt: null, text });
+    const group = (messages: ReturnType<typeof msg>[]) =>
+      ({ conversationKey: `whatsapp-mac:${GROUP}`, channel: 'WhatsApp', contact: 'Launch crew', preview: '', fullText: '',
+        direction: 'inbound', state: 'needs_reply', messages }) as unknown as CommsItem;
+    const other = group([msg('1', 'Sam Example', '[Voice note]'), msg('2', 'Riley Example', 'Never mind, found the link')]);
+    expect(classifyStoredCommsItem(other)).toMatchObject({ state: 'needs_reply' });
+    const own = group([msg('1', 'Sam Example', '[Voice note]'), msg('2', 'Sam Example', 'Never mind, sorted')]);
+    expect(classifyStoredCommsItem(own)).toMatchObject({ state: 'waiting', waitReason: 'acknowledged' });
+  });
+
+  it('does not count a sticker from the user as an answer, in the rules or for the model', () => {
+    const chat = {
+      conversationKey: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', contact: 'Alex Example', preview: '', fullText: '',
+      direction: 'inbound', state: 'needs_reply',
+      messages: [
+        { id: '1', sender: 'Alex Example', isOperator: false, sentAt: null, text: '[Photo] the receipt' },
+        { id: '2', sender: 'You', isOperator: true, sentAt: null, text: '[Sticker]' },
+      ],
+    } as unknown as CommsItem;
+    expect(classifyStoredCommsItem(chat)).toMatchObject({ state: 'needs_reply' });
+    expect(buildReconcileCommsEvidence(chat).complete).toBe(false);
+  });
+
+  it('counts a voice note from the user as an answer, and keeps the model off a sticker-only answer', () => {
+    const item = (messages: { isOperator: boolean; text: string }[]) =>
+      ({
+        conversationKey: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', contact: 'Alex Example', preview: '', fullText: '',
+        direction: 'inbound', state: 'needs_reply',
+        messages: messages.map((m, i) => ({ id: String(i), sender: m.isOperator ? 'You' : 'Alex Example', sentAt: null, ...m })),
+      }) as unknown as CommsItem;
+    const voice = item([{ isOperator: false, text: 'Can you explain the invoice?' }, { isOperator: true, text: '[Voice note]' }]);
+    expect(classifyStoredCommsItem(voice)).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
+    expect(buildReconcileCommsEvidence(voice).complete).toBe(true);
+    const sticker = item([{ isOperator: false, text: 'Can we meet at 5?' }, { isOperator: true, text: '[Sticker]' }]);
+    expect(classifyStoredCommsItem(sticker)).toMatchObject({ state: 'needs_reply' });
+    expect(buildReconcileCommsEvidence(sticker).complete).toBe(false);
   });
 
   it('keeps the model off chats waiting on media, captioned or not, until the user answers', () => {
