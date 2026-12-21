@@ -346,13 +346,16 @@ describe('contexts in the Workstreams tab', () => {
   it('reads again after a load that was out when the tracker was disconnected', async () => {
     await open();
     let release!: () => void;
-    http.mockImplementationOnce(async (...args) => { await new Promise<void>((r) => (release = r)); return respond(...args); });
+    http.mockImplementationOnce(async (...args) => { const old = await respond(...args); await new Promise<void>((r) => (release = r)); return old; });
     await poll();
+    // The server sends the event after the Disconnect, so it already holds the new rows.
+    saved = [sibling];
     await act(async () => {
       notifyWorkstreamsUpdated({ changed: [], syncedAt: readAt, reload: true });
       await vi.advanceTimersByTimeAsync(0);
     });
-    saved = [sibling];
+    expect(shown()).toEqual(['Tickets in Care']);
+    // The answer asked for before the Disconnect lands later and is not shown.
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
     expect(requests()).toEqual(Array(3).fill('GET ' + url));
     expect(shown()).toEqual(['Tickets in Care']);
@@ -375,6 +378,31 @@ describe('contexts in the Workstreams tab', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(shown()).toEqual(['Tickets in Care']);
+  });
+
+  it('a hidden window drops an answer that lands after a Disconnect, before it shows', async () => {
+    await open();
+    let release!: () => void;
+    http.mockImplementationOnce(async (...args) => { const old = await respond(...args); await new Promise<void>((r) => (release = r)); return old; });
+    saved = [{ ...row, title: 'Payments and refunds' }, sibling];
+    await poll();
+    vi.stubGlobal('document', Object.assign(document, { hidden: true }));
+    await act(async () => {
+      notifyWorkstreamsUpdated({ changed: [], syncedAt: readAt, reload: true });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    // The fresh read is still out when the window shows, so only the rows from before stay.
+    let answer!: (res: Response) => void;
+    http.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    await act(async () => {
+      Object.assign(document, { hidden: false });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(shown()).toEqual(['Payments in Studio', 'Tickets in Care']);
+    await act(async () => answer(Response.json({ ...data, workstreams: [sibling] })));
     expect(shown()).toEqual(['Tickets in Care']);
   });
 

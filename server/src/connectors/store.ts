@@ -305,25 +305,28 @@ export class ConnectorStore {
     return next;
   }
 
-  // ---- connector_generations table ----
+  // ---- connector_disconnect_counts table ----
 
-  /**
-   * Whether the person pressed Disconnect on this connector and has not connected it since. While it
-   * holds, Dusk reads no key from the connector's settings file, which it never edits. An install
-   * that never pressed Disconnect has no row and keeps reading the file.
-   */
   /** How many times the person disconnected this connector. Only Disconnect moves it. */
   getDisconnectCount(connectorId: string): number {
     const row = this.db.prepare('SELECT count FROM connector_disconnect_counts WHERE connector_id = ?').get(connectorId) as { count?: number } | undefined;
     return Number(row?.count ?? 0);
   }
 
+  /** Counts one Disconnect of this connector. */
   recordDisconnect(connectorId: string): void {
     this.db
       .prepare('INSERT INTO connector_disconnect_counts (connector_id, count) VALUES (?, 1) ON CONFLICT(connector_id) DO UPDATE SET count = count + 1')
       .run(connectorId);
   }
 
+  // ---- connector_file_key_ignored table ----
+
+  /**
+   * Whether the person pressed Disconnect on this connector and has not connected it since. While it
+   * holds, Dusk reads no key from the connector's settings file, which it never edits. An install
+   * that never pressed Disconnect has no row and keeps reading the file.
+   */
   isFileKeyIgnored(connectorId: string): boolean {
     return Boolean(this.db.prepare('SELECT 1 FROM connector_file_key_ignored WHERE connector_id = ?').get(connectorId));
   }
@@ -364,6 +367,8 @@ export class ConnectorStore {
   clearFileKeyIgnored(connectorId: string): void {
     this.db.prepare('DELETE FROM connector_file_key_ignored WHERE connector_id = ?').run(connectorId);
   }
+
+  // ---- connector_generations table ----
 
   /**
    * Each disconnect starts a new generation. Work that began under an older one, such as a token

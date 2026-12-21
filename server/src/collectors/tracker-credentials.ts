@@ -74,13 +74,15 @@ export function trackerAccessGuard(
   // Disconnect. Without a generation source there is nothing to pin.
   const current = config.trackerAccessGeneration;
   const pinned = current ? (keyInUse.generation ?? current(tracker)) : null;
-  const disconnects = config.trackerDisconnects?.(tracker) ?? 0;
+  // Captured once, like the generation source, so wiring it later cannot look like a Disconnect.
+  const countDisconnects = config.trackerDisconnects;
+  const disconnects = countDisconnects?.(tracker) ?? 0;
   const check = () => {
     // A settings-file key is the account while it is that file's key, not ignored, and not
     // disconnected since, even if the same file was connected again. A sign-in or key linked
     // meanwhile does not replace it, so the generation does not decide.
     if (keyInUse.fromFile) {
-      if ((config.trackerDisconnects?.(tracker) ?? 0) !== disconnects) throw new TrackerAccessChangedError(tracker);
+      if ((countDisconnects?.(tracker) ?? 0) !== disconnects) throw new TrackerAccessChangedError(tracker);
       if (readTrackerFileKey(config, tracker, read) !== keyInUse.key) throw new TrackerAccessChangedError(tracker);
       return;
     }
