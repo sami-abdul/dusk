@@ -20,13 +20,42 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 - **Local Voice Replies:** Hold `Space` (or click Mic) to transcribe replies locally via `faster-whisper` under `uv`, with zero cloud audio uploads.
 - **Tier-1 Web Push & Preference Memory:** Local VAPID Web Push notifies only on unresolved human blockers or broken connectors (never routine turn completions), while priority overrides (`P`) and hide reasons (`X`) persist as editable rules.
 
-## Quick Start
+## Quick start
 
-You need:
+### On a Mac
 
-- Node.js 24 or newer. The server uses `node:sqlite`, and `pnpm start` stops with a plain message on an older Node.js.
-- pnpm 10, 11 or 12. If `pnpm --version` finds none, run `npm install -g pnpm`. When Node.js came from the nodejs.org installer, a Linux package or a tarball under `/usr/local`, its global folder belongs to root and that command stops with `EACCES`, so run `sudo npm install -g pnpm` instead. With nvm, fnm, Volta or Homebrew, run it without `sudo`. npm may warn that pnpm has install scripts it did not run. pnpm works without them, so the warning is safe to ignore. Node.js 25 and later ship without Corepack, so `corepack enable` is not there to run.
-- T3 Code, started at least once on this machine so it has written its data folder.
+To see your threads and send replies, install T3 Code on this Mac and leave it open. You can try the sample inbox without T3.
+
+Save `dusk.tar.gz` in Downloads. Open Terminal and check your tools.
+
+```bash
+node --version
+pnpm --version
+```
+
+Use [Node.js](https://nodejs.org/en/download) 24 or newer for the built-in SQLite database. If you install Node.js now, reopen Terminal. If you already have pnpm 10, 11 or 12, skip the next block.
+
+To install pnpm for your account without administrator access, run these commands. Repeat the `export` line in each new terminal where you need pnpm.
+
+```bash
+npm install -g --prefix "$HOME/.local" pnpm@10
+export PATH="$HOME/.local/bin:$PATH"
+pnpm --version
+```
+
+The archive puts files directly in the folder you choose. Start with a new folder. If you already unpacked the code, open the folder containing `pnpm-workspace.yaml` in Terminal and skip this block.
+
+```bash
+mkdir "$HOME/dusk" && tar -xzf "$HOME/Downloads/dusk.tar.gz" -C "$HOME/dusk" && cd "$HOME/dusk"
+```
+
+### On Linux
+
+Use the same commands in your terminal. Adjust the Downloads path if you saved the archive elsewhere. The process check below uses the macOS or Linux procps version of `ps`. Minimal Linux systems with only BusyBox need procps for that check.
+
+### Build and run on either system
+
+From the folder containing `pnpm-workspace.yaml`, run each command after the previous one succeeds. The install needs internet access. You do not need Git or the Wattson kit.
 
 ```bash
 pnpm install
@@ -34,24 +63,23 @@ pnpm build
 pnpm start
 ```
 
-Open <http://127.0.0.1:8470>. Setup opens by itself on a new install. On the Connect your T3 screen, Scan T3 pairs this device with its T3 through the `t3` command. Nothing pairs before that. If T3 is not installed, has never been opened or is not running, the screen says so and what to do, then Try again checks again. Continue without pairing goes on without this device, and Settings, Connections, Add environment, Direct pair takes a pairing link or code from T3 (in T3, Settings, Sharing & access). Machines your T3 links to show up in Connections with a Pair button.
+Leave the terminal open. When Dusk prints its address, open <http://127.0.0.1:8470>. The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, follow the pairing instructions.
 
-### Keep Dusk running
+If you finished setup without T3, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
 
-`pnpm start` stops when the terminal or agent that started it closes. To keep Dusk running and start it when you log in, stop any `pnpm start` you ran, then install Dusk as a service for your user, after `pnpm build`:
+The workspaces Primary Client, Agency & Products and Personal are defaults. You can hide them in Settings or [choose your own names](#contexts).
 
-```bash
-scripts/keep-running.sh install
-```
+### Keep Dusk running after you close Terminal
 
-On macOS this writes a launchd agent to `~/Library/LaunchAgents/command-inbox.plist`, with logs in `~/Library/Logs/command-inbox.log`. On Linux it writes a systemd user unit to `~/.config/systemd/user/command-inbox.service`; read its logs with `journalctl --user -u command-inbox -f`, and run `loginctl enable-linger` once if Dusk should keep running after you log out. Neither needs `sudo`. The service restarts Dusk if it stops, and runs the `node` and `PATH` of the shell you installed it from, so run install again after changing Node.js or moving the checkout.
+Press Ctrl+C to stop the foreground server. Run this command yourself in Terminal from the same folder. An agent can stop its background jobs when it finishes.
 
 ```bash
-scripts/keep-running.sh status
-scripts/keep-running.sh uninstall
+pnpm start:background
 ```
 
-`--name <name>` picks another service name. The script never replaces a service file it did not write.
+Save the process ID Dusk prints. Check `tail data/server.log` for the listening address and open it in your browser. You can now close Terminal. After logging out or restarting, open the Dusk folder and run `pnpm start:background` again.
+
+To stop it, replace `12345` with the process number you saved. Run `ps -p 12345 -o command=` first. Only run `kill 12345` if the command shows Node running this folder's `server/dist/start.js`.
 
 ### Where Dusk looks for T3
 
@@ -61,8 +89,8 @@ The app finds T3 in fixed places and never searches the disk:
 |---|---|---|
 | `T3_DATA_DIR` | T3's data folder | `$T3CODE_HOME/userdata`, then `~/.t3/userdata`. On macOS, a T3 Code folder under `~/Library/Application Support` is used when it holds T3's files. |
 | `T3CODE_HOME` | T3's home folder, as T3 reads it | `~/.t3` |
-| `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then the one T3 writes to `~/.t3/bin` (as T3 on macOS does), the launchers T3 lists in `~/.t3/runtime/launchers`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, T3's data `bin` folder, and on Linux the binary of the T3 server that is running |
-| `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect inside Dusk | No sign-in inside Dusk. Pairing with a link or code works the same way |
+| `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and T3's own `bin` folder |
+| `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect | Sign-in is off, and pairing with a link or code works the same way |
 | `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens | `127.0.0.1` and `8470` |
 | `COMMAND_INBOX_API_TOKEN` | An access token, for anything beyond this machine | No token |
 
@@ -140,7 +168,7 @@ The Plane and Linear lists take names, keys or IDs. An item that no list names g
 
 ## Optional Host Tools
 
-The app needs T3 Code. On a host that has the `t3-history` command from the `wattson-t3` kit, it reads that host's threads with it. Point `t3HistoryBin` at the command if it is not in the kit's folder. On any other host, connect T3 under Settings, Connections, and the threads come through T3's own interface.
+Your own threads need T3 Code. On a host that has the `t3-history` command from the `wattson-t3` kit, it reads that host's threads with it. Point `t3HistoryBin` at the command if it is not in the kit's folder. On any other host, connect T3 under Settings, Connections, and the threads come through T3's own interface.
 
 Four more tools are optional. The app uses the ones a host has and stays quiet about the ones it lacks. `GET /api/health` lists what it found under `capabilities`.
 
