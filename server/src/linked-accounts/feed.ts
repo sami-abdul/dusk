@@ -65,7 +65,7 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   return { status: res.status, body };
 };
 
-function refusedSummary(connectorId: string): string {
+export function refusedSummary(connectorId: string): string {
   return `${connectorName(connectorId)} no longer accepts this sign-in. Sign in again in Settings, Connectors.`;
 }
 

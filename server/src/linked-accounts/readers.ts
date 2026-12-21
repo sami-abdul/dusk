@@ -1,3 +1,4 @@
+import { getTodayPkt } from '../collectors/trackers.js';
 import type { LinkedCredential, LinkedHttpResponse, LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
 
 /**
@@ -13,11 +14,19 @@ const rec = (value: unknown): Record<string, unknown> =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
+/** GitHub answers a spent or secondary rate limit with 403, which is not a refused sign-in. */
+function rateLimited(res: LinkedHttpResponse): boolean {
+  if (res.status === 429) return true;
+  return res.status === 403 && /rate limit|abuse detection/i.test(str(rec(res.body).message) ?? '');
+}
+
 function refused(res: LinkedHttpResponse): boolean {
   return res.status === 401 || res.status === 403;
 }
 
 function failed(res: LinkedHttpResponse): LinkedReadResult | null {
+  // A rate limit passes on its own, so the account keeps its cards and is read again next time.
+  if (rateLimited(res)) return { items: [], error: 'is rate limited for now' };
   if (refused(res)) return { items: [], authFailed: true };
   if (res.status < 200 || res.status >= 300) return { items: [], error: `answered with HTTP ${res.status}` };
   return null;
@@ -127,6 +136,12 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
   return { items, truncated: res.body.length >= PAGE_SIZE };
 };
 
+/** The end of a due day in Pakistan time, in UTC, or null for a date that does not parse. */
+function endOfDayPkt(day: string): string | null {
+  const ms = Date.parse(`${day}T23:59:00+05:00`);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 /** Issues assigned to the user that are due by tomorrow or marked highest or high. */
 const JIRA_JQL =
   'assignee = currentUser() AND statusCategory != Done AND (duedate <= endOfDay("+1d") OR priority in (Highest, High)) ORDER BY updated DESC';
@@ -167,7 +182,8 @@ export const readJira: LinkedReader = async (cred, ctx) => {
   if (bad) return bad;
   const body = rec(res.body);
   if (!Array.isArray(body.issues)) return UNREADABLE;
-  const today = new Date().toISOString().slice(0, 10);
+  // Due dates are days. They are read in Pakistan time, as the tracker collectors read them.
+  const today = getTodayPkt();
   const items: LinkedItem[] = [];
   for (const raw of body.issues) {
     const row = rec(raw);
@@ -186,7 +202,7 @@ export const readJira: LinkedReader = async (cred, ctx) => {
       url: `${site.replace(/\/+$/, '')}/browse/${encodeURIComponent(key)}`,
       from: str(rec(fields.reporter).displayName),
       updatedAt: str(fields.updated),
-      dueAt: due ? `${due}T23:59:00Z` : null,
+      dueAt: due ? endOfDayPkt(due) : null,
       urgent: overdue,
     });
   }

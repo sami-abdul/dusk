@@ -249,7 +249,7 @@ export function CardDetail({
       open && connectorNudges && onOpenConnectors && card.kind !== 'linked_item'
         ? connectorNudges.match([card.title, card.summary, card.body, ...card.items.map((item) => item.ask)].join('\n'))
         : null,
-    [open, connectorNudges, onOpenConnectors, card.title, card.summary, card.body, card.items]
+    [open, connectorNudges, onOpenConnectors, card.kind, card.title, card.summary, card.body, card.items]
   );
   const level = getUrgencyLevel(card, nowMs);
   const actions = useActionFeedback();

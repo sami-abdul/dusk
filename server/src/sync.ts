@@ -36,7 +36,7 @@ import {
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
-import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
+import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse } from './collectors/trackers.js';
 import type { LinkedAccountsProvider } from './linked-accounts/index.js';
 import { classifyWorkspace, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
@@ -1440,6 +1440,16 @@ export class SyncEngine {
       collectPlaneTrackers(this.config, linkedTrackers.plane),
       this.linkedAccounts?.collect(this.config).catch(() => null) ?? Promise.resolve(null),
     ]);
+    // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
+    // accounts do, so the dead key is not sent again on every pass.
+    for (const [source, res] of [['linear', linearRes], ['plane', planeRes]] as const) {
+      if (!res.error || !/\bHTTP 40[13]\b/.test(res.error)) continue;
+      try {
+        if (linkedTrackerKeyInUse(this.config, source, linkedTrackers[source])) this.linkedAccounts?.reportRefused(source);
+      } catch {
+        // The alert waits for the next pass.
+      }
+    }
 
     const extraHealth: HealthCheck[] = [];
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];

@@ -2140,6 +2140,39 @@ export class Store {
   }
 
   /**
+   * Closes the cards of linked-account items that are gone from their service. Only connectors in
+   * `connectorIds` are touched: those read whole this pass, or no longer linked at all. A connector
+   * that failed to read keeps its cards as they are.
+   */
+  resolveStaleLinkedItems(activeFingerprints: ReadonlySet<string>, connectorIds: ReadonlySet<string>): number {
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT id, fingerprint, status, resolution_note FROM cards WHERE kind = 'linked_item' AND status IN ('open', 'snoozed', 'done')`
+      )
+      .all() as { id: string; fingerprint: string; status: string; resolution_note: string | null }[];
+    const close = this.db.prepare(
+      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ? WHERE id = ?`
+    );
+    // A card the user closed keeps its close time. Marking that its item cleared lets the item
+    // open a new card when it comes back, such as a review requested again.
+    const markCleared = this.db.prepare(`UPDATE cards SET resolution_note = 'cleared_at_source' WHERE id = ?`);
+    let closed = 0;
+    for (const row of rows) {
+      if (activeFingerprints.has(row.fingerprint)) continue;
+      const connectorId = /^linked:([^:]+):/.exec(row.fingerprint)?.[1];
+      if (!connectorId || !connectorIds.has(connectorId)) continue;
+      if (row.status === 'done') {
+        if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
+        continue;
+      }
+      close.run(now, now, row.id);
+      closed++;
+    }
+    return closed;
+  }
+
+  /**
    * Closes the tracker triage cards that no current card replaces. `failedSources` names, for each
    * workspace, the trackers that could not be read, and `current` the items each workspace's current
    * card holds. A card holding an item from a tracker that could not be read first drops its other
@@ -2151,30 +2184,6 @@ export class Store {
    * usual, whatever happened to another tracker in the same workspace. Last, no card in any state
    * keeps an item that moved to another workspace.
    */
-  /**
-   * Closes the cards of linked-account items that are gone from their service. Only connectors in
-   * `connectorIds` are touched: those read whole this pass, or no longer linked at all. A connector
-   * that failed to read keeps its cards as they are.
-   */
-  resolveStaleLinkedItems(activeFingerprints: ReadonlySet<string>, connectorIds: ReadonlySet<string>): number {
-    const now = new Date().toISOString();
-    const rows = this.db
-      .prepare(`SELECT id, fingerprint FROM cards WHERE kind = 'linked_item' AND status IN ('open', 'snoozed')`)
-      .all() as { id: string; fingerprint: string }[];
-    const close = this.db.prepare(
-      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ? WHERE id = ?`
-    );
-    let closed = 0;
-    for (const row of rows) {
-      if (activeFingerprints.has(row.fingerprint)) continue;
-      const connectorId = /^linked:([^:]+):/.exec(row.fingerprint)?.[1];
-      if (!connectorId || !connectorIds.has(connectorId)) continue;
-      close.run(now, now, row.id);
-      closed++;
-    }
-    return closed;
-  }
-
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
     failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),

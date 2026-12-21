@@ -3,7 +3,7 @@ import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { RuntimeConfig } from '../types.js';
 import { connectorCredentialSource } from './credentials.js';
-import { collectLinkedAccounts, type LinkedFeedResult } from './feed.js';
+import { collectLinkedAccounts, refusedSummary, type LinkedFeedResult } from './feed.js';
 import { CODE_HOST_READERS, linearAuthorization } from './readers.js';
 import type { GhApi, LinkedCredentialSource, LinkedHttp, LinkedReader } from './types.js';
 
@@ -19,6 +19,8 @@ export interface LinkedAccountsProvider {
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null };
   /** Reads every other linked account and returns its cards, health and sign-in alerts. */
   collect(config: Pick<RuntimeConfig, 'workspaces'>): Promise<LinkedFeedResult>;
+  /** Records that a tracker refused a linked account's key, so it waits for a new sign-in. */
+  reportRefused(connectorId: string): void;
 }
 
 export interface LinkedAccountsOptions {
@@ -54,6 +56,9 @@ export function createLinkedAccountsProvider(
             }
           : null,
       };
+    },
+    reportRefused(connectorId) {
+      runtime.healthMonitor.fileRecoveryAlert(connectorId, 'token_revoked', refusedSummary(connectorId));
     },
     // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the sync.
     async collect(config) {

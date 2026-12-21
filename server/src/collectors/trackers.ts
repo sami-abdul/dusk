@@ -68,6 +68,18 @@ export interface LinkedTrackerAccess {
   workspace?: string;
 }
 
+/** Whether a tracker read used a linked account's key, because its settings file holds none. */
+export function linkedTrackerKeyInUse(
+  config: RuntimeConfig,
+  source: 'linear' | 'plane',
+  linked?: LinkedTrackerAccess | null
+): boolean {
+  if (source === 'linear') {
+    return !readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) && Boolean(linked?.authorization);
+  }
+  return !readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']) && Boolean(linked?.headers);
+}
+
 export async function collectLinearTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<{
   items: OwnedTrackerItem[];
   error: string | null;

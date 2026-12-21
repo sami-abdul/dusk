@@ -177,6 +177,15 @@ describe('linked-account readers', () => {
     expect(await readGitLab(cred('gitlab', { via: 'api_key' }), { http, ghApi: noGh })).toEqual({ items: [], authFailed: true });
   });
 
+  it('a rate limit is a failed read that keeps the cards, not a sign-in failure', async () => {
+    const limited = fakeHttp(() => ({ status: 403, body: { message: 'API rate limit exceeded for user ID 1.' } }));
+    const res = await readGitHub(cred('github'), { http: limited.http, ghApi: noGh });
+    expect(res.authFailed).toBeFalsy();
+    expect(res.error).toMatch(/rate limited/);
+    const tooMany = fakeHttp(() => ({ status: 429, body: null }));
+    expect((await readGitHub(cred('github'), { http: tooMany.http, ghApi: noGh })).authFailed).toBeFalsy();
+  });
+
   it('GitLab reads pending to-dos with a pasted key at the saved address', async () => {
     const { http, calls } = fakeHttp(() => ({
       status: 200,
@@ -402,6 +411,42 @@ describe('sync: linked accounts reach Needs You', () => {
     await fx.engine.syncNow(false);
     expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('done');
     expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toEqual([]);
+  });
+
+  it('a card the user closed opens again when its item clears and comes back', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github'));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    const pr = 'https://github.com/acme/app/pull/8';
+    const requested = (req: LinkedHttpRequest) =>
+      req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: pr, title: 'Add search' }]) : githubSearch([]);
+    fx.setAnswer(requested);
+    await fx.engine.syncNow(false);
+    const card = fx.store.listCards('open').find((c) => c.kind === 'linked_item')!;
+    fx.store.updateCardStatus(card.id, 'done');
+
+    // Still requested: it stays closed.
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById(card.id)?.status).toBe('done');
+
+    // Reviewed at GitHub, then requested again: a new ask.
+    fx.setAnswer(() => githubSearch([]));
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById(card.id)?.status).toBe('done');
+    fx.setAnswer(requested);
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById(card.id)?.status).toBe('open');
+  });
+
+  it('a linked Linear key the service refuses waits for a new sign-in', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('linear', { authMode: 'api_key' }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ errors: [] }), { status: 401 })));
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards().map((a) => a.connectorId)).toEqual(['linear']);
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById('auto-health:linked:linear')?.status).toBe('open');
   });
 
   it('a demo connection is never read', async () => {
