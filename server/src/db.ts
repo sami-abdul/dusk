@@ -2716,6 +2716,24 @@ export class Store {
       );
   }
 
+  /**
+   * Deletes stored conversations whose key starts with `prefix`, except the keys in `keep`. Used
+   * when the user takes a chat out of what a local reader may read, or withdraws their permission.
+   */
+  deleteCommsByConversationPrefix(prefix: string, keep: ReadonlySet<string>): number {
+    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const rows = this.db
+      .prepare(`SELECT id, conversation_key FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`)
+      .all(`${escaped}%`) as { id: string; conversation_key: string }[];
+    let removed = 0;
+    for (const row of rows) {
+      if (keep.has(row.conversation_key)) continue;
+      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+      removed++;
+    }
+    return removed;
+  }
+
   resolveCommsEvent(item: CommsItem, reason: CommsWaitReason): boolean {
     const current = this.getCommsById(item.id);
     if (!current || current.direction !== 'inbound' || current.state !== 'needs_reply' ||

@@ -702,10 +702,10 @@ describe('The outbound send guard', () => {
       expect(unlinked.json()).toMatchObject({ code: 'CONNECTOR_NOT_LINKED' });
 
       // A local demo connection is not a linked account either.
-      await link('whatsapp-bridge');
+      await link('slack');
       const demo = await app.inject({
         method: 'POST',
-        url: '/api/connectors/whatsapp-bridge/send/confirm-token',
+        url: '/api/connectors/slack/send/confirm-token',
         payload: message,
       });
       expect(demo.statusCode).toBe(409);

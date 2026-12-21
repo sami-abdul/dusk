@@ -35,6 +35,9 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
+import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import { WhatsAppIntake } from './whatsapp/intake.js';
+import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders } from './adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
@@ -570,6 +573,13 @@ export async function createApp(opts?: {
     /** Stand-ins for the machine check's GitHub CLI and agent app files, for tests. */
     setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles'>;
   };
+  /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
+  whatsapp?: {
+    platform?: NodeJS.Platform;
+    paths?: WhatsAppMacPaths;
+    env?: NodeJS.ProcessEnv;
+    executablePath?: string;
+  };
 }) {
   const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
@@ -584,6 +594,10 @@ export async function createApp(opts?: {
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
+  const whatsapp = new WhatsAppIntake(
+    store, config, createWhatsAppMacAdapter(opts?.whatsapp ?? {}), opts?.whatsapp?.env, opts?.whatsapp?.executablePath
+  );
+  sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
   // new install waits until the operator finishes setup.
   const t3Consented = () => {
@@ -1574,6 +1588,7 @@ export async function createApp(opts?: {
   });
 
   registerContextRoutes(app, { contexts, sync });
+  registerWhatsAppRoutes(app, { whatsapp, sync });
 
   const automation = new AutomationService(store, config, () => sync.emitSnapshot());
   let automationInterval: NodeJS.Timeout | undefined;

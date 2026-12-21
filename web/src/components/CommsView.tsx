@@ -1,3 +1,4 @@
+import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -17,6 +18,7 @@ import { DraftEditor } from '@/components/chat/DraftEditor';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
+import { WhatsAppReplyBox } from '@/components/whatsapp/WhatsAppReplyBox';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -1367,11 +1369,16 @@ export function CommsView({
                     )}
                   </>
                 ) : (
-                  <p data-comms-next className="px-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-                    {attention?.kind === 'waiting_on_you'
-                      ? `${active.contact} is waiting on you. Reply in ${active.channel}: this clears once your reply shows up there.`
-                      : `${attention?.label ?? 'No reply needed'}. Nothing is waiting on you here.`}
-                  </p>
+                  <>
+                    <p data-comms-next className="px-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+                      {attention?.kind === 'waiting_on_you'
+                        ? `${active.contact} is waiting on you. Reply in ${active.channel}: this clears once your reply shows up there.`
+                        : `${attention?.label ?? 'No reply needed'}. Nothing is waiting on you here.`}
+                    </p>
+                    {isWhatsAppMacConversation(active.conversationKey) && (
+                      <WhatsAppReplyBox key={active.id} item={active} onInteractionStart={pinActiveSelection} />
+                    )}
+                  </>
                 )}
               </div>
             </div>

@@ -45,6 +45,7 @@ import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
+import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
   ActiveRunInfo,
   DashboardSnapshot,
@@ -101,6 +102,8 @@ export class SyncEngine {
   environmentPushCards?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
+  /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
+  whatsapp?: Pick<WhatsAppIntake, 'collect'>;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -1421,6 +1424,7 @@ export class SyncEngine {
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
+    const whatsappComms = this.whatsapp?.collect().items ?? [];
     const [linearRes, planeRes] = await Promise.all([
       collectLinearTrackers(this.config),
       collectPlaneTrackers(this.config),
@@ -1843,7 +1847,7 @@ export class SyncEngine {
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
 
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
-    for (const c of [...vaultComms, ...t3Res.draftComms]) {
+    for (const c of [...vaultComms, ...whatsappComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
     }
     if (vaultCommsRes.scannedOk) {

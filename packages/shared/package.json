@@ -36,6 +36,10 @@
     "./reply-context": {
       "types": "./dist/reply-context.d.ts",
       "default": "./dist/reply-context.js"
+    },
+    "./whatsapp": {
+      "types": "./dist/whatsapp.d.ts",
+      "default": "./dist/whatsapp.js"
     }
   },
   "scripts": {
