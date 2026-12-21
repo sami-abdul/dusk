@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SetupMap } from '@dusk/shared';
+import type { SetupMap, SetupMapMachine } from '@dusk/shared';
 import { byAttr, click, hasAttr, mount, stubWindow, type, unmountAll } from './harness';
 import { machineSource, T3SetupMap, type SetupMapApi } from '../T3SetupMap';
 
-const here = { environmentId: 'env-here', label: 'Laptop', source: 'this_device', paired: true, online: true,
-  routes: [{ kind: 'local', origin: null }] } as const;
-const linked = { environmentId: 'env-build', label: 'Build server', source: 'linked', paired: false, online: true, pairThroughT3: true,
-  routes: [{ kind: 'tailscale', origin: 'https://build.example.ts.net' }, { kind: 'lan', origin: 'https://build.local:3773' }] } as const;
-const found = { environmentId: 'env-lab', label: 'Home lab', source: 'tailnet', paired: false, online: true,
-  routes: [{ kind: 'tailscale', origin: 'https://lab.example.ts.net' }] } as const;
+const here: SetupMapMachine = { environmentId: 'env-here', label: 'Laptop', source: 'this_device', paired: true, online: true,
+  routes: [{ kind: 'local', origin: null }] };
+const linked: SetupMapMachine = { environmentId: 'env-build', label: 'Build server', source: 'linked', paired: false, online: true, pairThroughT3: true,
+  routes: [{ kind: 'tailscale', origin: 'https://build.example.ts.net' }, { kind: 'lan', origin: 'https://build.local:3773' }] };
+const found: SetupMapMachine = { environmentId: 'env-lab', label: 'Home lab', source: 'tailnet', paired: false, online: true,
+  routes: [{ kind: 'tailscale', origin: 'https://lab.example.ts.net' }] };
 const map = (...machines: SetupMap['machines']): SetupMap => ({ machines, scannedAt: null });
 
 function api(over: Partial<SetupMapApi> = {}): SetupMapApi {
