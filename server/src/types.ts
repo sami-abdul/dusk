@@ -35,6 +35,11 @@ export interface RuntimeConfig {
   linearEnvFile: string;
   linearEnvVar: string;
   planeEnvFile: string;
+  /**
+   * True while the person has disconnected this tracker in Connectors: its settings-file key is then
+   * not read. Unset means the file is read as always.
+   */
+  trackerFileKeyIgnored?: (tracker: 'linear' | 'plane') => boolean;
   planeBaseUrl: string;
   planeWorkspaceSlug: string;
   operatorNames: string[];

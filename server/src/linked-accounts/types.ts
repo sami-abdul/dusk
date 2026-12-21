@@ -15,6 +15,11 @@ export interface LinkedCredential {
   /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
   settings: Record<string, string>;
   account: string | null;
+  /**
+   * The connector's generation when the credential was listed. Each connect and disconnect starts a
+   * new one, so a read that finds it changed belongs to an account that is gone, and is dropped.
+   */
+  generation?: number;
 }
 
 /** Where readers get credentials. Built on the connector store today; tests pass their own. */
@@ -47,6 +52,11 @@ export interface LinkedItem {
   connectorId: string;
   /** Stable at the service, so the same item keeps one card across syncs. */
   externalId: string;
+  /**
+   * The id an earlier version gave this item, before it named the site. A card under that id whose
+   * link is this item's link becomes this item's card, so a card the user closed stays closed.
+   */
+  legacyExternalId?: string;
   /** What kind of ask it is, in a word the card shows: `Review`, `Assigned`, `Mentioned`, `Due`. */
   reason: string;
   title: string;

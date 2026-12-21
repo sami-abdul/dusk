@@ -23,8 +23,13 @@ export interface LinkedAccountsProvider {
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null };
   /** Reads every other linked account and returns its cards, health and sign-in alerts. */
   collect(config: Pick<RuntimeConfig, 'workspaces'>): Promise<LinkedFeedResult>;
-  /** Records that a tracker refused a linked account's key, so it waits for a new sign-in. */
-  reportRefused(connectorId: string): void;
+  /**
+   * Records that a tracker refused a linked account's key, so it waits for a new sign-in. Given the
+   * generation the read started on, it files nothing once the account has changed, and returns false.
+   */
+  reportRefused(connectorId: string, generation?: number): boolean;
+  /** The connector's generation now. A read that started on another one belongs to a gone account. */
+  generation(connectorId: string): number;
 }
 
 export interface LinkedAccountsOptions {
@@ -80,9 +85,10 @@ export function createLinkedAccountsProvider(
       const plane = all.find((c) => c.connectorId === 'plane');
       const linearAuth = linearAuthorization(linear);
       return {
-        linear: linearAuth ? { authorization: linearAuth } : null,
+        linear: linearAuth ? { authorization: linearAuth, generation: linear?.generation } : null,
         plane: plane?.token
           ? {
+              generation: plane.generation,
               headers: (plane.via === 'oauth'
                 ? { Authorization: `Bearer ${plane.token}` }
                 : { 'X-API-Key': plane.token }) as Record<string, string>,
@@ -92,8 +98,16 @@ export function createLinkedAccountsProvider(
           : null,
       };
     },
-    reportRefused(connectorId) {
-      runtime.healthMonitor.fileRecoveryAlert(connectorId, 'token_revoked', refusedSummary(connectorId));
+    reportRefused(connectorId, generation) {
+      const summary = refusedSummary(connectorId);
+      if (generation === undefined) {
+        runtime.healthMonitor.fileRecoveryAlert(connectorId, 'token_revoked', summary);
+        return true;
+      }
+      return runtime.healthMonitor.fileRecoveryAlertIfCurrent(connectorId, generation, 'token_revoked', summary);
+    },
+    generation(connectorId) {
+      return runtime.connectorStore.getGeneration(connectorId);
     },
     // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the sync.
     async collect(config) {
@@ -113,9 +127,14 @@ export function createLinkedAccountsProvider(
         knownConnectorIds: CONNECTOR_CATALOG.map((e) => e.id),
         signInAlerts: () =>
           runtime.healthMonitor.listRecoveryAlertCards().map((a) => ({ connectorId: a.connectorId, summary: a.summary })),
-        onAuthFailed: (id, summary) => {
-          runtime.healthMonitor.fileRecoveryAlert(id, 'token_revoked', summary);
+        onAuthFailed: (id, summary, generation) => {
+          if (generation === undefined) {
+            runtime.healthMonitor.fileRecoveryAlert(id, 'token_revoked', summary);
+            return true;
+          }
+          return runtime.healthMonitor.fileRecoveryAlertIfCurrent(id, generation, 'token_revoked', summary);
         },
+        generation: (id) => runtime.connectorStore.getGeneration(id),
         route: (id) => runtime.connectorStore.getWorkspaceRoute(id),
         http: opts.http,
         ghApi: opts.ghApi,

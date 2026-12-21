@@ -51,6 +51,11 @@ export function registerTrackerWorkstreamsRoutes(
     const snapshot = await pending;
     return { ...snapshot, workstreams: contexts.placeWorkstreams(snapshot.workstreams) };
   }
+  /** Reads the trackers now and tells open windows, as after a Disconnect. */
+  const refreshNow = async (): Promise<void> => {
+    const snapshot = await tracker.reload();
+    broadcast?.({ changed: [], syncedAt: snapshot.syncedAt });
+  };
   app.get(url, (_req, reply) => respond(reply, read()));
   app.post(url + '/refresh', (_req, reply) => respond(reply, read(true)));
 
@@ -90,4 +95,5 @@ export function registerTrackerWorkstreamsRoutes(
       clearTimeout(retry);
     });
   }
+  return { refreshNow };
 }
