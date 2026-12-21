@@ -57,6 +57,14 @@ export function createLinkedAccountsProvider(
     },
     // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the sync.
     async collect(config) {
+      // An account connected again since its alert, such as with a new key, no longer waits.
+      for (const alert of runtime.healthMonitor.listRecoveryAlertCards()) {
+        const state = runtime.connectorStore.getConnector(alert.connectorId);
+        const connectedMs = state?.connectedAt ? Date.parse(state.connectedAt) : NaN;
+        if (state?.status === 'connected' && connectedMs > Date.parse(alert.createdAt)) {
+          runtime.healthMonitor.clearRecoveryAlert(alert.connectorId, true);
+        }
+      }
       // Marks tokens that ran out, so their sign-in alerts are current before the read.
       runtime.healthMonitor.scanAllConnectors();
       return collectLinkedAccounts(config, {

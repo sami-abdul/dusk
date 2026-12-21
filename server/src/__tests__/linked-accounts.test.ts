@@ -386,6 +386,17 @@ describe('sync: linked accounts reach Needs You', () => {
     expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toHaveLength(1);
     expect(fx.runtime.healthMonitor.listRecoveryAlertCards().map((a) => a.connectorId)).toEqual(['github']);
 
+    // Connecting again with a new key clears the wait, and the account is read again.
+    const reconnectAt = new Date(Date.now() + 1000).toISOString();
+    fx.runtime.tokenStore.setToken(token('github', { obtainedAt: reconnectAt }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', connectedAt: reconnectAt, authMode: 'oauth_pkce' });
+    fx.setAnswer((req) => (req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: pr, title: 'Fix login' }]) : githubSearch([])));
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
+    expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('done');
+    fx.setAnswer(() => ({ status: 401, body: null }));
+    await fx.engine.syncNow(false);
+
     // Disconnecting removes the account: its sign-in card and item cards close.
     await fx.runtime.oauthManager.revoke('github');
     await fx.engine.syncNow(false);
