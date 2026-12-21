@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  CONNECTOR_CATEGORIES, CONNECTOR_SEND_POLICIES, CONNECTOR_STATUSES, OAUTH_CONNECTOR_IDS, type ConnectorsOverviewResponse,
+  CONNECTOR_CATEGORIES, CONNECTOR_SEND_POLICIES, CONNECTOR_STATUSES, type ConnectorsOverviewResponse,
 } from '@dusk/shared/types';
 import { dashboardSnapshotSchema, healthResponseSchema, onboardingStateSchema } from '@dusk/shared/schemas';
 import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
@@ -118,11 +118,6 @@ it('sends the onboarding record in exactly its shared shape', async () => {
   const { state } = (await running.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json();
   expect(state.status).toBeDefined();
   expect(onboardingStateSchema.parse(state)).toEqual(state);
-});
-
-it('offers in onboarding only accounts the connectors catalog can connect', () => {
-  const catalog = new Set(CONNECTOR_CATALOG.map((entry) => entry.id));
-  expect(OAUTH_CONNECTOR_IDS.filter((id) => !catalog.has(id))).toEqual([]);
 });
 
 it('describes each connector with the shared vocabulary and no credential', async () => {

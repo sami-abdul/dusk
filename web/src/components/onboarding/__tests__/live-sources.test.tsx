@@ -1,6 +1,6 @@
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EnvironmentList, EnvironmentView, T3McpBridge, T3McpReuseEntry } from '@dusk/shared';
+import type { EnvironmentList, EnvironmentView, T3McpReuseEntry } from '@dusk/shared';
 import {
   directPairRequest,
   LIST_RECHECK_MS,
@@ -9,7 +9,6 @@ import {
   SIGN_IN_TIMEOUT_MS,
   toLocalMachine,
   toOnboardingEnvironments,
-  toT3McpSummaries,
   useOnboardingSources,
   type ConnectSignInApi,
   type OnboardingSources,
@@ -80,21 +79,6 @@ describe('machines for the map', () => {
       { id: 'env-lab', patch: { enabled: false } },
     ]);
     expect(selectionPatches({ routes: {}, excluded: [] }, machines)).toEqual([]);
-  });
-});
-
-describe('T3 servers for the tools screen', () => {
-  it('offers what T3 has, says what each does, and offers nothing when T3 is away', () => {
-    const bridge: T3McpBridge = {
-      available: true,
-      servers: [t3Server(), t3Server({ name: '@team/docs', capabilities: [], enabled: true }),
-        t3Server({ name: 'broken', status: 'unavailable' })],
-    };
-    expect(toT3McpSummaries(bridge)).toEqual([
-      { id: 'linear', label: 'linear', detail: 'issues, cycles' },
-      { id: '@team/docs', label: '@team/docs', detail: 'Already reused' },
-    ]);
-    expect(toT3McpSummaries({ ...bridge, available: false })).toEqual([]);
   });
 });
 
@@ -189,11 +173,10 @@ describe('setup with live sources', () => {
     return { box, screen };
   }
 
-  it('gives a first run the real machines and T3 servers, and applies the map only when asked', async () => {
+  it('gives a first run the real machines, and applies the map only when asked', async () => {
     const { box } = await mountSources('first-run');
     const sources = box.sources!;
     expect(sources.environments?.map((env) => env.id)).toEqual(['env-build', 'env-lab']);
-    expect(sources.t3Mcps).toEqual([{ id: 'linear', label: 'linear', detail: 'issues, cycles' }]);
     sources.onEnvironmentsChange?.({ routes: { 'env-build': 'lan' }, excluded: ['env-lab'] });
     expect(sent.filter(({ name }) => name.startsWith('PATCH'))).toEqual([]);
 

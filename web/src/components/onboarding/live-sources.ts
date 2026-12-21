@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  ConnectPoll, ConnectSignIn, EnvironmentList, EnvironmentPatch, PairRequest, T3McpBridge,
+  ConnectPoll, ConnectSignIn, EnvironmentList, EnvironmentPatch, PairRequest,
 } from '@dusk/shared';
-import { connectorsApi } from '@/lib/connectors-api';
 import { environmentsApi, statusLabel } from '@/lib/environments-api';
 import type { ConnectSignInHandler, ConnectSignInSession, DirectPairRequest } from './ConnectT3Step';
 import { emptyMapSelection, type MapSelection } from './environments';
-import type { LocalMachine, OnboardingEnvironment, OnboardingMode, T3McpSummary } from './onboarding-types';
+import type { LocalMachine, OnboardingEnvironment, OnboardingMode } from './onboarding-types';
 
 /*
  * Setup's live sources: the machines from Connections (Phase 2) for the connect screen, and the
@@ -44,22 +43,6 @@ export function toOnboardingEnvironments(list: Pick<EnvironmentList, 'environmen
 export function toLocalMachine(list: Pick<EnvironmentList, 'environments'>): LocalMachine | null {
   const machine = list.environments.find((m) => m.thisDevice);
   return machine ? { name: machine.name, status: machine.status } : null;
-}
-
-/** T3 servers offered for reuse. Servers T3 reports as unavailable are not offered. */
-export function toT3McpSummaries(bridge: T3McpBridge): T3McpSummary[] {
-  if (!bridge.available) return [];
-  return bridge.servers
-    .filter((server) => server.status !== 'unavailable')
-    .map((server) => ({
-      id: server.name,
-      label: server.name,
-      detail: server.enabled
-        ? 'Already reused'
-        : server.capabilities.length > 0
-          ? server.capabilities.join(', ')
-          : server.endpointSummary || 'In T3',
-    }));
 }
 
 /**
@@ -143,8 +126,6 @@ export async function runConnectSignIn(
 export interface OnboardingSources {
   /** Other machines, or undefined while loading or when a preview should show its samples. */
   environments?: OnboardingEnvironment[];
-  /** T3 servers, or undefined while loading or when a preview should show its samples. */
-  t3Mcps?: T3McpSummary[];
   /**
    * The map's choices. They live here, not on the connect screen, so leaving the screen and coming
    * back shows the choices that will be applied. A preview keeps them too and applies none.
@@ -171,7 +152,6 @@ export const LIST_RECHECK_MS = 2_000;
 /** Loads the live sources while setup is open, and keeps the map's choices until setup ends. */
 export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSources {
   const [list, setList] = useState<EnvironmentList | null>(null);
-  const [bridge, setBridge] = useState<T3McpBridge | null>(null);
   const [selection, setSelection] = useState<MapSelection>(emptyMapSelection);
   // The latest choices for applyChoices, which runs before the next render.
   const selectionRef = useRef<MapSelection>(emptyMapSelection);
@@ -198,7 +178,6 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
     setSelection(emptyMapSelection);
     appliesRef.current = mode === 'first-run';
     environmentsApi.list().then((next) => !cancelled && setList(next), () => undefined);
-    connectorsApi.getOverview().then((next) => !cancelled && setBridge(next.t3Bridge), () => undefined);
     return () => {
       cancelled = true;
     };
@@ -215,7 +194,6 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
 
   const machines = useMemo(() => (list ? toOnboardingEnvironments(list) : null), [list]);
   machinesRef.current = machines ?? [];
-  const servers = useMemo(() => (bridge ? toT3McpSummaries(bridge) : null), [bridge]);
   const firstRun = mode === 'first-run';
 
   const onEnvironmentsChange = useCallback((next: MapSelection) => {
@@ -280,7 +258,6 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
   }
   return {
     environments: showLive(machines),
-    t3Mcps: showLive(servers),
     selection,
     onEnvironmentsChange,
     onSignInT3Connect: firstRun ? onSignInT3Connect : undefined,

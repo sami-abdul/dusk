@@ -1,62 +1,209 @@
-import { ArrowLeft, Check, FileUp, ShieldCheck } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, Check, ScanSearch } from 'lucide-react';
 import {
-  chosenCount,
-  monogram,
-  NO_CONNECTORS,
-  OAUTH_CONNECTORS,
-  SAMPLE_T3_MCPS,
-  toggleOAuth,
-  toggleReuse,
-} from './connectors';
-import type {
-  ConnectorIntents,
-  OnboardingMode,
-  OnboardingPreferencesPatch,
-  T3McpSummary,
-} from './onboarding-types';
+  BRAND,
+  OAUTH_COMPLETE_CHANNEL,
+  type ConnectorSetupResponse,
+  type ConnectorSetupService,
+  type ConnectRequest,
+  type ConnectResponse,
+  type OAuthStartResponse,
+} from '@dusk/shared';
+import { connectorsApi } from '@/lib/connectors-api';
+import { ConnectPanel, type ConnectValues } from '../connectors/ConnectPanel';
+import { ServiceLogo } from '../connectors/service-logos';
+import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
-const NEUTRAL_BADGE = 'linear-gradient(135deg,#334155,#475569)';
+/** The calls this screen makes. Tests pass their own. */
+export interface ConnectorsStepApi {
+  getSetup: () => Promise<ConnectorSetupResponse>;
+  runMachineCheck: () => Promise<ConnectorSetupResponse>;
+  connect: (id: string, request: ConnectRequest) => Promise<ConnectResponse>;
+  startOAuth: (id: string) => Promise<OAuthStartResponse>;
+}
+
+const DEFAULT_API: ConnectorsStepApi = {
+  getSetup: connectorsApi.getSetup,
+  runMachineCheck: connectorsApi.runMachineCheck,
+  connect: connectorsApi.connect,
+  startOAuth: (id) => connectorsApi.startOAuth(id),
+};
+
+const message = (err: unknown) => (err instanceof Error && err.message ? err.message : 'Something went wrong. Try again.');
+
+/** The second line of a row: how it is connected, or what it brings. */
+export function serviceSubline(service: ConnectorSetupService): string {
+  if (service.status === 'connected') {
+    const via =
+      service.authMode === 'gh_cli' ? ' through the GitHub CLI' : service.authMode === 'settings_file' ? ` with ${service.id}.env` : '';
+    return service.accountLabel && service.authMode !== 'settings_file'
+      ? `Connected as ${service.accountLabel}${via}`
+      : `Connected${via}`;
+  }
+  if (service.status === 'expired') return 'Needs you to connect it again';
+  if (service.status === 'error') return 'Connected, but the last check failed';
+  return service.blurb;
+}
 
 /**
- * Screen 4: tools. MCP servers already paired in T3 are one tap to reuse, and the ones picked are
- * turned on when a first run is committed, the same as one tap in Settings. GitHub, Linear, Gmail
- * and Slack are marked for OAuth with their scope shown, and an MCP file comes in only on request:
- * both stay intents until their own consent step in Settings, Connectors.
+ * Screen 4: tools. Every service in the catalog that setup offers, each with its own Connect that
+ * finishes on this screen: the GitHub CLI's sign-in, a key in the settings files, a pasted key, or
+ * OAuth where this install has a client ID. The machine check runs only when the user presses it,
+ * and its plan is shown first.
  */
 export function ConnectorsStep({
   mode,
-  intents,
-  t3Mcps,
-  onPrefsChange,
   touch,
   onContinue,
   onBack,
+  api = DEFAULT_API,
 }: {
   mode: OnboardingMode;
-  intents: ConnectorIntents;
-  t3Mcps?: readonly T3McpSummary[];
-  onPrefsChange: (patch: OnboardingPreferencesPatch) => void;
   touch: boolean;
   onContinue: () => void;
   onBack: () => void;
+  api?: ConnectorsStepApi;
 }) {
-  const mcps = t3Mcps ?? (mode === 'preview' ? SAMPLE_T3_MCPS : []);
-  const set = (patch: Partial<ConnectorIntents>) => onPrefsChange({ connectorIntents: patch });
-  const chosen = chosenCount(intents);
+  const [setup, setSetup] = useState<ConnectorSetupResponse | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<Record<string, ConnectValues>>({});
+
+  const load = useCallback(async () => {
+    try {
+      setSetup(await api.getSetup());
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(message(err));
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // A sign-in finished in its own window: read the list again.
+  useEffect(() => {
+    if (typeof BroadcastChannel !== 'function') return;
+    const channel = new BroadcastChannel(OAUTH_COMPLETE_CHANNEL);
+    channel.onmessage = () => void load();
+    return () => channel.close();
+  }, [load]);
+
+  const replace = (service: ConnectorSetupService) =>
+    setSetup((prev) => (prev ? { ...prev, services: prev.services.map((s) => (s.id === service.id ? service : s)) } : prev));
+
+  const runCheck = async () => {
+    setChecking(true);
+    setCheckError(null);
+    try {
+      setSetup(await api.runMachineCheck());
+    } catch (err) {
+      setCheckError(message(err));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const connect = async (service: ConnectorSetupService, request: ConnectRequest) => {
+    setBusy(service.id);
+    setRowError(({ [service.id]: _drop, ...rest }) => rest);
+    try {
+      const { service: next } = await api.connect(service.id, request);
+      replace(next);
+      setOpen(null);
+      // The key leaves the page once it is stored.
+      setValues(({ [service.id]: _done, ...rest }) => rest);
+    } catch (err) {
+      setRowError((prev) => ({ ...prev, [service.id]: message(err) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const signIn = async (service: ConnectorSetupService) => {
+    setBusy(service.id);
+    setRowError(({ [service.id]: _drop, ...rest }) => rest);
+    try {
+      const started = await api.startOAuth(service.id);
+      window.open(started.authorizationUrl, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      setRowError((prev) => ({ ...prev, [service.id]: message(err) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const services = setup?.services ?? [];
+  const connected = services.filter((s) => s.status === 'connected').length;
+  const check = setup?.lastCheck ?? null;
+
+  const checkPanel = (
+    <section className="onb-check" data-onb-check aria-labelledby="onb-check-title">
+      <div className="onb-check-head">
+        <ScanSearch aria-hidden="true" />
+        <strong id="onb-check-title">Check this machine</strong>
+      </div>
+      {check ? (
+        <ul className="onb-check-list" data-onb-check-result>
+          {check.sources.map((source) => (
+            <li key={source.source} data-state={source.state} data-onb-check-source={source.source}>
+              <span className="onb-check-label">{source.label}</span>
+              <span>{source.summary}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <>
+          <p className="onb-check-intro">
+            {BRAND.name} can look for tools you already signed in to. It reads only these, and only when you press the button:
+          </p>
+          <ul className="onb-check-list" data-onb-check-plan>
+            {(setup?.plan ?? []).map((item) => (
+              <li key={item.source} data-onb-plan-source={item.source}>
+                <span className="onb-check-label">{item.label}</span>
+                <span>{item.detail}</span>
+              </li>
+            ))}
+          </ul>
+          {setup && !setup.t3Reachable && (
+            <p className="onb-check-note" data-onb-t3-note>
+              {BRAND.name} is not paired with T3 yet, so it cannot ask T3 which tools your agents use. Pair on the Connect your
+              T3 step, or check the rest now.
+            </p>
+          )}
+        </>
+      )}
+      {checkError && (
+        <p className="onb-status" data-tone="warn" role="alert">
+          {checkError}
+        </p>
+      )}
+      <button
+        type="button"
+        className="onb-btn"
+        data-variant="ink"
+        data-size="xs"
+        data-onb-run-check
+        disabled={checking || !setup}
+        onClick={() => void runCheck()}
+      >
+        {checking ? 'Checking…' : check ? 'Check again' : 'Check this machine'}
+      </button>
+    </section>
+  );
 
   return (
     <StepLayout
       step={4}
       title="Connect your tools"
-      copy="Reuse what's in T3 or link with OAuth. No disk scanning, ever."
-      extra={
-        <p className="onb-privacy" data-onb-privacy>
-          <ShieldCheck aria-hidden="true" />
-          {BRAND.name} never sweeps your disk or reads hidden credentials.
-        </p>
-      }
+      copy="Bring in the rest of your work. Pull requests, issues and email that need you show up next to your agents' asks."
+      extra={checkPanel}
       foot={
         <button type="button" className="onb-link" onClick={onBack}>
           <ArrowLeft className="size-3" aria-hidden="true" /> Back
@@ -65,125 +212,79 @@ export function ConnectorsStep({
     >
       <div className="onb-float" data-fit data-onb-connectors>
         <div className="onb-float-head">
-          <span className="onb-float-title">Connectors</span>
-          {mcps.length > 0 && (
-            <span className="onb-pill" data-tone="ok">
-              {mcps.length} ready in T3
+          <span className="onb-float-title">Your tools</span>
+          {connected > 0 && (
+            <span className="onb-pill" data-tone="ok" data-onb-connected-count>
+              {connected} connected
             </span>
           )}
         </div>
 
         <div className="onb-float-body">
-          <div className="onb-conn-group">
-            <div className="onb-section-label" id="onb-conn-t3">
-              Already in T3
-            </div>
-            {mcps.length > 0 ? (
-              <div className="onb-conn-grid" role="group" aria-labelledby="onb-conn-t3">
-                {mcps.map((mcp) => {
-                  const on = intents.reuseT3.includes(mcp.id);
-                  return (
-                    <button
-                      key={mcp.id}
-                      type="button"
-                      className="onb-tile"
-                      data-onb-reuse={mcp.id}
-                      aria-pressed={on}
-                      title={mcp.detail}
-                      onClick={() => set(toggleReuse(intents, mcp.id))}
-                    >
-                      <span className="onb-tile-badge" style={{ background: NEUTRAL_BADGE }} aria-hidden="true">
-                        {monogram(mcp.label)}
-                      </span>
-                      <span className="min-w-0">
-                        <strong className="truncate">{mcp.label}</strong>
-                        <span className="onb-scope">{on ? 'Reusing' : 'In T3'}</span>
-                      </span>
-                      {on && <Check className="onb-tile-check" aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="onb-empty" data-onb-no-mcps>
-                No MCP servers are paired in T3 yet.
-              </p>
-            )}
-          </div>
-
-          <div className="onb-conn-group">
-            <div className="onb-section-label" id="onb-conn-oauth">
-              Link with OAuth
-            </div>
-            <div className="onb-conn-grid" role="group" aria-labelledby="onb-conn-oauth">
-              {OAUTH_CONNECTORS.map((connector) => {
-                const on = intents.oauth.includes(connector.id);
-                return (
-                  <button
-                    key={connector.id}
-                    type="button"
-                    className="onb-tile"
-                    data-onb-oauth={connector.id}
-                    aria-pressed={on}
-                    aria-label={`${connector.label}, ${connector.scope.toLowerCase()}`}
-                    title={connector.detail}
-                    onClick={() => set(toggleOAuth(intents, connector.id))}
-                  >
-                    <span className="onb-tile-badge" style={{ background: connector.background }} aria-hidden="true">
-                      {connector.monogram}
-                    </span>
-                    <span className="min-w-0">
-                      <strong>{connector.label}</strong>
-                      <span className="onb-scope">{connector.scope}</span>
-                    </span>
-                    {on && <Check className="onb-tile-check" aria-hidden="true" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="onb-conn-group">
-            <div className="onb-section-label">Bring your own</div>
-            <button
-              type="button"
-              className="onb-tile w-full"
-              data-onb-mcp-file
-              aria-pressed={intents.mcpFileImportRequested}
-              onClick={() => set({ mcpFileImportRequested: !intents.mcpFileImportRequested })}
-            >
-              <span className="onb-tile-badge" style={{ background: NEUTRAL_BADGE }} aria-hidden="true">
-                <FileUp className="size-3.5" />
-              </span>
-              <span className="min-w-0">
-                <strong>Import MCP file</strong>
-                <span className="onb-tile-sub">
-                  {intents.mcpFileImportRequested ? 'You pick the file after setup' : `Opt-in. ${BRAND.name} reads only the file you pick.`}
-                </span>
-              </span>
-              {intents.mcpFileImportRequested && <Check className="onb-tile-check" aria-hidden="true" />}
-            </button>
-          </div>
-
-          {chosen > 0 && (
-            <p className="onb-status mt-2.5" data-tone="ok" role="status" data-onb-conn-summary>
-              <Check aria-hidden="true" /> {chosen} selected. {BRAND.name} asks for consent after setup.
+          {loadError && (
+            <p className="onb-status" data-tone="warn" role="alert" data-onb-connectors-error>
+              Could not load your tools: {loadError}{' '}
+              <button type="button" className="onb-link" onClick={() => void load()}>
+                Try again
+              </button>
             </p>
           )}
+          <ul className="onb-svc-list" aria-label="Tools you can connect">
+            {services.map((service) => {
+              const isOpen = open === service.id;
+              const isConnected = service.status === 'connected';
+              const panelId = `onb-svc-panel-${service.id}`;
+              return (
+                <li key={service.id} className="onb-svc" data-onb-service={service.id} data-status={service.status}>
+                  <div className="onb-svc-row">
+                    <ServiceLogo id={service.id} name={service.name} />
+                    <span className="onb-svc-text">
+                      <strong>{service.name}</strong>
+                      <span className="onb-svc-sub">{serviceSubline(service)}</span>
+                      {service.usedBy.length > 0 && !isConnected && (
+                        <span className="onb-svc-hint" data-onb-used-by>
+                          Your agents use it in {service.usedBy.join(', ')}
+                        </span>
+                      )}
+                    </span>
+                    {isConnected ? (
+                      <span className="onb-pill" data-tone="ok">
+                        <Check aria-hidden="true" /> Connected
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="onb-btn"
+                        data-size="xs"
+                        data-onb-connect={service.id}
+                        aria-expanded={isOpen}
+                        aria-controls={panelId}
+                        onClick={() => setOpen(isOpen ? null : service.id)}
+                      >
+                        {isOpen ? 'Close' : 'Connect'}
+                      </button>
+                    )}
+                  </div>
+                  {isOpen && !isConnected && (
+                    <ConnectPanel
+                      id={panelId}
+                      service={service}
+                      values={values[service.id] ?? {}}
+                      onValues={(next) => setValues((prev) => ({ ...prev, [service.id]: next }))}
+                      busy={busy === service.id}
+                      error={rowError[service.id] ?? null}
+                      onConnect={(request) => void connect(service, request)}
+                      onSignIn={() => void signIn(service)}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </div>
 
         <div className="onb-float-foot">
-          <button
-            type="button"
-            className="onb-link"
-            data-onb-skip-connectors
-            onClick={() => {
-              if (chosenCount(intents) > 0) onPrefsChange({ connectorIntents: { ...NO_CONNECTORS } });
-              onContinue();
-            }}
-          >
-            Skip for now
-          </button>
+          <span className="onb-foot-note">{connected === 0 ? 'Connect any of these now or later in Settings.' : ''}</span>
           <button type="button" className="onb-btn" data-variant="glow" data-onb-continue aria-keyshortcuts="Enter" onClick={onContinue}>
             Continue {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>

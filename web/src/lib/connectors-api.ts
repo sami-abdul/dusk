@@ -1,7 +1,8 @@
 import { ApiError, notifyUnauthorized } from './api';
 
 import type {
-  ConnectorHealthResponse, ConnectorProbeResponse, ConnectorsOverviewResponse, DismissNudgeResponse,
+  ConnectorHealthResponse, ConnectorProbeResponse, ConnectorsOverviewResponse, ConnectorSetupResponse,
+  ConnectRequest, ConnectResponse, DismissNudgeResponse,
   McpImportPreviewResponse, OAuthStartResponse, RemoteMcpServer, RemoteMcpTransport, T3McpReuseEntry,
   WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared';
@@ -45,6 +46,19 @@ async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const connectorsApi = {
   getOverview: () => connectorFetch<ConnectorsOverviewResponse>('/api/connectors'),
+  /** Setup's tools list, the machine check's plan and its last result. */
+  getSetup: () => connectorFetch<ConnectorSetupResponse>('/api/connectors/setup'),
+  /** Runs the machine check. Call it only after the user agreed to it. */
+  runMachineCheck: () =>
+    connectorFetch<ConnectorSetupResponse>('/api/connectors/machine-check', {
+      method: 'POST',
+      body: JSON.stringify({ consent: true }),
+    }),
+  connect: (connectorId: string, request: ConnectRequest) =>
+    connectorFetch<ConnectResponse>(`/api/connectors/${encodeURIComponent(connectorId)}/connect`, {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }),
 
   startOAuth: (
     connectorId: string,

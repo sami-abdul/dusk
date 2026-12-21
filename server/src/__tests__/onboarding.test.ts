@@ -328,17 +328,15 @@ describe('onboarding store: draft, commit, replay', () => {
         ],
       },
       { maintenanceModel: { rulesOnly: false, providerInstanceId: 'x y', model: 'm', effort: null } },
-      { connectorIntents: { oauth: ['dropbox'] } },
+      { connectorIntents: { oauth: ['github'] } },
       { unknownField: true },
     ];
     for (const body of bad) expect(onboardingStatePatchSchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
     const good = onboardingStatePatchSchema.parse({
       quietHours: { timezone: 'Europe/London' },
       workspaceOverrides: [{ clusterId: 'ws:a', label: '  Payments   API ' }],
-      connectorIntents: { oauth: ['github', 'github', 'linear'] },
     });
     expect(good.workspaceOverrides?.[0].label).toBe('Payments API');
-    expect(good.connectorIntents?.oauth).toEqual(['github', 'linear']);
   });
 });
 

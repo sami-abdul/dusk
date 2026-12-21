@@ -94,10 +94,10 @@ import {
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
 import { isValidPushEndpoint } from './services/push.js';
+import { readEnvValue } from './collectors/tracker-credentials.js';
 import {
   applyQuietHours,
   maintenanceToAutomationPatch,
-  OnboardingApplyError,
   OnboardingAwarePushService,
   OnboardingScanner,
   OnboardingStore,
@@ -566,7 +566,10 @@ export async function createApp(opts?: {
       CreateConnectorRuntimeOptions,
       'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
     >
-  >;
+  > & {
+    /** Stand-ins for the machine check's GitHub CLI and agent app files, for tests. */
+    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles'>;
+  };
 }) {
   const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
@@ -1635,14 +1638,6 @@ export async function createApp(opts?: {
         configureAutomationTimer();
       }
       sync.emitSnapshot();
-      // T3 servers picked on the tools screen are turned on now, the same as one tap in Settings.
-      // OAuth accounts wait for their own consent screen in Settings, Connectors.
-      const failed = await connectorRuntime.t3McpReuse.reuseServers(preferences.connectorIntents.reuseT3);
-      if (failed.length > 0) {
-        throw new OnboardingApplyError(
-          `Your choices are saved, but ${failed.join(', ')} could not be turned on. Turn them on in Settings, Connectors.`
-        );
-      }
     },
   });
 
@@ -4278,6 +4273,15 @@ export async function createApp(opts?: {
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
+    setup: {
+      t3: { agentMcpServers: () => environments.localAgentMcpServers(), online: () => environments.localOnline() },
+      // Whether the file has a key, never the key: the connector keeps reading it from the file.
+      settingsFileHasKey: (id) =>
+        id === 'linear'
+          ? Boolean(readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']))
+          : Boolean(readEnvValue(config.planeEnvFile, ['PLANE_API_KEY'])),
+      ...opts?.connectors?.setup,
+    },
   });
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);

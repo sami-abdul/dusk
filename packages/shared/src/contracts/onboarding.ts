@@ -47,27 +47,11 @@ export interface WorkspaceClusterOverride {
   mergeInto?: string;
 }
 
-/** Connectors the connectors screen offers to link with OAuth. Each is in the connector catalog. */
-export const OAUTH_CONNECTOR_IDS = ['github', 'linear', 'gmail', 'slack'] as const;
-export type OAuthConnectorId = (typeof OAUTH_CONNECTOR_IDS)[number];
-
-/**
- * What the operator asked for on the connectors screen. It records intent only: the connectors
- * platform links each one later, behind its own consent step.
- */
-export interface ConnectorIntents {
-  /** Names of MCP servers the paired T3 already holds. */
-  reuseT3: string[];
-  oauth: OAuthConnectorId[];
-  mcpFileImportRequested: boolean;
-}
-
 export interface OnboardingPreferences {
   maintenanceModel: MaintenanceModelConfig | null;
   quietHours: QuietHoursConfig;
   alerts: AlertPreferences;
   workspaceOverrides: WorkspaceClusterOverride[];
-  connectorIntents: ConnectorIntents;
 }
 
 export interface OnboardingPreferencesPatch {
@@ -75,7 +59,6 @@ export interface OnboardingPreferencesPatch {
   quietHours?: Partial<QuietHoursConfig>;
   alerts?: Partial<AlertPreferences>;
   workspaceOverrides?: WorkspaceClusterOverride[];
-  connectorIntents?: Partial<ConnectorIntents>;
 }
 
 /** `PATCH /api/onboarding/state`. */
@@ -234,7 +217,6 @@ export function defaultOnboardingPreferences(): OnboardingPreferences {
     quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: null },
     alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
     workspaceOverrides: [],
-    connectorIntents: { reuseT3: [], oauth: [], mcpFileImportRequested: false },
   };
 }
 
@@ -245,7 +227,6 @@ export function mergePreferences(base: OnboardingPreferences, patch: OnboardingP
     quietHours: { ...base.quietHours, ...patch.quietHours },
     alerts: { ...base.alerts, ...patch.alerts },
     workspaceOverrides: patch.workspaceOverrides ?? base.workspaceOverrides,
-    connectorIntents: { ...base.connectorIntents, ...patch.connectorIntents },
   };
 }
 
@@ -254,7 +235,6 @@ export function combinePatches<T extends OnboardingPreferencesPatch>(a: T, b: T)
   const out: T = { ...a, ...b };
   if (a.quietHours || b.quietHours) out.quietHours = { ...a.quietHours, ...b.quietHours };
   if (a.alerts || b.alerts) out.alerts = { ...a.alerts, ...b.alerts };
-  if (a.connectorIntents || b.connectorIntents) out.connectorIntents = { ...a.connectorIntents, ...b.connectorIntents };
   return out;
 }
 

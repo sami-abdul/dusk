@@ -6,7 +6,6 @@ import type { CardKind } from '../types.js';
 import {
   ONBOARDING_STEP_COUNT,
   alertPreferencesSchema,
-  connectorIntentsSchema,
   defaultOnboardingPreferences,
   installKindSchema,
   maintenanceModelConfigSchema,
@@ -121,16 +120,11 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
   const quiet = quietHoursConfigSchema.safeParse({ ...defaults.quietHours, ...record(source.quietHours) });
   const alerts = alertPreferencesSchema.safeParse({ ...defaults.alerts, ...record(source.alerts) });
   const overrides = workspaceOverridesSchema.safeParse(source.workspaceOverrides ?? []);
-  const intents = connectorIntentsSchema.safeParse({
-    ...defaults.connectorIntents,
-    ...record(source.connectorIntents),
-  });
   return {
     maintenanceModel: maintenance.success ? maintenance.data : null,
     quietHours: quiet.success ? quiet.data : defaults.quietHours,
     alerts: alerts.success ? alerts.data : defaults.alerts,
     workspaceOverrides: overrides.success ? overrides.data : [],
-    connectorIntents: intents.success ? intents.data : defaults.connectorIntents,
   };
 }
 

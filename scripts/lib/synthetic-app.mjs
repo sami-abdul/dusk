@@ -1490,6 +1490,16 @@ export async function bootSyntheticApp() {
     configOverride: config,
     // The fixture seeds after startup, so the empty database would otherwise open onboarding.
     onboardingAutoStart: false,
+    // The machine check never reads this host's GitHub CLI or agent app settings.
+    connectors: {
+      setup: {
+        ghSignIn: async () => ({ installed: true, login: 'operator' }),
+        readAgentFiles: () => [
+          { agent: 'Claude Code', state: 'found', servers: [{ name: 'linear', host: 'mcp.linear.app', hints: [] }] },
+          { agent: 'Codex', state: 'missing', servers: [] },
+        ],
+      },
+    },
   });
 
   seedCards(store, nowMs, threads);

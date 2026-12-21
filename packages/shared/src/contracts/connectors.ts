@@ -20,7 +20,14 @@ export type ConnectorSendPolicy = (typeof CONNECTOR_SEND_POLICIES)[number];
 export const CONNECTOR_STATUSES = ['disconnected', 'connected', 'expired', 'error', 'disabled'] as const;
 export type ConnectorConnectionStatus = (typeof CONNECTOR_STATUSES)[number];
 
-export const CONNECTOR_AUTH_MODES = ['oauth_pkce', 'local_demo', 't3_reuse', 'remote_oauth'] as const;
+/**
+ * How a connector was connected. `api_key`: a key the user pasted, stored encrypted. `gh_cli`: the
+ * GitHub CLI's own sign-in, with no token kept by Dusk. `settings_file`: a key in Dusk's own
+ * `linear.env` or `plane.env`, which Dusk does not copy.
+ */
+export const CONNECTOR_AUTH_MODES = [
+  'oauth_pkce', 'local_demo', 't3_reuse', 'remote_oauth', 'api_key', 'gh_cli', 'settings_file',
+] as const;
 export type ConnectorAuthMode = (typeof CONNECTOR_AUTH_MODES)[number];
 
 /** Which workspaces a connector feeds: every one, or the listed ones. */
@@ -273,4 +280,105 @@ export interface DismissNudgeResponse {
   connectorId: string;
   dismissedAt: string;
   dismissedNudges: string[];
+}
+
+// ---- Setup: connecting tools on the spot ----
+
+/** The ways a service can be connected, in the order they are offered. */
+export const CONNECT_METHODS = ['gh_cli', 'settings_file', 'api_key', 'oauth'] as const;
+export type ConnectMethod = (typeof CONNECT_METHODS)[number];
+
+/** One field of a key form. Only `apiKey` is secret; the others are stored beside it in the clear. */
+export interface ApiKeyField {
+  id: 'apiKey' | 'baseUrl' | 'workspace' | 'site' | 'email';
+  label: string;
+  secret: boolean;
+  placeholder: string;
+  /** Used when the field is left empty. */
+  defaultValue?: string;
+  optional?: boolean;
+}
+
+export interface ApiKeyForm {
+  fields: ApiKeyField[];
+  /** Where the user makes a key, in the service's own settings. */
+  helpUrl: string;
+  /** One line on what to pick when making the key. */
+  helpText: string;
+}
+
+/** A service as setup's tools screen shows it. */
+export interface ConnectorSetupService {
+  id: string;
+  name: string;
+  /** What the service brings to the inbox, in a few words. */
+  blurb: string;
+  sendPolicy: ConnectorSendPolicy;
+  status: ConnectorConnectionStatus;
+  authMode: ConnectorAuthMode | null;
+  accountLabel: string | null;
+  /** The methods this host can offer now, best first. Empty when none works yet. */
+  methods: ConnectMethod[];
+  apiKey: ApiKeyForm | null;
+  /** The GitHub CLI login the last check found, for the `gh_cli` method. */
+  ghLogin: string | null;
+  /** The agent apps the last check saw using this service, such as `Claude Code`. */
+  usedBy: string[];
+}
+
+export const MACHINE_CHECK_SOURCES = ['gh_cli', 't3', 'agent_files', 'settings_files'] as const;
+export type MachineCheckSource = (typeof MACHINE_CHECK_SOURCES)[number];
+
+/** One thing the check would look at, in words, before it looks. */
+export interface MachineCheckPlanItem {
+  source: MachineCheckSource;
+  label: string;
+  detail: string;
+}
+
+/** What one source of the check found, or why it found nothing. */
+export interface MachineCheckSourceResult {
+  source: MachineCheckSource;
+  label: string;
+  /** `found`: something was found. `none`: looked and found nothing. `unavailable`: could not look. */
+  state: 'found' | 'none' | 'unavailable';
+  summary: string;
+}
+
+/** An MCP server an agent app uses, with no value from its settings. */
+export interface MachineCheckMcpFinding {
+  name: string;
+  /** The catalog service it points at, when one matches. */
+  serviceId: string | null;
+  /** Agent apps that use it, such as `Claude Code` or `Codex`. */
+  usedBy: string[];
+}
+
+export interface MachineCheckResult {
+  checkedAt: string;
+  sources: MachineCheckSourceResult[];
+  ghLogin: string | null;
+  mcpServers: MachineCheckMcpFinding[];
+  /** Services whose key is in Dusk's own settings files. */
+  settingsFileServices: string[];
+}
+
+/** `GET /api/connectors/setup`. */
+export interface ConnectorSetupResponse {
+  services: ConnectorSetupService[];
+  plan: MachineCheckPlanItem[];
+  lastCheck: MachineCheckResult | null;
+  /** Whether Dusk can ask this device's T3 now. */
+  t3Reachable: boolean;
+}
+
+/** `POST /api/connectors/:id/connect`. */
+export type ConnectRequest =
+  | { method: 'gh_cli' }
+  | { method: 'settings_file' }
+  | { method: 'api_key'; values: Partial<Record<ApiKeyField['id'], string>> };
+
+export interface ConnectResponse {
+  ok: true;
+  service: ConnectorSetupService;
 }

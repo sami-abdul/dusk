@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   ConnectorHealthMonitor,
+  createDefaultHealthProbeTransport,
   type HealthProbeTransport,
 } from './health-monitor.js';
+import { ConnectorSetup, type ConnectorSetupDeps } from './machine-check.js';
 import {
   OAuthPkceManager,
   type OAuthHttpTransport,
@@ -30,6 +32,8 @@ export * from './t3-mcp-reuse.js';
 export * from './mcp-import.js';
 export * from './routes.js';
 export * from './url-secrets.js';
+export * from './api-keys.js';
+export * from './machine-check.js';
 
 /**
  * Connector states that stop a send even while a token is stored, each with the reason shown to the
@@ -55,6 +59,8 @@ export interface CreateConnectorRuntimeOptions {
   probeTransport?: HealthProbeTransport;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  /** For setup's machine check: this device's T3, the settings files, the GitHub CLI and agent files. */
+  setup?: Pick<ConnectorSetupDeps, 't3' | 'settingsFileHasKey' | 'ghSignIn' | 'readAgentFiles'>;
 }
 
 /**
@@ -68,11 +74,14 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     vaultDir: opts.vaultDir,
     masterKey: opts.masterKey,
   });
+  const probeTransport = opts.probeTransport ?? createDefaultHealthProbeTransport();
   const healthMonitor = new ConnectorHealthMonitor({
     connectorStore,
     tokenStore,
-    probeTransport: opts.probeTransport,
+    probeTransport,
     now: opts.now,
+    ghSignIn: opts.setup?.ghSignIn,
+    settingsFileHasKey: opts.setup?.settingsFileHasKey,
   });
   const oauthManager = new OAuthPkceManager({
     tokenStore,
@@ -130,7 +139,17 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
   };
   const sendGuard = new OutboundSendGuard({ now: opts.now, linkedAccount });
 
+  const setup = new ConnectorSetup({
+    connectorStore,
+    tokenStore,
+    oauthManager,
+    probeTransport,
+    now: opts.now,
+    ...opts.setup,
+  });
+
   return {
+    setup,
     connectorStore,
     tokenStore,
     oauthManager,

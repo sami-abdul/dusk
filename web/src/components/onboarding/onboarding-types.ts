@@ -8,7 +8,6 @@ import {
 
 // The API records and the rules the server also applies come from the shared contracts.
 export {
-  OAUTH_CONNECTOR_IDS,
   ONBOARDING_STEP_COUNT,
   applyClusterOverrides,
   combinePatches,
@@ -18,12 +17,10 @@ export {
 } from '@dusk/shared';
 export type {
   AlertPreferences,
-  ConnectorIntents,
   InstallKind,
   MaintenanceModelCandidate,
   MaintenanceModelConfig,
   MobilePairSession,
-  OAuthConnectorId,
   OnboardingPreferences,
   OnboardingPreferencesPatch,
   OnboardingStateDto,
@@ -79,13 +76,6 @@ export interface LocalMachine {
 
 /** Where pairing this device stands after the operator continues from the connect screen. */
 export type LocalConnectState = { status: 'idle' } | { status: 'connecting' } | { status: 'failed'; message: string };
-
-/** An MCP server T3 already holds, offered for one-tap reuse. `id` is the server's name in T3. */
-export interface T3McpSummary {
-  id: string;
-  label: string;
-  detail: string;
-}
 
 export function browserTimeZone(): string | null {
   try {

@@ -43,6 +43,20 @@ const peerLink = z.object({
   urls: z.array(z.string().max(2048)).max(32).optional(), status: z.string().max(40).optional(),
 });
 const LINK_STATUSES = ['reachable', 'unreachable', 'expired'] as const;
+// `tools.agentMcpServers`: the MCP servers T3 found in the user's agent apps. Only the name, the
+// transport's type and address and the agents in `sources` are read; env, headers and values are not.
+const agentMcpServer = z.object({
+  name: z.string().max(200),
+  transport: z.object({ type: z.string().max(20).optional(), url: z.string().max(2048).optional() }).passthrough().optional(),
+  sources: z.array(z.object({ agent: z.string().max(80).optional(), driver: z.string().max(80).optional() }).passthrough()).max(50).optional(),
+}).passthrough();
+
+/** An MCP server an agent app uses, as T3 reported it, with nothing but names and an address host. */
+export interface AgentMcpServer {
+  name: string;
+  host: string | null;
+  agents: string[];
+}
 
 /** An environment the server links to, as it reported it. The adapter checks the fields before use. */
 export interface PeerLink {
@@ -355,6 +369,24 @@ export class RpcClient {
       const { environmentId, label, urls = [], status } = parsed.data;
       const known = LINK_STATUSES.find((s) => s === status);
       return [{ environmentId, label, urls, status: known ?? 'unknown' }];
+    });
+  }
+
+  /** The MCP servers T3 found in the user's agent apps, reduced to names and address hosts. */
+  async agentMcpServers(): Promise<AgentMcpServer[]> {
+    const raw = z.object({ servers: z.array(z.unknown()).max(500) }).parse(await this.call('tools.agentMcpServers', {}));
+    return raw.servers.flatMap((item) => {
+      const parsed = agentMcpServer.safeParse(item);
+      if (!parsed.success) return [];
+      const { name, transport, sources = [] } = parsed.data;
+      let host: string | null = null;
+      try {
+        if (transport?.url) host = new URL(transport.url).hostname.toLowerCase() || null;
+      } catch {
+        host = null;
+      }
+      const agents = [...new Set(sources.map((s) => (s.agent ?? s.driver ?? '').trim()).filter(Boolean))].slice(0, 8);
+      return [{ name: name.trim(), host, agents }];
     });
   }
 

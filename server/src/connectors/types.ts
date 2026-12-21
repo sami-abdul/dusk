@@ -9,6 +9,7 @@ export type {
   ConnectorAuthMode, ConnectorCategory, ConnectorConnectionStatus, ConnectorHealthResponse, ConnectorNudgeRule,
   ConnectorPrivacyPolicy, ConnectorProbeResponse, ConnectorProbeResult, ConnectorPublicItem,
   ConnectorRecoveryAlertCard, ConnectorScopeDetail, ConnectorSendPolicy, ConnectorsOverviewResponse,
+  ConnectorSetupResponse, ConnectResponse,
   DiscoveredT3McpServer, DismissNudgeResponse, McpImportPreviewResponse, McpImportPreviewResult,
   McpImportPreviewServer, OAuthStartResponse, OAuthStartResult, RemoteMcpTransport, T3McpBridge, T3McpReuseEntry,
   WorkspaceRoute, WorkspaceRouteMode,
@@ -68,7 +69,9 @@ export interface StoredOAuthToken {
   expiresAt: string | null;
   obtainedAt: string;
   accountLabel: string | null;
-  authMode: 'oauth_pkce' | 'local_demo';
+  authMode: 'oauth_pkce' | 'local_demo' | 'api_key';
+  /** For `api_key`: settings stored beside the key, such as Plane's workspace. Never secret. */
+  settings?: Record<string, string>;
 }
 
 /**
@@ -81,7 +84,7 @@ export interface TokenMetadataSummary {
   expiresAt: string | null;
   obtainedAt: string | null;
   accountLabel: string | null;
-  authMode: 'oauth_pkce' | 'local_demo' | null;
+  authMode: 'oauth_pkce' | 'local_demo' | 'api_key' | null;
   isExpired: boolean;
 }
 

@@ -63,7 +63,6 @@ export function isOnboardingState(value: unknown): value is OnboardingStateDto {
     isRecord(prefs.quietHours) &&
     isRecord(prefs.alerts) &&
     Array.isArray(prefs.workspaceOverrides) &&
-    isRecord(prefs.connectorIntents) &&
     isRecord(value.mobile) &&
     isRecord(value.environment)
   );

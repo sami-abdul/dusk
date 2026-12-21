@@ -97,6 +97,29 @@ async function main() {
     await cdp.waitFor(`document.body.innerText.includes('All connectors healthy')`, 'health');
     await shot('health-light');
 
+    // Settings, Connectors, then the setup tour's tools screen, replayed from Settings
+    await browser.navigate(`${synthetic.baseUrl}/?view=settings&tab=connectors`);
+    await cdp.waitFor(`Boolean(document.querySelector('[data-connectors-view]'))`, 'connectors view');
+    await shot('settings-connectors-light');
+    await browser.navigate(`${synthetic.baseUrl}/?view=settings`);
+    await cdp.waitFor(`Boolean(document.querySelector('[data-onb-replay]'))`, 'setup replay button');
+    await cdp.click('[data-onb-replay]', 'replay setup');
+    for (let step = 1; step < 4; step++) {
+      await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '${step}'`, `setup step ${step}`);
+      await sleep(900);
+      await cdp.click('[data-onb-continue]', `continue from step ${step}`);
+    }
+    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '4'`, 'setup step 4');
+    await shot('setup-tools-light');
+    // After the machine check, with GitHub's ways to connect open
+    if (await cdp.evalJs(`Boolean(document.querySelector('[data-onb-run-check]'))`)) {
+      await cdp.click('[data-onb-run-check]', 'check this machine');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'check result');
+      await cdp.click('[data-onb-connect="github"]', 'connect GitHub');
+      await shot('setup-tools-checked-light');
+    }
+    await cdp.click('[data-onb-close]', 'close the replay');
+
     // Phone: the queue, then the same urgent card
     await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
     await cdp.click('[data-nav="inbox"]', 'Needs you tab');

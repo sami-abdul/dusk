@@ -720,7 +720,7 @@ export class OAuthPkceManager {
     return {
       connectorId: entry.id,
       status: 'connected',
-      authMode: tokenRecord.authMode,
+      authMode: tokenRecord.authMode === 'local_demo' ? 'local_demo' : 'oauth_pkce',
       tokenMetadata: this.tokenStore.getTokenMetadata(entry.id, nowMs),
     };
   }
