@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { slackProbeVerdict } from '../connectors/health-monitor.js';
 import type { CommsItem } from '../types.js';
 import type { LinkedHttpResponse, LinkedItem, LinkedReader } from './types.js';
@@ -13,7 +12,7 @@ export const messageServices = {
   'outlook-zoho': 'https://graph.microsoft.com/v1.0/me/',
 };
 export function refused(id: Provider, res: LinkedHttpResponse) {
-  return res.status === 401 || res.status === 403 || (id === 'slack' &&
+  return res.status === 401 || (id === 'slack' &&
     slackProbeVerdict(JSON.stringify(res.body)).kind === 'auth');
 }
 
@@ -21,6 +20,7 @@ interface Inbound {
   thread: string;
   id: string;
   sender: string;
+  senderId?: string;
   recipient: string;
   from?: string;
   subject: string;
@@ -39,18 +39,25 @@ const slackMessage = z.object({
   bot_id: z.string().optional(), subtype: z.string().optional(),
 });
 
-async function slack(read: Read, offset: number): Promise<Page> {
+interface SlackPage {
+  generation: number;
+  cursor: string;
+  offset: number;
+  names: Map<string, string>;
+}
+
+async function slack(read: Read, state: SlackPage): Promise<Page> {
   const me = z.object({ user_id: z.string().min(1) }).parse(await read('auth.test')).user_id;
   const { channels, response_metadata } = z.object({
     response_metadata: z.object({ next_cursor: z.string().optional() }).optional(), channels: z.array(z.object({
     id: z.string().regex(/^[DC][A-Z0-9]+$/), name: z.string().optional(),
     is_im: z.boolean().optional(), is_member: z.boolean().optional(),
-  })) }).parse(await read('conversations.list?types=im,public_channel&exclude_archived=true&limit=200'));
+  })) }).parse(await read('conversations.list?types=im,public_channel&exclude_archived=true&limit=200' +
+    (state.cursor ? '&cursor=' + encodeURIComponent(state.cursor) : '')));
   const items: Inbound[] = [];
   // History is per conversation. Bound the fan-out on large teams and prefer direct messages.
   const joined = channels.filter(c => c.is_im || c.is_member).sort((a,b) => Number(!!b.is_im) - Number(!!a.is_im));
-  const start = offset % (joined.length || 1);
-  const page = joined.slice(start).concat(joined.slice(0, start)).slice(0, 10);
+  const page = joined.slice(state.offset, state.offset + 10);
   for (const channel of page) {
     const { messages } = z.object({ messages: z.array(slackMessage) }).parse(
       await read(`conversations.history?channel=${channel.id}&limit=15`));
@@ -58,15 +65,31 @@ async function slack(read: Read, offset: number): Promise<Page> {
       if (m.user === me) break;
       if (!m.user || !m.text || m.bot_id || m.subtype) continue;
       if (!channel.is_im && !m.text.includes(`<@${me}>`)) continue;
+      if (!state.names.has(m.user)) {
+        // A missing profile or users:read permission must not suppress the actual message.
+        const result = await read('users.info?user=' + encodeURIComponent(m.user)).catch(() => null);
+        const profile = z.object({ user: z.object({
+          real_name: z.string().optional(), name: z.string().optional(),
+          profile: z.object({ display_name: z.string().optional(), real_name: z.string().optional() }).optional(),
+        }) }).safeParse(result);
+        const user = profile.data?.user;
+        const name = user?.profile?.display_name || user?.profile?.real_name || user?.real_name || user?.name;
+        if (name) state.names.set(m.user, name);
+      }
       items.push({
-        thread: channel.id, id: m.ts, sender: m.user, recipient: channel.id,
+        thread: channel.id, id: m.ts, sender: state.names.get(m.user) ?? m.user, senderId: m.user, recipient: channel.id,
         subject: channel.is_im ? 'Direct message' : '#' + (channel.name ?? channel.id),
         at: new Date(Number(m.ts) * 1000).toISOString(), text: m.text,
       });
       break;
     }
   }
-  const partial = joined.length > page.length || response_metadata?.next_cursor;
+  const partial = state.cursor || state.offset || joined.length > page.length || response_metadata?.next_cursor;
+  state.offset += page.length;
+  if (state.offset >= joined.length) {
+    state.cursor = response_metadata?.next_cursor ?? '';
+    state.offset = 0;
+  }
   return { items, scanned: partial ? page.map(c => c.id) : undefined };
 }
 
@@ -101,15 +124,24 @@ async function missive(read: Read): Promise<Page> {
 
 const graphAddress = z.object({ emailAddress: email });
 async function outlook(read: Read): Promise<Page> {
-  const page = z.object({ '@odata.nextLink': z.string().optional(), value: z.array(z.object({
+  const message = z.object({
     id: z.string().min(1), conversationId: z.string(), from: graphAddress.nullish(),
     replyTo: z.array(graphAddress).optional(), subject: z.string().nullish(), bodyPreview: z.string(),
     receivedDateTime: z.string(), isRead: z.boolean(), isDraft: z.boolean(),
-  })) }).parse(await read('mailFolders/inbox/messages?$top=30&$orderby=receivedDateTime%20desc' +
+  });
+  const page = z.object({ '@odata.nextLink': z.string().optional(), value: z.array(z.unknown()) })
+    .parse(await read('mailFolders/inbox/messages?$top=30&$orderby=receivedDateTime%20desc' +
     '&$select=id,conversationId,from,replyTo,subject,bodyPreview,receivedDateTime,isRead,isDraft'));
   const seen = new Set<string>();
   const items: Inbound[] = [];
-  for (const m of page.value) {
+  let partial = Boolean(page['@odata.nextLink']);
+  for (const raw of page.value) {
+    const parsed = message.safeParse(raw);
+    if (!parsed.success || !Number.isFinite(Date.parse(parsed.data.receivedDateTime))) {
+      partial = true;
+      continue;
+    }
+    const m = parsed.data;
     if (seen.has(m.conversationId) || m.isDraft) continue;
     seen.add(m.conversationId);
     if (m.isRead || !m.from) continue;
@@ -119,7 +151,7 @@ async function outlook(read: Read): Promise<Page> {
       subject: m.subject ?? '', text: m.bodyPreview, at: new Date(m.receivedDateTime).toISOString(),
     });
   }
-  return { items, scanned: page['@odata.nextLink'] ? [...seen] : undefined };
+  return { items, scanned: partial ? [...seen] : undefined };
 }
 
 function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem | null {
@@ -131,7 +163,7 @@ function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem |
   // Reconnecting cannot turn an answered message into a new ask. Session checks live on the
   // stored reply target and confirmation token, separate from the source event's identity.
   const externalId = createHash('sha256').update(JSON.stringify([
-    id, m.thread, m.id, m.sender, m.recipient, m.from, m.subject, m.text,
+    id, m.thread, m.id, m.senderId ?? m.sender, m.recipient, m.from, m.subject, m.text,
   ])).digest('hex');
   const comms: CommsItem = {
     id: `linked:${id}:${externalId}`, conversationKey: m.thread, sourceMessageId: m.id, linkedReply: reply,
@@ -142,8 +174,6 @@ function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem |
     sourceFile: null, threadId: null, threadLink: null,
     createdAt: m.at, updatedAt: m.at, lastInboundAt: m.at, lastActivityAt: m.at,
   };
-  const attention = classifyStoredCommsItem(id === 'outlook-zoho' ? { ...comms, channel: 'Email' } : comms);
-  if (attention.state !== 'needs_reply') return null;
   return {
     connectorId: id, externalId, reason: 'Reply', title: m.subject || comms.preview,
     where: null, from: m.sender, url: null, updatedAt: m.at, comms,
@@ -187,7 +217,7 @@ export function messageReaders(
   generationOf: (id: string) => number,
   openMessages: () => CommsItem[] = () => []
 ): Record<Provider, LinkedReader> {
-  let slackOffset = 0;
+  let slackPage: SlackPage | undefined;
   const offsets = { missive: 0, 'outlook-zoho': 0 };
   const reader = (id: Provider, collect: (read: Read) => Promise<Page>): LinkedReader => async (cred, ctx) => {
     const generation = generationOf(id);
@@ -199,7 +229,7 @@ export function messageReaders(
           url: messageServices[id] + path, method: path === 'auth.test' ? 'POST' : 'GET', headers: { Authorization: `Bearer ${cred.token}` },
         });
         if (allowMissing && res.status === 404) return undefined;
-        authFailed = refused(id, res);
+        authFailed ||= refused(id, res);
         if (res.status !== 200 || (id === 'slack' && slackProbeVerdict(JSON.stringify(res.body)).kind !== 'ok')) {
           throw new Error();
         }
@@ -212,9 +242,17 @@ export function messageReaders(
         for (const row of pending) {
           if (row.linkedReply?.generation !== generation && row.conversationKey) scanned.push(row.conversationKey);
         }
-        if (id !== 'slack') offsets[id] = await checkOlderMail(id, read, pending, scanned, offsets[id]);
+        if (id !== 'slack') {
+          try {
+            offsets[id] = await checkOlderMail(id, read, pending, scanned, offsets[id]);
+          } catch {
+            // An older item that cannot be checked stays open. Keep the successful first page.
+            offsets[id]++;
+            if (authFailed) throw new Error();
+          }
+        }
       }
-      if (generation !== generationOf(id)) throw new Error();
+      if (authFailed || generation !== generationOf(id)) throw new Error();
       return { items: items.map(m => messageItem(id, generation, m)).filter(m => m !== null), scanned };
     } catch {
       return authFailed && generation === generationOf(id)
@@ -223,9 +261,15 @@ export function messageReaders(
   };
   return {
     slack: reader('slack', async read => {
-      const page = await slack(read, slackOffset);
-      slackOffset = page.scanned ? slackOffset + page.scanned.length : 0;
-      return page;
+      const generation = generationOf('slack');
+      if (slackPage?.generation !== generation) slackPage = { generation, cursor: '', offset: 0, names: new Map() };
+      try {
+        return await slack(read, slackPage);
+      } catch (error) {
+        // Cursors may expire between polls. Restart listing with the next sync.
+        slackPage = undefined;
+        throw error;
+      }
     }),
     missive: reader('missive', missive),
     'outlook-zoho': reader('outlook-zoho', outlook),

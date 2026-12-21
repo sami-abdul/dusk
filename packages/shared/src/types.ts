@@ -187,6 +187,7 @@ export interface CommsItem {
   linkedReply?: {
     connectorId: 'slack' | 'missive' | 'outlook-zoho';
     generation: number;
+    draftSaved?: boolean;
     recipient: string;
     subject: string;
     from?: string;

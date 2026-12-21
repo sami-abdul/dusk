@@ -10,6 +10,7 @@ const subject = 'Review date';
 const ids = ['slack', 'missive', 'outlook-zoho'] as const;
 const reply = '  Thursday <3 & Friday.\nPlease confirm.  ';
 function fakeRead(url: string): LinkedHttpResponse {
+  if (url.includes('users.info')) return { status: 200, body: { ok: true, user: { profile: { display_name: 'Teammate' } } } };
   if (url.endsWith('auth.test')) return { status: 200, body: { ok: true, user_id: 'U1' } };
   if (url.includes('conversations.list')) return { status: 200, body: { ok: true, channels: [
     { id: 'D1', is_im: true }, { id: 'C2', name: 'team', is_member: true }, { id: 'C3', is_member: false },
@@ -46,7 +47,7 @@ async function fixture(refreshable = false) {
   instance = await createApp({
     dbPath: ':memory:', disableTimer: true, onboardingAutoStart: false,
     configOverride: {
-      port: 18939, t3DataDir: missing, t3CliBin: missing, t3HistoryBin: missing, t3WatchEntry: missing,
+      operatorNames: ['Avery'], port: 18939, t3DataDir: missing, t3CliBin: missing, t3HistoryBin: missing, t3WatchEntry: missing,
       vaultDir: missing, wattsonDir: missing, linearEnvFile: missing, planeEnvFile: missing,
     },
     connectors: {
@@ -124,8 +125,75 @@ describe('linked mail and chat', () => {
     for (const id of ids) await connect(id);
     await sync.syncNow(false);
     expect(store.listComms()).toHaveLength(3);
-    expect(store.listComms().filter(c => c.state === 'needs_reply')).toEqual([]);
-    expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toEqual([]);
+    const open = store.listComms().filter(c => c.state === 'needs_reply');
+    expect(open.map(c => c.channel)).toEqual(['Outlook']);
+    expect(open[0].linkedReply?.draftSaved).toBe(true);
+    expect(store.listCards('open').filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId)).toEqual([open[0].id]);
+    expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).statusCode).toBe(409);
+    expect(posts).toHaveLength(3);
+  });
+
+  it('follows Slack cursors and looks up the sender of a DM on a later page', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('slack');
+    read.mockImplementation(url => url.includes('conversations.list') && !url.includes('cursor=page%2B2')
+      ? { status: 200, body: { ok: true, channels: [], response_metadata: { next_cursor: 'page+2' } } } : fakeRead(url));
+    await sync.syncNow(false);
+    expect(store.listComms()).toHaveLength(0);
+    await sync.syncNow(false);
+    expect(store.listComms()[0].contact).toBe('Teammate');
+    expect(store.listCards('open').find(c => c.kind === 'linked_item')?.sender).toBe('Teammate');
+    await sync.syncNow(false);
+    expect(store.listComms()[0].state).toBe('needs_reply');
+  });
+
+  it('uses the operator name to classify an acknowledgment and keeps reading after a forbidden send', async () => {
+    const { store, sync, connect, read, post, submit, review } = await fixture();
+    await connect('missive');
+    await sync.syncNow(false);
+    post.mockResolvedValueOnce({ status: 403, body: null });
+    expect((await submit('missive', 'send', await review('missive'))).statusCode).toBe(403);
+    read.mockImplementation(url => {
+      const response = fakeRead(url);
+      if (url.includes('thread/messages')) (response.body as { messages: { preview: string }[] }).messages[0].preview = 'Thanks Avery!';
+      return response;
+    });
+    await sync.syncNow(false);
+    expect(store.listComms()[0].state).toBe('waiting');
+    expect(store.listCards('open').some(c => c.metadata.checkId === 'linked:missive')).toBe(false);
+  });
+
+  it('keeps new Outlook mail despite malformed senders and failed older-item lookups, and accepts lowercase grants', async () => {
+    const { store, sync, connect, read, postForm, submit, review } = await fixture();
+    postForm.mockResolvedValueOnce({ status: 200, body: JSON.stringify({ access_token: 'fake', scope: 'mail.readwrite mail.read' }) });
+    await connect('outlook-zoho');
+    await sync.syncNow(false);
+    const [item] = (fakeRead('mailFolders/inbox/messages').body as { value: Record<string, unknown>[] }).value;
+    read.mockReturnValueOnce({ status: 200, body: { value: [
+      { ...item, id: 'bad', from: { emailAddress: { address: '/O=EXCHANGE' } } },
+      { ...item, id: 'next', conversationId: 'next-conversation' },
+    ] } }).mockReturnValueOnce({ status: 500, body: null });
+    await sync.syncNow(false);
+    expect(store.listComms().map(c => c.sourceMessageId).sort()).toEqual(['msg/1=', 'next']);
+    expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).json()).toMatchObject({ draftSaved: true });
+  });
+
+  it('recovers automatically after an offline refresh and reports a broken feed without dropping its health', async () => {
+    const { store, sync, connect, expire, postForm } = await fixture(true);
+    await connect('outlook-zoho');
+    expire();
+    postForm.mockRejectedValueOnce(new Error('offline'));
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(postForm).toHaveBeenCalledTimes(3);
+    expect(store.listComms()[0].channel).toBe('Outlook');
+    vi.spyOn(sync.linkedAccounts!, 'collect').mockRejectedValueOnce(new Error('store unavailable'));
+    await sync.syncNow(false);
+    const health = store.listHealthChecks();
+    expect(health.find(h => h.id === 'linked:collection')?.state).toBe('degraded');
+    expect(health.some(h => h.id === 'linked:outlook-zoho')).toBe(true);
+    await sync.syncNow(false);
+    expect(store.listHealthChecks().some(h => h.id === 'linked:collection')).toBe(false);
   });
 
   it('keeps a failed read, raises one sign-in alert per rejected account and refuses stale replies', async () => {

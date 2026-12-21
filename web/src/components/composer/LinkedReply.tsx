@@ -44,7 +44,8 @@ export function LinkedReply({ item, onSnapshot }: {
     }
   };
 
-  if (done) return <p>{draft ? 'Draft saved in Outlook' : 'Reply sent'}</p>;
+  if (draft && (done || target.draftSaved)) return <p>Draft saved in Outlook. Open Outlook to send it.</p>;
+  if (done) return <p>Reply sent</p>;
   return (
     <div data-linked-reply className="space-y-2 text-[13px] text-[var(--ink)]">
       <p className="break-words text-[var(--ink-secondary)]">

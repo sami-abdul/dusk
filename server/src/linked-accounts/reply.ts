@@ -19,7 +19,7 @@ export function createReplyDelivery(
   return async (request: OutboundSendPayload & { commsId: string }) => {
     const item = store.getCommsById(request.commsId);
     const target = item?.linkedReply;
-    if (!target || !item?.sourceMessageId || !item.conversationKey || item.state !== 'needs_reply' ||
+    if (!target || target.draftSaved || !item?.sourceMessageId || !item.conversationKey || item.state !== 'needs_reply' ||
         target.connectorId !== request.connectorId || target.recipient !== request.recipient ||
         target.subject !== request.subject || pending.has(item.id)) return changed;
     const id = target.connectorId;
@@ -27,7 +27,7 @@ export function createReplyDelivery(
     const token = runtime.tokenStore.getToken(id);
     if (!current() || !token?.accessToken) return changed;
     const scope = id === 'slack' ? 'chat:write' : id === 'missive' ? 'drafts:write' : 'Mail.ReadWrite';
-    if (token.authMode === 'oauth_pkce' && !token.scopes.includes(scope)) {
+    if (token.authMode === 'oauth_pkce' && !token.scopes.some(value => value.toLowerCase() === scope.toLowerCase())) {
       return { status: 403, error: 'Reconnect this account with permission to reply.' };
     }
     if (id === 'slack' && request.body.length > 4000) {
@@ -62,11 +62,13 @@ export function createReplyDelivery(
         return { status: 409, error: 'Sign in again to reply. Nothing went out.' };
       }
       const answer = res.body as { ok?: boolean; isDraft?: boolean; error?: string } | null;
+      if (res.status === 403) return { status: 403, error: 'This account cannot reply to that message.' };
       if (answer?.error === 'missing_scope') return { status: 403, error: 'Reconnect this account with permission to reply.' };
       if (res.status < 200 || res.status >= 300 || answer?.error ||
           (id === 'slack' && answer?.ok !== true) || (id === 'outlook-zoho' && answer?.isDraft !== true)) return unknown;
       store.transaction(() => {
-        store.updateCommsState(item.id, 'archived');
+        if (id === 'outlook-zoho') store.markOutlookDraftSaved(item.id);
+        else store.updateCommsState(item.id, 'archived');
       });
       return { sent: id !== 'outlook-zoho', draftSaved: id === 'outlook-zoho' };
     } catch {

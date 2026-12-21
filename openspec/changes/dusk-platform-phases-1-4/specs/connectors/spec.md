@@ -68,7 +68,7 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture
 - **THEN** Slack posts a thread reply, Missive sends an email reply or Outlook saves a draft without sending it
-- **AND** a successful write clears the ask in both views
+- **AND** a successful send clears the ask in both views, while a saved Outlook draft keeps the ask open and prevents a duplicate draft
 
 #### Scenario: The linked account or the message changes
 - **WHEN** a user confirms a reply to a superseded message or a previous sign-in

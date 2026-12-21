@@ -1,4 +1,5 @@
 import type { HealthCheck } from '@dusk/shared/types';
+import { classifyStoredCommsItem } from '../collectors/comms.js';
 import type { RuntimeConfig } from '../types.js';
 import {
   connectorName,
@@ -76,7 +77,7 @@ export function refusedSummary(connectorId: string): string {
  * account's failure never touches another's cards. Nothing here logs a credential or an answer.
  */
 export async function collectLinkedAccounts(
-  config: Pick<RuntimeConfig, 'workspaces'>,
+  config: Pick<RuntimeConfig, 'workspaces'> & Partial<Pick<RuntimeConfig, 'operatorNames'>>,
   deps: LinkedFeedDeps,
   nowIso = new Date().toISOString()
 ): Promise<LinkedFeedResult> {
@@ -126,6 +127,7 @@ export async function collectLinkedAccounts(
     }
     const route = deps.route(id);
     const items = res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
+    let count = 0;
     for (const item of items) {
       // Only the account route may place mail in an isolated workspace. Ignore sender-controlled text.
       const workspace = item.comms
@@ -133,17 +135,20 @@ export async function collectLinkedAccounts(
         : linkedItemWorkspace(config, route, item);
       const card = linkedItemCard(item, workspace, nowIso);
       if (item.comms) {
-        comms.push({ ...item.comms, workspace });
+        const team = config.workspaces.find(ws => ws.id === workspace)?.teamMemberNames;
+        const row = { ...item.comms, workspace };
+        if (classifyStoredCommsItem(row, config.operatorNames, team).state !== 'needs_reply') continue;
+        comms.push(row);
         card.metadata.commsId = item.comms.id;
         card.body += '\n\n' + item.comms.preview;
         card.items = [];
       }
       cards.push(card);
+      count++;
     }
     // A list cut short at the service or here is not proof that a missing item cleared.
     if (res.scanned) scanned.set(id, res.scanned);
     else if (!res.truncated && res.items.length <= MAX_ITEMS_PER_ACCOUNT) settled.add(id);
-    const count = items.length;
     health.push(
       linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)
     );

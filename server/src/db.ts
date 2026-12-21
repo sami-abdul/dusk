@@ -2758,7 +2758,9 @@ export class Store {
         item.lastInboundAt ?? null,
         item.lastActivityAt ?? null,
         eventKey,
-        item.linkedReply ? JSON.stringify(item.linkedReply) : null
+        item.linkedReply ? JSON.stringify({
+          ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
+        }) : null
       );
   }
 
@@ -2778,6 +2780,12 @@ export class Store {
       removed++;
     }
     return removed;
+  }
+
+  markOutlookDraftSaved(id: string): void {
+    // A draft is not a sent reply. Keep the original ask and prevent duplicate drafts.
+    this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.draftSaved', json('true'))
+      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(id);
   }
 
   private closeLinkedCommsCard(id: string): void {

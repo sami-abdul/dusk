@@ -1,3 +1,4 @@
+import { OAuthPkceError } from '../connectors/oauth-pkce.js';
 import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
@@ -63,7 +64,13 @@ export function createLinkedAccountsProvider(
           const grant = runtime.connectorStore.getGeneration(entry.id) + ':' + token.expiresAt;
           if (attempted.get(entry.id) === grant) return;
           attempted.set(entry.id, grant);
-          await runtime.oauthManager.refreshToken(entry.id).catch(() => undefined);
+          try {
+            await runtime.oauthManager.refreshToken(entry.id);
+          } catch (err) {
+            const refused = err instanceof OAuthPkceError &&
+              (err.details?.providerError === 'invalid_grant' || err.code === 'SCOPE_ESCALATION');
+            if (!refused) attempted.delete(entry.id);
+          }
         }
       }));
     },

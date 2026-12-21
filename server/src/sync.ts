@@ -1629,6 +1629,12 @@ export class SyncEngine {
     if (linkedRes) {
       extraHealth.push(...linkedRes.health);
       extraAlertCards.push(...linkedRes.alertCards);
+    } else if (this.linkedAccounts) {
+      extraHealth.push({
+        id: 'linked:collection', category: 'connector', name: 'Linked accounts', state: 'degraded',
+        summary: 'Could not read linked accounts. Existing cards stay open.', detail: null,
+        repairHint: 'Check your connections in Settings.', lastCheckedAt: nowIso, lastSuccessAt: null,
+      });
     }
 
     this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
@@ -1861,6 +1867,7 @@ export class SyncEngine {
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
     const preservedHealth = storedHealth.filter((h) => {
       if (freshHealthIds.has(h.id)) return false;
+      if (!linkedRes && this.linkedAccounts && h.id.startsWith('linked:')) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;
