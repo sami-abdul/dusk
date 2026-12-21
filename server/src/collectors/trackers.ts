@@ -1,5 +1,5 @@
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
-import { readEnvValue } from './tracker-credentials.js';
+import { readTrackerFileKey, trackerDisconnected } from './tracker-credentials.js';
 import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
   type TrackerEntity, type TrackerGroup,
@@ -66,6 +66,8 @@ export interface LinkedTrackerAccess {
   headers?: Record<string, string>;
   baseUrl?: string;
   workspace?: string;
+  /** The connector's generation when the key was taken, so a read for a gone account is dropped. */
+  generation?: number;
 }
 
 /** Whether a tracker read used a linked account's key, because its settings file holds none. */
@@ -75,20 +77,30 @@ export function linkedTrackerKeyInUse(
   linked?: LinkedTrackerAccess | null
 ): boolean {
   if (source === 'linear') {
-    return !readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) && Boolean(linked?.authorization);
+    return !readTrackerFileKey(config, 'linear') && Boolean(linked?.authorization);
   }
-  return !readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']) && Boolean(linked?.headers);
+  return !readTrackerFileKey(config, 'plane') && Boolean(linked?.headers);
 }
 
-export async function collectLinearTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<{
+/** What a tracker read found. `disconnected` means the person disconnected it, so its stored items go. */
+export interface TrackerReadResult {
   items: OwnedTrackerItem[];
   error: string | null;
-}> {
-  // The settings file wins, so a host set up by hand reads as it always has.
-  const apiKey = readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) ?? linked?.authorization ?? null;
-  if (!apiKey) {
-    return { items: [], error: 'Linear API key file not configured' };
-  }
+  disconnected?: boolean;
+}
+
+/** No key anywhere: a tracker the person disconnected, or one nobody set up. */
+function noKey(config: RuntimeConfig, tracker: 'linear' | 'plane', error: string): TrackerReadResult {
+  return trackerDisconnected(config, tracker)
+    ? { items: [], error: `${error}: disconnected in Connectors`, disconnected: true }
+    : { items: [], error };
+}
+
+export async function collectLinearTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
+  // The settings file wins, so a host set up by hand reads as it always has, unless the person
+  // disconnected Linear in Connectors.
+  const apiKey = readTrackerFileKey(config, 'linear') ?? linked?.authorization ?? null;
+  if (!apiKey) return noKey(config, 'linear', 'Linear API key file not configured');
 
   const todayPkt = getTodayPkt();
   // Initiatives are read only when a workspace claims issues by initiative.
@@ -382,7 +394,7 @@ function resolvePlaneAccess(
   config: RuntimeConfig,
   linked?: LinkedTrackerAccess | null
 ): { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean } | { error: string } {
-  const fileKey = readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']);
+  const fileKey = readTrackerFileKey(config, 'plane');
   const useLinked = !fileKey && Boolean(linked?.headers);
   const baseUrl = (useLinked ? linked?.baseUrl : null) || config.planeBaseUrl || (useLinked ? 'https://api.plane.so' : '');
   const workspace = (useLinked ? linked?.workspace : null) || config.planeWorkspaceSlug;
@@ -392,12 +404,13 @@ function resolvePlaneAccess(
   return { baseUrl, workspace, headers, linkedKey: useLinked };
 }
 
-export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<{
-  items: OwnedTrackerItem[];
-  error: string | null;
-}> {
+export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
   const access = resolvePlaneAccess(config, linked);
-  if ('error' in access) return { items: [], error: access.error };
+  if ('error' in access) {
+    // Without a key, a Disconnect is told apart from a tracker nobody set up.
+    const keyed = Boolean(readTrackerFileKey(config, 'plane')) || Boolean(linked?.headers);
+    return keyed ? { items: [], error: access.error } : noKey(config, 'plane', access.error);
+  }
   const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders, linkedKey } = access;
 
   const todayPkt = getTodayPkt();
@@ -776,7 +789,7 @@ export async function mutateLinearIssue(
   linked?: LinkedTrackerAccess | null
 ): Promise<{ ok: boolean; detail: string }> {
   // The same key the collector read the item with: the settings file, else a linked account's.
-  const apiKey = readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) ?? linked?.authorization ?? null;
+  const apiKey = readTrackerFileKey(config, 'linear') ?? linked?.authorization ?? null;
   if (!apiKey) return { ok: false, detail: 'Linear API key missing' };
   const rawId = issueId.replace(/^linear:/, '');
 

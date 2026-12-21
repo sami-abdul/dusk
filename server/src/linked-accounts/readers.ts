@@ -120,9 +120,21 @@ const GITLAB_ACTIONS: Record<string, string> = {
   marked: 'To do',
 };
 
+/** The host and path a site's address names, lower case, or the address itself when it does not parse. */
+function siteOf(address: string): string {
+  try {
+    const url = new URL(address);
+    return (url.host + url.pathname.replace(/\/+$/, '')).toLowerCase();
+  } catch {
+    return address.toLowerCase();
+  }
+}
+
 /** GitLab's to-do list is exactly what waits on the user there. */
 export const readGitLab: LinkedReader = async (cred, ctx) => {
   const base = (cred.settings.baseUrl ?? 'https://gitlab.com').replace(/\/+$/, '');
+  // Ids are per server, so the server is part of each item's id.
+  const server = siteOf(base);
   const headers: Record<string, string> =
     cred.via === 'oauth' ? { Authorization: `Bearer ${cred.token ?? ''}` } : { 'PRIVATE-TOKEN': cred.token ?? '' };
   const items: LinkedItem[] = [];
@@ -145,7 +157,8 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
       const action = str(row.action_name) ?? 'marked';
       items.push({
         connectorId: 'gitlab',
-        externalId: `todo-${id}`,
+        externalId: `${server}/todo-${id}`,
+        legacyExternalId: `todo-${id}`,
         reason: GITLAB_ACTIONS[action] ?? 'To do',
         title,
         where: str(rec(row.project).path_with_namespace),
@@ -229,7 +242,9 @@ export const readJira: LinkedReader = async (cred, ctx) => {
       const overdue = Boolean(due && due < today);
       items.push({
         connectorId: 'jira',
-        externalId: key,
+        // Keys repeat across sites, so the site is part of each item's id.
+        externalId: `${siteOf(site)}/${key}`,
+        legacyExternalId: key,
         reason: overdue ? 'Overdue' : due ? 'Due' : 'High priority',
         title: `${key} ${title}`,
         where: str(rec(fields.project).name),
