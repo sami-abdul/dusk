@@ -635,11 +635,14 @@ type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' 
  * which says when a run an ask names only by its ID started, or which run started when it says.
  * A run's placeholder that closed already passes its closure: a read holding a copy of the report its
  * answer recorded, older than the one recorded, finds no answer after that copy, as for `laterHuman`,
- * and never moves back the time recorded for when the report was finished.
+ * and never moves back the time recorded for when the report was finished. Nor does any read find an
+ * answer written before that time, whatever time the thread list gave the placeholder.
  */
 export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed = true, runs: Iterable<RunStart> = []): Closed | null {
   const { marks } = evidence;
-  const askAt = time(ask.askAt);
+  // A placeholder filed before its run's report was finished is weighed from when that report was
+  // finished, once its answer recorded it: a person's message written earlier answered something else.
+  const askAt = Math.max(time(ask.askAt), ask.kind === 'failed' && isPlaceholder(ask) ? time(ask.closure?.reportAt) : -Infinity);
   const index = marks.findIndex((m) => m.id === ask.askId);
   // A person's message answers the ask when written after it, or at the same moment and listed after
   // it, in T3's order. One written before it answers an earlier ask, never this one, wherever it sits.

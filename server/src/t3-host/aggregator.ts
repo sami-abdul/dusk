@@ -376,8 +376,11 @@ export class EnvironmentAggregator {
       // longer waits on that run, whatever a full read shows of its report. So did a person who
       // answered the same failure before under its other name, its report or its run's placeholder,
       // unless all that answer was is a message of the report's own moment that this read lists first.
-      const settled = this.asks.answeredFailures(environmentId, threadId)
-        .filter((s) => !(s.closure?.tie && s.closure.by && first(anchorOf(s)).has(s.closure.by)));
+      const failures = this.asks.answeredFailures(environmentId, threadId);
+      const settled = failures.filter((s) => !(s.closure?.tie && s.closure.by && first(anchorOf(s)).has(s.closure.by)));
+      // A copy of a report older than the one an answer on the thread recorded: T3 sent it before that
+      // report was finished, so a person's message it lists after the copy may have come before the report.
+      const outdated = (ask: AskInput) => failures.some((s) => s.closure?.report === ask.askId && time(s.closure.reportAt) > time(ask.askAt));
       const answers = new Map<AskInput, Closure>();
       for (const ask of found) {
         if (ask.kind !== 'failed') continue;
@@ -390,8 +393,9 @@ export class EnvironmentAggregator {
         }
         // A report that names its run, first seen with a person's answer to it, is filed closed with
         // that run, so a later read that holds neither still finds the run answered and opens no
-        // placeholder for it, even when the thread list named no run until then.
-        if (closed && !isPlaceholder(ask) && state.evidence.marks.some((m) => m.id === ask.askId && m.runId)) {
+        // placeholder for it, even when the thread list named no run until then. An outdated copy of
+        // the report is never filed: the answer recorded for that report stands.
+        if (closed && !isPlaceholder(ask) && state.evidence.marks.some((m) => m.id === ask.askId && m.runId) && !outdated(ask)) {
           this.asks.fileAnswered(ask, closed);
         }
       }
