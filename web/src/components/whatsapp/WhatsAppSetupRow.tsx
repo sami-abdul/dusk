@@ -11,13 +11,15 @@ export interface WhatsAppSetupRowProps {
   /** Replaced in tests. */
   api?: WhatsAppConnectPanelProps['api'];
   initiallyOpen?: boolean;
+  /** Told whenever the row turns connected or not, so the step can count it. */
+  onConnectedChange?: (connected: boolean) => void;
 }
 
 /**
  * WhatsApp in setup's tools list. It has no sign-in: Connect opens the same panel as Settings,
  * which asks for the Mac's permission and then for the chats to read.
  */
-export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = false }: WhatsAppSetupRowProps) {
+export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = false, onConnectedChange }: WhatsAppSetupRowProps) {
   const [open, setOpen] = useState(initiallyOpen);
   const [saved, setSaved] = useState(false);
   const [offMac, setOffMac] = useState(false);
@@ -38,6 +40,9 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
       live = false;
     };
   }, [client]);
+  useEffect(() => {
+    onConnectedChange?.(saved && !offMac);
+  }, [saved, offMac, onConnectedChange]);
   // Off the Mac there is nothing to connect, so setup does not offer it.
   if (offMac) return null;
   return (
