@@ -1389,19 +1389,40 @@ export class SyncEngine {
     } catch {
       // Keep the settings files only.
     }
+    // Each tracker's account when its read starts, whatever key it reads with: a linked key or a
+    // settings file. Every connect and Disconnect moves it on.
+    const trackerGenerations: Partial<Record<'linear' | 'plane', number>> = {};
+    for (const source of ['linear', 'plane'] as const) {
+      try {
+        const generation = this.linkedAccounts?.generation(source);
+        if (generation !== undefined) trackerGenerations[source] = generation;
+      } catch {
+        // No check without a connector store.
+      }
+    }
+    // Whether each read uses the linked key, decided once with the keys it starts with. A Disconnect
+    // during the read changes what the settings file says, not which key this read sent.
+    const keyInUse = (source: 'linear' | 'plane') => {
+      try {
+        return linkedTrackerKeyInUse(this.config, source, linkedTrackers[source]);
+      } catch {
+        return false;
+      }
+    };
+    const linkedKeyInUse = { linear: keyInUse('linear'), plane: keyInUse('plane') };
     const [linearRes, planeRes, linkedRes] = await Promise.all([
       collectLinearTrackers(this.config, linkedTrackers.linear),
       collectPlaneTrackers(this.config, linkedTrackers.plane),
       this.linkedAccounts?.collect(this.config).catch(() => null) ?? Promise.resolve(null),
     ]);
-    return { linearRes, planeRes, linkedRes, linkedTrackers };
+    return { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse };
   }
 
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
     // Only account I/O can overlap the fast watcher. Join it before taking any T3
     // snapshot, so the full pass cannot overwrite a newer ask with an older read.
     this.readingAccounts = true;
-    let { linearRes, planeRes, linkedRes, linkedTrackers } = await this.readAccounts().finally(() => {
+    let { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse } = await this.readAccounts().finally(() => {
       this.readingAccounts = false;
     });
     if (this.fastInFlight) {
@@ -1465,7 +1486,7 @@ export class SyncEngine {
     for (const [source, res] of [['linear', linearRes], ['plane', planeRes]] as const) {
       if (!res.error || !/\bHTTP 40[13]\b/.test(res.error)) continue;
       try {
-        if (linkedTrackerKeyInUse(this.config, source, linkedTrackers[source]) &&
+        if (linkedKeyInUse[source] &&
             this.linkedAccounts?.reportRefused(source, linkedTrackers[source]?.generation)) {
           refusedLinked.add(source);
         }
@@ -1662,15 +1683,14 @@ export class SyncEngine {
     const trackerReads = { linear: linearRes, plane: planeRes };
     const changedTrackers = new Set<'linear' | 'plane'>();
     for (const source of ['linear', 'plane'] as const) {
-      const access = linkedTrackers[source];
-      if (access?.generation === undefined || linkedGeneration(source) === access.generation) continue;
-      if (!linkedTrackerKeyInUse(this.config, source, access)) continue;
+      const started = trackerGenerations[source];
+      if (started === undefined || linkedGeneration(source) === started) continue;
       refusedLinked.delete(source);
       changedTrackers.add(source);
       // An error keeps the tracker's cards as they were. Its Health row stays as it was too.
       trackerReads[source] = {
         items: [],
-        error: `${connectorName(source)} changed accounts during the read. The next pass reads the new one.`,
+        error: `${connectorName(source)} was disconnected or connected again during the read. The next pass reads it as it is now.`,
       };
     }
     [linearRes, planeRes] = [trackerReads.linear, trackerReads.plane];

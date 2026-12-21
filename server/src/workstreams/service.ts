@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readEnvValue, readTrackerFileKey } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { Tracker, TrackerSnapshot } from '../types.js';
@@ -32,6 +33,8 @@ export const CACHE_MS = 120_000;
 export const COLD_RETRY_MS = 15_000;
 /** The longest a tracker's own `Retry-After` holds back that early read. */
 export const MAX_COLD_RETRY_MS = 60_000;
+/** How many times one request reads again when the accounts change under it. */
+const MAX_READS_PER_GET = 3;
 
 const SAFE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
 
@@ -65,11 +68,15 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   /** Until when a source that failed with nothing cached is left alone, as its tracker asked. */
   let coolUntil = 0;
   let pending: Promise<SourceSnapshot> | undefined;
-  const previous = new Map<Tracker, { rows: SourceWorkstream[]; at: number }>();
+  /** The last good read of each tracker, and the account it was read with. */
+  const previous = new Map<Tracker, { rows: SourceWorkstream[]; at: number; account: string }>();
   let previousPrs: GitHubPr[] = [];
 
-  async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number }> {
-    const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
+  /**
+   * Which key each tracker reads with now, and a name for that account that holds no secret: the
+   * linked account's generation, which every connect and Disconnect moves on, and a hash of the key.
+   */
+  function chooseKeys() {
     const enabled = (tracker: Tracker) => config.workspaces.some(ws => ws.trackerSources?.includes(tracker));
     let linked: ReturnType<NonNullable<TrackerDependencies['linkedAccess']>> = null;
     try {
@@ -93,18 +100,37 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       };
       if (planeConfig.planeWorkspaceSlug) plane = { key: { ...linkedPlaneHeaders }, config: planeConfig };
     }
-    const linear = enabled('linear') &&
-      (readTrackerFileKey(config, 'linear', readKey) || linked?.linear?.authorization || null);
+    const linearFileKey = enabled('linear') ? readTrackerFileKey(config, 'linear', readKey) : null;
+    const linear = enabled('linear') && (linearFileKey || linked?.linear?.authorization || null);
+    const accounts = new Map<Tracker, string>();
+    const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+    if (plane) {
+      accounts.set('plane', planeFileKey
+        ? 'file:' + hash([plane.key, plane.config.planeBaseUrl, plane.config.planeWorkspaceSlug])
+        : `linked:${linked?.plane?.generation ?? ''}:` + hash([plane.key, plane.config.planeBaseUrl, plane.config.planeWorkspaceSlug]));
+    }
+    if (linear) {
+      accounts.set('linear', linearFileKey ? 'file:' + hash(linear) : `linked:${linked?.linear?.generation ?? ''}:` + hash(linear));
+    }
+    return { plane, linear, accounts };
+  }
+
+  async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number; stale: boolean }> {
+    const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
+    const { plane, linear, accounts } = chooseKeys();
     if (plane) {
       const read = plane;
       sources.set('plane', () => readPlane(read.config, read.key, request, deps.plane));
     }
     if (linear) sources.set('linear', () => readLinear(config, linear, request));
     const configured = [...sources.keys()];
-    for (const tracker of previous.keys()) if (!sources.has(tracker)) previous.delete(tracker);
+    // Rows read with another account, or a tracker no longer read, are never shown again.
+    for (const [tracker, cached] of previous) {
+      if (!sources.has(tracker) || cached.account !== accounts.get(tracker)) previous.delete(tracker);
+    }
     if (!configured.length) {
       previousPrs = [];
-      return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS };
+      return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS, stale: false };
     }
 
     const unavailable: TrackerSnapshot['unavailable'] = [];
@@ -112,13 +138,20 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       Promise.allSettled([...sources.values()].map(load => load())),
       readGitHub(config, deps.runGh, previousPrs),
     ]);
+    // An account disconnected or replaced during the read: nothing it read is kept or returned, and
+    // the caller reads again with the account there now.
+    const accountsNow = chooseKeys().accounts;
+    if (configured.some((tracker) => accountsNow.get(tracker) !== accounts.get(tracker)) ||
+        [...accountsNow.keys()].some((tracker) => !accounts.has(tracker))) {
+      return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS, stale: true };
+    }
     const workstreams: SourceWorkstream[] = [];
     const times: number[] = [];
     let cold = false;
     let asked = 0;
     results.forEach((result, index) => {
       const tracker = configured[index];
-      if (result.status === 'fulfilled') previous.set(tracker, { rows: result.value, at: now() });
+      if (result.status === 'fulfilled') previous.set(tracker, { rows: result.value, at: now(), account: accounts.get(tracker)! });
       else {
         unavailable.push(tracker);
         // The other sources still show. One with nothing cached shows nothing, so it is asked again soon.
@@ -144,6 +177,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       cold,
       // Every source is read again together, so a longer wait a tracker asked for holds them all back.
       retryMs: cold ? Math.max(COLD_RETRY_MS, Math.min(asked, MAX_COLD_RETRY_MS)) : CACHE_MS,
+      stale: false,
     };
   }
 
@@ -153,15 +187,23 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   function get(force = false) {
     if (pending) return pending;
     if (!force && snapshot && now() < expiresAt) return Promise.resolve(snapshot);
-    const startedIn = generation;
-    pending = refresh().then(({ result, cold, retryMs }) => {
-      if (startedIn !== generation) return result;
-      snapshot = result;
-      expiresAt = now() + retryMs;
-      coolUntil = cold ? expiresAt : 0;
-      if (cold) deps.retrySoon?.(retryMs);
-      return result;
-    }).finally(() => { pending = undefined; });
+    pending = (async () => {
+      // A read whose keys changed before it finished is thrown away and read again, so neither the
+      // cache nor anyone waiting on this read gets the old account's rows. After a few changes in a
+      // row it answers with nothing rather than keep reading.
+      for (let attempt = 0; attempt < MAX_READS_PER_GET; attempt++) {
+        const startedIn = generation;
+        const { result, cold, retryMs, stale } = await refresh();
+        if (stale || startedIn !== generation) continue;
+        snapshot = result;
+        expiresAt = now() + retryMs;
+        coolUntil = cold ? expiresAt : 0;
+        if (cold) deps.retrySoon?.(retryMs);
+        return result;
+      }
+      const configured = [...chooseKeys().accounts.keys()];
+      return { configured, workstreams: [], syncedAt: null, unavailable: configured };
+    })().finally(() => { pending = undefined; });
     return pending;
   }
 

@@ -262,7 +262,8 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     ignored = true;
     const after = service.reload();
     release();
-    expect((await before).configured).toEqual(['linear']);
+    // The request that was already waiting gets the read made after the Disconnect, not the old one.
+    expect((await before).configured).toEqual([]);
     expect((await after).configured).toEqual([]);
     expect((await service.get()).configured).toEqual([]);
   });
@@ -341,5 +342,118 @@ describe('Disconnect pressed while a tracker read is out', () => {
     expect(fx.runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
     expect(fx.store.getCardById('auto-health:linked:linear')).toBeFalsy();
     expect(fx.store.listHealthChecks().find((h) => h.id === 'connector:linear')?.summary ?? '').not.toMatch(/changed accounts/);
+  });
+});
+
+describe('nothing from an account that was swapped out is kept or returned', () => {
+  it('Workstreams never caches or returns account A once B is linked, even when B fails', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const request = vi.fn(async () => {
+      if (generation === 2) return new Response(null, { status: 503 });
+      await gate;
+      return Response.json({ data: { issues: { nodes: [{
+        id: 'i1', identifier: 'ISS-1', title: 'A', state: { name: 'Open', type: 'started' }, team: { id: 't1', name: 'TeamA' },
+      }], pageInfo: { hasNextPage: false } } } });
+    }) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: '', planeWorkspaceSlug: '', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const] }],
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      linkedAccess: () => ({ linear: { authorization: `fake-${generation}`, generation }, plane: null }),
+    });
+    const waiting = service.get();
+    generation = 2;
+    const fresh = service.reload();
+    release();
+    const titles = async (p: ReturnType<typeof service.get>) => (await p).workstreams.map((w) => w.title);
+    expect(await titles(waiting)).not.toContain('TeamA');
+    expect((await fresh).unavailable).toContain('linear');
+    expect(await titles(fresh)).not.toContain('TeamA');
+    expect(await titles(service.get())).not.toContain('TeamA');
+  });
+
+  it('Workstreams drops a read whose linked account changed even without a reload', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    const request = vi.fn(async () => {
+      const team = generation === 1 ? 'TeamA' : 'TeamB';
+      // Account B is linked while A's answer is on its way.
+      generation = 2;
+      return Response.json({ data: { issues: { nodes: [{
+        id: 'i1', identifier: 'ISS-1', title: 'A', state: { name: 'Open', type: 'started' }, team: { id: 't1', name: team },
+      }], pageInfo: { hasNextPage: false } } } });
+    }) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: '', planeWorkspaceSlug: '', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const] }],
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      linkedAccess: () => ({ linear: { authorization: `fake-${generation}`, generation }, plane: null }),
+    });
+    expect((await service.get()).workstreams.map((w) => w.title)).toEqual(['TeamB']);
+  });
+
+  it('a key check that finishes after Disconnect and a new account never replaces the new account', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let n = 0;
+    const runtime = createConnectorRuntime({
+      db: new Store(':memory:').db, masterKey: crypto.randomBytes(32), vaultDir: null, env: {},
+      allowedOrigins: new Set(), defaultOrigin: 'http://localhost',
+      probeTransport: { probe: async () => {
+        const id = ++n;
+        if (id === 1) await gate;
+        return { ok: true, status: 200, body: JSON.stringify({ data: { viewer: { name: 'account' + id } } }) };
+      } },
+    });
+    const link = (id: number) => runtime.setup.connect('linear', { method: 'api_key', values: { apiKey: 'synthetic' + id } });
+    const earlier = link(1);
+    await runtime.oauthManager.revoke('linear');
+    await link(2);
+    expect(runtime.connectorStore.getConnector('linear')?.accountLabel).toBe('account2');
+    release();
+    await expect(earlier).rejects.toMatchObject({ statusCode: 409 });
+    expect(runtime.connectorStore.getConnector('linear')?.accountLabel).toBe('account2');
+    expect(runtime.tokenStore.getToken('linear')?.accessToken).toBe('synthetic2');
+  });
+
+  it('a GitHub CLI sign-in that finishes after Disconnect is not saved', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const runtime = createConnectorRuntime({
+      db: new Store(':memory:').db, masterKey: crypto.randomBytes(32), vaultDir: null, env: {},
+      allowedOrigins: new Set(), defaultOrigin: 'http://localhost',
+      setup: { ghSignIn: async () => { await gate; return { installed: true, login: 'octo' }; } },
+    });
+    const earlier = runtime.setup.connect('github', { method: 'gh_cli' });
+    await runtime.oauthManager.revoke('github');
+    release();
+    await expect(earlier).rejects.toMatchObject({ statusCode: 409 });
+    expect(runtime.connectorStore.getConnector('github')?.status).toBe('disconnected');
+  });
+
+  it('a settings-file read that a Disconnect overtakes publishes no issue and no card', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const { fetchMock } = fakeLinear();
+    const answer = fetchMock.getMockImplementation()!;
+    let disconnected = false;
+    fetchMock.mockImplementation(async (...args) => {
+      if (!disconnected) {
+        disconnected = true;
+        await fx.runtime.oauthManager.revoke('linear');
+      }
+      return answer(...args);
+    });
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.connectorStore.isFileKeyIgnored('linear')).toBe(true);
+    expect(fx.store.listTrackerItems()).toHaveLength(0);
+    expect(trackerCards(fx.store)).toHaveLength(0);
   });
 });
