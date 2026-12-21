@@ -256,6 +256,14 @@ export class ConnectorSetup {
     const entry = getConnectorCatalogEntry(id);
     if (!entry || !(SETUP_SERVICE_ORDER as readonly string[]).includes(id)) throw new ConnectorSetupError(404, 'Unknown service.');
     const nowIso = new Date(this.now()).toISOString();
+    // Taken before anything is awaited. A Disconnect or another account connected while the check
+    // runs moves it on, and then this check's account is not saved over the one there now.
+    const generation = this.deps.connectorStore.getGeneration(id);
+    const assertSameAccount = () => {
+      if (this.deps.connectorStore.getGeneration(id) !== generation) {
+        throw new ConnectorSetupError(409, `${entry.name} was disconnected or connected again while this was checked, so nothing was saved. Try again.`);
+      }
+    };
 
     if (request.method === 'gh_cli') {
       if (id !== 'github') throw new ConnectorSetupError(400, 'Only GitHub connects through the GitHub CLI.');
@@ -265,6 +273,7 @@ export class ConnectorSetup {
           ? 'The GitHub CLI is not signed in. Run gh auth login, then try again.'
           : 'The GitHub CLI is not installed on this machine.');
       }
+      assertSameAccount();
       this.saveTokenless(id, 'gh_cli', gh.login, nowIso);
       if (this.last) this.last = { ...this.last, ghLogin: gh.login };
       return this.service(id);
@@ -299,6 +308,7 @@ export class ConnectorSetup {
         ? `${entry.name} did not accept that key. Check it and try again.`
         : `${entry.name} answered with an error (HTTP ${response.status}). Check the details and try again.`);
     }
+    assertSameAccount();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
     this.deps.tokenStore.setToken({
       connectorId: id,
