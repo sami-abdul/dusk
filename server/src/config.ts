@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BRAND } from '@dusk/shared/brand';
+import { defaultQuietHoursPkt } from './onboarding/quiet-hours.js';
 import type { RuntimeConfig, WorkspaceDefinition } from './types.js';
 
 /** The vault updater writes this file, so a folder that has it really is the operator's vault. */
@@ -278,7 +279,8 @@ export function loadConfig(
         ? userOverrides.metaThreadTitlePatterns
         : DEFAULT_META_PATTERNS,
     prReviewerRules: userOverrides.prReviewerRules ?? [],
-    quietHoursPkt: userOverrides.quietHoursPkt ?? { start: 22, end: 7 },
+    // Before setup, setup's default night in this server's own zone.
+    quietHoursPkt: userOverrides.quietHoursPkt ?? defaultQuietHoursPkt(),
     mediaRoots:
       userOverrides.mediaRoots && userOverrides.mediaRoots.length > 0
         ? userOverrides.mediaRoots
