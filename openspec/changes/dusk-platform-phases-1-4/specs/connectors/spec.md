@@ -65,6 +65,17 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 - **WHEN** two reads return the same message
 - **THEN** one Comms row and one Needs You card point to it and the card opens that conversation
 
+#### Scenario: Several Slack asks share a channel
+- **WHEN** a newer mention or an unrelated post arrives
+- **THEN** each unanswered mention stays open until the operator replies in its thread or directly to that person later in their one-to-one chat
+- **AND** an unread part of a history page cannot clear a card
+
+#### Scenario: A linked account responds slowly
+- **WHEN** a linked reader is still waiting for a service
+- **THEN** the fast T3 watcher can publish new asks
+- **AND** a single deadline covers the account's reads and preserves its cards on timeout
+- **AND** Slack reads use bounded concurrency and respect the service's retry delay
+
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture
 - **THEN** Slack posts a thread reply, Missive sends an email reply or Outlook saves a draft without sending it

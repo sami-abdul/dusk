@@ -22,6 +22,7 @@ import { runGhApi } from '../adapters/gh-api.js';
 
 const MAX_ITEMS_PER_ACCOUNT = 30;
 const READ_TIMEOUT_MS = 10_000;
+const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
 
 export interface LinkedFeedResult {
@@ -74,7 +75,7 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
     headers: req.headers,
     body: req.body,
     redirect: 'error',
-    signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+    signal: req.signal ?? AbortSignal.timeout(READ_TIMEOUT_MS),
   });
   let body: unknown = null;
   try {
@@ -82,8 +83,43 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   } catch {
     body = null;
   }
-  return { status: res.status, body };
+  const retry = res.headers.get('retry-after');
+  const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : undefined;
+  return { status: res.status, body, retryAfterMs };
 };
+
+// A per-request timeout lets a sequence of slow calls monopolise the pass. Share one
+// deadline, abort real fetches, and release the pass even when a transport ignores abort.
+async function readAccount(reader: LinkedReader, cred: LinkedCredential, ctx: Parameters<LinkedReader>[1]) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: NodeJS.Timeout;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new DOMException('Account read timed out', 'TimeoutError');
+      reject(error);
+      controller.abort(error);
+    }, cred.connectorId === 'slack' ? SLACK_BUDGET_MS : READ_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([deadline, reader(cred, {
+      signal,
+      async http(req) {
+        signal.throwIfAborted();
+        const result = await ctx.http({ ...req, signal });
+        signal.throwIfAborted();
+        return result;
+      },
+      ghApi(path) {
+        signal.throwIfAborted();
+        return ctx.ghApi(path);
+      },
+    })]);
+  } finally {
+    clearTimeout(timer!);
+    controller.abort();
+  }
+}
 
 export function refusedSummary(connectorId: string): string {
   return `${connectorName(connectorId)} no longer accepts this sign-in. Sign in again in Settings, Connectors.`;
@@ -126,7 +162,7 @@ export async function collectLinkedAccounts(
   const reads = await Promise.all(
     creds.map(async (cred: LinkedCredential) => {
       try {
-        return { cred, res: await deps.readers[cred.connectorId](cred, ctx) };
+        return { cred, res: await readAccount(deps.readers[cred.connectorId], cred, ctx) };
       } catch (err) {
         return { cred, res: { items: [], error: (err as Error).name === 'TimeoutError' ? 'timed out' : 'could not be read' } };
       }
@@ -159,7 +195,8 @@ export async function collectLinkedAccounts(
       continue;
     }
     const route = deps.route(id);
-    const items = res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
+    // Slack already bounds channels and history. Cutting that page again can hide an ask.
+    const items = id === 'slack' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
     let count = 0;
     for (const item of items) {
       // Only the account route may place mail in an isolated workspace. Ignore sender-controlled text.

@@ -36,7 +36,7 @@ export function createReplyDelivery(
     const path = id === 'slack' ? 'chat.postMessage' : id === 'missive' ? 'drafts'
       : `messages/${encodeURIComponent(item.sourceMessageId)}/createReply`;
     const body = id === 'slack' ? {
-      channel: item.conversationKey, thread_ts: item.sourceMessageId, text: escapeText(request.body),
+      channel: item.conversationKey, thread_ts: target.slackThreadTs ?? item.sourceMessageId, text: escapeText(request.body),
       mrkdwn: false, unfurl_links: false, unfurl_media: false, parse: 'none',
     } : id === 'missive' ? {
       drafts: {

@@ -111,6 +111,7 @@ export class SyncEngine {
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
+  private readingAccounts = false;
   private inFlight: Promise<DashboardSnapshot> | null = null;
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private closing = false;
@@ -1039,7 +1040,7 @@ export class SyncEngine {
   }
 
   async syncT3Fast(opts?: { force?: boolean }): Promise<T3FastWatchResult> {
-    if (this.closing || this.inFlight || this.fastInFlight) {
+    if (this.closing || (this.inFlight && !this.readingAccounts) || this.fastInFlight) {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
     const currentSig = getT3DbChangeSignature(this.config);
@@ -1379,7 +1380,30 @@ export class SyncEngine {
     });
   }
 
+  private async readAccounts() {
+    // A token vault that cannot be read leaves the trackers on their settings files, not the sync stopped.
+    let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> = { linear: null, plane: null };
+    try {
+      await this.linkedAccounts?.refreshExpired?.();
+      linkedTrackers = this.linkedAccounts?.trackerAccess() ?? linkedTrackers;
+    } catch {
+      // Keep the settings files only.
+    }
+    const [linearRes, planeRes, linkedRes] = await Promise.all([
+      collectLinearTrackers(this.config, linkedTrackers.linear),
+      collectPlaneTrackers(this.config, linkedTrackers.plane),
+      this.linkedAccounts?.collect(this.config).catch(() => null) ?? Promise.resolve(null),
+    ]);
+    return { linearRes, planeRes, linkedRes, linkedTrackers };
+  }
+
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
+    // Only account I/O can overlap the fast watcher. Join it before taking any T3
+    // snapshot, so the full pass cannot overwrite a newer ask with an older read.
+    this.readingAccounts = true;
+    let { linearRes, planeRes, linkedRes, linkedTrackers } = await this.readAccounts().finally(() => {
+      this.readingAccounts = false;
+    });
     if (this.fastInFlight) {
       try {
         await this.fastInFlight;
@@ -1387,6 +1411,7 @@ export class SyncEngine {
         // ignore fast pass error before running full sync
       }
     }
+    if (this.closing) return this.buildSnapshot();
     const todayPkt = getTodayPkt();
     this.store.remapRetiredWorkspaces(this.config, todayPkt);
     this.settledDuringSync.clear();
@@ -1432,19 +1457,6 @@ export class SyncEngine {
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = this.whatsapp?.collect().items ?? [];
-    // A token vault that cannot be read leaves the trackers on their settings files, not the sync stopped.
-    let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> = { linear: null, plane: null };
-    try {
-      await this.linkedAccounts?.refreshExpired?.();
-      linkedTrackers = this.linkedAccounts?.trackerAccess() ?? linkedTrackers;
-    } catch {
-      // Keep the settings files only.
-    }
-    let [linearRes, planeRes, linkedRes] = await Promise.all([
-      collectLinearTrackers(this.config, linkedTrackers.linear),
-      collectPlaneTrackers(this.config, linkedTrackers.plane),
-      this.linkedAccounts?.collect(this.config).catch(() => null) ?? Promise.resolve(null),
-    ]);
     // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
     // accounts do, so the dead key is not sent again on every pass. Its one sign-in card is the
     // linked account's, so the tracker's own health stays quiet. A refusal of a key the user replaced
@@ -2028,7 +2040,8 @@ export class SyncEngine {
       for (const item of this.store.listComms()) {
         if (!item.linkedReply || item.state !== 'needs_reply' || current.has(item.id)) continue;
         const id = item.linkedReply.connectorId;
-        if (linkedRes.settledConnectorIds.has(id) || linkedRes.scanned?.get(id)?.includes(item.conversationKey ?? '')) {
+        const scanned = linkedRes.scanned?.get(id);
+        if (linkedRes.settledConnectorIds.has(id) || scanned?.includes(item.conversationKey ?? '') || scanned?.includes(item.id)) {
           const card = this.store.getCardByFingerprint(item.id);
           if (card && (card.status === 'open' || card.status === 'snoozed')) {
             this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'cleared_at_source' });
