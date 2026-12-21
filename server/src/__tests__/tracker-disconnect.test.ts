@@ -125,6 +125,7 @@ function fixture(dbFile?: string) {
   });
   // The same wiring createApp does: the settings-file key is read only while the person has not disconnected it.
   config.trackerFileKeyIgnored = (id) => runtime.connectorStore.isFileKeyIgnored(id);
+  config.trackerAccessGeneration = (id) => runtime.connectorStore.getGeneration(id);
   const engine = new SyncEngine(store, config, push, voice);
   engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => ({ status: 200, body: { items: [] } }), ghApi: async () => null });
   return { store, engine, runtime, config };
@@ -262,7 +263,8 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     ignored = true;
     const after = service.reload();
     release();
-    expect((await before).configured).toEqual(['linear']);
+    // The request that was already waiting gets the read made after the Disconnect, not the old one.
+    expect((await before).configured).toEqual([]);
     expect((await after).configured).toEqual([]);
     expect((await service.get()).configured).toEqual([]);
   });
@@ -313,5 +315,319 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     } finally {
       await running.app.close();
     }
+  });
+});
+
+describe('upgrading keeps an earlier Disconnect', () => {
+  /** A database as a build before the Disconnect table left it: the same tables, without that one. */
+  function oldDatabase(write: (store: ConnectorStore) => void): string {
+    const { root } = testConfig();
+    const file = path.join(root, 'old.sqlite');
+    const old = new ConnectorStore(file);
+    old.db.exec('DROP TABLE connector_file_key_ignored');
+    write(old);
+    old.db.close();
+    return file;
+  }
+  const disconnectAt = (store: ConnectorStore, id: string, at: string) => {
+    store.bumpGeneration(id, at);
+    store.upsertConnector({ id, tier: 'tier_b', status: 'disconnected', authMode: null, updatedAt: at });
+    store.recordHealthEvent({ connectorId: id, eventType: 'token_revoked', status: 'ok', summary: 'disconnected', createdAt: at });
+  };
+
+  it('a tracker disconnected on the old build stays disconnected, and one never disconnected is still read', () => {
+    const file = oldDatabase((old) => disconnectAt(old, 'linear', '2026-12-20T10:00:00.000Z'));
+    const store = new ConnectorStore(file);
+    expect(store.isFileKeyIgnored('linear')).toBe(true);
+    expect(store.isFileKeyIgnored('plane')).toBe(false);
+  });
+
+  it('a tracker disconnected and connected again on the old build is not held back', () => {
+    const file = oldDatabase((old) => {
+      disconnectAt(old, 'plane', '2026-12-20T10:00:00.000Z');
+      old.upsertConnector({ id: 'plane', tier: 'tier_b', status: 'connected', authMode: 'api_key', updatedAt: '2026-12-20T11:00:00.000Z' });
+      old.recordHealthEvent({ connectorId: 'plane', eventType: 'probe_ok', status: 'ok', summary: 'ok', createdAt: '2026-12-20T11:00:01.000Z' });
+      // Later marked disconnected by a check, not by the person.
+      old.upsertConnector({ id: 'plane', tier: 'tier_b', status: 'disconnected', updatedAt: '2026-12-20T12:00:00.000Z' });
+    });
+    const store = new ConnectorStore(file);
+    expect(store.isFileKeyIgnored('plane')).toBe(false);
+  });
+
+  it('a status of disconnected with no Disconnect behind it is not held back', () => {
+    const file = oldDatabase((old) => old.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'disconnected' }));
+    expect(new ConnectorStore(file).isFileKeyIgnored('linear')).toBe(false);
+  });
+
+  it('a fill that fails leaves no empty table, so the next start fills it', () => {
+    const file = oldDatabase((old) => disconnectAt(old, 'linear', '2026-12-20T10:00:00.000Z'));
+    const fill = vi
+      .spyOn(ConnectorStore.prototype as unknown as { fillFileKeyIgnoredFromOldBuild: () => void }, 'fillFileKeyIgnoredFromOldBuild')
+      .mockImplementationOnce(() => { throw new Error('database is locked'); });
+    expect(() => new ConnectorStore(file)).toThrow('database is locked');
+    fill.mockRestore();
+    expect(new ConnectorStore(file).isFileKeyIgnored('linear')).toBe(true);
+  });
+
+  it('fills the table once: a database that already has it is left as it is', () => {
+    const { root } = testConfig();
+    const file = path.join(root, 'new.sqlite');
+    const first = new ConnectorStore(file);
+    disconnectAt(first, 'linear', '2026-12-20T10:00:00.000Z');
+    first.clearFileKeyIgnored('linear');
+    first.db.close();
+    expect(new ConnectorStore(file).isFileKeyIgnored('linear')).toBe(false);
+  });
+});
+
+describe('a task stops when the account changes between its requests', () => {
+  for (const source of ['linear', 'plane'] as const) {
+    it(`${source}: a Disconnect while the state lookup is out sends no write`, async () => {
+      const fx = fixture();
+      let calls = 0;
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        calls++;
+        if (calls === 1) await fx.runtime.oauthManager.revoke(source);
+        return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } }, results: [{ id: 'done', group: 'completed' }] });
+      }));
+      const res = source === 'linear'
+        ? await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null)
+        : await mutatePlaneIssue(fx.config, 'plane:p1:i1', { close: true }, null);
+      expect(calls).toBe(1);
+      expect(res).toEqual({ ok: false, detail: expect.stringMatching(/disconnected or connected to another account/) });
+    });
+  }
+
+  it('a key pasted over the old one between requests stops the change too', async () => {
+    const fx = fixture();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      fx.runtime.connectorStore.bumpGeneration('linear');
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } } });
+    }));
+    const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null);
+    expect([res.ok, calls]).toEqual([false, 1]);
+  });
+
+  it('a blank key line in linear.env falls back to the linked account for reads and changes', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.linearEnvFile, 'LINEAR_API_KEY=\n');
+    const linear = fakeLinear();
+    const res = await collectLinearTrackers(fx.config, { authorization: 'Bearer linked' });
+    expect(res.error).toBeNull();
+    await mutateLinearIssue(fx.config, 'linear:lin-1', { dueDate: '2026-12-30' }, { authorization: 'Bearer linked' });
+    expect(linear.keys.length).toBeGreaterThan(0);
+    expect(linear.keys.every((k) => k === 'Bearer linked')).toBe(true);
+  });
+
+  it('a Linear read asks for no further page after a Disconnect', async () => {
+    const fx = fixture();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      if (calls === 1) await fx.runtime.oauthManager.revoke('linear');
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'next' } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    const res = await collectLinearTrackers(fx.config, null);
+    expect(calls).toBe(1);
+    expect(res.items).toEqual([]);
+    expect(res.error).toMatch(/disconnected or connected to another account/);
+  });
+
+  it('a Plane read asks for no further page after a Disconnect', async () => {
+    const fx = fixture();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      if (calls === 1) await fx.runtime.oauthManager.revoke('plane');
+      return Response.json({ results: [{ id: 'p1', name: 'Project' }], next_page_results: true, next_cursor: '100:1:0' });
+    }));
+    const res = await collectPlaneTrackers(fx.config, null);
+    expect(calls).toBe(1);
+    expect(res.error).toMatch(/disconnected or connected to another account/);
+  });
+
+  it('createApp pins tasks to the connector generation', async () => {
+    const { root } = testConfig();
+    const running = await createApp({
+      dbPath: ':memory:', disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: { t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'none'), wattsonDir: '', vaultDir: '', t3WatchEntry: '' },
+      connectors: { vaultDir: null, masterKey: crypto.randomBytes(32) },
+    });
+    try {
+      const before = running.config.trackerAccessGeneration?.('linear');
+      await running.app.inject({ method: 'POST', url: '/api/connectors/linear/revoke' });
+      expect(running.config.trackerAccessGeneration?.('linear')).toBe((before ?? -1) + 1);
+    } finally {
+      await running.app.close();
+    }
+  });
+});
+
+
+describe('Disconnect pressed while a tracker read is out', () => {
+  it('a file key refused after a mid-read Disconnect raises no sign-in for the linked account', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken({
+      connectorId: 'linear', accessToken: 'pasted-linear-key', tokenType: 'api_key', scope: '', scopes: [], expiresAt: null,
+      obtainedAt: new Date().toISOString(), accountLabel: 'Operator', authMode: 'api_key',
+    });
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    const keys: string[] = [];
+    let disconnected = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      keys.push(String(((init?.headers ?? {}) as Record<string, string>).Authorization));
+      if (!disconnected) {
+        disconnected = true;
+        void fx.runtime.oauthManager.revoke('linear');
+      }
+      return new Response(JSON.stringify({ errors: [] }), { status: 401 });
+    }));
+    await fx.engine.syncNow(false);
+    // The read used the settings-file key, so its refusal says nothing about the linked account.
+    expect(keys[0]).toBe('file-linear-key');
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
+    expect(fx.store.getCardById('auto-health:linked:linear')).toBeFalsy();
+    expect(fx.store.listHealthChecks().find((h) => h.id === 'connector:linear')?.summary ?? '').not.toMatch(/changed accounts/);
+  });
+});
+
+describe('nothing from an account that was swapped out is kept or returned', () => {
+  it('Workstreams never caches or returns account A once B is linked, even when B fails', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const request = vi.fn(async () => {
+      if (generation === 2) return new Response(null, { status: 503 });
+      await gate;
+      return Response.json({ data: { issues: { nodes: [{
+        id: 'i1', identifier: 'ISS-1', title: 'A', state: { name: 'Open', type: 'started' }, team: { id: 't1', name: 'TeamA' },
+      }], pageInfo: { hasNextPage: false } } } });
+    }) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: '', planeWorkspaceSlug: '', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const] }],
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      linkedAccess: () => ({ linear: { authorization: `fake-${generation}`, generation }, plane: null }),
+    });
+    const waiting = service.get();
+    generation = 2;
+    const fresh = service.reload();
+    release();
+    const titles = async (p: ReturnType<typeof service.get>) => (await p).workstreams.map((w) => w.title);
+    expect(await titles(waiting)).not.toContain('TeamA');
+    expect((await fresh).unavailable).toContain('linear');
+    expect(await titles(fresh)).not.toContain('TeamA');
+    expect(await titles(service.get())).not.toContain('TeamA');
+  });
+
+  it('Workstreams drops a read whose linked account changed even without a reload', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    const request = vi.fn(async () => {
+      const team = generation === 1 ? 'TeamA' : 'TeamB';
+      // Account B is linked while A's answer is on its way.
+      generation = 2;
+      return Response.json({ data: { issues: { nodes: [{
+        id: 'i1', identifier: 'ISS-1', title: 'A', state: { name: 'Open', type: 'started' }, team: { id: 't1', name: team },
+      }], pageInfo: { hasNextPage: false } } } });
+    }) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: '', planeWorkspaceSlug: '', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const] }],
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      linkedAccess: () => ({ linear: { authorization: `fake-${generation}`, generation }, plane: null }),
+    });
+    expect((await service.get()).workstreams.map((w) => w.title)).toEqual(['TeamB']);
+  });
+
+  it('Workstreams never serves a cached read of account A once B is linked without a reload', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    const request = vi.fn(async () => Response.json({ data: { issues: { nodes: [{
+      id: 'i1', identifier: 'ISS-1', title: 'A', state: { name: 'Open', type: 'started' },
+      team: { id: 't1', name: generation === 1 ? 'TeamA' : 'TeamB' },
+    }], pageInfo: { hasNextPage: false } } } })) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: '', planeWorkspaceSlug: '', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const] }],
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      linkedAccess: () => ({ linear: { authorization: `fake-${generation}`, generation }, plane: null }),
+    });
+    expect((await service.get()).workstreams.map((w) => w.title)).toEqual(['TeamA']);
+    generation = 2;
+    expect((await service.get()).workstreams.map((w) => w.title)).toEqual(['TeamB']);
+    expect((await service.latest()).workstreams.map((w) => w.title)).toEqual(['TeamB']);
+  });
+
+  it('a key check that finishes after Disconnect and a new account never replaces the new account', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let n = 0;
+    const runtime = createConnectorRuntime({
+      db: new Store(':memory:').db, masterKey: crypto.randomBytes(32), vaultDir: null, env: {},
+      allowedOrigins: new Set(), defaultOrigin: 'http://localhost',
+      probeTransport: { probe: async () => {
+        const id = ++n;
+        if (id === 1) await gate;
+        return { ok: true, status: 200, body: JSON.stringify({ data: { viewer: { name: 'account' + id } } }) };
+      } },
+    });
+    const link = (id: number) => runtime.setup.connect('linear', { method: 'api_key', values: { apiKey: 'synthetic' + id } });
+    const earlier = link(1);
+    await runtime.oauthManager.revoke('linear');
+    await link(2);
+    expect(runtime.connectorStore.getConnector('linear')?.accountLabel).toBe('account2');
+    release();
+    await expect(earlier).rejects.toMatchObject({ statusCode: 409 });
+    expect(runtime.connectorStore.getConnector('linear')?.accountLabel).toBe('account2');
+    expect(runtime.tokenStore.getToken('linear')?.accessToken).toBe('synthetic2');
+  });
+
+  it('a GitHub CLI sign-in that finishes after Disconnect is not saved', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const runtime = createConnectorRuntime({
+      db: new Store(':memory:').db, masterKey: crypto.randomBytes(32), vaultDir: null, env: {},
+      allowedOrigins: new Set(), defaultOrigin: 'http://localhost',
+      setup: { ghSignIn: async () => { await gate; return { installed: true, login: 'octo' }; } },
+    });
+    const earlier = runtime.setup.connect('github', { method: 'gh_cli' });
+    await runtime.oauthManager.revoke('github');
+    release();
+    await expect(earlier).rejects.toMatchObject({ statusCode: 409 });
+    expect(runtime.connectorStore.getConnector('github')?.status).toBe('disconnected');
+  });
+
+  it('a settings-file read that a Disconnect overtakes publishes no issue and no card', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const { fetchMock } = fakeLinear();
+    const answer = fetchMock.getMockImplementation()!;
+    let disconnected = false;
+    fetchMock.mockImplementation(async (...args) => {
+      if (!disconnected) {
+        disconnected = true;
+        await fx.runtime.oauthManager.revoke('linear');
+      }
+      return answer(...args);
+    });
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.connectorStore.isFileKeyIgnored('linear')).toBe(true);
+    expect(fx.store.listTrackerItems()).toHaveLength(0);
+    expect(trackerCards(fx.store)).toHaveLength(0);
   });
 });
