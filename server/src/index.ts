@@ -4348,7 +4348,7 @@ export async function createApp(opts?: {
     store.close();
   });
 
-  return { app, store, sync, config };
+  return { app, store, sync, config, environments };
 }
 
 export function installShutdownHandlers(app: { close(): Promise<void> }): void {

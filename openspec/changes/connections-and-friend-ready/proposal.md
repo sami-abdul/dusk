@@ -5,13 +5,13 @@ Settings, Connections shows `0 of 0 online · No machines linked` on a host that
 ## What Changes
 
 - An existing install, or one whose setup is finished, joins this device to Connections at startup: over T3's own interface when the local server answers, or in compatibility mode when only local history can be read. A fresh install waits for setup. Disconnecting this device is remembered across restarts, and pairing it again clears that.
-- This device's paired stream adds no card of its own while the local history reader runs, so a self-paired host can never show one ask twice. An expired session on this device is renewed through the local `t3` command.
+- This device's paired stream adds no card of its own while the local history reader runs, so a self-paired host can never show one ask twice. An expired session on this device is renewed through the local `t3` command, at most once every five minutes on its own.
 - When the server started before T3 wrote its environment ID, the first verified local discovery adopts the real ID, so the two readers agree on one identity. A live run is listed once even while this device is not online.
 - Compatibility mode needs the history reader as well as T3's database files. Pairing in compatibility mode never replaces this device's T3 route or its stored session.
 - Setup pairs this device when the operator continues from the connect screen, and the import preview treats a connected T3 with no threads as an empty T3, not as a reason to show the sample.
 - Without the history reader, the server does not start it on every sync and the inbox shows no partial-coverage banner.
 - Each paired machine that advertises peer links reports the environments it links to in T3 (`peerLinks.names`, and `peerLinks.list` when the session may read it). This device's own pairing asks for `access:read` so it can read their addresses. `GET /api/environments` lists the ones not yet paired under their source machine, and the Map and List views offer a one-click Pair.
-- T3's folder is found from `T3_DATA_DIR`, `T3CODE_HOME`, `~/.t3/userdata` or the macOS app folders, and the `t3` command from `T3_CLI_BIN`, `PATH` or the usual install folders. Local pairing works with any folder name and says how to pair by link when the command is missing.
+- T3's folder is found from `T3_DATA_DIR`, `T3CODE_HOME`, `~/.t3/userdata` or the macOS app folders, and the `t3` command from `T3_CLI_BIN`, `PATH` or the usual install folders. Local pairing names a `userdata` folder to the command, and for any other folder name or a missing command says how to pair by link.
 - `pnpm start` refuses to run on Node older than 24 with a plain message. The root `package.json` declares `engines.node`, and `pnpm-workspace.yaml` allows `esbuild`'s install script so pnpm 10 and 11 both install cleanly.
 - Times in the web app read in the viewer's own time zone instead of PKT. Quiet hours saved without a zone use the server's own zone.
 - Direct pairing examples use https addresses, and the UI test harness finds Chrome, Chromium or Edge on macOS too.

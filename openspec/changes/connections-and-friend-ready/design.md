@@ -19,7 +19,7 @@ Non-goals: asking remote machines for wider scopes, renewing sessions through T3
 - Order: T3's interface first (`discoverLocal`, then `localCredential`). When that fails, compatibility mode, but only when local history can really be read: the `t3-history` reader exists and T3's database files are there. Otherwise nothing is stored and the attempt is retried.
 - A device paired this way keeps `localFallback` on when local history is readable, so a dropped socket falls back to the reader and the command line, as before the change.
 - Name: the label T3 reports, else the host name, else `This device`.
-- Timing: once at startup, again when setup is completed, then on the 15 second refresh with backoff up to five minutes while the gate holds and nothing is stored. It also renews this device's session through the command line when the session is rejected or ends within ten minutes.
+- Timing: once at startup, again when setup is completed, then on the 15 second refresh with backoff up to five minutes while the gate holds and nothing is stored. It also renews this device's session through the command line when the session is rejected or ends within ten minutes. After a pairing through the command, the automatic check waits five minutes before the next; after a pairing for local history it looks for T3 again in 30 seconds. Startup and a completed setup check at once.
 - The install gate is a function passed in from `server/src/index.ts`, so `server/src/t3-host` does not import onboarding.
 
 ### One identity for this device
@@ -48,7 +48,7 @@ Non-goals: asking remote machines for wider scopes, renewing sessions through T3
 
 - `t3DataDir`: `T3_DATA_DIR`, then `t3DataDir` in `workspaces.json`, then the first of `$T3CODE_HOME/userdata`, `~/.t3/userdata`, and on macOS `~/Library/Application Support/T3 Code/userdata`, `.../t3-code/userdata` and `.../t3code/userdata` that holds `environment-id`, `server-runtime.json` or `statev2.sqlite`. This is a fixed list, not a disk search. With no match it stays `~/.t3/userdata`.
 - `t3CliBin`: `T3_CLI_BIN`, then `t3CliBin` in `workspaces.json`, then `t3` on `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.t3/userdata/bin` and the found data folder's `bin`, the first executable file.
-- `localCredential` passes `--base-dir` only for a folder named `userdata`. For any other name it uses `T3CODE_HOME` when that folder holds the data folder, and otherwise says to pair with a link from T3. A missing command says the same.
+- `localCredential` passes `--base-dir` only for a folder named `userdata`, because the option names the folder above `userdata`. For any other name it does not run the command and says to pair with a link from T3. A missing command says the same.
 - Setup pairs this device when the operator presses continue on the connect screen in a first run and this device is not paired yet. A failure stays on the screen with the reason, and a second press continues. The import preview treats a connected machine with no threads as an empty T3.
 - `server/src/start.ts` checks `process.versions.node` before it imports the server, because a static import of `node:sqlite` fails before any check can run. `pnpm start` runs it. `node server/dist/index.js` still works for service units that call it.
 - Time: the web app formats through helpers that take a time zone, defaulting to the viewer's own. Due chips, chat days, snooze times and activity times drop the fixed `PKT` label. Quiet hours without a zone use the server's zone. The push gate's internal PKT hours and the parsing of agents' deadlines stay as they are.
@@ -58,6 +58,6 @@ Non-goals: asking remote machines for wider scopes, renewing sessions through T3
 ## Risks / Trade-offs
 
 - New asks on a self-paired host with the reader appear on the reader's next sync rather than at once. This keeps the host as it was before it was paired.
-- Renewing this device's session mints a pairing token through the command line, which adds a client in T3's Sharing & access list each time. Renewal runs only when the session is rejected or about to end.
+- Renewing this device's session mints a pairing token through the command line, which adds a client in T3's Sharing & access list each time. Renewal runs only when the session is rejected or about to end, and the automatic check runs it at most once every five minutes.
 - Route hints exist only when the session may read `peerLinks.list`. Without them, Pair asks for a pairing link.
 - Due chips lose the explicit `PKT` suffix. On a host set to Pakistan time the clock reads the same.

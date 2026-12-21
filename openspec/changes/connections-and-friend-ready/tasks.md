@@ -8,7 +8,7 @@
 - [x] 2.2 Require the history reader for compatibility mode in `server/src/t3-host/adapter.ts` and `server/src/t3-host/routes.ts`, and update the legacy projection test
 - [x] 2.3 Add automatic registration with backoff to `server/src/t3-host/routes.ts`, gated by the install state passed from `server/src/index.ts`, and run it again when setup completes
 - [x] 2.4 Keep this device's stream from adding asks while the reader runs, in `server/src/t3-host/aggregator.ts`, and test that a self-paired host shows one card and one alert
-- [x] 2.5 Renew this device's session through the `t3` command when it is rejected or about to end, with a test
+- [x] 2.5 Renew this device's session through the `t3` command when it is rejected or about to end, at most once every five minutes on its own, with tests
 - [x] 2.6 Adopt T3's real environment ID at runtime when the server started with `local`, and list a live run once while this device is not online, with tests
 - [x] 2.7 Keep this device's T3 route and session when it is paired again in compatibility mode, with a test
 - [x] 2.8 Stop starting a missing history reader in `server/src/collectors/t3.ts`, and clear the coverage record in `server/src/sync.ts` so the inbox shows no partial-coverage banner, with tests
@@ -22,7 +22,7 @@
 ## 4. Running elsewhere
 
 - [x] 4.1 Find T3's data folder and command in `server/src/config.ts`, with tests for each override and the macOS folders
-- [x] 4.2 Make `localCredential` in `server/src/t3-host/adapter.ts` work with any folder name and explain a missing command
+- [x] 4.2 Make `localCredential` in `server/src/t3-host/adapter.ts` explain a data folder it cannot name to the `t3` command and a missing command
 - [x] 4.3 Add `server/src/start.ts` with the Node.js version check, point `pnpm start` at it in `package.json`, declare `engines`, and allow `esbuild`'s build in `pnpm-workspace.yaml`
 - [x] 4.4 Explain a missing T3 Connect client ID in `web/src/components/onboarding/ConnectT3Step.tsx` and `web/src/components/environments/AddEnvironmentModal.tsx`, and use https address examples
 - [x] 4.9 Pair this device when setup continues from the connect screen, through `web/src/components/onboarding/live-sources.ts`, and treat a connected T3 with no threads as empty in `server/src/onboarding/scanner.ts`, with tests

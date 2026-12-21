@@ -4,7 +4,7 @@ Lets another person clone Dusk, start it on their own macOS or Linux machine and
 ## ADDED Requirements
 
 ### Requirement: Finding T3 Without Searching
-The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings file, then the first of a fixed list of known folders that holds one of T3's own files: `$T3CODE_HOME/userdata`, `~/.t3/userdata`, and on macOS the T3 Code application support folders. It SHALL find the `t3` command from `T3_CLI_BIN`, then the settings file, then `PATH`, then a fixed list of install folders. It SHALL NOT search the disk beyond these paths. Local pairing SHALL work with a data folder of any name, and SHALL say how to pair with a link when the `t3` command is missing.
+The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings file, then the first of a fixed list of known folders that holds one of T3's own files: `$T3CODE_HOME/userdata`, `~/.t3/userdata`, and on macOS the T3 Code application support folders. It SHALL find the `t3` command from `T3_CLI_BIN`, then the settings file, then `PATH`, then a fixed list of install folders. It SHALL NOT search the disk beyond these paths. Local pairing SHALL name the data folder to the `t3` command when the folder is named `userdata`, and SHALL say how to pair with a link from T3 when the folder has another name or the `t3` command is missing.
 
 #### Scenario: Data folder override
 - **WHEN** `T3_DATA_DIR` names a folder
@@ -21,6 +21,10 @@ The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings fil
 #### Scenario: Command missing
 - **WHEN** the operator pairs this device and no `t3` command is found
 - **THEN** pairing fails with a message that says to pair with a link from T3
+
+#### Scenario: Data folder with another name
+- **WHEN** the data folder is not named `userdata` and the operator pairs this device
+- **THEN** pairing fails with a message that says to pair with a link from T3, and the `t3` command is not run
 
 ### Requirement: Clean Start on a New Machine
 `pnpm start` SHALL refuse to run on Node.js older than 24 with one plain message naming the version it needs, and the root package SHALL declare that version. pnpm 10, 11 and 12 SHALL install the workspace without stopping on a build script. A fresh install with only T3 Code SHALL start without errors, open setup by itself, raise no alert or card about tools that only some hosts have, and show no partial-coverage banner when the history reader is absent.

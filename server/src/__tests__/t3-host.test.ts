@@ -1949,7 +1949,7 @@ describe('This device joins Connections on its own', () => {
   }
 
   async function boot(dbPath: string, t3: ReturnType<typeof localT3>, overrides: Partial<RuntimeConfig> = {}) {
-    const { app, store, sync } = await createApp({ dbPath, disableTimer: true, uploadsDir: path.join(t3.root, 'uploads'),
+    const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, uploadsDir: path.join(t3.root, 'uploads'),
       configOverride: { t3DataDir: t3.dir, t3CliBin: t3.cli, t3HistoryBin: t3.reader, apiToken: null, ...overrides } });
     let closed = false;
     const close = async () => { if (!closed) { closed = true; await app.close(); } };
@@ -1959,7 +1959,7 @@ describe('This device joins Connections on its own', () => {
       return { status: res.statusCode, body: res.json() };
     };
     const machines = async () => (await call('GET')).body.environments as EnvironmentView[];
-    return { app, store, sync, call, machines, close };
+    return { app, store, sync, environments, call, machines, close };
   }
 
   it('adds this device over T3\'s interface on an existing install, with a name and the scope for linked machines', async () => {
@@ -2065,6 +2065,32 @@ describe('This device joins Connections on its own', () => {
     expect(pairings()).toBe(3);
     expect(last.store.db.prepare('SELECT COUNT(*) AS n FROM t3_route_sessions').get()).toEqual({ n: 1 });
     expect(await last.machines()).toHaveLength(1);
+  });
+
+  it('pairs this device through the t3 command at most once every five minutes on its own, and at once when setup completes', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { app, machines, environments } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    const pairings = () => t3.args().filter((arg) => arg === 'create').length;
+    expect(pairings()).toBe(1);
+    // The mock's sessions last a minute, so every check finds this one about to end.
+    const now = Date.now.bind(Date);
+    const later = (ms: number) => vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
+
+    later(2 * 60_000);
+    await environments.checkLocal();
+    expect(pairings()).toBe(1);
+    later(6 * 60_000);
+    await environments.checkLocal();
+    expect(pairings()).toBe(2);
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+
+    // Finishing setup is the operator asking for this device, so it does not wait.
+    const version = (await app.inject({ method: 'GET', url: '/api/onboarding/state' })).json().state.version;
+    const res = await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version } });
+    expect(res.statusCode).toBe(200);
+    await vi.waitFor(() => expect(pairings()).toBe(3), { timeout: 5000 });
   });
 
   it('reads local history when T3 does not answer, and adds nothing when nothing can be read', async () => {
@@ -2307,6 +2333,9 @@ describe('A fresh machine', () => {
     const synced = await sync.syncNow(false);
     expect(synced.t3Coverage).toBeUndefined();
     expect(store.getMeta('t3_coverage')).toBeNull();
+    // Tools that only some hosts have raise no card and no failing check when they are absent.
+    expect(synced.cards).toEqual([]);
+    expect(synced.health.filter((check) => check.state === 'broken' || check.state === 'degraded')).toEqual([]);
     // Nothing pairs before the operator agrees in setup.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect((await get('/api/environments')).environments).toEqual([]);

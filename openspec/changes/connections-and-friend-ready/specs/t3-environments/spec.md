@@ -5,7 +5,7 @@ On an existing install, or once setup is completed, the server SHALL add this de
 
 #### Scenario: Existing install starts
 - **WHEN** an existing install starts with no environments stored and the local T3 server answers
-- **THEN** this device appears in Connections as `This device`, online over its local route, with no click
+- **THEN** this device appears in Connections, marked as this device and named with T3's label or the host name, online over its local route, with no click
 
 #### Scenario: Local server not answering
 - **WHEN** an existing install starts, the local T3 server does not answer, and local history can be read
@@ -32,7 +32,7 @@ On an existing install, or once setup is completed, the server SHALL add this de
 - **THEN** the server adopts T3's ID for this device, and the queue shows one card and one thread per ask
 
 ### Requirement: One Card per Ask on a Self-Paired Host
-While the local history reader can read this device's history, the paired stream of this device SHALL add no ask, push alert or reply target of its own, so the local store is the only source of this device's cards. Live run state and the reply route SHALL still come from the stream. Without the reader, the stream SHALL remain the only source of this device's asks. A rejected or expiring session of this device SHALL be renewed through the local `t3` command, no more than once every few minutes.
+While the local history reader can read this device's history, the paired stream of this device SHALL add no ask, push alert or reply target of its own, so the local store is the only source of this device's cards. Live run state and the reply route SHALL still come from the stream. Without the reader, the stream SHALL remain the only source of this device's asks. A rejected or expiring session of this device SHALL be renewed through the local `t3` command. The automatic check SHALL pair through the command no more than once every five minutes; a restart or a completed setup SHALL check at once.
 
 #### Scenario: Ask seen by both sources
 - **WHEN** this device is paired and the local reader and the stream both see the same open ask
@@ -45,6 +45,10 @@ While the local history reader can read this device's history, the paired stream
 #### Scenario: Session of this device expires
 - **WHEN** this device's stored session is rejected and the local `t3` command is installed
 - **THEN** the server pairs again through the command without operator action
+
+#### Scenario: Renewal does not repeat
+- **WHEN** the server paired this device through the `t3` command less than five minutes ago and the new session also ends soon
+- **THEN** the automatic check does not run the command again until five minutes have passed
 
 ### Requirement: Machines Linked in T3
 For each paired machine that advertises peer links, the server SHALL read the environments that machine links to in T3. Only this device's own pairing SHALL ask for the `access:read` scope that addresses need; remote pairings SHALL keep their scopes. A machine that does not advertise peer links SHALL NOT be asked. `GET /api/environments` SHALL list, under the machine that reported them, the linked environments that are not paired here and are not this device, with their label, status and route hints reduced to origins. Settings SHALL show them on the Map and in the List with a Pair action that opens direct pairing for that environment. A machine with no links SHALL look as it does today.

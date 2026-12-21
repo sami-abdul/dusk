@@ -36,6 +36,8 @@ type Dependencies = {
 const RETRY_MS = [30_000, 60_000, 120_000, 300_000];
 /** A session of this device that ends sooner than this is renewed. */
 const RENEW_BEFORE_MS = 10 * 60_000;
+/** The least time between two pairings through the `t3` command: each adds a client to T3's Sharing & access list. */
+const PAIR_EVERY_MS = 5 * 60_000;
 
 /** This device's name when T3 does not give one. */
 function deviceName() {
@@ -243,15 +245,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (config.t3EnvironmentId === 'local' && config.t3DataDir) adoptIdentity(readEnvironmentId(config.t3DataDir));
         const existing = localAdapter();
         if (existing && !(await needsPairing(existing))) return;
+        let throughT3 = true;
         try {
           await pair({ mode: 'local' });
         } catch (error) {
           if (existing || !localHistoryReadable(config)) throw error;
           await pair({ mode: 'local', compatibility: true });
+          throughT3 = false;
         }
         failures = 0;
-        // A renewal that worked has nothing to do for a while, whatever the session says.
-        nextAttempt = Date.now() + RETRY_MS[0];
+        // A pairing through T3 is not repeated for a while, whatever the session says. Reading local
+        // history looks for T3 again sooner, since that costs T3 nothing.
+        nextAttempt = Date.now() + (throughT3 ? PAIR_EVERY_MS : RETRY_MS[0]);
       } catch {
         nextAttempt = Date.now() + RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)];
       } finally {
@@ -390,6 +395,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     threadLists: () => aggregate.threadLists(),
     /** Adds this device now if this install may, such as right after setup is completed. */
     registerLocal: () => registerLocal(true),
+    /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
+    checkLocal: () => registerLocal(),
     async localReply(id: string, text: string): ReturnType<typeof dispatchToT3Thread> {
       const adapter = hosts.get(config.t3EnvironmentId);
       if (!adapter || adapter.status === 'compatibility') return dispatchToT3Thread(config, id, text);
