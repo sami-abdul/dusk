@@ -225,11 +225,15 @@ touch "$HOME/.config/command-inbox/workspaces.json"
 chmod 600 "$HOME/.config/command-inbox/workspaces.json"
 ```
 
-Open the file in an editor. Add `apiToken` at the top level, keeping your other settings. Replace the placeholder with your own long, random token. If you export `COMMAND_INBOX_HOST` or `COMMAND_INBOX_PORT`, save those values as `host` or `port` here too.
+If you export `COMMAND_INBOX_CONFIG` in Terminal, the service will not see that path either. Merge your custom settings into the private file above. Keep any existing settings.
+
+Add `apiToken` at the top level in an editor. Put your own long, random token between the empty quotes. Dusk refuses to listen beyond this machine if you leave them empty.
 
 ```json
-{ "apiToken": "REPLACE_WITH_YOUR_PRIVATE_TOKEN" }
+{ "apiToken": "" }
 ```
+
+Keep your listening address and port in `host` and `port` if you set them in Terminal. If the address you open in a browser differs from the listening address, set `tailscaleUrl` to the browser address, including the scheme and port. For example, if Dusk listens on `0.0.0.0` and you open `https://dusk.example.test`, use that URL for `tailscaleUrl`. Otherwise Dusk can reject the browser with “Host not allowed”.
 
 ### Contexts
 
