@@ -331,12 +331,14 @@ describe('onboarding store: draft, commit, replay', () => {
         ],
       },
       { maintenanceModel: { providerInstanceId: 'x y', model: 'm', effort: null } },
-      // The rules-only choice is gone from the API.
-      { maintenanceModel: { rulesOnly: true } },
       { connectorIntents: { oauth: ['github'] } },
       { unknownField: true },
     ];
     for (const body of bad) expect(onboardingStatePatchSchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    // A page from an earlier build still sends rulesOnly: rules-only reads as no choice, a plan is kept.
+    expect(onboardingStatePatchSchema.parse({ maintenanceModel: { rulesOnly: true } }).maintenanceModel).toBeNull();
+    expect(onboardingStatePatchSchema.parse({ maintenanceModel: { rulesOnly: false, providerInstanceId: 'slot', model: 'm', effort: null } }).maintenanceModel)
+      .toEqual({ providerInstanceId: 'slot', model: 'm', effort: null });
     const good = onboardingStatePatchSchema.parse({
       quietHours: { timezone: 'Europe/London' },
       workspaceOverrides: [{ clusterId: 'ws:a', label: '  Payments   API ' }],

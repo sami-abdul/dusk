@@ -104,6 +104,28 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
   });
 
+  it('keeps a plan the operator picks while T3 is still answering', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const store = new Store(':memory:');
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => {
+        await gate;
+        return [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')];
+      },
+      t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
+      listSubscriptions: () => [],
+      canRun: () => true,
+      t3TtlMs: 0,
+    });
+    const automation = new AutomationService(store, config(), () => ({}) as never, planner);
+    const pending = automation.choosePlan();
+    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    release();
+    expect(await pending).toMatchObject({ provider: 'claude-main' });
+    expect(automation.settings).toMatchObject({ provider: 'claude-main', model: 'small-haiku', providerNote: null });
+  });
+
   it('never raises the card when it simply cannot see the numbers', async () => {
     const { automation, store } = setup(() => null);
     const plan = await automation.choosePlan();

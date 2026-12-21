@@ -137,9 +137,10 @@ export class AutomationService {
    * closes once a plan can serve again.
    */
   async choosePlan(): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
+    if (!this.planner) return { provider: this.state.provider, model: this.state.model, effort: this.state.effort };
+    const { candidates } = await this.planner.candidates();
+    // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = { provider: this.state.provider, model: this.state.model, effort: this.state.effort };
-    if (!this.planner) return saved;
-    const { candidates, notes } = await this.planner.candidates();
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy.
     if (candidates.length === 0) return saved;
@@ -162,6 +163,8 @@ export class AutomationService {
     if (!saved.provider || !saved.model) {
       const pick = candidateChoice(best);
       Object.assign(this.state, { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort });
+      this.state.updatedAt = new Date().toISOString();
+      this.save();
       note(
         best.quota.headroomPct === null
           ? `${BRAND.name} picked ${best.displayName} for tidying because it is signed in and ready. Pick another plan here at any time.`
@@ -174,8 +177,9 @@ export class AutomationService {
       if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith('No T3 subscription')) note(null);
       return saved;
     }
-    const why = current ? planProblem(current) : 'is no longer in T3';
-    note(`${current?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
+    const savedProvider = candidates.find((c) => c.providerInstanceId === saved.provider);
+    const why = current ? planProblem(current) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
+    note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
   }

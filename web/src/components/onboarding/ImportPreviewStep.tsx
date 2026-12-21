@@ -169,7 +169,7 @@ export function ImportPreviewStep({
             <span
               className="onb-note"
               data-onb-left-out
-              title={`Threads an agent started rather than you. Also left out: ${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived and ${result.totals.excluded.filtered} filtered threads.`}
+              title={`${result.totals.excluded.subagents > 0 ? 'Threads an agent started rather than you. Also left out' : 'Left out'}: ${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived and ${result.totals.excluded.filtered} filtered threads.`}
             >
               {leftOut}
             </span>

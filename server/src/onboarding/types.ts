@@ -152,7 +152,11 @@ export const onboardingPreferencesSchema = z
 
 export const onboardingPreferencesPatchSchema = z
   .object({
-    maintenanceModel: maintenanceModelConfigSchema.nullable().optional(),
+    // A page an earlier build left open or cached still sends `rulesOnly`: read it as a stored record is.
+    // The cast keeps the declared input type; the preprocess only reshapes that older form.
+    maintenanceModel: (z.preprocess(upgradeStoredMaintenance, maintenanceModelConfigSchema.nullable()) as unknown as z.ZodType<
+      MaintenanceModelConfig | null
+    >).optional(),
     quietHours: quietHoursConfigSchema.partial().strict().optional(),
     alerts: alertPreferencesSchema.partial().strict().optional(),
     workspaceOverrides: workspaceOverridesSchema.optional(),

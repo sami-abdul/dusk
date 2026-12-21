@@ -61,7 +61,8 @@ function quotaFor(
     used = [fiveHour, sevenDay].filter(finite);
   }
   const headroomPct = used.length ? Math.max(0, Math.min(100, Math.round(100 - Math.max(...used)))) : null;
-  const exhausted = headroomPct === 0 || (source !== 't3' && sub?.quotaExhausted === true);
+  // Out of room means a window is full, not one that rounds to 0% left.
+  const exhausted = (used.length > 0 && Math.max(...used) >= 100) || (source !== 't3' && sub?.quotaExhausted === true);
 
   // T3's own word on the provider wins. Without T3, the kit's sign-in state stands in.
   const signedOut = t3 ? t3.auth === 'unauthenticated' : sub?.state === 'signed_out' || entry.status === 'signed_out';
