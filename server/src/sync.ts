@@ -1348,7 +1348,15 @@ export class SyncEngine {
         // A tracker the person disconnected takes its items with it, so its cards close below. A read
         // that failed keeps what it had.
         if (res.disconnected) this.store.replaceTrackerItems(source, []);
-        else if (!res.error) this.store.replaceTrackerItems(source, res.items, res.keepIds, todayPkt, res.account ?? null);
+        else if (!res.error) {
+          // An incomplete read cannot say which stored rows its odd items are, so it drops none of
+          // them. The next complete read settles them, closing the issues that really closed.
+          const read = new Set(res.items.map((item) => item.id));
+          const keep = res.incomplete
+            ? this.store.listTrackerItems().filter((t) => t.source === source && !read.has(t.id)).map((t) => t.id)
+            : res.keepIds;
+          this.store.replaceTrackerItems(source, res.items, keep, todayPkt, res.account ?? null);
+        }
       }
 
       // One card a workspace for the overdue and due-today items assigned to the operator.
@@ -1781,14 +1789,20 @@ export class SyncEngine {
     }
 
     this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
+    // Issues Linear sent incomplete keep their last good rows. Health says so, as a partial read that
+    // turns ok on the next complete one and never counts as a failure.
+    const linearKept = !linearRes.error && (linearRes.incomplete || Boolean(linearRes.keepIds?.length));
     evaluateTrackerHealth(
       'connector:linear',
       'Linear Tracker',
-      linearRes.error,
-      `${linearRes.items.length + (linearRes.keepIds?.length ?? 0)} open issues synced` +
-        (linearRes.keepIds?.length ? `, ${linearRes.keepIds.length} kept from the last read because Linear sent them incomplete` : ''),
+      linearRes.error ?? (linearKept
+        ? `Linear read partial: ${linearRes.items.length} open issues synced, and some it sent incomplete keep their last good rows until Linear sends them whole`
+        : null),
+      `${linearRes.items.length} open issues synced`,
       'Verify Linear API key configuration in local runtime settings.'
     );
+    // A partial read is not a failure, so it starts no clock toward a broken alert.
+    if (linearKept) this.trackerFailureSince.delete('connector:linear');
 
     evaluateTrackerHealth(
       'connector:plane',

@@ -197,6 +197,11 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 - **WHEN** Linear returns an issue without a field the inbox stores, such as its last update time
 - **THEN** that issue is skipped and the sync keeps the others, and an issue stored from an earlier read keeps its row and its card
 
+#### Scenario: Malformed tracker issue without an id
+- **WHEN** Linear returns an issue with no usable id
+- **THEN** the read counts as incomplete, every stored row it does not replace keeps its row and its card, and Health shows Linear as degraded
+- **AND** the next complete read settles the rows, so an issue that closed meanwhile closes and Health shows Linear as working
+
 #### Scenario: Linked tracker key refused
 - **WHEN** Linear or Plane refuses a key linked in Settings, Connectors
 - **THEN** one sign-in card opens for that account, across every later pass, and it closes when a new key works

@@ -690,6 +690,43 @@ describe('nothing from an account that was swapped out is kept or returned', () 
 });
 
 describe('a malformed Linear issue', () => {
+  it('an issue with no usable id makes the read incomplete: stored rows stay, Health shows degraded, and the next good read settles it', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const issue = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, identifier: id.toUpperCase(), title: 'Issue ' + id, dueDate: today, priority: 2,
+      url: `https://linear.example.test/${id}`, updatedAt: '2026-12-01T00:00:00.000Z',
+      state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+      team: { id: 't1', key: 'APP', name: 'Platform' }, project: null, ...extra,
+    });
+    let nodes: unknown[] = [issue('a-1'), issue('b-1')];
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    const ids = () => fx.store.listTrackerItems().map((t) => t.id).sort();
+    const health = () => fx.store.listHealthChecks().find((h) => h.id === 'connector:linear');
+    await fx.engine.syncNow(false);
+    expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
+
+    // B comes back with no id: which stored row it is cannot be told, so none is dropped.
+    nodes = [issue('a-1'), issue('b-1', { id: undefined })];
+    await fx.engine.syncNow(false);
+    expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+    expect(health()?.state).toBe('degraded');
+
+    // A good read in which B is closed: B goes, and Health is back to ok.
+    nodes = [issue('a-1')];
+    await fx.engine.syncNow(false);
+    expect(ids()).toEqual(['linear:a-1']);
+    expect(health()?.state).toBe('ok');
+  });
+
   it('a kept row moves from due today to overdue with the day', () => {
     const { root } = testConfig();
     const store = new Store(path.join(root, 'inbox.sqlite'));
