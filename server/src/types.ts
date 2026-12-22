@@ -45,6 +45,11 @@ export interface RuntimeConfig {
    * sends more than one request checks it stayed the same before each one. Unset means 0.
    */
   trackerAccessGeneration?: (tracker: 'linear' | 'plane') => number;
+  /**
+   * How many times the person disconnected this tracker. A task reading with a settings-file key
+   * stops when it moves, even if the same file was connected again. Unset means 0.
+   */
+  trackerDisconnects?: (tracker: 'linear' | 'plane') => number;
   planeBaseUrl: string;
   planeWorkspaceSlug: string;
   operatorNames: string[];

@@ -12,3 +12,4 @@
 - [x] 2.2 Fill the Disconnect table once on upgrade from the old status and its token_revoked event
 - [x] 2.3 One guard, trackerAccessGuard, checks the connector generation and file key before every Linear and Plane request
 - [x] 2.4 Workstreams readers send every request, retries included, through trackerAccessGuard; open windows read again after a Disconnect
+- [x] 2.5 Pin settings-file tasks to a count of Disconnects; a hidden window keeps a Disconnect for when it shows and drops the earlier answer
