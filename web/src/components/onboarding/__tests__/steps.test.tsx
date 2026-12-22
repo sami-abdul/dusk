@@ -1,4 +1,4 @@
-import { BRAND, T3_SETUP_GUIDANCE } from '@dusk/shared';
+import { BRAND, machineClusterId, T3_SETUP_GUIDANCE } from '@dusk/shared';
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
@@ -92,7 +92,7 @@ describe('screen 3: import preview', () => {
     expect(html).not.toContain('subagents');
     expect(html).not.toContain('Read-only until you send');
     expect(html).toContain('Rename or merge below');
-    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', '82% left', '12% left', 'Recommended', 'Background tidying', 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans']) {
+    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', '82% left', '12% left', 'Recommended', 'Background tidying', 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.']) {
       expect(html).toContain(label);
     }
     expect(html).toContain('closes reviews of pull requests that merged or closed');
@@ -102,6 +102,33 @@ describe('screen 3: import preview', () => {
     expect(html).toContain('data-provider-logo="codex"');
     expect(html).toContain('data-provider-logo="claudeAgent"');
     expect(html).not.toContain('data-onb-rules-only');
+  });
+
+  it('keeps the chosen plan and what tidying sends in the fixed foot by Import, said once', async () => {
+    const { screen } = await mountImport();
+    const html = screen.markup();
+    const sentence = 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.';
+    expect(html.split(sentence)).toHaveLength(2);
+    const foot = html.slice(html.indexOf('onb-float-foot'));
+    expect(foot).toContain(sentence);
+    expect(foot).toContain('Codex · Model Mini');
+    expect(foot.indexOf(sentence)).toBeLessThan(foot.indexOf('data-onb-continue'));
+    expect(byAttr(screen.view(), 'data-onb-foot-plan', true)).toBeTruthy();
+  });
+
+  it('names the effort in the foot, and no plan whose model or effort the scan no longer offers', async () => {
+    const html = (await mountImport()).screen.markup();
+    const foot = html.slice(html.indexOf('data-onb-foot-plan'));
+    expect(foot.slice(0, foot.indexOf('data-onb-tidy-sends'))).toContain('Low');
+    const gone = await mountImport(ready, { providerInstanceId: 'codex-main', model: 'retired-model', effort: 'low' });
+    expect(hasAttr(gone.screen.view(), 'data-onb-foot-plan')).toBe(false);
+    const oddEffort = await mountImport(ready, { providerInstanceId: 'codex-main', model: 'model-mini', effort: 'extreme' });
+    expect(hasAttr(oddEffort.screen.view(), 'data-onb-foot-plan')).toBe(false);
+  });
+
+  it('names no plan in the foot while the scan is still reading', async () => {
+    const { screen } = await mountImport({ status: 'loading', result: null, error: null });
+    expect(hasAttr(screen.view(), 'data-onb-foot-plan')).toBe(false);
   });
 
   it('renames a workspace inline, and Escape cancels without leaving setup', async () => {
@@ -131,6 +158,61 @@ describe('screen 3: import preview', () => {
     await click(byAttr(screen.view(), 'data-onb-split', 'ws:payments-api'));
     expect(box.prefs.workspaceOverrides).toEqual([]);
     expect(hasAttr(screen.view(), 'data-onb-cluster', 'ws:design-system')).toBe(true);
+  });
+
+  it('saves machine choices from before the upgrade under the machines\' own IDs, and lets a split stick', async () => {
+    const lab = machineClusterId('ws:lab');
+    const build = machineClusterId('ws:build');
+    const row = (id: string, label: string, threadCount: number) =>
+      ({ id, label, suggestedLabel: label, threadCount, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
+    // Saved at f656823 by a scan without the history reader, under the machines' plain IDs.
+    const saved = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
+    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel: smart, workspaceOverrides: saved });
+    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [row(lab, 'Lab', 2), row(build, 'Build', 1)] }), error: null };
+    const screen = await mount(() => {
+      const { prefs, onPrefsChange } = usePrefs();
+      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
+    });
+    // Read once with the machines there, the choices are saved under the machines' own IDs.
+    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: build, mergeInto: lab }, { clusterId: lab, label: 'Old' }]);
+    expect(screen.markup()).toContain('Old');
+    expect(hasAttr(screen.view(), 'data-onb-cluster', build)).toBe(false);
+    await click(byAttr(screen.view(), 'data-onb-split', lab));
+    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: lab, label: 'Old' }]);
+    expect(hasAttr(screen.view(), 'data-onb-cluster', build)).toBe(true);
+  });
+
+  it('saves nothing for old machine choices while a machine is still sending its threads', async () => {
+    const lab = machineClusterId('ws:lab');
+    const saved = [{ clusterId: 'ws:lab', label: 'Old' }];
+    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel: smart, workspaceOverrides: saved });
+    const cluster = { id: lab, label: 'Lab', suggestedLabel: 'Lab', threadCount: 2, buriedAskCount: 0, projectCount: 0, mergedFrom: [] };
+    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [cluster], connecting: true }), error: null };
+    await mount(() => {
+      const { prefs, onPrefsChange } = usePrefs();
+      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
+    });
+    expect(box.changes.some((patch) => patch.workspaceOverrides)).toBe(false);
+    expect(box.prefs.workspaceOverrides).toEqual(saved);
+  });
+
+  it('shows an old machine choice on the machine but saves nothing while projects are in the scan', async () => {
+    const lab = machineClusterId('ws:lab');
+    // The project named like the machine may be quiet this time: the plain ID could be its, so nothing is saved.
+    const saved = [{ clusterId: 'ws:lab', label: 'Old' }];
+    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel: smart, workspaceOverrides: saved });
+    const row = (id: string, label: string) => ({ id, label, suggestedLabel: label, threadCount: 2, buriedAskCount: 0, projectCount: 1, mergedFrom: [] });
+    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [row('ws:alpha', 'Alpha'), row(lab, 'Lab')] }), error: null };
+    const screen = await mount(() => {
+      const { prefs, onPrefsChange } = usePrefs();
+      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
+    });
+    expect(screen.markup()).toContain('Old');
+    expect(box.changes.some((patch) => patch.workspaceOverrides)).toBe(false);
+    // An edit saves what the user saw, under the machine's own ID.
+    await click(byAttr(screen.view(), 'data-onb-merge', lab));
+    await click(byAttr(screen.view(), 'data-onb-merge-into', `${lab}>ws:alpha`));
+    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: lab, label: 'Old', mergeInto: 'ws:alpha' }]);
   });
 
   it('closes the merge menu with Escape before setup sees the key', async () => {
@@ -173,7 +255,7 @@ describe('screen 3: import preview', () => {
 
   it('says plainly when no subscription can run tidying', async () => {
     const reason = 'No T3 subscription on this machine can tidy yet. The fixed rules still run.';
-    const none = scanResult({ maintenance: { candidates: [], smartDefault: null, reason } });
+    const none = scanResult({ maintenance: { candidates: [], smartDefault: null, reason, profile: 'env-A' } });
     const { screen } = await mountImport({ status: 'ready', result: none, error: null }, null);
     expect(screen.markup()).toContain(reason);
     expect(findAll(screen.view(), (el) => el.props.role === 'radiogroup')).toHaveLength(0);

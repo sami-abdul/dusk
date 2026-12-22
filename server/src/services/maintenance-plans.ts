@@ -199,19 +199,22 @@ export interface PlannerDeps {
    */
   profileProblem?: () => string | null;
   now?: () => number;
+  /** The T3 profile the folder on disk names now. T3's answer is reused only for the same profile. */
+  profile?: () => string;
   /** How long T3's answer is reused. `server.getConfig` is large, so it is read at most once a minute. */
   t3TtlMs?: number;
 }
 
 export class MaintenancePlanner {
-  private t3Cache: { at: number; value: readonly T3ProviderLimits[] | null } | null = null;
+  private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] | null } | null = null;
 
   constructor(private readonly deps: PlannerDeps) {}
 
   private async t3(): Promise<readonly T3ProviderLimits[] | null> {
     const now = (this.deps.now ?? Date.now)();
     const ttl = this.deps.t3TtlMs ?? 60_000;
-    if (this.t3Cache && now - this.t3Cache.at < ttl) return this.t3Cache.value;
+    const profile = this.deps.profile?.() ?? null;
+    if (this.t3Cache && this.t3Cache.profile === profile && now - this.t3Cache.at < ttl) return this.t3Cache.value;
     let value: readonly T3ProviderLimits[] | null = null;
     try {
       value = (await this.deps.t3Limits?.()) ?? null;
@@ -219,7 +222,7 @@ export class MaintenancePlanner {
       value = null;
     }
     // Only an answer is kept, so a T3 paired a moment from now is read on the next call.
-    if (value) this.t3Cache = { at: now, value };
+    if (value) this.t3Cache = { at: now, profile, value };
     return value;
   }
 

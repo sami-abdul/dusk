@@ -398,15 +398,44 @@ describe('a task stops when the account changes between its requests', () => {
     });
   }
 
-  it('a key pasted over the old one between requests stops the change too', async () => {
+  it('a new account linked between requests stops a change made with the old linked key', async () => {
     const fx = fixture();
+    fs.writeFileSync(fx.config.linearEnvFile, '');
     let calls = 0;
     vi.stubGlobal('fetch', vi.fn(async () => {
       calls++;
       fx.runtime.connectorStore.bumpGeneration('linear');
       return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } } });
     }));
+    const linked = { authorization: 'Bearer old', generation: fx.runtime.connectorStore.getGeneration('linear') };
+    const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, linked);
+    expect([res.ok, calls]).toEqual([false, 1]);
+  });
+
+  it('a sign-in linked while a settings-file key is in use does not stop that read', async () => {
+    const fx = fixture();
+    const linear = fakeLinear();
+    let bumped = false;
+    linear.fetchMock.mockImplementation(async (url: string | URL | Request, init?: RequestInit) => {
+      if (!bumped) { bumped = true; fx.runtime.connectorStore.bumpGeneration('linear'); }
+      linear.keys.push(String(((init?.headers ?? {}) as Record<string, string>).Authorization));
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } }, issueUpdate: { success: true } } });
+    });
     const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null);
+    expect(res.ok).toBe(true);
+    expect(linear.keys).toEqual(['file-linear-key', 'file-linear-key']);
+  });
+
+  it('a settings-file key that appears during a linked read stops it', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.linearEnvFile, '');
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      fs.writeFileSync(fx.config.linearEnvFile, 'LINEAR_API_KEY=new-file-key\n');
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } } });
+    }));
+    const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, { authorization: 'Bearer linked' });
     expect([res.ok, calls]).toEqual([false, 1]);
   });
 
@@ -652,5 +681,106 @@ describe('a malformed Linear issue', () => {
     }));
     await expect(fx.engine.syncNow(false)).resolves.toBeTruthy();
     expect(fx.store.listTrackerItems().map((t) => t.id).sort()).toEqual(['linear:good-1', 'linear:no-url']);
+  });
+});
+
+describe('Workstreams sends nothing with an account that was disconnected during its read', () => {
+  const wsConfig = (tracker: 'linear' | 'plane', extra: Record<string, unknown> = {}) => ({
+    planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'demo', planeEnvFile: 'plane', linearEnvVar: 'LINEAR_API_KEY',
+    linearEnvFile: 'linear', operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: [tracker] }],
+    ...extra,
+  });
+  const keyOf = (init?: RequestInit) => Object.values((init?.headers ?? {}) as Record<string, string>);
+  const firstPage = (tracker: 'linear' | 'plane') =>
+    tracker === 'plane'
+      ? Response.json([{ id: 'p', name: 'demo' }])
+      : Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'cursor' } } } });
+
+  for (const tracker of ['linear', 'plane'] as const) {
+    it(`${tracker}: a settings-file key is not sent again after a Disconnect mid-read`, async () => {
+      const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+      let revoked = false;
+      let after = 0;
+      let arrived!: () => void;
+      let resume!: () => void;
+      const seen = new Promise<void>((r) => (arrived = r));
+      const gate = new Promise<void>((r) => (resume = r));
+      const service = createTrackerWorkstreamsService({
+        config: wsConfig(tracker, { trackerFileKeyIgnored: () => revoked }),
+        readKey: (file) => (file === tracker ? 'file-key' : null), runGh: async () => '[]', warn: () => undefined, plane: { paceMs: 0 },
+        request: (async (_input: unknown, init?: RequestInit) => {
+          if (!revoked) {
+            arrived();
+            await gate;
+            return firstPage(tracker);
+          }
+          if (keyOf(init).includes('file-key')) after++;
+          return new Response(null, { status: 403 });
+        }) as typeof fetch,
+      });
+      const before = service.get();
+      await seen;
+      revoked = true;
+      const reload = service.reload();
+      resume();
+      expect((await before).configured).toEqual([]);
+      expect((await reload).configured).toEqual([]);
+      expect(after).toBe(0);
+    });
+
+    it(`${tracker}: a linked key is not sent again once its account was disconnected or replaced`, async () => {
+      const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+      let generation = 3;
+      const sent: string[] = [];
+      const linked = tracker === 'linear'
+        ? { linear: { authorization: 'Bearer linked', generation: 3 }, plane: null }
+        : { linear: null, plane: { headers: { 'X-API-Key': 'linked-plane' }, generation: 3, workspace: 'demo', baseUrl: 'https://plane.example.test' } };
+      const service = createTrackerWorkstreamsService({
+        config: wsConfig(tracker, { trackerAccessGeneration: () => generation }),
+        readKey: () => null, linkedAccess: () => linked, runGh: async () => '[]', warn: () => undefined, plane: { paceMs: 0 },
+        request: (async (_input: unknown, init?: RequestInit) => {
+          sent.push(...keyOf(init).filter((v) => /linked/.test(v)));
+          generation = 4;
+          return firstPage(tracker);
+        }) as typeof fetch,
+      });
+      await service.get();
+      expect(sent).toHaveLength(1);
+    });
+  }
+
+  it('plane: a rate-limit retry is not sent after a Disconnect during the wait', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let revoked = false;
+    let calls = 0;
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig('plane', { trackerFileKeyIgnored: () => revoked }),
+      readKey: (file) => (file === 'plane' ? 'file-key' : null), runGh: async () => '[]', warn: () => undefined,
+      plane: { paceMs: 0, sleep: async () => { revoked = true; } },
+      request: (async () => {
+        calls++;
+        return new Response(null, { status: 429, headers: { 'retry-after': '1' } });
+      }) as typeof fetch,
+    });
+    await service.get();
+    expect(calls).toBe(1);
+  });
+
+  it('linear: a sign-in linked while the settings-file key is in use lets the read finish', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    let calls = 0;
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig('linear', { trackerAccessGeneration: () => generation }),
+      readKey: (file) => (file === 'linear' ? 'file-key' : null), runGh: async () => '[]', warn: () => undefined,
+      request: (async () => {
+        calls++;
+        generation++;
+        return Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: calls < 2, endCursor: 'next' } } } });
+      }) as typeof fetch,
+    });
+    const snapshot = await service.get();
+    expect(snapshot.unavailable).toEqual([]);
+    expect(calls).toBe(2);
   });
 });

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, CircleAlert, Merge, Pencil, RefreshCw, Split } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { BRAND, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { ProviderLogo } from '../ProviderLogo';
 import { Led } from './DuskDemoCard';
 import {
   candidateChoice,
   chosenCandidate,
+  planOnScreen,
   clusterSummary,
   mergeCluster,
   quotaBadge,
@@ -19,6 +20,8 @@ import {
 } from './import-plan';
 import {
   applyClusterOverrides,
+  isMachineClusterId,
+  resolveClusterOverrides,
   type MaintenanceModelCandidate,
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
@@ -91,14 +94,25 @@ export function ImportPreviewStep({
   const result = scan.status === 'ready' ? scan.result : null;
   // A paired machine is still sending its threads: the counts wait for them, and setup reads again.
   const reading = scan.status === 'idle' || scan.status === 'loading' || Boolean(result?.connecting);
-  const overrides = prefs.workspaceOverrides;
+  // Saved choices as they apply to this scan. The list and every edit read the same ones.
+  const overrides = result ? resolveClusterOverrides(result.clusters, prefs.workspaceOverrides) : prefs.workspaceOverrides;
   const clusters = result ? applyClusterOverrides(result.clusters, overrides) : [];
+  // A choice saved under a machine's old ID is saved again under the machine's own, so it stays with
+  // the machine if a project of that name turns up later. Only from a complete scan that holds machines
+  // alone: T3's history was not read, and a choice under a plain ID there could only be a machine's.
+  // With projects in the scan, a project missing from it this time may own the plain ID, so it waits.
+  const machinesOnly = Boolean(result?.clusters.length) && Boolean(result?.clusters.every((c) => isMachineClusterId(c.id)));
+  const moved = !reading && machinesOnly && JSON.stringify(overrides) !== JSON.stringify(prefs.workspaceOverrides);
+  useEffect(() => {
+    if (moved) onPrefsChange({ workspaceOverrides: overrides });
+  });
   const candidates = result?.maintenance.candidates ?? [];
   const smartDefault = result?.maintenance.smartDefault ?? null;
   const choice = prefs.maintenanceModel;
   const chosen = chosenCandidate(choice, candidates);
   const shown = rankCandidates(candidates, smartDefault);
   const leftOut = result ? leftOutLabel(result.totals.excluded) : null;
+  const onScreen = planOnScreen(scan, choice);
 
   const commitRename = (cluster: WorkspaceCluster) => {
     setEditing(null);
@@ -325,10 +339,6 @@ export function ImportPreviewStep({
                 conversations got a reply, and clears alerts that recovered. Fixed rules handle the clear
                 cases. The subscription you pick handles the unclear ones.
               </p>
-              <p className="onb-note mb-2" data-onb-tidy-sends>
-                Tidying sends the text of waiting messages to the plan you pick, and to another of your plans
-                when that one has no room.
-              </p>
               {shown.length > 0 && (
                 <div className="onb-models" role="radiogroup" aria-labelledby="onb-model-label" onKeyDown={onRadioKey}>
                   {shown.map((candidate, i) => {
@@ -419,8 +429,20 @@ export function ImportPreviewStep({
           )}
         </div>
 
-        <div className="onb-float-foot">
-          <span className="onb-note">Zero extra API keys</span>
+        <div className="onb-float-foot" data-has-plan={onScreen ? '' : undefined}>
+          {onScreen ? (
+            // The plan and what tidying sends sit by the button, so they are on screen whenever it is
+            // pressed, however long the list above. Pressing it agrees to this plan.
+            <p className="onb-note onb-foot-plan" data-onb-foot-plan>
+              <strong>
+                Tidying with {onScreen.candidate.displayName} · {modelLabel(onScreen.candidate, onScreen.consent.plan.model)}
+                {effortLabel(onScreen.candidate, onScreen.consent.plan.effort) ? ` · ${effortLabel(onScreen.candidate, onScreen.consent.plan.effort)}` : ''}.
+              </strong>{' '}
+              <span data-onb-tidy-sends>{TIDYING_DISCLOSURE}</span>
+            </p>
+          ) : (
+            <span className="onb-note">Zero extra API keys</span>
+          )}
           <button type="button" className="onb-btn" data-variant="glow" data-onb-continue aria-keyshortcuts="Enter" onClick={onContinue}>
             {scan.status === 'error' || result?.source === 'synthetic' ? 'Continue' : 'Import'} {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>

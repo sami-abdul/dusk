@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
-import { t3ProfileProblem } from '../config.js';
+import { readEnvironmentId, t3ProfileProblem } from '../config.js';
 import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { T3McpClient } from './t3-mcp.js';
 
@@ -453,6 +453,9 @@ const DEFAULT_LIVE_CATALOG_TTL_MS = 30_000;
 export class ProviderCatalogService {
   private livePayload: unknown = null;
   private liveFetchedAtMs = 0;
+  /** The T3 profile the live answer was read under: another profile's answer is never reused. */
+  private liveProfile: string | null = null;
+  private inFlightProfile: string | null = null;
   private lastCatalogHash: string | null = null;
   private inFlight: Promise<unknown | null> | null = null;
 
@@ -483,12 +486,15 @@ export class ProviderCatalogService {
   private async fetchLivePayload(forceRefresh: boolean): Promise<unknown | null> {
     if (!this.mcpClient || !this.live()) return null;
     const now = Date.now();
-    if (!forceRefresh && this.livePayload !== null && now - this.liveFetchedAtMs < this.ttlMs) {
+    const directory = dataDir(this.config);
+    const profile = directory ? readEnvironmentId(directory) : null;
+    if (!forceRefresh && this.livePayload !== null && this.liveProfile === profile && now - this.liveFetchedAtMs < this.ttlMs) {
       return this.livePayload;
     }
-    if (this.inFlight) return this.inFlight;
+    if (this.inFlight && this.inFlightProfile === profile) return this.inFlight;
+    this.inFlightProfile = profile;
 
-    this.inFlight = this.mcpClient
+    const request: Promise<unknown | null> = this.mcpClient
       .callTool<unknown>('orchestrator_capabilities', {}, { timeoutMs: 7_000 })
       .then((res) => {
         if (res.ok && res.data && typeof res.data === 'object') {
@@ -496,6 +502,7 @@ export class ProviderCatalogService {
           if (parsed.size > 0) {
             this.livePayload = res.data;
             this.liveFetchedAtMs = Date.now();
+            this.liveProfile = profile;
             return this.livePayload;
           }
         }
@@ -503,9 +510,11 @@ export class ProviderCatalogService {
       })
       .catch(() => null)
       .finally(() => {
-        this.inFlight = null;
+        // A read for another profile may have started since: leave that one in place.
+        if (this.inFlight === request) this.inFlight = null;
       });
-    return this.inFlight;
+    this.inFlight = request;
+    return request;
   }
 
   async getCatalog(

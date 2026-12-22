@@ -19,6 +19,7 @@ const maintenanceModelRecord = z.object({
 
 export const onboardingPreferencesRecordSchema = z.object({
   maintenanceModel: maintenanceModelRecord.nullable(),
+  maintenanceConsent: z.object({ plan: maintenanceModelRecord, profile: z.string() }).nullable(),
   quietHours: z.object({
     enabled: z.boolean(),
     start: z.string(),

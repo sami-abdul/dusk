@@ -1404,7 +1404,9 @@ describe('onboarding API', () => {
     server = await start();
     const done = await inject('POST', '/api/onboarding/complete', {
       preferences: {
+        // No environment-id in this T3 folder, so the scan names the profile `local`.
         maintenanceModel: { providerInstanceId: 'slot', model: 'small-model', effort: 'low' },
+        maintenanceConsent: { plan: { providerInstanceId: 'slot', model: 'small-model', effort: 'low' }, profile: 'local' },
         quietHours: { enabled: true, start: '23:00', end: '06:00', timezone: 'Asia/Karachi' },
       },
     });
@@ -1421,7 +1423,10 @@ describe('onboarding API', () => {
     expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
 
     const finished = await inject('POST', '/api/onboarding/complete', {
-      preferences: { maintenanceModel: { providerInstanceId: 'other', model: 'other-model', effort: null } }, expectedVersion: replay.version,
+      preferences: {
+        maintenanceModel: { providerInstanceId: 'other', model: 'other-model', effort: null },
+        maintenanceConsent: { plan: { providerInstanceId: 'other', model: 'other-model', effort: null }, profile: 'local' },
+      }, expectedVersion: replay.version,
     });
     expect(finished.statusCode).toBe(200);
     expect((await inject('GET', '/api/automation/settings')).json().settings).toMatchObject({ provider: 'other', model: 'other-model', providerNote: null });

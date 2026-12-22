@@ -1,3 +1,4 @@
+import { TrackerAccessChangedError } from '../collectors/tracker-credentials.js';
 import {
   claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
   selectorsUse, type TrackerEntity, type TrackerGroup, type TrackerScope, type TrackerSelectors,
@@ -19,7 +20,7 @@ export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'labe
 
 export interface TrackerConfig extends Pick<RuntimeConfig,
   'linearEnvFile' | 'linearEnvVar' | 'planeBaseUrl' | 'planeWorkspaceSlug' | 'planeEnvFile' |
-  'operatorNames' | 'prReviewerRules' | 'trackerFileKeyIgnored'> {
+  'operatorNames' | 'prReviewerRules' | 'trackerFileKeyIgnored' | 'trackerAccessGeneration'> {
   workspaces: TrackerWorkspace[];
 }
 
@@ -318,16 +319,25 @@ export async function readPlane(config: TrackerConfig, key: string | Record<stri
   let sent = 0;
   let waited = 0;
   let queue: Promise<unknown> = Promise.resolve();
+  /** Set when the account changed under the read: every request still queued stops at once. */
+  let halted: Error | null = null;
   function paced(url: string, route: string): Promise<Response> {
     const run = queue.then(async () => {
       for (let attempt = 0; ; attempt++) {
+        if (halted) throw halted;
         if (sent++ > 0 && paceMs > 0) await sleep(paceMs);
         stopped();
         const timeout = AbortSignal.timeout(15_000);
-        const res = await request(url, {
-          headers: { ...auth, Accept: 'application/json' },
-          redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
+        let res: Response;
+        try {
+          res = await request(url, {
+            headers: { ...auth, Accept: 'application/json' },
+            redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          });
+        } catch (err) {
+          if (err instanceof TrackerAccessChangedError) halted = err;
+          throw err;
+        }
         if (res.status !== 429) return res;
         await res.body?.cancel().catch(() => undefined);
         const after = retryAfterMs(res.headers.get('retry-after'), now());

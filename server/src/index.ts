@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
+import { consentFor } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
   batchCardStatusRequestSchema,
@@ -69,7 +70,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileProblem } from './config.js';
+import { isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { normalizeCommsChannel, Store } from './db.js';
@@ -1613,6 +1614,7 @@ export async function createApp(opts?: {
 
   // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
   const maintenancePlanner = new MaintenancePlanner({
+    profile: () => t3ProfileOnDisk(config),
     getCatalog: async () => {
       const { providers, changed } = await catalogService.getCatalog(store);
       if (changed) broadcastCatalog(providers);
@@ -1689,11 +1691,19 @@ export async function createApp(opts?: {
       applyQuietHours(config, preferences);
       // Finishing setup is the operator's consent to add this device. It runs in the background:
       // T3 may still be starting, and the next tries wait for it.
-      void environments.registerLocal();
-      const maintenance = maintenanceToAutomationPatch(preferences.maintenanceModel);
+      const registering = environments.registerLocal();
+      // Only a plan the person agreed to on the import step becomes their pick, and only while the
+      // T3 profile it was read under is still the one on disk. Otherwise tidying waits and Needs You asks.
+      const consent = consentFor(preferences.maintenanceConsent, preferences.maintenanceModel);
+      const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         automation.update(automationSettingsPatch.parse(maintenance));
         configureAutomationTimer();
+      } else if (!automation.settings.provider) {
+        // No pick: ask in Needs You once this device's first pairing try is over, so the card can
+        // read T3's quota, rather than at the next scheduled run.
+        void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
+          .then(() => sync.emitSnapshot()).catch(() => {});
       }
       sync.emitSnapshot();
     },

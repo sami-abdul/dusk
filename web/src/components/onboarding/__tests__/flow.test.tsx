@@ -4,7 +4,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
-import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS, UNPAIRED_NOTE } from '../OnboardingFlow';
+import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, REVEAL_HOLD_MS, SAVE_DELAY_MS, UNPAIRED_NOTE } from '../OnboardingFlow';
 import { onboardingApi } from '../onboarding-api';
 import {
   defaultOnboardingPreferences,
@@ -105,7 +105,8 @@ describe('the setup flow', () => {
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     // One draft save: the step and the smart default together.
     expect(sent('PATCH /api/onboarding/state')).toEqual([
-      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, expectedVersion: 1 },
+      // A preselection is not agreed to, so it carries no consent.
+      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: null, expectedVersion: 1 },
     ]);
 
     await call(byType(flow.view(), ConnectT3Step).onContinue);
@@ -122,6 +123,9 @@ describe('the setup flow', () => {
     expect(commit).toEqual({
       preferences: {
         maintenanceModel: scanResult().maintenance.smartDefault,
+        // The plan and the sentence on what tidying sends were on screen when Import was pressed, under
+        // the T3 profile the scan read.
+        maintenanceConsent: { plan: scanResult().maintenance.smartDefault, profile: 'env-A' },
         quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
         alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
         workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
@@ -134,6 +138,336 @@ describe('the setup flow', () => {
     const before = sent('PATCH /api/onboarding/state').length;
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS * 4));
     expect(sent('PATCH /api/onboarding/state')).toHaveLength(before);
+  });
+
+  it('records no consent when the plan was not on screen as the person left the import step', async () => {
+    vi.useFakeTimers();
+    let release!: (res: Response) => void;
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      // The scan is still reading when the person presses Continue on the import step.
+      'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect((byType(flow.view(), ImportPreviewStep).scan as { status: string }).status).not.toBe('ready');
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    // The plan arrives later and is preselected, but nobody saw it next to what tidying sends.
+    release(reply({ ok: true, preview: scanResult() }));
+    await settle();
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect(commit.preferences).toMatchObject({ maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: null });
+  });
+
+  it('clears consent carried over from an earlier pass when the plan is not on screen this time', async () => {
+    vi.useFakeTimers();
+    let release!: (res: Response) => void;
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const agreed = { ...stateDto().preferences, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: { plan: scanResult().maintenance.smartDefault!, profile: 'env-A' } };
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto({ preferences: agreed }), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    release(reply({ ok: true, preview: scanResult() }));
+    await settle();
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: null });
+  });
+
+  /** A page whose import foot sits at `top`, in a window `height` tall. */
+  function page(height: number) {
+    const at = { top: 883 };
+    const box = (h: number) => () => ({ top: at.top, bottom: at.top + h, left: 20, right: 600, width: 580, height: h });
+    const sends = { getBoundingClientRect: box(40), parentElement: null, closest: () => foot };
+    const button = { getBoundingClientRect: () => ({ ...box(40)(), top: at.top + 48, bottom: at.top + 88 }), parentElement: null, focus: vi.fn() };
+    const foot = { scrollIntoView: vi.fn() };
+    vi.stubGlobal('document', { querySelector: (sel: string) => (sel === '[data-onb-tidy-sends]' ? sends : sel === '[data-onb-continue]' ? button : null) });
+    Object.assign(win, { innerHeight: height, innerWidth: 700 });
+    return { at, button, foot };
+  }
+
+  it('Enter on step 3 first brings the plan and the sentence into view, and only then imports', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    // The foot starts 883 pixels down in a window 600 tall: nothing is recorded and the step stays.
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(3);
+    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.focus).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    expect(sent('PATCH /api/onboarding/state').some((body) => body.maintenanceConsent)).toBe(false);
+    // Now in view: the same key imports, with consent to the plan on screen.
+    view.at.top = 400;
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: { profile: 'env-A' } });
+  });
+
+  it('where the window can never show the sentence and Import together, the press after the reveal imports', async () => {
+    vi.useFakeTimers();
+    // A window 30 pixels tall: scrolling cannot fit the foot, so the first press reveals and the next goes on.
+    const view = page(30);
+    view.at.top = 0;
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(3);
+    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+  });
+
+  async function toImport(flow: Mounted) {
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+  }
+  /** Long enough on step 3 for the plan to count as seen. */
+  const look = () => act(async () => vi.advanceTimersByTime(REVEAL_HOLD_MS));
+  const mountRun = () => mount(() => OnboardingFlow({
+    mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+    thisDevice: { name: 'build-host', status: 'online' },
+  }));
+
+  it('ignores Enter held down, on the page and on a focused button, so one press moves one step at most', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    expect(await press(win, 'keydown', { key: 'Enter', repeat: true, target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    // On a focused Import button a repeat would click it: it is cancelled too.
+    expect(await press(win, 'keydown', { key: 'Enter', repeat: true, target: target('button') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    // A fresh press still moves one step.
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+    expect(await press(win, 'keydown', { key: 'Enter', repeat: true, target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('after a reveal, Enter on step 3 waits 600 ms, so the plan is on screen before it can be agreed to', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    view.at.top = 400;
+    // A second press 55 ms later, on the Import button that now has focus, does nothing.
+    await act(async () => vi.advanceTimersByTime(55));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('button') })).toEqual({ prevented: true });
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await act(async () => vi.advanceTimersByTime(200));
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('Enter right as step 3 opens with the plan in view waits too, as after a reveal', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    // A quick second Enter from step 2 lands here a moment after the plan appeared.
+    await act(async () => vi.advanceTimersByTime(55));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('after a slow scan, Enter 20 or 60 ms after the plan renders is refused, and a press a second later imports', async () => {
+    for (const at of [20, 60]) {
+      vi.useFakeTimers();
+      const view = page(860);
+      view.at.top = 400;
+      let release!: (res: Response) => void;
+      route({
+        'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+        'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
+        'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+      });
+      const flow = await mountRun();
+      await toImport(flow);
+      await act(async () => vi.advanceTimersByTime(2000));
+      release(reply({ ok: true, preview: scanResult() }));
+      await settle();
+      await act(async () => vi.advanceTimersByTime(at));
+      expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+      expect(step(flow)).toBe(3);
+      await act(async () => vi.advanceTimersByTime(1000));
+      await press(win, 'keydown', { key: 'Enter', target: target('none') });
+      expect(step(flow)).toBe(4);
+      await flow.unmount();
+      http.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a plan changed on step 3 must be on screen for the full wait before Enter agrees to it', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    const other = scanResult().maintenance.candidates.find((c) => c.providerInstanceId !== scanResult().maintenance.smartDefault!.providerInstanceId)!;
+    await call(byType(flow.view(), ImportPreviewStep).onPrefsChange, {
+      maintenanceModel: { providerInstanceId: other.providerInstanceId, model: other.recommendedModel, effort: other.recommendedEffort },
+    });
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect((commit as { preferences: { maintenanceConsent: { plan: { providerInstanceId: string } } } }).preferences.maintenanceConsent.plan.providerInstanceId)
+      .toBe(other.providerInstanceId);
+  });
+
+  it('coming back to step 3 starts the wait again, so a quick second Enter from step 2 does not import', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    expect(step(flow)).toBe(2);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect(step(flow)).toBe(3);
+    await act(async () => vi.advanceTimersByTime(55));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('a rescan on step 3 starts the wait again once the plan is back', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    await call(byType(flow.view(), ImportPreviewStep).onRescan);
+    await settle();
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('with the plan off screen, Enter in a field or on another control is left to it and does not scroll', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('input') })).toEqual({ prevented: false });
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.focus).not.toHaveBeenCalled();
+    expect(step(flow)).toBe(3);
+  });
+
+  it('Enter while the plan is not on the page yet records nothing, so the wait starts once it is', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const shown = document.querySelector;
+    // Step 2 still animating out: the import foot is not on the page.
+    vi.stubGlobal('document', { querySelector: () => null });
+    const flow = await mountRun();
+    await toImport(flow);
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await act(async () => vi.advanceTimersByTime(REVEAL_HOLD_MS + 10));
+    // The foot arrives in view: the press right then does not count the time it was missing.
+    vi.stubGlobal('document', { querySelector: shown });
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('a click right after a reveal is not held back', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mountRun();
+    await toImport(flow);
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    view.at.top = 400;
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+  });
+
+  it('with no plan on offer, Enter moves on at once and records nothing', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult({ maintenance: { candidates: [], smartDefault: null, reason: 'None', profile: 'env-A' } }) }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
   });
 
   it('replays without saving anything', async () => {

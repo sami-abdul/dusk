@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { machineClusterId, resolveClusterOverrides, type WorkspaceCluster } from '@dusk/shared';
 import {
   chooseRoute,
   emptyMapSelection,
@@ -11,12 +12,14 @@ import {
 } from '../environments';
 import {
   clampStep,
+  enterOnPlan,
   flowKeyIntent,
   flowReducer,
   initialFlowState,
   newerChoices,
   preferencesPatch,
   rebasePatch,
+  PLAN_SEEN_MS,
   startStep,
   withTimeZone,
 } from '../flow-state';
@@ -107,6 +110,25 @@ describe('workspace renames and merges', () => {
     expect(clusterSummary(clusters)).toBe('Rename or merge below');
     expect(clusterSummary(clusters.slice(0, 1))).toBe('Rename it below');
     expect(clusterSummary([])).toBe('None yet');
+  });
+});
+
+describe('machine workspace choices saved before the upgrade', () => {
+  const row = (id: string): WorkspaceCluster => ({ id, label: id, suggestedLabel: id, threadCount: 1, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
+  const lab = machineClusterId('ws:lab');
+  const build = machineClusterId('ws:build');
+  const rows = [row(lab), row(build)];
+  // Saved at f656823 by a scan without the history reader, under the machines' plain IDs.
+  const saved = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
+
+  it('splits a merge and restores a suggested name, read through the same translation as the list', () => {
+    const read = resolveClusterOverrides(rows, saved);
+    expect(applyClusterOverrides(rows, read)).toHaveLength(1);
+    const split = splitCluster(read, lab);
+    expect(applyClusterOverrides(rows, split)).toHaveLength(2);
+    const restored = renameCluster(split, { id: lab, suggestedLabel: lab }, lab);
+    expect(restored).toEqual([]);
+    expect(applyClusterOverrides(rows, restored).map((c) => c.label)).toEqual([lab, build].sort());
   });
 });
 
@@ -237,7 +259,7 @@ describe('flow state', () => {
     expect(withTimeZone({ ...prefs, quietHours: { ...prefs.quietHours, timezone: 'UTC' } }, 'Asia/Karachi').quietHours.timezone).toBe('UTC');
     expect(withTimeZone(defaultOnboardingPreferences(), null).quietHours.timezone).toBeNull();
     const patch = preferencesPatch(prefs);
-    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
+    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceConsent', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
     expect(mergePreferences(defaultOnboardingPreferences(), patch)).toEqual(prefs);
   });
 
@@ -293,6 +315,15 @@ describe('a draft save refused because another window saved first', () => {
     expect(rebasePatch({ currentStep: 4, alerts: { urgentFailures: true } }, base, moved)).toEqual({});
     expect(rebasePatch({ currentStep: 4, mobileNudgeDismissed: true }, undefined, current)).toEqual({});
   });
+
+  it('never lets this window\'s consent attach to a plan another window picked', () => {
+    const first = { providerInstanceId: 'first', model: 'm', effort: null };
+    const second = { providerInstanceId: 'second', model: 'm', effort: null };
+    const read = { ...base, preferences: { ...base.preferences, maintenanceModel: first }, currentStep: 3 };
+    const now = { ...read, preferences: { ...read.preferences, maintenanceModel: second } };
+    const retry = rebasePatch({ maintenanceConsent: { plan: first, profile: 'A' }, currentStep: 4 }, read, now);
+    expect(mergePreferences(now.preferences, retry)).toMatchObject({ maintenanceModel: second, maintenanceConsent: null });
+  });
 });
 
 describe('when onboarding opens', () => {
@@ -319,5 +350,32 @@ describe('when onboarding opens', () => {
     expect(isOnboardingState({ ...stateDto(), shouldAutoStart: 'yes' })).toBe(false);
     expect(isOnboardingState(null)).toBe(false);
     expect(isOnboardingState([])).toBe(false);
+  });
+});
+
+describe('Enter on a plan that may not have been seen yet', () => {
+  const a = JSON.stringify({ plan: { providerInstanceId: 'a', model: 'm', effort: null }, profile: 'P' });
+  const b = JSON.stringify({ plan: { providerInstanceId: 'b', model: 'm', effort: null }, profile: 'P' });
+
+  it('refuses with no record, at 0, 20 and 60 ms after the plan rendered, and starts the clock', () => {
+    for (const at of [0, 20, 60]) {
+      const first = enterOnPlan(null, a, 1000 + at);
+      expect(first).toEqual({ pass: false, seen: { key: a, since: 1000 + at } });
+      // The record the render made is only 0 to 60 ms old: still refused.
+      expect(enterOnPlan({ key: a, since: 1000 }, a, 1000 + at).pass).toBe(false);
+    }
+  });
+
+  it('passes once this exact plan has been on screen for the full wait', () => {
+    expect(enterOnPlan({ key: a, since: 1000 }, a, 1000 + PLAN_SEEN_MS - 1).pass).toBe(false);
+    expect(enterOnPlan({ key: a, since: 1000 }, a, 1000 + PLAN_SEEN_MS).pass).toBe(true);
+  });
+
+  it('a record for another plan counts for nothing, and restarts the clock for this one', () => {
+    expect(enterOnPlan({ key: a, since: 0 }, b, 5000)).toEqual({ pass: false, seen: { key: b, since: 5000 } });
+  });
+
+  it('with no plan on offer, Enter passes as before', () => {
+    expect(enterOnPlan(null, null, 0)).toEqual({ pass: true, seen: null });
   });
 });
