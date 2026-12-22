@@ -2992,8 +2992,8 @@ function asCollectedText(text: string): string {
 
 /**
  * Whether a later user message retires a draft. Only the operator's own turns count. Status pings,
- * lane switches, and the inbox's own confirm and revision messages for someone else leave it standing,
- * as they do when the collector reads the thread.
+ * lane switches, general follow-up questions, and the inbox's own confirm and revision messages for
+ * someone else leave it standing, as they do when the collector reads the thread.
  */
 function userRowRetiresDraft(text: string, createdBy: string | null | undefined, contact: string): boolean {
   if (createdBy !== null && createdBy !== undefined && createdBy !== 'user') return false;
@@ -3001,7 +3001,7 @@ function userRowRetiresDraft(text: string, createdBy: string | null | undefined,
   const named = /^Sent message to (.+)\.$/i.exec(t) ?? /^Revise the draft for ([^:]+):/i.exec(t);
   if (named) return sameContact(named[1], contact);
   if (/^Go with your default:/i.test(t) || /^Confirmed sent\.$/i.test(t)) return true;
-  return !isPureStatusOrLaneHousekeeping(t);
+  return !isHousekeepingText(t) && !isGeneralFollowUp(t);
 }
 
 /** Whether a message row is still part of the thread: not deleted, cancelled or rolled back. */
@@ -3045,7 +3045,8 @@ export async function t3DraftCurrent(
         FROM orchestration_v2_projection_messages m, s
         WHERE m.thread_id = '${thread}'
         AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
-        AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*')
+        AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*' OR m.payload_json GLOB '*DONE*')
+        ORDER BY m.created_at, m.rowid
         LIMIT ${LATER_ROWS_MAX + 1})`,
     LATER_ROWS_MAX + 2
   ));
@@ -3061,12 +3062,19 @@ export async function t3DraftCurrent(
   const sourceText = String(source.text ?? '');
   if (!holds(asCollectedText(sourceText)) && !holds(sourceText)) return 'stale';
   const sourceAsk = draftAskKey(asCollectedText(sourceText), source.at ?? undefined);
+  // A DONE that answers a scoped reply to another card leaves the draft standing in the collector.
+  let scopedReply = false;
   for (const row of later) {
     if (Number(row.live) !== 1) continue;
     const text = asCollectedText(String(row.text ?? ''));
     if (row.kind === 'user') {
       if (userRowRetiresDraft(text, row.created_by, draft.contact)) return 'stale';
+      scopedReply = /^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\]/i.test(text);
       continue;
+    }
+    // As in the collector: a later DONE closes the thread's earlier drafts.
+    if (row.kind === 'assistant' && !scopedReply && parseClosingBlock(text, row.at ?? undefined)?.state === 'DONE') {
+      return 'stale';
     }
     if (!extractDraftBlocks(text).some(forThem)) continue;
     // As in the collector: a later draft for the same person and channel replaces this one when it

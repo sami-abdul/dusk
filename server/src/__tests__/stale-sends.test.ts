@@ -507,6 +507,23 @@ describe('a draft sends only while T3 still shows it as current', { timeout: 60_
     expect(sends()).toHaveLength(1);
   });
 
+  it('still sends a draft after the operator asks a follow-up question in the thread', async () => {
+    const draft = await draftServer();
+    seedMessage('m-question', 'th-run', 'user', 'Can you check the venue hours?', new Date().toISOString(), 'run-1');
+    bumpDbMtime(9000);
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('refuses a draft the agent closed with DONE in a thread older than the scan window, also on a retry', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    seedMessage('m-done', 'th-run', 'assistant', 'Sent the note myself.\n\nDONE', t2, 'run-1');
+    ageDraftThread(['m-d1', 'm-done']);
+    await expectRefusedTwice(draft.id);
+  });
+
   it('refuses a draft whose source message T3 marked deleted, also on a retry', async () => {
     const draft = await draftServer();
     projection
