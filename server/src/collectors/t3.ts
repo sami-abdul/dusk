@@ -2934,8 +2934,10 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
 }
 
 /**
- * Whether a draft's source message is gone from its thread or any message, a reply or a newer draft,
- * came after it, read by ID for a thread the last pass did not scan. Null when it cannot be read.
+ * Whether a draft's source message is gone from its thread, or a person's reply or a newer draft came
+ * after it, the two things that retire a draft when its thread is scanned. Read by ID for a thread the
+ * last pass did not scan. Status and closing messages after a draft leave it standing. Null when it
+ * cannot be read.
  */
 export async function t3DraftSourceSuperseded(
   config: RuntimeConfig,
@@ -2953,7 +2955,8 @@ export async function t3DraftSourceSuperseded(
         (SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
           WHERE message_id = '${messageId}') s
         WHERE m.thread_id = '${thread}'
-        AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))) AS newer`,
+        AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
+        AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*')) AS newer`,
     1
   );
   if (error || rows.length !== 1) return null;

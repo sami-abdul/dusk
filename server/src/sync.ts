@@ -458,9 +458,10 @@ export class SyncEngine {
    * are marked done.
    */
   private listOpenOrParkedT3ThreadIds(): string[] {
-    const ids = new Set<string>(this.store.listOpenT3ThreadIds());
-    // A draft's thread is read on every pass, so a draft replaced there is retired before it can be sent.
-    for (const threadId of this.store.listPendingDraftThreadIds()) ids.add(threadId);
+    // A draft's thread is read on every pass, ahead of open cards under the reader's cap, so a draft
+    // replaced there is retired before it can be sent.
+    const ids = new Set<string>(this.store.listPendingDraftThreadIds());
+    for (const threadId of this.store.listOpenT3ThreadIds()) ids.add(threadId);
     for (const c of this.store.listCards('done')) {
       if (
         c.resolutionNote === 'capped_by_per_thread_limit' &&
@@ -1402,7 +1403,7 @@ export class SyncEngine {
         this.pushOpenCards((card) =>
           Boolean(card.threadId) &&
           !unreadThreadIds.has(card.threadId!) &&
-          !(runtime.error && card.metadata?.t3RuntimeRequest)
+          !(runtime.error && card.metadata?.t3RuntimeRequest && !card.threadId!.startsWith('@'))
         );
       }
       return {
