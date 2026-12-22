@@ -3164,14 +3164,20 @@ export class Store {
   replaceTrackerItems(
     source: 'linear' | 'plane',
     items: (TrackerItem & { ownerScopes?: readonly TrackerGroup[] })[],
-    keepIds: readonly string[] = []
+    keepIds: readonly string[] = [],
+    todayPkt?: string
   ): void {
     this.runInTransaction(() => {
       // A row in `keepIds` stays as it was: its item was listed, but its new answer was malformed.
+      // Only its due state moves on with the day.
       const keep = new Set(keepIds);
       const del = this.db.prepare('DELETE FROM tracker_items WHERE id = ?');
+      const redate = this.db.prepare(
+        `UPDATE tracker_items SET is_overdue = (due_date IS NOT NULL AND due_date < ?), is_due_today = (due_date IS NOT NULL AND due_date = ?) WHERE id = ?`
+      );
       for (const row of this.db.prepare('SELECT id FROM tracker_items WHERE source = ?').all(source) as { id: string }[]) {
         if (!keep.has(row.id)) del.run(row.id);
+        else if (todayPkt) redate.run(todayPkt, todayPkt, row.id);
       }
       const stmt = this.db.prepare(
         `INSERT INTO tracker_items (

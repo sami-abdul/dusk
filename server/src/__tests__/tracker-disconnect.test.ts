@@ -662,6 +662,19 @@ describe('nothing from an account that was swapped out is kept or returned', () 
 });
 
 describe('a malformed Linear issue', () => {
+  it('a kept row moves from due today to overdue with the day', () => {
+    const { root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    store.replaceTrackerItems('linear', [{
+      id: 'linear:k', source: 'linear', workspace: 'tools', issueKey: 'APP-9', title: 'Kept', stateName: 'Todo', stateGroup: 'unstarted',
+      priority: 'normal', assigneeName: 'Operator', ownerBucket: 'me', dueDate: '2026-12-22', isOverdue: false, isDueToday: true,
+      url: null, projectName: null, updatedAt: '2026-12-01T00:00:00.000Z',
+    } as never], [], '2026-12-22');
+    store.replaceTrackerItems('linear', [], ['linear:k'], '2026-12-23');
+    const row = store.listTrackerItems()[0];
+    expect([row.isOverdue, row.isDueToday]).toEqual([true, false]);
+  });
+
   it('an issue read before that comes back without updatedAt keeps its row and its card', async () => {
     const fx = fixture();
     fs.writeFileSync(fx.config.planeEnvFile, '');

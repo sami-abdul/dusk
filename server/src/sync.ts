@@ -1088,6 +1088,8 @@ export class SyncEngine {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
 
+    // Taken when the read starts: a full pass that may alert was waiting on account reads then.
+    const alertWhenDone = this.alertDuringAccountReads;
     const pass = (async (): Promise<T3FastWatchResult> => {
       this.settledDuringSync.clear();
       const nowIso = new Date().toISOString();
@@ -1255,8 +1257,11 @@ export class SyncEngine {
         });
       }
       const changed = snapshotChanged || changedThreadIds.length > 0 || dbChanged;
-      // A full pass waiting on account reads would alert these asks only after them. They go now.
-      if (changed && this.alertDuringAccountReads && !this.closing) this.pushOpenCards((card) => Boolean(card.threadId));
+      // A full pass waiting on account reads would alert these asks only after them. They go now,
+      // also when the account reads ended while this read was out.
+      if (changed && (alertWhenDone || this.alertDuringAccountReads) && !this.closing) {
+        this.pushOpenCards((card) => Boolean(card.threadId));
+      }
       return {
         ran: true,
         changed,
@@ -1343,7 +1348,7 @@ export class SyncEngine {
         // A tracker the person disconnected takes its items with it, so its cards close below. A read
         // that failed keeps what it had.
         if (res.disconnected) this.store.replaceTrackerItems(source, []);
-        else if (!res.error) this.store.replaceTrackerItems(source, res.items, res.keepIds);
+        else if (!res.error) this.store.replaceTrackerItems(source, res.items, res.keepIds, todayPkt);
       }
 
       // One card a workspace for the overdue and due-today items assigned to the operator.
@@ -1780,7 +1785,8 @@ export class SyncEngine {
       'connector:linear',
       'Linear Tracker',
       linearRes.error,
-      `${linearRes.items.length} open issues synced`,
+      `${linearRes.items.length + (linearRes.keepIds?.length ?? 0)} open issues synced` +
+        (linearRes.keepIds?.length ? `, ${linearRes.keepIds.length} kept from the last read because Linear sent them incomplete` : ''),
       'Verify Linear API key configuration in local runtime settings.'
     );
 
