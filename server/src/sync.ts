@@ -97,6 +97,11 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
   }
 }
 
+/** How long the full pass waits on account reads before it reads T3 without them. */
+const EARLY_T3_DELAY_MS = 1000;
+/** How often the full pass reads T3 while it still waits on account reads. */
+const EARLY_T3_READ_MS = 2000;
+
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
@@ -209,6 +214,28 @@ export class SyncEngine {
       this.push.notifyForCard(card),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
     ]))).catch((err) => console.warn('[push] batch notify error:', err));
+  }
+
+  /**
+   * Alerts for every open card. The push log drops a card already delivered, and a card held back
+   * in quiet hours goes once they end.
+   */
+  private pushOpenCards(only: (card: InboxCard) => boolean = () => true): void {
+    const openPushCandidates = [
+      ...this.store.listCards('open'),
+      // Paired machines' asks wait in their own table. They alert through the same filter.
+      ...(this.environmentPushCards?.() ?? []),
+    ].filter(this.contexts.pushFilter()).filter(only);
+    if (openPushCandidates.length === 0) return;
+    const pushBatch = Promise.allSettled(
+      openPushCandidates.map((card) =>
+        Promise.race([
+          this.push.notifyForCard(card),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
+        ])
+      )
+    );
+    pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
   }
 
   emitSnapshot(): DashboardSnapshot {
@@ -1422,9 +1449,32 @@ export class SyncEngine {
     // Only account I/O can overlap the fast watcher. Join it before taking any T3
     // snapshot, so the full pass cannot overwrite a newer ask with an older read.
     this.readingAccounts = true;
-    let { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse } = await this.readAccounts().finally(() => {
+    const accounts = this.readAccounts().finally(() => {
       this.readingAccounts = false;
     });
+    // T3 asks and their phone alerts do not wait for Linear, Plane or a linked account: T3 is read
+    // again and again while those reads are out, as the fast watcher does with the dashboard open,
+    // and each new ask alerts at once. A watcher pass already running does the same job.
+    let accountsDone = false;
+    const accountsSettled = accounts.then(() => { accountsDone = true; }, () => { accountsDone = true; });
+    const early = (async () => {
+      // Account reads that answer quickly leave T3 to the pass, so it is read once, not twice.
+      await Promise.race([accountsSettled, new Promise((resolve) => setTimeout(resolve, EARLY_T3_DELAY_MS).unref?.())]);
+      while (!accountsDone && !this.closing) {
+        try {
+          const res = await (this.fastInFlight ?? this.syncT3Fast());
+          if (notifyPush && res.ran && res.changed && !this.closing) this.pushOpenCards((card) => Boolean(card.threadId));
+        } catch (err) {
+          console.warn('[sync] T3 read during account reads failed:', err);
+        }
+        // Without a change signature every read is a full one, so it reads once and leaves the rest
+        // to the pass.
+        if (getT3DbChangeSignature(this.config) === null) return;
+        await Promise.race([accountsSettled, new Promise((resolve) => setTimeout(resolve, EARLY_T3_READ_MS).unref?.())]);
+      }
+    })();
+    let { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse } = await accounts;
+    await early;
     if (this.fastInFlight) {
       try {
         await this.fastInFlight;
@@ -2096,8 +2146,22 @@ export class SyncEngine {
       linkedRes.afterStored?.();
       this.store.resolveStaleLinkedItems(
         linkedRes.seenFingerprints,
-        linkedRes.settledConnectorIds
+        linkedRes.settledConnectorIds,
+        linkedRes.settledScopes
       );
+      // An older version filed a refused linked Linear or Plane key as the tracker's own alert. Once
+      // the linked account's sign-in card stands for it, that alert closes, unless the tracker is
+      // itself broken this pass. It can open again if the tracker breaks later.
+      for (const source of ['linear', 'plane'] as const) {
+        // Only while automatic health triage runs, as every other auto-health close here. The note
+        // lets it open again if the tracker itself breaks later.
+        if (!autoHealthTriageEnabled || !linkedRes.signInConnectorIds.has(source)) continue;
+        if (mergedHealth.some((h) => h.id === `connector:${source}` && h.state !== 'ok')) continue;
+        const old = this.store.getCardById(`auto-health:connector:${source}`);
+        if (old && (old.status === 'open' || old.status === 'snoozed')) {
+          this.store.updateCardStatus(old.id, 'done', { resolutionNote: 'recovered_automatically' });
+        }
+      }
       // A sign-in card closes once its account works again or is disconnected.
       for (const card of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
         const id = /^auto-health:linked:(.+)$/.exec(card.id)?.[1];
@@ -2157,26 +2221,7 @@ export class SyncEngine {
           afterT3.cardThreadById
         );
 
-    if (notifyPush) {
-      // Evaluate ALL open cards (push_sent_log deduplicates already-delivered cards, while
-      // cards previously suppressed during PKT quiet hours automatically fire once quiet hours end).
-      const openPushCandidates = [
-        ...this.store.listCards('open'),
-        // Paired machines' asks wait in their own table. They alert through the same filter.
-        ...(this.environmentPushCards?.() ?? []),
-      ].filter(this.contexts.pushFilter());
-      if (openPushCandidates.length > 0) {
-        const pushBatch = Promise.allSettled(
-          openPushCandidates.map((card) =>
-            Promise.race([
-              this.push.notifyForCard(card),
-              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
-            ])
-          )
-        );
-        pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
-      }
-    }
+    if (notifyPush) this.pushOpenCards();
 
     this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;

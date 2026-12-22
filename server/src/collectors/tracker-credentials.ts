@@ -20,7 +20,7 @@ export function readEnvValue(filePath: string, keyNames: string[]): string | nul
   return null;
 }
 
-type TrackerKeyConfig = Pick<RuntimeConfig, 'linearEnvFile' | 'linearEnvVar' | 'planeEnvFile' | 'trackerFileKeyIgnored' | 'trackerAccessGeneration'>;
+type TrackerKeyConfig = Pick<RuntimeConfig, 'linearEnvFile' | 'linearEnvVar' | 'planeEnvFile' | 'trackerFileKeyIgnored' | 'trackerAccessGeneration' | 'trackerDisconnects'>;
 
 /**
  * The key in a tracker's settings file, unless the person disconnected that tracker in Connectors.
@@ -59,9 +59,9 @@ export interface TrackerAccessGuard {
 }
 
 /**
- * Pins a task to the tracker account it started with. Before each request, the connector must still
- * be in the same generation (no Disconnect, no new sign-in or key since), and a key that came from
- * the settings file must still be that file's key and not ignored.
+ * Pins a task to the tracker account it started with. Before each request, a key from the settings
+ * file must still be that file's key and not ignored; a linked key's connector must still be in the
+ * same generation (no Disconnect, no new sign-in or key since), with no settings-file key taking over.
  */
 export function trackerAccessGuard(
   config: TrackerKeyConfig,
@@ -74,9 +74,21 @@ export function trackerAccessGuard(
   // Disconnect. Without a generation source there is nothing to pin.
   const current = config.trackerAccessGeneration;
   const pinned = current ? (keyInUse.generation ?? current(tracker)) : null;
+  // Captured once, like the generation source, so wiring it later cannot look like a Disconnect.
+  const countDisconnects = config.trackerDisconnects;
+  const disconnects = countDisconnects?.(tracker) ?? 0;
   const check = () => {
+    // A settings-file key is the account while it is that file's key, not ignored, and not
+    // disconnected since, even if the same file was connected again. A sign-in or key linked
+    // meanwhile does not replace it, so the generation does not decide.
+    if (keyInUse.fromFile) {
+      if ((countDisconnects?.(tracker) ?? 0) !== disconnects) throw new TrackerAccessChangedError(tracker);
+      if (readTrackerFileKey(config, tracker, read) !== keyInUse.key) throw new TrackerAccessChangedError(tracker);
+      return;
+    }
+    // A linked key is the account while its generation holds and no settings-file key took over.
     if (current && current(tracker) !== pinned) throw new TrackerAccessChangedError(tracker);
-    if (keyInUse.fromFile && readTrackerFileKey(config, tracker, read) !== keyInUse.key) throw new TrackerAccessChangedError(tracker);
+    if (readTrackerFileKey(config, tracker, read)) throw new TrackerAccessChangedError(tracker);
   };
   return {
     check,

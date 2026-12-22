@@ -56,3 +56,15 @@ A tracker read or change that sends more than one request SHALL check, before ea
 - **WHEN** the person disconnects while a read is between pages
 - **THEN** no further page is requested and the read reports the same message
 
+#### Scenario: Disconnect during a Workstreams read
+- **WHEN** the person disconnects Linear or Plane while Workstreams is reading it, including while it waits out a rate limit
+- **THEN** no further page, related-item read or retry is sent with the old key, and open Workstreams windows read again
+
+#### Scenario: Disconnect and reconnect of the same settings file
+- **WHEN** the person disconnects Linear or Plane and connects the same settings file again while a task that started before is still running
+- **THEN** that task sends nothing more, while a sign-in linked meanwhile leaves a settings-file task running
+
+#### Scenario: Window hidden during a Disconnect
+- **WHEN** a Workstreams window is hidden when a tracker is disconnected and shows again while an earlier request is still out
+- **THEN** that request's answer is dropped and the window reads again
+

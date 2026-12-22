@@ -169,6 +169,22 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 - **WHEN** the operator disconnects a tracker read from its settings file while a sync is reading it
 - **THEN** that read publishes no issue and no card
 
+#### Scenario: T3 asks during slow account reads
+- **WHEN** a full sync is waiting on a slow Linear, Plane or linked account read
+- **THEN** a new T3 ask still reaches Needs You and sends its phone alert without waiting for that read
+
+#### Scenario: Old tracker alert after an upgrade
+- **WHEN** an older version left a Linear or Plane alert open for a refused linked key, and the linked account now has its sign-in card
+- **THEN** the older alert closes, unless the tracker itself is broken in that pass
+
+#### Scenario: Switching sites and back
+- **WHEN** the operator closes a Jira or GitLab card on one site, reads another site in full, and switches back
+- **THEN** the closed card stays closed
+
+#### Scenario: Malformed tracker issue
+- **WHEN** Linear returns an issue without a field the inbox stores, such as its last update time
+- **THEN** that issue is skipped and the sync keeps the others
+
 #### Scenario: Linked tracker key refused
 - **WHEN** Linear or Plane refuses a key linked in Settings, Connectors
 - **THEN** one sign-in card opens for that account, across every later pass, and it closes when a new key works

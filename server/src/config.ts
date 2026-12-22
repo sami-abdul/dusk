@@ -207,6 +207,11 @@ export function readEnvironmentId(dataDir: string): string {
   return 'local';
 }
 
+/** The T3 profile the folder on disk names now, or `local` when it names none or there is no folder. */
+export function t3ProfileOnDisk(config: Pick<RuntimeConfig, 't3DataDir'>): string {
+  return config.t3DataDir ? readEnvironmentId(config.t3DataDir) : 'local';
+}
+
 /**
  * How the T3 on this computer stands against the profile this inbox is bound to: `unbound` until
  * this device's first local pairing, `bound` while T3's folder names that profile, `mismatch` when it

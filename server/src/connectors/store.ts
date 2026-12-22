@@ -124,6 +124,13 @@ export class ConnectorStore {
         reason TEXT
       );
 
+      -- How many times the person pressed Disconnect on each connector. A task that reads with a
+      -- settings-file key stops when this moves, even if the same file is connected again.
+      CREATE TABLE IF NOT EXISTS connector_disconnect_counts (
+        connector_id TEXT PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0
+      );
+
       CREATE TABLE IF NOT EXISTS connector_generations (
         connector_id TEXT PRIMARY KEY,
         generation INTEGER NOT NULL DEFAULT 0,
@@ -298,7 +305,22 @@ export class ConnectorStore {
     return next;
   }
 
-  // ---- connector_generations table ----
+  // ---- connector_disconnect_counts table ----
+
+  /** How many times the person disconnected this connector. Only Disconnect moves it. */
+  getDisconnectCount(connectorId: string): number {
+    const row = this.db.prepare('SELECT count FROM connector_disconnect_counts WHERE connector_id = ?').get(connectorId) as { count?: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  /** Counts one Disconnect of this connector. */
+  recordDisconnect(connectorId: string): void {
+    this.db
+      .prepare('INSERT INTO connector_disconnect_counts (connector_id, count) VALUES (?, 1) ON CONFLICT(connector_id) DO UPDATE SET count = count + 1')
+      .run(connectorId);
+  }
+
+  // ---- connector_file_key_ignored table ----
 
   /**
    * Whether the person pressed Disconnect on this connector and has not connected it since. While it
@@ -345,6 +367,8 @@ export class ConnectorStore {
   clearFileKeyIgnored(connectorId: string): void {
     this.db.prepare('DELETE FROM connector_file_key_ignored WHERE connector_id = ?').run(connectorId);
   }
+
+  // ---- connector_generations table ----
 
   /**
    * Each disconnect starts a new generation. Work that began under an older one, such as a token

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readEnvValue, readTrackerFileKey } from '../collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { Tracker, TrackerSnapshot } from '../types.js';
 import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
@@ -116,17 +116,24 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     if (linear) {
       accounts.set('linear', linearFileKey ? 'file:' + hash(linear) : linkedId(linked?.linear?.generation, linear));
     }
-    return { plane, linear, accounts };
+    // What each read pins its requests to: the file's key, or the linked key's generation.
+    const pins = new Map<Tracker, { fromFile: boolean; key: string | null; generation?: number }>();
+    if (plane) pins.set('plane', planeFileKey ? { fromFile: true, key: planeFileKey } : { fromFile: false, key: null, generation: linked?.plane?.generation });
+    if (linear) pins.set('linear', linearFileKey ? { fromFile: true, key: linearFileKey } : { fromFile: false, key: null, generation: linked?.linear?.generation });
+    return { plane, linear, accounts, pins };
   }
 
   async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number; stale: boolean }> {
     const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
-    const { plane, linear, accounts } = chooseKeys();
+    const { plane, linear, accounts, pins } = chooseKeys();
+    // Every request of a read, retries included, goes out only while the account it started with is
+    // still the one connected; a Disconnect or a new account stops the read at its next request.
+    const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
     if (plane) {
       const read = plane;
-      sources.set('plane', () => readPlane(read.config, read.key, request, deps.plane));
+      sources.set('plane', () => readPlane(read.config, read.key, pinned('plane'), deps.plane));
     }
-    if (linear) sources.set('linear', () => readLinear(config, linear, request));
+    if (linear) sources.set('linear', () => readLinear(config, linear, pinned('linear')));
     const configured = [...sources.keys()];
     // Rows read with another account, or a tracker no longer read, are never shown again.
     for (const [tracker, cached] of previous) {
