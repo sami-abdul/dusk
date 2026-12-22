@@ -92,12 +92,22 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 - **THEN** Dusk retries those conversations after the delay before starting untouched ones
 - **AND** completed conversations wait until the next lap
 
+#### Scenario: The next history page hits a rate limit
+- **WHEN** Slack allows one history page per window and more messages remain
+- **THEN** Dusk alternates the newest page with the next unread page after each retry delay
+- **AND** reading older messages alone cannot clear an unseen ask or extend the initial three-page import
+
 #### Scenario: A public thread mentions the operator only in a reply
 - **WHEN** a post in a joined public channel has replies but the post does not mention the operator
 - **THEN** Dusk checks the thread within its existing reply budget and shows unanswered mentions
 - **AND** it uses the existing history permissions without searching the workspace
 - **AND** fresh direct mentions and channels with tracked asks take priority over background checks
 - **AND** Dusk revisits recent posts outside the current history page and checks open replies for edits and deletions
+
+#### Scenario: Busy DMs use every Slack reply call
+- **WHEN** a public channel has waited two visits for a background thread check
+- **THEN** Dusk reserves one of the four reply calls for the longest waiting channel
+- **AND** other calls keep checking direct mentions and tracked conversations
 
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture

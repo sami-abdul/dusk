@@ -602,6 +602,69 @@ describe('Slack catch-up', () => {
     return fx;
   };
 
+  it('makes room for overdue public discovery while four DMs keep every reply slot busy', async () => {
+    const root = { ...msg(20, 'U3', 'Meeting notes'), reply_count: 1 };
+    const ask = { ...msg(21), thread_ts: root.ts };
+    const dms = ['D1', 'D2', 'D3', 'D4'];
+    const visits = new Set<string>();
+    const { sync, read } = await slack(q => {
+      const id = q.get('channel')!;
+      return { messages: id === 'C1' ? [root] : [{ ...msg(Number(id.slice(1))), reply_count: 1 }] };
+    }, q => {
+      const id = q.get('channel')!;
+      visits.add(id);
+      return { messages: id === 'C1' ? [root, ask] : [] };
+    }, [...dms, 'C1']);
+    for (let i = 0; i < 6; i++) {
+      read.mockClear();
+      await sync.syncNow(false);
+      expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies')).length).toBeLessThanOrEqual(4);
+      if (i === 2) expect(open()).toContain(ask.ts);
+    }
+    expect(visits).toEqual(new Set([...dms, 'C1']));
+    expect(open()).toHaveLength(5);
+  });
+
+  it.each([false, true])('alternates fresh and backlog pages with one history per window, more after third page %s', async more => {
+    const pages: string[] = [];
+    const { sync, read } = await slack(q => {
+      const cursor = q.get('cursor') ?? 'fresh';
+      pages.push(cursor);
+      if (cursor === 'third') return { messages: [msg(1)], response_metadata: { next_cursor: more ? 'fourth' : '' } };
+      if (cursor === 'second') return { messages: [msg(2)], response_metadata: { next_cursor: 'third' } };
+      return { messages: pages.length === 1 ? [msg(3)] : [msg(4), msg(3)], response_metadata: { next_cursor: 'second' } };
+    }, undefined, ['D1']);
+    const base = read.getMockImplementation()!;
+    let used = false;
+    read.mockImplementation(url => {
+      if (url.includes('conversations.history')) {
+        if (used) return { status: 429, retryAfterMs: 60_000, body: {} };
+        used = true;
+      }
+      return base(url);
+    });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      for (let i = 0; i < 4; i++) {
+        used = false;
+        await sync.syncNow(false);
+        now += 61_000;
+      }
+      expect(pages).toEqual(['fresh', 'second', 'fresh', 'third']);
+      expect(open()).toEqual([msg(1).ts, msg(2).ts, msg(3).ts, msg(4).ts]);
+      // Stop at the original boundary, even if Slack offers a fourth page.
+      for (let i = 0; i < 2; i++) {
+        used = false;
+        await sync.syncNow(false);
+        now += 61_000;
+      }
+      expect(pages.slice(4)).toEqual(['fresh', 'fresh']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('tries rate-limited histories first and reaches every DM with one success per window', async () => {
     const channels = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6'];
     const { sync, read, store } = await slack(q => ({

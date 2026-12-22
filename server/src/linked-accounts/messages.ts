@@ -75,7 +75,7 @@ class ThreadUnavailable extends Error {}
 interface HistoryProgress {
   through?: string;
   // Do not advance through a gap. Finish the walk to the old boundary first.
-  backlog?: { next: string; top: string; oldest?: string };
+  backlog?: { next: string; top: string; oldest?: string; pages: number; first?: boolean };
 }
 interface SlackConversation extends HistoryProgress {
   lastTurn?: number;
@@ -90,14 +90,22 @@ interface SlackConversation extends HistoryProgress {
 async function readHistory(read: Read, channel: string, progress: HistoryProgress) {
   const path = `conversations.history?channel=${channel}&limit=15`;
   const messages = new Map<string, SlackMessage>();
-  // Always visit the newest page, even during a long catch-up.
-  let next = '';
-  let top = '';
+  // If the newest page used the entire window, spend the next turn on
+  // one saved page. An older page alone cannot prove a DM history complete.
+  const resume = progress.backlog?.first ? progress.backlog : undefined;
+  // Return to fresh history even if the saved page is malformed or stalls.
+  if (resume) resume.first = false;
+  let next = resume?.next ?? '';
+  let top = resume?.top ?? '';
+  let pages = resume?.pages ?? 0;
   let complete = false;
   let received = false;
-  for (let page = 0; page < 3; page++) {
+  for (let page = 0; page < (resume ? 1 : 3); page++) {
     const result = await read(path + next).catch(error => {
-      if (!received && error instanceof RateLimited) throw error;
+      if (error instanceof RateLimited) {
+        if (progress.backlog && (received || resume)) progress.backlog.first = true;
+        if (!received) throw error;
+      }
       // A cursor can expire between polls. Resume just before the last message read.
       if (error instanceof ExpiredCursor && progress.backlog) {
         const { oldest } = progress.backlog;
@@ -114,17 +122,18 @@ async function readHistory(read: Read, channel: string, progress: HistoryProgres
     const oldest = rows.at(-1)?.ts;
     const cursor = history.response_metadata?.next_cursor;
     const more = cursor || history.has_more || (history.has_more === undefined && rows.length >= 15);
-    if (!page) {
+    if (!page && !resume) {
       top = rows[0]?.ts ?? '';
       complete = !more;
       if (progress.backlog && more) {
-        ({ next, top } = progress.backlog);
+        ({ next, top, pages } = progress.backlog);
         continue;
       }
     }
     // On first connection import recent history only. On subsequent visits, resume
     // until the previous boundary even if a burst spans more than three pages.
-    if (!more || (!progress.through && page === 2) || (oldest && progress.through && oldest <= progress.through)) {
+    pages++;
+    if (!more || (!progress.through && pages >= 3) || (oldest && progress.through && oldest <= progress.through)) {
       if (top && (!progress.through || top > progress.through)) progress.through = top;
       progress.backlog = undefined;
       break;
@@ -132,7 +141,7 @@ async function readHistory(read: Read, channel: string, progress: HistoryProgres
     const after = cursor ? '&cursor=' + encodeURIComponent(cursor) : oldest ? '&latest=' + oldest : '';
     if (!after || after === next) break;
     next = after;
-    progress.backlog = { next, top, oldest };
+    progress.backlog = { next, top, oldest, pages };
   }
   return { messages, complete, received };
 }
@@ -166,7 +175,7 @@ function nextPublicThread(state: SlackConversation, messages: Map<string, SlackM
 
 async function readSlackChannel(
   read: Read, me: string, channel: { id: string; is_im?: boolean; name?: string },
-  state: SlackConversation, earlier: CommsItem[], takeReplySlot: () => boolean, canStart: () => boolean
+  state: SlackConversation, earlier: CommsItem[], takeReplySlot: (discovery: boolean) => boolean, canStart: () => boolean
 ): Promise<Page | null> {
   const { messages, complete, received } = await readHistory(read, channel.id, state);
   if (!received) return null;
@@ -221,7 +230,9 @@ async function readSlackChannel(
     // Slack reports the newest reply on the root. If that is still our answer,
     // there cannot be a newer ask in this thread.
     if (!thread.cursor && thread.answer && messages.get(root)?.latest_reply === thread.answer) continue;
-    if (!canStart() || !takeReplySlot()) break;
+    if (!canStart()) break;
+    // Only the overdue public thread may spend its protected call.
+    if (!takeReplySlot(root === discovery)) continue;
     state.threads.delete(root);
     state.threads.set(root, thread);
     if (root === discovery) {
@@ -229,7 +240,7 @@ async function readSlackChannel(
       state.discoveryWait = 0;
     }
     for (let page = 0; page < 2; page++) {
-      if (page && (!canStart() || !takeReplySlot())) break;
+      if (page && (!canStart() || !takeReplySlot(false))) break;
       const result = await read(`conversations.replies?channel=${channel.id}&ts=${root}&limit=15` +
         (thread.cursor ? '&cursor=' + encodeURIComponent(thread.cursor) : ''), true).catch(error => {
         if (error instanceof ExpiredCursor) thread.cursor = undefined;
@@ -347,11 +358,13 @@ async function slack(
   const byId = new Map(joined.map(c => [c.id, c]));
   const pendingIds = state.remaining?.filter(id => byId.has(id)) ?? [...byId.keys()];
   const page = pendingIds.slice(0, 10).map(id => byId.get(id)!);
-  // Reserve three of the account's four reply calls for channels waiting
-  // longest. The remaining call can check a new thread in any channel.
+  // Protect one of the four calls after two missed visits. Keep this
+  // separate from tracked asks, even if they belong to the same channel.
+  const wait = (id: string) => state.conversations.get(id)?.discoveryWait ?? 0;
+  let overdue: string | undefined = page.filter(c => wait(c.id) >= 2).sort((a, b) => wait(b.id) - wait(a.id))[0]?.id;
   let remaining = 4;
   const tracked = (id: string) => !!state.conversations.get(id)?.threads.size;
-  const waiting = page.filter(c => tracked(c.id) || state.conversations.get(c.id)?.discoveryWait);
+  const waiting = page.filter(c => tracked(c.id) || (c.id !== overdue && wait(c.id)));
   const turn = (id: string) => state.conversations.get(id)?.lastTurn ?? 0;
   const reserved = new Set(waiting.sort((a, b) =>
     Number(tracked(b.id)) - Number(tracked(a.id)) || turn(a.id) - turn(b.id)
@@ -370,8 +383,9 @@ async function slack(
     const conversation: SlackConversation = state.conversations.get(channel.id) ??
       { threads: new Map(), recent: new Map(), discoveryWait: 0, awaitingNames: new Map(), pendingChecks: new Map() };
     state.conversations.set(channel.id, conversation);
-    const takeReplySlot = () => {
-      if (!reserved.delete(channel.id) && remaining <= reserved.size) return false;
+    const takeReplySlot = (discovery: boolean) => {
+      if (discovery && overdue === channel.id) overdue = undefined;
+      else if (!reserved.delete(channel.id) && remaining <= reserved.size + Number(!!overdue)) return false;
       remaining--;
       conversation.lastTurn = ++state.threadTurn;
       return true;
@@ -384,6 +398,7 @@ async function slack(
         return null;
       });
     reserved.delete(channel.id);
+    if (overdue === channel.id) overdue = undefined;
     if (!result) return;
     finished++;
     items.push(...result.items);
