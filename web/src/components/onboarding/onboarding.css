@@ -325,6 +325,15 @@
   margin-top: 0;
   padding-top: 2px;
 }
+/* The plan and what tidying sends, by the Import button: the text wraps, the button keeps its size */
+.onb-foot-plan {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  text-wrap: pretty;
+}
+.onb-foot-plan strong { font-weight: 600; color: var(--ink); }
+.onb-float-foot[data-has-plan] > .onb-btn { flex: none; }
 
 /* Pills and buttons, in the app's pill language */
 .onb-pill {
@@ -1189,6 +1198,9 @@
   .onb-float[data-fit] { max-height: none; }
   .onb-float-body { overflow: visible; padding-bottom: 0; -webkit-mask-image: none; mask-image: none; }
   .onb-float[data-fit] > .onb-float-foot { padding-top: 12px; }
+  /* Narrow: the sentence sits right above the button, so the button is never on screen without it */
+  .onb-float-foot[data-has-plan] { flex-direction: column; align-items: stretch; }
+  .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; }
 }
 
 /* Setup map: every T3 machine Dusk can see, with its routes and a way to pair it. */

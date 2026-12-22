@@ -171,3 +171,21 @@ export function rebasePatch(
   }
   return out as OnboardingStatePatch;
 }
+
+/** How long a plan must have been on screen on step 3 before Enter may agree to it. */
+export const PLAN_SEEN_MS = 600;
+
+/** The plan Enter would agree to, keyed as consent is, and since when it has been known on screen. */
+export type SeenPlan = { key: string; since: number } | null;
+
+/**
+ * What Enter on step 3 does, decided from the current state when the key arrives. With no plan on
+ * offer (`key` null) it passes. Otherwise it passes only with a record that this exact plan has been
+ * on screen for PLAN_SEEN_MS; no record, or one for another plan, refuses and starts the clock.
+ * `now` must come from a clock that cannot be set back.
+ */
+export function enterOnPlan(seen: SeenPlan, key: string | null, now: number): { pass: boolean; seen: SeenPlan } {
+  if (key === null) return { pass: true, seen };
+  if (!seen || seen.key !== key) return { pass: false, seen: { key, since: now } };
+  return { pass: now - seen.since >= PLAN_SEEN_MS, seen };
+}

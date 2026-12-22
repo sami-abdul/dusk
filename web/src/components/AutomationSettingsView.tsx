@@ -37,7 +37,7 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { api, ApiError, formatLocalTime, formatRelativeTime, pktHourOnLocalClock } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
-import { TIDYING_DISCLOSURE } from '@dusk/shared';
+import { SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE } from '@dusk/shared';
 import type {
   AutomationIntervalMinutes,
   AutomationRunStatus,
@@ -672,7 +672,7 @@ export function AutomationSettingsView({
             idPrefix="settings"
             aria-label="Settings sections"
           >
-            <TabsItem index={0} label="Automation & Rules" icon={SlidersHorizontal} data-settings-tab="general" />
+            <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={SlidersHorizontal} data-settings-tab="general" />
             <TabsItem index={1} label="Connections" icon={Network} data-settings-tab="connections" />
             <TabsItem index={2} label="Connectors" icon={Plug} data-settings-tab="connectors" />
           </Tabs>

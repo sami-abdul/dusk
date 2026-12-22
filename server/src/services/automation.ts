@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
-import { readEnvironmentId, t3ProfileProblem } from '../config.js';
+import { t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
 import { classifyStoredCommsItem, countsAsUserAnswer } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
@@ -9,7 +9,7 @@ import type {
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
 import { BRAND } from '@dusk/shared/brand';
-import { TIDYING_DISCLOSURE, type AutomationSuggestedPlan, type MaintenanceModelCandidate } from '@dusk/shared/types';
+import { SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE, type AutomationSuggestedPlan, type MaintenanceModelCandidate } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { EFFORT_PATTERN, runStructuredLlm, type LlmResult, type SendCheck } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
@@ -23,10 +23,7 @@ const SETTINGS_KEY = 'automation_settings';
  */
 const CHOSEN_KEY = 'automation_plan_chosen';
 
-/** The T3 profile the folder on disk names now, or `local` when it names none. */
-function profileOnDisk(config: Pick<RuntimeConfig, 't3DataDir'>): string {
-  return config.t3DataDir ? readEnvironmentId(config.t3DataDir) : 'local';
-}
+const profileOnDisk = t3ProfileOnDisk;
 
 type Plan = Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>;
 const STOPPED_CHANGED = 'The plan changed during this run, so tidying stopped. The next run uses the new plan.';
@@ -317,7 +314,7 @@ export class AutomationService {
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
       summary + `\n\n${TIDYING_DISCLOSURE} Each message goes with its sender's name. ` +
       `${best.displayName} ${room}, so Settings offers it first. ` +
-      'Open Settings, then General, to pick it or another plan.');
+      `Open Settings, then ${SETTINGS_AUTOMATION_TAB}, to pick it or another plan.`);
   }
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {

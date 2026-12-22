@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { mergePreferences as mergeDraft } from '@dusk/shared/types';
+import { consentFor, mergePreferences as mergeDraft } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
 import {
@@ -8,6 +8,7 @@ import {
   alertPreferencesSchema,
   defaultOnboardingPreferences,
   installKindSchema,
+  maintenanceConsentSchema,
   maintenanceModelConfigSchema,
   upgradeStoredMaintenance,
   onboardingPreferencesSchema,
@@ -121,10 +122,12 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
   const quiet = quietHoursConfigSchema.safeParse({ ...defaults.quietHours, ...record(source.quietHours) });
   const alerts = alertPreferencesSchema.safeParse({ ...defaults.alerts, ...record(source.alerts) });
   const overrides = workspaceOverridesSchema.safeParse(source.workspaceOverrides ?? []);
+  const consent = maintenanceConsentSchema.nullable().safeParse(source.maintenanceConsent ?? null);
   return {
     maintenanceModel: maintenance.success ? maintenance.data : null,
-    // Only a record that says so carries consent, and only with a plan.
-    maintenanceConsent: source.maintenanceConsent === true && maintenance.success && maintenance.data !== null,
+    // Only consent that names the saved plan and a T3 profile counts. A bare true or false from an
+    // earlier build names neither, so it reads as none, and Needs You asks after setup.
+    maintenanceConsent: consentFor(consent.success ? consent.data : null, maintenance.success ? maintenance.data : null),
     quietHours: quiet.success ? quiet.data : defaults.quietHours,
     alerts: alerts.success ? alerts.data : defaults.alerts,
     workspaceOverrides: overrides.success ? overrides.data : [],

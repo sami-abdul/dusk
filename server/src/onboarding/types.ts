@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   INSTALL_KINDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT, findMergeCycle,
   normalizeClusterLabel,
-  type AlertPreferences, type MaintenanceModelConfig, type OnboardingCompleteInput,
+  type AlertPreferences, type MaintenanceConsent, type MaintenanceModelConfig, type OnboardingCompleteInput,
   type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
   type MobilePairRedeemRequest, type ScanPreviewRequest, type WorkspaceClusterOverride,
 } from '@dusk/shared/types';
@@ -141,10 +141,24 @@ export const workspaceOverridesSchema = z
     }
   });
 
+/** What the person agreed to on the import step: the plan on screen and the T3 profile it was read under. */
+export const maintenanceConsentSchema = z
+  .object({ plan: maintenanceModelConfigSchema, profile: z.string().trim().min(1).max(200) })
+  .strict() satisfies z.ZodType<MaintenanceConsent>;
+
+/**
+ * Consent as a request sends it. A bare true or false, from a page an earlier build left open, names
+ * no plan and no profile, so it reads as no consent rather than an error.
+ */
+const consentPatchSchema = (z.preprocess(
+  (value) => (typeof value === 'boolean' ? null : value),
+  maintenanceConsentSchema.nullable()
+) as unknown as z.ZodType<MaintenanceConsent | null>);
+
 export const onboardingPreferencesSchema = z
   .object({
     maintenanceModel: maintenanceModelConfigSchema.nullable(),
-    maintenanceConsent: z.boolean(),
+    maintenanceConsent: maintenanceConsentSchema.nullable(),
     quietHours: quietHoursConfigSchema,
     alerts: alertPreferencesSchema,
     workspaceOverrides: workspaceOverridesSchema,
@@ -158,7 +172,7 @@ export const onboardingPreferencesPatchSchema = z
     maintenanceModel: (z.preprocess(upgradeStoredMaintenance, maintenanceModelConfigSchema.nullable()) as unknown as z.ZodType<
       MaintenanceModelConfig | null
     >).optional(),
-    maintenanceConsent: z.boolean().optional(),
+    maintenanceConsent: consentPatchSchema.optional(),
     quietHours: quietHoursConfigSchema.partial().strict().optional(),
     alerts: alertPreferencesSchema.partial().strict().optional(),
     workspaceOverrides: workspaceOverridesSchema.optional(),
