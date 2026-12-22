@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { classifyWorkspace } from '../config.js';
+import { classifyWorkspace, STARTING_WORKSPACES_KEY } from '../config.js';
 import { databaseHeldTables } from '../db.js';
 import { createApp } from '../index.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -87,7 +87,7 @@ describe('the workspaces an inbox starts with', () => {
     await server.app.close();
     // Killed during the migrations: the mark went in first, then some tables.
     const partial = file('partial.sqlite');
-    expect(databaseHeldTables(partial, 'starting_workspaces', 'work-personal')).toBe(false);
+    expect(databaseHeldTables(partial, STARTING_WORKSPACES_KEY, 'work-personal')).toBe(false);
     const db = new DatabaseSync(partial);
     db.exec('CREATE TABLE half_made (id TEXT PRIMARY KEY)');
     db.close();

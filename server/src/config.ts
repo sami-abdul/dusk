@@ -96,7 +96,7 @@ export function applyStartingWorkspaces(
  * marked `fallback`, else the second, else the first.
  */
 export function fallbackWorkspaceId(config: Pick<RuntimeConfig, 'workspaces'>): string {
-  return config.workspaces.find((ws) => ws.fallback)?.id ?? config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+  return config.workspaces.find((ws) => ws.fallback === true)?.id ?? config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
 }
 
 const DEFAULT_META_PATTERNS = [

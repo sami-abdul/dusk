@@ -142,7 +142,11 @@ export function databaseHeldTables(dbPath: string, key: string, value: string): 
       db.prepare('INSERT OR IGNORE INTO kv_meta (key, value) VALUES (?, ?)').run(key, value);
       db.exec('COMMIT');
     } catch (err) {
-      db.exec('ROLLBACK');
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // The first error says what went wrong; a failed rollback must not hide it.
+      }
       throw err;
     }
     return false;

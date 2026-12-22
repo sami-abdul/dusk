@@ -52,6 +52,7 @@ export const workspaceDefinitionSchema = workspaceSummarySchema.extend({
   commsFilePatterns: z.array(z.string()),
   teamMemberNames: z.array(z.string()).optional(),
   trackerSources: z.array(z.enum(['linear', 'plane'])),
+  fallback: z.boolean().optional(),
 }) satisfies z.ZodType<WorkspaceDefinition>;
 
 // ---- Inbox ----

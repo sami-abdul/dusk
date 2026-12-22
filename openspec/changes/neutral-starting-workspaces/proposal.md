@@ -24,7 +24,7 @@ An inbox without `workspaces.json` reads the built-in defaults at every start, s
 - `server/src/config.ts` holds both default sets in one place, and the fallback helper.
 - `server/src/index.ts` applies the recorded set right after the database opens.
 - `server/src/db.ts` tells an existing database from a new one and gives a new one the mark before its migrations run.
-- `packages/shared/src/types.ts` adds the optional `fallback` mark.
+- `packages/shared/src/types.ts` and `packages/shared/src/schemas.ts` add the optional `fallback` mark.
 - One-line changes where the fallback was written out: `server/src/sync.ts`, `server/src/collectors/health.ts`, `server/src/services/automation.ts`, `server/src/linked-accounts/feed.ts`.
 - `README.md`, and `.gitignore`, which lets the fixture databases in.
 - Tests: `server/src/__tests__/starting-workspaces.test.ts`, with databases made by earlier builds and the script that made them in `server/src/__tests__/fixtures/inbox-databases/`, `server/src/__tests__/shared-contracts.test.ts`, whose snapshot check leaves the new routing mark out as it does the patterns, and tests that named the old defaults.
