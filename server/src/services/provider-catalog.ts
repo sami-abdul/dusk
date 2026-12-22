@@ -486,8 +486,7 @@ export class ProviderCatalogService {
   private async fetchLivePayload(forceRefresh: boolean): Promise<unknown | null> {
     if (!this.mcpClient || !this.live()) return null;
     const now = Date.now();
-    const directory = dataDir(this.config);
-    const profile = directory ? readEnvironmentId(directory) : null;
+    const profile = this.profileNow();
     if (!forceRefresh && this.livePayload !== null && this.liveProfile === profile && now - this.liveFetchedAtMs < this.ttlMs) {
       return this.livePayload;
     }
@@ -517,12 +516,24 @@ export class ProviderCatalogService {
     return request;
   }
 
+  /** The T3 profile the folder on disk names now, or null with no folder. */
+  private profileNow(): string | null {
+    const directory = dataDir(this.config);
+    return directory ? readEnvironmentId(directory) : null;
+  }
+
+  /** The last live answer, only while the folder names the profile it was read under. */
+  private livePayloadForProfile(): unknown | null {
+    return this.livePayload !== null && this.liveProfile === this.profileNow() ? this.livePayload : null;
+  }
+
   async getCatalog(
     store: StatusReader,
     opts?: { forceRefresh?: boolean }
   ): Promise<{ providers: ProviderCatalogEntry[]; source: 'live' | 'fallback'; changed: boolean }> {
     const live = await this.fetchLivePayload(opts?.forceRefresh === true);
-    const providers = this.buildFromCache(store, live ?? this.livePayload);
+    // A failed refresh falls back to the last answer only when it is this profile's own.
+    const providers = this.buildFromCache(store, live ?? this.livePayloadForProfile());
     const hash = createHash('sha256').update(JSON.stringify(providers)).digest('hex');
     const changed = this.lastCatalogHash !== null && this.lastCatalogHash !== hash;
     this.lastCatalogHash = hash;
@@ -534,7 +545,7 @@ export class ProviderCatalogService {
   }
 
   getCachedCatalog(store: StatusReader): ProviderCatalogEntry[] {
-    return this.buildFromCache(store, this.livePayload);
+    return this.buildFromCache(store, this.livePayloadForProfile());
   }
 
   async validateOptions(

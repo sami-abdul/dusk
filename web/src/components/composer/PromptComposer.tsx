@@ -30,6 +30,7 @@ import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
+import { unlinkedCardNote } from '@/lib/card-kinds';
 import { fileKey, MAX_REPLY_CHARS, type CardReplyState } from './useCardReply';
 
 const PILL =
@@ -466,7 +467,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         <Banner status="info" size="compact" icon={Info} className="mb-2" data-missing-destination>
           <BannerTitle>No T3 thread is linked to this item</BannerTitle>
           <BannerDescription>
-            Follow-ups cannot be dispatched to an agent from here. Complete the sign-in directly, then confirm completion or click Done.
+            {unlinkedCardNote(card)}
           </BannerDescription>
         </Banner>
       )}

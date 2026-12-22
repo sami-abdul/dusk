@@ -32,6 +32,8 @@ interface InboxViewProps {
   onSelectCard: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
+  /** Opens Settings on the tidying plan picker. */
+  onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
   sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
@@ -448,6 +450,7 @@ export function InboxView({
   onSelectCard,
   onSnapshot,
   onOpenHealth,
+  onOpenTidyingPlan,
   onBusyChange,
   sseDisconnected = false,
   providerCatalog = [],
@@ -964,6 +967,7 @@ export function InboxView({
             keysEnabled={!paletteOpen && !selectMode && (isLargeViewport || mobileDetailOpen)}
             onSnapshot={onSnapshot}
             onOpenHealth={onOpenHealth}
+            onOpenTidyingPlan={onOpenTidyingPlan}
             onBusyChange={setDetailBusy}
             onBack={() => setMobileDetailOpen(false)}
             sseDisconnected={sseDisconnected}

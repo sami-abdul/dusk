@@ -13,6 +13,18 @@ import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
 import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
 
+/** A health card whose answer is a pick in Settings, such as the card that asks for a tidying plan. */
+export function opensTidyingPlan(card: Pick<InboxCard, 'metadata'>): boolean {
+  return card.metadata?.settingsTarget === 'tidying-plan';
+}
+
+/** What an unlinked card says about follow-ups: a pick in Settings, or a sign-in done directly. */
+export function unlinkedCardNote(card: Pick<InboxCard, 'metadata'>): string {
+  return opensTidyingPlan(card)
+    ? 'Follow-ups cannot be dispatched to an agent from here. Pick a plan in Settings, and this card closes on its own.'
+    : 'Follow-ups cannot be dispatched to an agent from here. Complete the sign-in directly, then confirm completion or click Done.';
+}
+
 export const KIND_META: Record<InboxCard['kind'], { label: string; icon: LucideIcon }> = {
   decision: { label: 'Decision', icon: Sparkles },
   outbound_draft: { label: 'Client draft', icon: Mail },

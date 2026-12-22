@@ -161,7 +161,11 @@ export class AutomationService {
     for (const controller of this.active.values()) controller.abort();
   }
 
-  update(patch: z.infer<typeof automationSettingsPatch>) {
+  /**
+   * Applies a settings change. A new plan is recorded as the person's pick under `opts.profile`, the
+   * T3 profile the caller already checked it against, or else the profile on disk now.
+   */
+  update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string } = {}) {
     const { tasks: enabled, ...options } = patch;
     const changedProvider = (options.provider !== undefined && options.provider !== this.state.provider) ||
       (options.model !== undefined && options.model !== this.state.model);
@@ -175,7 +179,7 @@ export class AutomationService {
     if (changedProvider) this.state.providerNote = null;
     if ((options.provider !== undefined || options.model !== undefined) && this.state.provider && this.state.model) {
       this.store.setMeta(CHOSEN_KEY, JSON.stringify({
-        provider: this.state.provider, model: this.state.model, profile: profileOnDisk(this.config),
+        provider: this.state.provider, model: this.state.model, profile: opts.profile ?? profileOnDisk(this.config),
       }));
       this.state.suggestedPlan = null;
       this.closeCard(PICK_CARD_ID);
@@ -314,7 +318,9 @@ export class AutomationService {
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
       summary + `\n\n${TIDYING_DISCLOSURE} Each message goes with its sender's name. ` +
       `${best.displayName} ${room}, so Settings offers it first. ` +
-      `Open Settings, then ${SETTINGS_AUTOMATION_TAB}, to pick it or another plan.`);
+      `Open Settings, then ${SETTINGS_AUTOMATION_TAB}, to pick it or another plan.`,
+      // The page offers a button to the plan picker in place of the health link and sign-in note.
+      { settingsTarget: 'tidying-plan' });
   }
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
@@ -326,7 +332,10 @@ export class AutomationService {
       summary + `\n\nSign in to a subscription in T3 or wait for its room to come back. Settings shows the plan ${BRAND.name} uses.`);
   }
 
-  private upsertHealthCard(id: string, sourceRef: string, checkId: string, title: string, summary: string, body: string) {
+  private upsertHealthCard(
+    id: string, sourceRef: string, checkId: string, title: string, summary: string, body: string,
+    extra: Record<string, unknown> = {}
+  ) {
     this.store.upsertCard({
       id, fingerprint: id, source: 'health', sourceRef,
       workspace: this.config.workspaces[1]?.id ?? this.config.workspaces[0]?.id ?? 'workspace-b',
@@ -335,7 +344,7 @@ export class AutomationService {
       status: 'open', askCreatedAt: new Date().toISOString(), threadId: null, threadLink: null, threadTitle: null,
       sender: BRAND.name, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null,
       reversibleDefault: false, items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-      appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId },
+      appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId, ...extra },
     });
   }
 

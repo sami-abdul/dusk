@@ -97,3 +97,11 @@ The import step SHALL show the chosen plan's name and the sentence on what tidyi
 #### Scenario: Enter while the foot is off screen
 - **WHEN** a plan is on offer and the person presses Enter on the import step while the sentence or the Import button is not fully on screen, as in a window 700 pixels wide where the whole page scrolls
 - **THEN** the foot scrolls into view, focus moves to Import, nothing is recorded, and the next Enter imports
+
+#### Scenario: Refresh fails after a profile change
+- **WHEN** the T3 folder names another profile and the next live catalog read fails
+- **THEN** the model list comes from the new profile's files alone, never from the old profile's last answer
+
+#### Scenario: The pick card's action
+- **WHEN** the person opens the "Pick a plan for tidying" card
+- **THEN** it offers a button that opens Settings on the plan picker, and says nothing about completing a sign-in

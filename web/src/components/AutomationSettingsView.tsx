@@ -466,6 +466,8 @@ export interface AutomationSettingsViewProps {
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
+  /** Scroll the tidying plan picker into view once Settings has loaded, as the pick card asks. */
+  focusTidyingPlan?: boolean;
 }
 
 /**
@@ -484,6 +486,7 @@ export function AutomationSettingsView({
   onOpenHealth,
   intro,
   initialSection,
+  focusTidyingPlan = false,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -494,6 +497,14 @@ export function AutomationSettingsView({
   const [slowLoad, setSlowLoad] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
   const loading = !settings && !notice;
+  const loaded = settings !== null;
+  useEffect(() => {
+    if (!focusTidyingPlan || !loaded || typeof document === 'undefined') return;
+    const frame = requestAnimationFrame(() => {
+      document.querySelector('[data-tidy-disclosure]')?.scrollIntoView({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusTidyingPlan, loaded]);
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
   const onSnapshotRef = useRef(onSnapshot);

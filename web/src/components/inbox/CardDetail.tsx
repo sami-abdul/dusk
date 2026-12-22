@@ -37,7 +37,7 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { ApiError, api, formatLocalTime, tomorrowMorningIso, tomorrowLocalDate } from '@/lib/api';
-import { cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
+import { cardSource, KIND_META, opensTidyingPlan, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
   clearScopedDraft,
@@ -175,6 +175,8 @@ export interface CardDetailProps {
   keysEnabled: boolean;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onOpenHealth: () => void;
+  /** Opens Settings on the tidying plan picker, for the card that asks for a plan. */
+  onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
@@ -235,6 +237,7 @@ export function CardDetail({
   keysEnabled,
   onSnapshot,
   onOpenHealth,
+  onOpenTidyingPlan,
   onBusyChange,
   onBack,
   sseDisconnected = false,
@@ -1455,7 +1458,15 @@ export function CardDetail({
                   </Button>
                 );
               }
-              if (card.kind === 'connector_alert') {
+              if (card.kind === 'connector_alert' && opensTidyingPlan(card) && onOpenTidyingPlan) {
+                blocks.push(
+                  <div key="tidying-plan" className="mt-3">
+                    <Button type="button" size="compact" variant="secondary" data-open-tidying-plan onClick={onOpenTidyingPlan}>
+                      Pick a plan in Settings
+                    </Button>
+                  </div>
+                );
+              } else if (card.kind === 'connector_alert') {
                 blocks.push(
                   <div key="connector-health" className="mt-3">
                     <Button type="button" size="compact" variant="secondary" onClick={onOpenHealth}>
