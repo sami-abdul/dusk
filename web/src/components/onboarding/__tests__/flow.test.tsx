@@ -193,6 +193,66 @@ describe('the setup flow', () => {
     expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: null });
   });
 
+  /** A page whose import foot sits at `top`, in a window `height` tall. */
+  function page(height: number) {
+    const at = { top: 883 };
+    const box = (h: number) => () => ({ top: at.top, bottom: at.top + h, left: 20, right: 600, width: 580, height: h });
+    const sends = { getBoundingClientRect: box(40), parentElement: null, closest: () => foot };
+    const button = { getBoundingClientRect: () => ({ ...box(40)(), top: at.top + 48, bottom: at.top + 88 }), parentElement: null, focus: vi.fn() };
+    const foot = { scrollIntoView: vi.fn() };
+    vi.stubGlobal('document', { querySelector: (sel: string) => (sel === '[data-onb-tidy-sends]' ? sends : sel === '[data-onb-continue]' ? button : null) });
+    Object.assign(win, { innerHeight: height, innerWidth: 700 });
+    return { at, button, foot };
+  }
+
+  it('Enter on step 3 first brings the plan and the sentence into view, and only then imports', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    // The foot starts 883 pixels down in a window 600 tall: nothing is recorded and the step stays.
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(3);
+    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(view.button.focus).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    expect(sent('PATCH /api/onboarding/state').some((body) => body.maintenanceConsent)).toBe(false);
+    // Now in view: the same key imports, with consent to the plan on screen.
+    view.at.top = 400;
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: { profile: 'env-A' } });
+  });
+
+  it('with no plan on offer, Enter moves on at once and records nothing', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult({ maintenance: { candidates: [], smartDefault: null, reason: 'None', profile: 'env-A' } }) }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+  });
+
   it('replays without saving anything', async () => {
     vi.useFakeTimers();
     const flow = await mountFlow('preview', stateDto({ status: 'completed', shouldAutoStart: false }));

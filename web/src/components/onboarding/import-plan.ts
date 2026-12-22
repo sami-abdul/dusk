@@ -141,6 +141,44 @@ export function planOnScreen(
   return { candidate, consent: { plan: choice, profile: result.maintenance.profile } };
 }
 
+type Box = { top: number; bottom: number; left: number; right: number; height: number; width: number };
+type Measured = { getBoundingClientRect(): Box; parentElement: Measured | null };
+
+/** Fully inside the window and inside every ancestor that clips what it holds. */
+function fullyVisible(el: Measured, win: { innerHeight: number; innerWidth: number; getComputedStyle?: (el: never) => { overflowX: string; overflowY: string } }): boolean {
+  const box = el.getBoundingClientRect();
+  if (box.height <= 0 || box.width <= 0) return false;
+  let top = 0, left = 0, bottom = win.innerHeight, right = win.innerWidth;
+  for (let up = el.parentElement; up; up = up.parentElement) {
+    const style = win.getComputedStyle?.(up as never);
+    if (!style || (style.overflowX === 'visible' && style.overflowY === 'visible')) continue;
+    const clip = up.getBoundingClientRect();
+    top = Math.max(top, clip.top); left = Math.max(left, clip.left);
+    bottom = Math.min(bottom, clip.bottom); right = Math.min(right, clip.right);
+  }
+  return box.top >= top && box.bottom <= bottom && box.left >= left && box.right <= right;
+}
+
+/**
+ * Whether the import foot's sentence on what tidying sends and its Import button are both fully on
+ * screen, measured now. When they are not, `reveal` scrolls the foot into view and puts focus on
+ * Import. Null where there is no page to measure.
+ */
+export function importFootInView(): { inView: boolean; reveal: () => void } | null {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+  const sends = document.querySelector('[data-onb-tidy-sends]') as unknown as (Measured & { closest?: (s: string) => unknown }) | null;
+  const button = document.querySelector('[data-onb-continue]') as unknown as (Measured & { focus?: (o?: object) => void }) | null;
+  const inView = Boolean(sends && button && fullyVisible(sends, window as never) && fullyVisible(button, window as never));
+  return {
+    inView,
+    reveal: () => {
+      const foot = (sends?.closest?.('.onb-float-foot') ?? button) as { scrollIntoView?: (o?: object) => void } | null;
+      foot?.scrollIntoView?.({ block: 'end' });
+      button?.focus?.({ preventScroll: true });
+    },
+  };
+}
+
 /**
  * The order the picker lists every subscription in: the smart default first, then the server's own
  * order, which is the order tidying would try them.
