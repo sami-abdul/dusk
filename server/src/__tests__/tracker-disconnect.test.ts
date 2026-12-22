@@ -789,6 +789,38 @@ describe('a malformed Linear issue', () => {
     }
   });
 
+  it('an incomplete read still keeps a listed row an older build stored without an account', async () => {
+    const { fx, issue, state, ids } = incompleteFixture();
+    await fx.engine.syncNow(false);
+    const old = fx.store.listTrackerItems().find((t) => t.id === 'linear:b-1')!;
+    fx.store.replaceTrackerItems('linear', [old], ['linear:a-1']);
+    state.nodes = [issue('a-1'), { ...issue('b-1'), updatedAt: undefined }, null];
+    await fx.engine.syncNow(false);
+    expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
+  });
+
+  it('a failed read starts the incomplete window afresh', async () => {
+    const { fx, issue, state, ids } = incompleteFixture();
+    await fx.engine.syncNow(false);
+    state.nodes = [issue('a-1'), null];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await fx.engine.syncNow(false);
+      const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+      const ok = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(async (url: string | URL | Request) =>
+        String(url).includes('linear.app') ? new Response('down', { status: 503 }) : ok(url));
+      vi.setSystemTime(Date.now() + 60_000);
+      await fx.engine.syncNow(false);
+      fetchMock.mockImplementation(ok);
+      vi.setSystemTime(Date.now() + 30 * 60_000);
+      await fx.engine.syncNow(false);
+      expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a kept row moves from due today to overdue with the day', () => {
     const { root } = testConfig();
     const store = new Store(path.join(root, 'inbox.sqlite'));

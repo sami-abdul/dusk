@@ -307,7 +307,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     // An issue with no usable id cannot be matched to a stored row, so it makes the whole read incomplete.
     let incomplete = false;
     const hasUsableId = (n: unknown): n is LinearNode =>
-      typeof n === 'object' && n !== null && typeof (n as { id?: unknown }).id === 'string' && Boolean((n as { id: string }).id);
+      typeof n === 'object' && n !== null && typeof (n as { id?: unknown }).id === 'string' && Boolean((n as { id: string }).id.trim());
     const rawMyNodes = json.data?.myIssues?.nodes;
     if (!Array.isArray(rawMyNodes)) {
       return { items: [], error: 'Linear assigned issues response malformed (missing nodes)' };
@@ -365,13 +365,13 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       }
       const nextNodes = rawNextNodes;
       let added = 0;
+      let usableOnPage = 0;
       for (const n of nextNodes) {
-        // A node with no id still moves the page on, so a page of odd nodes is not taken for a stuck cursor.
         if (!hasUsableId(n)) {
           incomplete = true;
-          added++;
           continue;
         }
+        usableOnPage++;
         if (!mergedMap.has(n.id)) added++;
         mergedMap.set(n.id, n);
       }
@@ -381,7 +381,9 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       }
       hasNext = myPageInfo.hasNextPage;
       cursor = myPageInfo.endCursor ?? null;
-      if (hasNext && added === 0) {
+      // A page of nothing but nodes with no id cannot show the cursor is stuck, so only a page with
+      // usable issues and none of them new, or an empty page, counts as not advancing.
+      if (hasNext && added === 0 && (usableOnPage > 0 || nextNodes.length === 0)) {
         return { items: [], error: 'Linear assigned issues pagination did not advance' };
       }
     }
