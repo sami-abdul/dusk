@@ -11,6 +11,7 @@ import { ConnectT3Step, type ConnectSignInHandler, type DirectPairRequest } from
 import type { MapSelection } from './environments';
 import {
   clampStep,
+  enterOnPlan,
   errorMessage,
   flowKeyIntent,
   flowReducer,
@@ -18,11 +19,13 @@ import {
   newerChoices,
   preferencesPatch,
   rebasePatch,
+  PLAN_SEEN_MS,
   startStep,
   withTimeZone,
+  type SeenPlan,
 } from './flow-state';
 import { ImportPreviewStep } from './ImportPreviewStep';
-import { importFootInView, planOnScreen } from './import-plan';
+import { importFootInView, planKey, planOnScreen } from './import-plan';
 import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
 import {
   browserTimeZone,
@@ -51,6 +54,10 @@ export type { OnboardingFinish } from './onboarding-types';
 
 /** Draft choices save this long after the last change, so a burst of clicks is one request. */
 export const SAVE_DELAY_MS = 450;
+/** After the plan comes into view on step 3, Enter waits this long, so it is seen before it is agreed to. */
+export const REVEAL_HOLD_MS = PLAN_SEEN_MS;
+/** How many frames the import step watches for its foot to settle on screen before waiting for a scroll or resize. */
+const FOOT_WATCH_FRAMES = 90;
 /** How soon setup reads T3 again while a paired machine is still sending its threads. */
 export const CONNECTING_RESCAN_MS = 1_000;
 /**
@@ -249,17 +256,68 @@ export function OnboardingFlow({
   // can never show the sentence and Import together, as at a high zoom, the press after a reveal that
   // could not fit them goes through, so the step never traps the person.
   const footWontFit = useRef(false);
+  // The plan Enter would agree to on step 3 and since when it has been on screen, on a clock that
+  // cannot be set back. The key handler checks it against the current state, so a press that comes
+  // before this render's effect finds no record and is refused, which starts the clock.
+  const seenPlan = useRef<SeenPlan>(null);
+  const planShownKey = flow.step === 3 ? planKey(flow.scan, flow.prefs.maintenanceModel) : null;
+  // The clock starts once the foot is fully on screen, which can be a few frames after the render
+  // while the step animates in. Frames check again for a short while; after that a scroll or a resize
+  // does, so a foot left off screen costs nothing. A plan that leaves the screen, by leaving the step
+  // or a rescan, loses its record, so the clock starts again when it comes back.
+  useEffect(() => {
+    if (planShownKey === null) {
+      seenPlan.current = null;
+      return;
+    }
+    const key = planShownKey;
+    let frame = 0;
+    let frames = 0;
+    const stop = () => {
+      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+      frame = 0;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('scroll', check, true);
+        window.removeEventListener('resize', check);
+      }
+    };
+    function check() {
+      if (seenPlan.current?.key === key) return stop();
+      const foot = importFootInView();
+      if (!foot || foot.inView) {
+        seenPlan.current = { key, since: performance.now() };
+        return stop();
+      }
+      if (frame === 0 && frames < FOOT_WATCH_FRAMES && typeof requestAnimationFrame === 'function') {
+        frames += 1;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          check();
+        });
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('scroll', check, { capture: true, passive: true });
+      window.addEventListener('resize', check, { passive: true });
+    }
+    check();
+    return stop;
+  }, [planShownKey]);
   const leaveImport = useCallback(() => {
     const { scan, prefs } = flowRef.current;
     const consent = planOnScreen(scan, prefs.maintenanceModel)?.consent ?? null;
     if (consent) {
       const foot = importFootInView();
+      // Not on the page yet: nothing has been seen, so nothing is recorded and the step stays.
+      if (foot && !foot.mounted) return;
       if (foot && !foot.inView && !footWontFit.current) {
         footWontFit.current = !foot.reveal();
+        seenPlan.current = { key: JSON.stringify(consent), since: performance.now() };
         return;
       }
     }
     footWontFit.current = false;
+    seenPlan.current = null;
     // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
     if (JSON.stringify(consent) !== JSON.stringify(prefs.maintenanceConsent)) updatePrefs({ maintenanceConsent: consent });
     go(4);
@@ -470,14 +528,51 @@ export function OnboardingFlow({
         else void finish();
       }
     };
+    // Runs before anything else sees the key, the focused button included. A held Enter repeats, and a
+    // repeat on a focused Import or Continue button would click it, so one press moves one step at
+    // most. Just after step 3 brought the plan into view, Enter waits until it has been seen.
+    const onEnterGuard = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter') return;
+      const refuse = () => {
+        event.preventDefault();
+        event.stopPropagation?.();
+      };
+      if (event.repeat) return refuse();
+      if (flowRef.current.step !== 3 || done.current || finishing.current) return;
+      const key = planKey(flowRef.current.scan, flowRef.current.prefs.maintenanceModel);
+      if (key === null) return;
+      // Off screen: a press that would import only brings the plan into view, and the clock starts
+      // there. Enter in a field, on another control, with a modifier or mid-composition belongs to
+      // that control; Enter on Import itself reveals through its click.
+      const foot = importFootInView();
+      if (foot && (!foot.mounted || (!foot.inView && !footWontFit.current))) {
+        const { typing, onControl } = describeTarget(event.target);
+        const modifier = event.metaKey || event.ctrlKey || event.altKey;
+        if (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next') return;
+        // Not on the page yet, as while the last step animates out: refuse and record nothing, so the
+        // clock starts only once the plan is really on screen. Any press after that starts it too.
+        if (!foot.mounted) {
+          seenPlan.current = null;
+          return refuse();
+        }
+        footWontFit.current = !foot.reveal();
+        seenPlan.current = { key, since: performance.now() };
+        return refuse();
+      }
+      const verdict = enterOnPlan(seenPlan.current, key, performance.now());
+      seenPlan.current = verdict.seen;
+      if (!verdict.pass) refuse();
+    };
     const onKeyUp = (event: KeyboardEvent) => {
       if (flowRef.current.step === 1) demoRef.current.handleKey(event, 'up');
     };
     const onBlur = () => demoRef.current.dispatch({ type: 'voice-stop' });
+    window.addEventListener('keydown', onEnterGuard, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
+      window.removeEventListener('keydown', onEnterGuard, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
