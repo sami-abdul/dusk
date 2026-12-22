@@ -101,7 +101,8 @@ async function arrive(n, vp, label) {
   await cdp.waitFor(`Boolean(document.querySelector('[data-onb-foot-plan]'))`, `${label}: a plan in the foot`, 20000);
   // Start from the top of every scrolling box, as someone arriving on the step does.
   await js(`(window.scrollTo(0, 0), document.querySelectorAll('*').forEach((el) => { if (el.scrollTop) el.scrollTop = 0; }), document.activeElement?.blur?.(), true)`);
-  await sleep(400);
+  // Longer than the 600 ms Enter waits after the plan appears, as someone reading the step would be.
+  await sleep(700);
   const before = await state();
   return before.sends && before.button;
 }
@@ -146,7 +147,7 @@ try {
       await sleep(300);
       after = await state();
       if (shown) {
-        assert.ok(after.step === 4 || after.step === 5, `${label}: two quick presses move two steps at most (step ${after.step})`);
+        assert.equal(after.step, 5, `${label}: two quick presses with the plan already seen move exactly two steps`);
       } else {
         assert.equal(after.step, 3, `${label}: a second press 55 ms after the reveal does not import`);
       }

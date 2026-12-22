@@ -4,7 +4,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
-import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS, UNPAIRED_NOTE } from '../OnboardingFlow';
+import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, REVEAL_HOLD_MS, SAVE_DELAY_MS, UNPAIRED_NOTE } from '../OnboardingFlow';
 import { onboardingApi } from '../onboarding-api';
 import {
   defaultOnboardingPreferences,
@@ -257,6 +257,8 @@ describe('the setup flow', () => {
     await settle();
     await call(byType(flow.view(), ConnectT3Step).onContinue);
   }
+  /** Long enough on step 3 for the plan to count as seen. */
+  const look = () => act(async () => vi.advanceTimersByTime(REVEAL_HOLD_MS));
   const mountRun = () => mount(() => OnboardingFlow({
     mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
     thisDevice: { name: 'build-host', status: 'online' },
@@ -268,6 +270,7 @@ describe('the setup flow', () => {
     view.at.top = 400;
     const flow = await mountRun();
     await toImport(flow);
+    await look();
     expect(await press(win, 'keydown', { key: 'Enter', repeat: true, target: target('none') })).toEqual({ prevented: true });
     expect(step(flow)).toBe(3);
     // On a focused Import button a repeat would click it: it is cancelled too.
@@ -285,6 +288,7 @@ describe('the setup flow', () => {
     const view = page(600);
     const flow = await mountRun();
     await toImport(flow);
+    await look();
     await press(win, 'keydown', { key: 'Enter', target: target('none') });
     expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
     view.at.top = 400;
@@ -295,6 +299,21 @@ describe('the setup flow', () => {
     expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
     expect(step(flow)).toBe(3);
     await act(async () => vi.advanceTimersByTime(200));
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('Enter right as step 3 opens with the plan in view waits too, as after a reveal', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    // A quick second Enter from step 2 lands here a moment after the plan appeared.
+    await act(async () => vi.advanceTimersByTime(55));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
     await press(win, 'keydown', { key: 'Enter', target: target('none') });
     expect(step(flow)).toBe(4);
   });

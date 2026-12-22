@@ -251,8 +251,13 @@ export function OnboardingFlow({
   // can never show the sentence and Import together, as at a high zoom, the press after a reveal that
   // could not fit them goes through, so the step never traps the person.
   const footWontFit = useRef(false);
-  // When the last reveal happened. Enter on step 3 is held back for REVEAL_HOLD_MS after it; a click is not.
+  // When the plan last came into view on step 3: a reveal, arriving on the step, or a scan that
+  // finished there. Enter on step 3 is held back for REVEAL_HOLD_MS after it; a click is not.
   const revealedAt = useRef<number | null>(null);
+  const planShownKey = flow.step === 3 ? JSON.stringify(planOnScreen(flow.scan, flow.prefs.maintenanceModel)?.consent ?? null) : null;
+  useEffect(() => {
+    if (planShownKey && planShownKey !== 'null') revealedAt.current = Date.now();
+  }, [planShownKey]);
   const leaveImport = useCallback(() => {
     const { scan, prefs } = flowRef.current;
     const consent = planOnScreen(scan, prefs.maintenanceModel)?.consent ?? null;
@@ -265,6 +270,7 @@ export function OnboardingFlow({
       }
     }
     footWontFit.current = false;
+    revealedAt.current = null;
     // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
     if (JSON.stringify(consent) !== JSON.stringify(prefs.maintenanceConsent)) updatePrefs({ maintenanceConsent: consent });
     go(4);
@@ -481,7 +487,9 @@ export function OnboardingFlow({
     const onEnterGuard = (event: KeyboardEvent) => {
       if (event.key !== 'Enter') return;
       const revealed = revealedAt.current;
-      const tooSoon = flowRef.current.step === 3 && revealed !== null && Date.now() - revealed < REVEAL_HOLD_MS;
+      // A clock set back since the reveal makes the gap negative: treat that as past the wait.
+      const since = revealed === null ? null : Date.now() - revealed;
+      const tooSoon = flowRef.current.step === 3 && since !== null && since >= 0 && since < REVEAL_HOLD_MS;
       if (!event.repeat && !tooSoon) return;
       event.preventDefault();
       event.stopPropagation?.();
