@@ -607,22 +607,7 @@ export const commsActionRequestSchema = z.object({
   sendAnyway: z.string().min(1).max(4096).optional(),
 });
 
-/**
- * The `code` of a 409 that asks before a draft goes to T3: something came after the draft in its
- * thread. Nothing was sent. The client may repeat the request with `sendAnyway` set to `laterActivity.messageId`.
- */
-export const LATER_ACTIVITY_CODE = 'later_activity';
-
-/** What came after a draft: the operator wrote, a newer draft for the same person and channel, or the agent finished. */
-export const draftLaterActivitySchema = z.object({
-  reason: z.enum(['user', 'draft', 'done']),
-  messageId: z.string().min(1),
-  excerpt: z.string().nullable(),
-  at: z.string().nullable(),
-  contact: z.string().optional(),
-  channel: z.string().optional(),
-});
-export type DraftLaterActivity = z.output<typeof draftLaterActivitySchema>;
+export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;

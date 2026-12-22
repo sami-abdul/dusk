@@ -717,6 +717,25 @@ describe('a draft confirmed from the Inbox', { timeout: 60_000 }, () => {
     expect(sends()).toHaveLength(1);
     expect(draft.threadId).toBe('th-run');
   });
+
+  it('asks before a revision reply, and Send anyway with the same request ID sends it', async () => {
+    await draftServer();
+    const card = server!.store.listCards('open').find((c) => c.kind === 'outbound_draft');
+    expect(card).toBeDefined();
+    seedMessage('m-done-late', 'th-run', 'assistant', 'All set.\n\nDONE\nNeeds operator: nothing\nDefault: none', later(), 'run-1');
+    bumpDbMtime(9000);
+    const reply = (extra: Record<string, unknown> = {}) =>
+      post(`/api/cards/${encodeURIComponent(card!.id)}/reply`, {
+        message: 'Make it shorter.',
+        markDone: false,
+        clientRequestId: 'req-revise-1',
+        ...extra,
+      });
+    const asked = expectAsked(await reply(), 'done');
+    expect(sends()).toEqual([]);
+    expect((await reply({ sendAnyway: asked.messageId })).statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
 });
 
 describe('an alert pushes only after a clean check of its thread', { timeout: 60_000 }, () => {

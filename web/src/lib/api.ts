@@ -1,5 +1,6 @@
 import { pr11Api } from './pr11-api';
 import type { DecisionSelection } from '@dusk/shared';
+import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -14,6 +15,11 @@ export class ApiError extends Error {
   readonly dispatchFailedBeforeDelivery: boolean;
   readonly uncertainConfirmation: boolean;
   readonly retryable: boolean;
+  /**
+   * Set when the server asks before a draft goes to T3 because something came after it in the thread.
+   * Nothing was sent. Repeating the request with `sendAnyway: laterActivity.messageId` sends it.
+   */
+  laterActivity?: DraftLaterActivity;
   constructor(
     message: string,
     readonly status: number,
@@ -244,6 +250,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let uncertainConfirmation = false;
     let retryable = true;
     let messageId: string | undefined;
+    let laterActivity: DraftLaterActivity | undefined;
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
@@ -252,6 +259,8 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           uncertainConfirmation?: boolean;
           retryable?: boolean;
           messageId?: string;
+          code?: string;
+          laterActivity?: unknown;
         };
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
@@ -260,12 +269,17 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
+          if (err.code === LATER_ACTIVITY_CODE) {
+            laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
+          }
         }
       } catch {
         isServerJsonError = false;
       }
     }
-    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
+    const error = new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
+    if (laterActivity) error.laterActivity = laterActivity;
+    throw error;
   }
   try {
     return (await res.json()) as T;
@@ -377,6 +391,7 @@ export const api = {
       markDone?: boolean;
       confirmSent?: boolean;
       confirmNotDelivered?: boolean;
+      sendAnyway?: string;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       clientRequestId?: string;
@@ -389,6 +404,7 @@ export const api = {
         markDone: opts.markDone ?? true,
         confirmSent: opts.confirmSent ?? false,
         ...(opts.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
+        ...(opts.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
@@ -619,6 +635,7 @@ export const api = {
       expectedLastInboundAt?: string | null;
       clientRequestId?: string;
       confirmNotDelivered?: boolean;
+      sendAnyway?: string;
     }
   ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/comms/${id}/confirm`, {
@@ -635,6 +652,7 @@ export const api = {
           : {}),
         ...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
         ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
+        ...(opts?.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
       }),
     }).then(assertMutationResult),
 
