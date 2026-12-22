@@ -59,6 +59,8 @@ export interface LinkedItem {
    * link is this item's link becomes this item's card, so a card the user closed stays closed.
    */
   legacyExternalId?: string;
+  /** Other ids earlier versions gave this item, tried after `legacyExternalId`, in order. */
+  legacyExternalIds?: string[];
   /** What kind of ask it is, in a word the card shows: `Review`, `Assigned`, `Mentioned`, `Due`. */
   reason: string;
   title: string;
@@ -82,6 +84,12 @@ export interface LinkedReadResult {
   error?: string | null;
   /** Set when the service had more than one page held, so an item missing here may still be open. */
   truncated?: boolean;
+  /**
+   * The start every item id from this read shares, such as a Jira site, when the service has more
+   * than one. A full read then says nothing about cards from another site, so one the user closed
+   * there stays closed.
+   */
+  scope?: string;
   /** Set when the tool it needs is not on this host, such as the GitHub CLI. Nothing is shown or closed. */
   unavailable?: boolean;
 }

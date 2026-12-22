@@ -120,14 +120,22 @@ const GITLAB_ACTIONS: Record<string, string> = {
   marked: 'To do',
 };
 
-/** The host and path a site's address names, lower case, or the address itself when it does not parse. */
+/**
+ * The host, lower case, and the path a site's address names, or the address itself when it does not
+ * parse. A path keeps its case: GitLab paths are case sensitive, so /A and /a are two servers.
+ */
 function siteOf(address: string): string {
   try {
     const url = new URL(address);
-    return (url.host + url.pathname.replace(/\/+$/, '')).toLowerCase();
+    return url.host.toLowerCase() + url.pathname.replace(/\/+$/, '');
   } catch {
     return address.toLowerCase();
   }
+}
+
+/** The site as the version before this one named it, all lower case, so its cards carry over. */
+function lowerSiteOf(address: string): string {
+  return siteOf(address).toLowerCase();
 }
 
 /** GitLab's to-do list is exactly what waits on the user there. */
@@ -135,6 +143,7 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
   const base = (cred.settings.baseUrl ?? 'https://gitlab.com').replace(/\/+$/, '');
   // Ids are per server, so the server is part of each item's id.
   const server = siteOf(base);
+  const scope = `${server}/`;
   const headers: Record<string, string> =
     cred.via === 'oauth' ? { Authorization: `Bearer ${cred.token ?? ''}` } : { 'PRIVATE-TOKEN': cred.token ?? '' };
   const items: LinkedItem[] = [];
@@ -159,6 +168,7 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
         connectorId: 'gitlab',
         externalId: `${server}/todo-${id}`,
         legacyExternalId: `todo-${id}`,
+        legacyExternalIds: [`${lowerSiteOf(base)}/todo-${id}`],
         reason: GITLAB_ACTIONS[action] ?? 'To do',
         title,
         where: str(rec(row.project).path_with_namespace),
@@ -172,7 +182,7 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
     if (res.body.length < PAGE_SIZE) break;
     if (page === MAX_PAGES) truncated = true;
   }
-  return { items, truncated };
+  return { items, truncated, scope };
 };
 
 /** The end of a due day in Pakistan time, in UTC, or null for a date that does not parse. */
@@ -263,7 +273,7 @@ export const readJira: LinkedReader = async (cred, ctx) => {
     }
     if (page === MAX_PAGES) truncated = true;
   }
-  return { items, truncated };
+  return { items, truncated, scope: `${siteOf(site)}/` };
 };
 
 /** The readers this module provides, by connector id. */
