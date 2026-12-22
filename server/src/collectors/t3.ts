@@ -2840,6 +2840,28 @@ export const T3_CHANGE_MARK_TAG = '/* t3 change mark */';
 const ACTIVE_RUN_STATES = `('queued', 'preparing', 'starting', 'running', 'waiting')`;
 const OPEN_ITEM_STATES = `('pending', 'running', 'waiting')`;
 
+/** Words a published ask, draft or closing block carries. GLOB, unlike LIKE, matches case. */
+const ASK_MARKERS = ['*Draft for*', '*NEEDS YOU*', '*FAILED*', '*DONE*', '*[[]Re: *'];
+
+/**
+ * Rows an open, snoozed or hidden card or a pending draft rests on, read by key in the fingerprint:
+ * the request items behind runtime cards and the messages behind asks and drafts.
+ */
+export interface T3WatchedRows {
+  turnItemIds: readonly string[];
+  messageIds: readonly string[];
+}
+
+/** The most rows of each kind the fingerprint reads by key. The rest wait for the five-minute read. */
+export const T3_WATCHED_ROWS_MAX = 250;
+
+const WATCHABLE_ID = /^[A-Za-z0-9:_.-]{1,200}$/;
+
+function watchedIdList(ids: readonly string[]): string {
+  const kept = [...new Set(ids.filter((id) => WATCHABLE_ID.test(id)))].sort().slice(0, T3_WATCHED_ROWS_MAX);
+  return kept.map((id) => `'${id}'`).join(',');
+}
+
 /**
  * One row that changes whenever T3 writes something an ask, a closed ask or a running thread depends
  * on, and stays the same while threads only work: T3 bumps a thread's time and adds tool calls on
@@ -2853,11 +2875,20 @@ const OPEN_ITEM_STATES = `('pending', 'running', 'waiting')`;
  * - recent_runs: the newest change to a message of the last 30 runs that have ended, so a final
  *   message written or rewritten after its run ended shows;
  * - user_messages: the newest user message and their count, so a reply sent in T3 shows;
- * - threads: counts and lengths of archive, delete, title and settle fields.
+ * - threads: counts and lengths of archive, delete and settle fields, and checksums of the titles,
+ *   so a rename shows even to a title of the same length;
+ * - active_asks: assistant messages of active runs that carry an ask, a draft or a closing block,
+ *   with the state of the item that publishes each, so a draft written during a run shows;
+ * - watched_items and watched_messages: the rows open cards and pending drafts rest on, read by key,
+ *   so one changed, finished or removed shows.
  * Row numbers stand in for T3's IDs, which the reader may mask. `length(turn_item_id)` keeps SQLite
  * on the small index of open items.
  */
-export const T3_CHANGE_MARK_SQL = `SELECT ${T3_CHANGE_MARK_TAG}
+export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
+  const items = watchedIdList(watched?.turnItemIds ?? []);
+  const messages = watchedIdList(watched?.messageIds ?? []);
+  const markers = ASK_MARKERS.map((glob) => `m.payload_json GLOB '${glob}'`).join(' OR ');
+  return `SELECT ${T3_CHANGE_MARK_TAG}
   (SELECT COALESCE(group_concat(rowid || ' ' || status), '') FROM orchestration_v2_projection_runs
     WHERE status IN ${ACTIVE_RUN_STATES}) AS runs,
   (SELECT COALESCE(MAX(rowid), 0) FROM orchestration_v2_projection_runs) AS newest_run,
@@ -2879,14 +2910,34 @@ export const T3_CHANGE_MARK_SQL = `SELECT ${T3_CHANGE_MARK_TAG}
   (SELECT COALESCE(MAX(updated_at), '') || ' ' || COUNT(*) FROM orchestration_v2_projection_messages
     WHERE role = 'user') AS user_messages,
   (SELECT COUNT(*) || ' ' || total(archived_at IS NOT NULL) || ' ' || total(deleted_at IS NOT NULL)
-    || ' ' || total(length(title))
+    || ' ' || total(length(title)) || ' ' || total(unicode(title)) || ' ' || total(unicode(substr(title, -1)))
+    || ' ' || total(unicode(substr(title, length(title) / 2 + 1, 1)) * unicode(substr(thread_id, -1)))
+    || ' ' || total(length(title) * unicode(substr(thread_id, -2, 1)))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.unsettledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledOverride'), '')))
-    FROM orchestration_v2_projection_threads) AS threads`;
+    FROM orchestration_v2_projection_threads) AS threads,
+  (SELECT COALESCE(group_concat(m.rowid || ' ' || COALESCE(m.updated_at, '') || ' ' || length(m.payload_json) || ' '
+    || COALESCE((SELECT group_concat(i.status) FROM orchestration_v2_projection_turn_items i
+      WHERE i.run_id = m.run_id AND +i.type = 'assistant_message'
+      AND json_extract(i.payload_json, '$.messageId') = m.message_id), '-')), '')
+    FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_messages m ON m.run_id = r.run_id
+    WHERE r.status IN ${ACTIVE_RUN_STATES} AND m.role = 'assistant' AND (${markers})) AS active_asks,
+  ${items ? `(SELECT COUNT(*) || ' ' || COALESCE(group_concat(turn_item_id || ' ' || status || ' '
+    || COALESCE(updated_at, '') || ' ' || length(payload_json)), '') FROM (SELECT * FROM orchestration_v2_projection_turn_items
+    WHERE turn_item_id IN (${items}) ORDER BY turn_item_id))` : `''`} AS watched_items,
+  ${messages ? `(SELECT COUNT(*) || ' ' || COALESCE(group_concat(message_id || ' ' || row || ' '
+    || COALESCE(updated_at, '') || ' ' || size), '') FROM (SELECT message_id, rowid AS row, updated_at,
+    length(payload_json) AS size FROM orchestration_v2_projection_messages
+    WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
+}
+
+/** The fingerprint with no watched rows, as the first read of a new server makes it. */
+export const T3_CHANGE_MARK_SQL = t3ChangeMarkSql();
 
 const T3_CHANGE_MARK_COLUMNS = [
   'runs', 'newest_run', 'requests', 'late_final', 'newest_message', 'recent_runs', 'user_messages', 'threads',
+  'active_asks', 'watched_items', 'watched_messages',
 ] as const;
 
 /** How long answers kept against an unchanged fingerprint are reused before everything is read again. */
@@ -2894,31 +2945,38 @@ export const T3_KEPT_READ_MAX_AGE_MS = 5 * 60_000;
 
 /**
  * Answers of T3 history reads kept against one fingerprint. They are reused while the fingerprint
- * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them. Each answer is
- * kept as the reader printed it and parsed again on every use, so a caller that changes its rows
- * changes only its own copy. A read that failed is never kept, and drops the rest, so the next
- * pass reads everything.
+ * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them, timed on the
+ * monotonic clock, so a wall clock moved back cannot keep them. Each answer is kept as the reader
+ * printed it and parsed again on every use, so a caller that changes its rows changes only its own
+ * copy. A read that failed is never kept, and drops the rest, so the next pass reads everything,
+ * also when the database file did not change since.
  */
 export class T3KeptReads {
   private mark: string | null = null;
   private since = 0;
   private readonly answers = new Map<string, string>();
+  /** Whether a read failed or a pass threw since the last pass that started from a fingerprint. */
+  owed = false;
 
   /** Whether the answers were read under `mark` and are young enough to reuse. */
-  holds(mark: string | null, now = Date.now()): boolean {
-    return mark !== null && this.mark === mark && now - this.since < T3_KEPT_READ_MAX_AGE_MS;
+  holds(mark: string | null, now = performance.now()): boolean {
+    if (mark === null || this.mark !== mark) return false;
+    const age = now - this.since;
+    return age >= 0 && age < T3_KEPT_READ_MAX_AGE_MS;
   }
 
   /** Drops every answer and keeps new ones under `mark`, which null stops. */
-  start(mark: string | null, now = Date.now()): void {
+  start(mark: string | null, now = performance.now()): void {
     this.mark = mark;
     this.since = now;
     this.answers.clear();
+    this.owed = false;
   }
 
-  /** Drops every answer, so the next pass reads everything. */
+  /** Drops every answer, so the next pass reads everything, whether or not the database changed. */
   reset(): void {
     this.start(null, 0);
+    this.owed = true;
   }
 
   /** A read in this pass failed: nothing it or the reads after it answer is trusted next time. */
@@ -2947,12 +3005,12 @@ export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T
  * was read from. Null when it cannot be read, or comes back without every part: the caller counts
  * that as a change and reads everything.
  */
-export async function readT3ChangeMark(config: RuntimeConfig): Promise<string | null> {
+export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3WatchedRows): Promise<string | null> {
   if (!t3HistoryAvailable(config)) return null;
   const profile = readerProfileKey(config);
   if (!profile) return null;
   const { rows, error } = await withT3KeptReads(null, () =>
-    runT3SqlDetailed<Record<string, unknown>>(config, T3_CHANGE_MARK_SQL, 1)
+    runT3SqlDetailed<Record<string, unknown>>(config, t3ChangeMarkSql(watched), 1)
   );
   if (error || rows.length !== 1) return null;
   const parts: (string | number)[] = [];

@@ -138,6 +138,16 @@ export class PushService {
     return this.keys?.publicKey ?? null;
   }
 
+  /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
+  wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
+    if (!this.keys) return false;
+    if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
+    const alias = askPushAlias(card, this.config.t3EnvironmentId);
+    const keys = [`${card.fingerprint}:${card.askCreatedAt}`, ...(alias ? [alias] : [])];
+    if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
+    return this.store.listPushSubscriptions().length > 0;
+  }
+
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
     if (!this.keys) return false;
     const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);

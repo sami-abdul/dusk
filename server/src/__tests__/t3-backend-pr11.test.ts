@@ -638,7 +638,7 @@ describe('runtime requests', () => {
     });
   });
 
-  it('keeps equal prompts separate, ignores generic reply inference and closes only confirmed terminal requests', async () => {
+  it('keeps equal prompts separate, ignores generic reply inference and closes only confirmed terminal or removed requests', async () => {
     request('a', 'approval_request', 'pending', { prompt: 'Allow access' });
     request('b', 'approval_request', 'pending', { prompt: 'Allow access' });
     request('c', 'secret_request', 'waiting', { label: 'Sign in' });
@@ -661,9 +661,10 @@ describe('runtime requests', () => {
     const next = await sync.syncNow(false);
     expect(store.getCardById(a.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_completed' });
     expect(store.getCardById(b.id)).toMatchObject({ status: 'done', snoozedUntil: null, resolutionNote: 't3_request_cancelled' });
-    expect(store.getCardById(c.id)?.status).toBe('open');
+    // A row read by ID that is gone, as a revert leaves it, closes its card.
+    expect(store.getCardById(c.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_removed' });
     expect(store.getCardById(d.id)).toMatchObject({ status: 'done', resolutionNote: 'manual' });
-    expect(next.workstreams[0].blockedOnMeCount).toBe(1);
+    expect(next.workstreams[0].blockedOnMeCount).toBe(0);
     expect(next.cards).toHaveLength(4);
   }, 15000);
 

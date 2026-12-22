@@ -3788,6 +3788,24 @@ export async function createApp(opts?: {
         }
       }
 
+      // What the inbox shows of a T3 draft can be read from answers kept against the fingerprint,
+      // which may miss a draft replaced during a running run. T3 is read again before anything goes
+      // to it, and a draft that changed or closed in that read is refused below.
+      if ((body.action === 'approved_sent' || body.action === 'request_revision') && item.threadId) {
+        const fresh = await sync.readT3BeforeSend();
+        if (!fresh.ok) {
+          return reply.code(503).send({
+            error: 'Could not read T3 right now. Nothing was sent to T3; retry shortly.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        const cur = store.getCommsById(id);
+        if (!cur || cur.state !== item.state || cur.fullText !== item.fullText || cur.threadId !== item.threadId ||
+            cur.sourceMessageId !== item.sourceMessageId || cur.contact !== item.contact || cur.channel !== item.channel) {
+          return reply.code(409).send({ error: 'The draft changed. Review the latest version.', dispatchFailedBeforeDelivery: true });
+        }
+      }
+
       const inboundChanged = (current: CommsItem) =>
         body.expectedLastInboundAt !== undefined &&
         (current.lastInboundAt ?? current.lastActivityAt ?? current.createdAt ?? null) !== body.expectedLastInboundAt;

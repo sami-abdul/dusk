@@ -417,7 +417,12 @@ const TERMINAL_RUNTIME_STATES = new Set([
   'completed', 'cancelled', 'canceled', 'interrupted', 'approved', 'denied', 'rejected', 'dismissed', 'expired', 'failed',
 ]);
 
-/** Absence can mean a failed read or a pagination race. Confirm a terminal status by ID first. */
+/**
+ * Closes cards whose request finished, whose thread was archived or deleted, or whose request row is
+ * gone from T3, as a revert leaves it. Absence from the list of open requests can mean a failed read
+ * or a pagination race, so each one is confirmed by ID first; a row missing from a read by ID that
+ * worked is gone.
+ */
 export async function resolveFinishedRuntimeRequests(
   config: RuntimeConfig, store: Store, activeIds: ReadonlySet<string>
 ): Promise<void> {
@@ -429,26 +434,30 @@ export async function resolveFinishedRuntimeRequests(
   }
 
   const ids = [...pending.keys()];
-  const terminalSql = [...TERMINAL_RUNTIME_STATES].map((s) => `'${s}'`).join(', ');
   for (let start = 0; start < ids.length; start += 40) {
-    const quoted = ids.slice(start, start + 40).map((id) => `'${id.replaceAll("'", "''")}'`);
+    const batch = ids.slice(start, start + 40);
+    const quoted = batch.map((id) => `'${id.replaceAll("'", "''")}'`);
     const result = await runT3Sql<{
       turn_item_id: string; thread_id: string; status: string; archived: number;
     }>(config, `SELECT i.turn_item_id, i.thread_id, i.status,
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
-      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-      WHERE i.turn_item_id IN (${quoted.join(',')}) AND i.type IN ${REQUEST_TYPES}
-        AND (i.status IN (${terminalSql}) OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL)`);
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      WHERE i.turn_item_id IN (${quoted.join(',')})`, 1000);
     if (result.error) continue;
-    for (const row of result.rows) {
-      const card = pending.get(row.turn_item_id);
-      if (!card || row.thread_id !== card.threadId ||
-          !(row.archived || TERMINAL_RUNTIME_STATES.has(row.status))) continue;
+    const rows = new Map(result.rows.map((row) => [row.turn_item_id, row]));
+    for (const id of batch) {
+      const card = pending.get(id)!;
+      const row = rows.get(id);
+      let status: string;
+      if (!row) status = 'removed';
+      else if (row.thread_id !== card.threadId) continue;
+      else if (row.archived) status = 'archived';
+      else if (TERMINAL_RUNTIME_STATES.has(row.status)) status = row.status;
+      else continue;
       const fresh = store.getCardById(card.id);
-      if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== row.thread_id ||
-          record(fresh.metadata.t3RuntimeRequest).turnItemId !== row.turn_item_id) continue;
-      const status = row.archived ? 'archived' : row.status;
+      if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== card.threadId ||
+          record(fresh.metadata.t3RuntimeRequest).turnItemId !== id) continue;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,
         t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status },
