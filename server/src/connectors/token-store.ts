@@ -29,6 +29,8 @@ export interface EncryptedTokenStoreOptions {
    * When omitted and `vaultDir` is set, a dedicated 32-byte key is persisted in `<vaultDir>/connectors.key` with 0o600 perms.
    */
   masterKey?: Buffer;
+  /** How long a save waits for another process's vault lock. */
+  lockWaitMs?: number;
   /** Optional custom filenames within `vaultDir`. */
   vaultFileName?: string;
   keyFileName?: string;
@@ -42,12 +44,104 @@ function enforceMode600(filePath: string): void {
   }
 }
 
-function ensurePrivateDir(dirPath: string): void {
-  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+/** Takes group and other bits off a file that was read, and gives it nothing it lacked. */
+function dropSharedBits(filePath: string): void {
   try {
-    fs.chmodSync(dirPath, 0o700);
+    const mode = fs.statSync(filePath).mode & 0o777;
+    if (mode & 0o077) fs.chmodSync(filePath, mode & 0o700);
   } catch {
     // Ignore on platforms that do not support POSIX chmod
+  }
+}
+
+/** Waits without spinning, for the vault lock. */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Only ENOENT says a path is not there. Any other failure leaves it unknown, and nothing is made. */
+function isMissing(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+}
+
+/** Reads a file; null only when it is not there. Any other failure, such as EACCES, throws. */
+function readIfPresent(filePath: string): string | null {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+/**
+ * Makes the folder when it is not there. An existing folder is never given access it lacks: only
+ * group and other bits are taken away, so a folder that cannot be entered stays that way and the
+ * write after this fails instead of landing on files it could not see.
+ */
+function ensurePrivateDir(dirPath: string): void {
+  let mode: number;
+  try {
+    mode = fs.statSync(dirPath).mode;
+  } catch (err) {
+    if (!isMissing(err)) throw err;
+    fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    // Only the folder made just now is set to 0o700, as the umask may have taken owner bits.
+    try {
+      fs.chmodSync(dirPath, 0o700);
+    } catch {
+      // Ignore on platforms that do not support POSIX chmod
+    }
+    return;
+  }
+  if (mode & 0o077) {
+    try {
+      fs.chmodSync(dirPath, mode & 0o700);
+    } catch {
+      // Ignore on platforms that do not support POSIX chmod
+    }
+  }
+}
+
+/**
+ * Writes a file only if none is there: a temporary file is linked into place, which fails with
+ * EEXIST instead of replacing one. Returns false when a file was already there.
+ */
+function exclusiveWritePrivateFile(filePath: string, content: string | Buffer): boolean {
+  ensurePrivateDir(path.dirname(filePath));
+  const tmpPath = `${filePath}.tmp.${crypto.randomBytes(8).toString('hex')}`;
+  const fd = fs.openSync(tmpPath, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, content);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.linkSync(tmpPath, filePath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP') throw err;
+      // A file system without hard links: the file is opened only if none is there.
+      const direct = fs.openSync(filePath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(direct, content);
+        fs.fsyncSync(direct);
+      } finally {
+        fs.closeSync(direct);
+      }
+    }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  } finally {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
   }
 }
 
@@ -130,6 +224,7 @@ export class EncryptedTokenStore {
   private injectedMasterKey: Buffer | null;
   private cachedMasterKey: Buffer | null = null;
   private memoryEnvelope: EncryptedVaultEnvelope | null = null;
+  private readonly lockWaitMs: number;
 
   constructor(opts: EncryptedTokenStoreOptions) {
     this.vaultDir = opts.vaultDir ? path.resolve(opts.vaultDir) : null;
@@ -140,6 +235,7 @@ export class EncryptedTokenStore {
       ? path.join(this.vaultDir, opts.keyFileName ?? 'connectors.key')
       : null;
 
+    this.lockWaitMs = opts.lockWaitMs ?? 5_000;
     if (opts.masterKey) {
       if (opts.masterKey.length !== KEY_BYTES) {
         throw new Error(`EncryptedTokenStore masterKey must be exactly ${KEY_BYTES} bytes`);
@@ -167,10 +263,10 @@ export class EncryptedTokenStore {
    * read an item. It is derived from the master key, which never leaves its file and is created
    * there if this install has none yet, so the key holds across restarts. While a vault exists
    * without its key, none is made, so the vault keeps reporting its missing key; this returns null.
-   * A corrupt key file throws.
+   * A key or vault that cannot be read, rather than not there, throws, and nothing is made.
    */
   derivedHashKey(label: string): Buffer | null {
-    const master = this.resolveMasterKey(!this.vaultPath || !fs.existsSync(this.vaultPath));
+    const master = this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
     return master ? Buffer.from(crypto.hkdfSync('sha256', master, Buffer.alloc(0), label, KEY_BYTES)) : null;
   }
 
@@ -184,23 +280,101 @@ export class EncryptedTokenStore {
       return this.cachedMasterKey;
     }
 
-    if (fs.existsSync(this.keyPath)) {
-      const raw = fs.readFileSync(this.keyPath, 'utf8').trim();
-      const key = Buffer.from(raw, 'base64');
-      if (key.length !== KEY_BYTES) {
-        throw new Error('Corrupted connector vault master key length');
-      }
-      enforceMode600(this.keyPath);
-      this.cachedMasterKey = key;
-      return key;
-    }
+    const existing = this.readKeyFile();
+    if (existing) return existing;
 
     if (!createIfMissing) return null;
 
+    // The key is only ever added, never written over: a key another start wrote first is used.
     const freshKey = crypto.randomBytes(KEY_BYTES);
-    atomicWritePrivateFile(this.keyPath, freshKey.toString('base64') + '\n');
+    if (!exclusiveWritePrivateFile(this.keyPath, freshKey.toString('base64') + '\n')) {
+      const theirs = this.readKeyFile();
+      if (!theirs) throw new Error('Connector vault master key vanished while it was created');
+      return theirs;
+    }
     this.cachedMasterKey = freshKey;
     return freshKey;
+  }
+
+  /** The key in its file, or null when the file is not there. Unreadable or corrupt throws. */
+  private readKeyFile(): Buffer | null {
+    const raw = readIfPresent(this.keyPath!);
+    if (raw === null) return null;
+    const key = Buffer.from(raw.trim(), 'base64');
+    if (key.length !== KEY_BYTES) {
+      throw new Error('Corrupted connector vault master key length');
+    }
+    dropSharedBits(this.keyPath!);
+    this.cachedMasterKey = key;
+    return key;
+  }
+
+  /**
+   * Before a vault is written, its key must be in its file: a key known only to this process would
+   * leave a vault no restart can read. A missing key file is put back, never written over; a file
+   * holding another key stops the save.
+   */
+  private assertKeyOnDisk(key: Buffer): void {
+    if (!this.keyPath || this.injectedMasterKey) return;
+    const raw = readIfPresent(this.keyPath);
+    if (raw === null) {
+      if (exclusiveWritePrivateFile(this.keyPath, key.toString('base64') + '\n')) return;
+      return this.assertKeyOnDisk(key);
+    }
+    if (!Buffer.from(raw.trim(), 'base64').equals(key)) {
+      throw new Error('The connector vault master key on disk changed while the server ran');
+    }
+  }
+
+  /**
+   * Runs a read, change and write of the vault while holding `connectors.lock`, made with `wx`, so a
+   * second process cannot write a vault without the first one's sign-in. A lock left by a process
+   * that died is taken over after a minute.
+   */
+  private withVaultLock<T>(run: () => T): T {
+    if (!this.vaultPath) return run();
+    const lockPath = this.vaultPath + '.lock';
+    ensurePrivateDir(path.dirname(lockPath));
+    const deadline = Date.now() + this.lockWaitMs;
+    for (;;) {
+      try {
+        fs.closeSync(fs.openSync(lockPath, 'wx', 0o600));
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        try {
+          if (Date.now() - fs.statSync(lockPath).mtimeMs > 60_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch (statErr) {
+          if (isMissing(statErr)) continue;
+          throw statErr;
+        }
+        if (Date.now() >= deadline) throw new Error('The connector token vault is busy in another process');
+        pause(25);
+      }
+    }
+    try {
+      return run();
+    } finally {
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+
+  /** Whether the vault file is there. A vault that cannot be looked at throws. */
+  private vaultPresent(): boolean {
+    try {
+      fs.statSync(this.vaultPath!);
+      return true;
+    } catch (err) {
+      if (isMissing(err)) return false;
+      throw err;
+    }
   }
 
   private encryptMap(records: Record<string, StoredOAuthToken>, key: Buffer): EncryptedVaultEnvelope {
@@ -248,15 +422,15 @@ export class EncryptedTokenStore {
       return this.decryptEnvelope(this.memoryEnvelope, key);
     }
 
-    if (!fs.existsSync(this.vaultPath)) {
-      return {};
-    }
+    // Only a vault that is not there is empty; one that cannot be read throws, so a save after this
+    // never writes a vault with fewer sign-ins over it.
+    const raw = readIfPresent(this.vaultPath);
+    if (raw === null) return {};
 
     const key = this.resolveMasterKey(false);
     if (!key) {
       throw new Error('Connector token vault exists but master key is missing');
     }
-    const raw = fs.readFileSync(this.vaultPath, 'utf8');
     const envelope = JSON.parse(raw) as EncryptedVaultEnvelope;
     return this.decryptEnvelope(envelope, key);
   }
@@ -268,6 +442,7 @@ export class EncryptedTokenStore {
       this.memoryEnvelope = envelope;
       return;
     }
+    this.assertKeyOnDisk(key);
     atomicWritePrivateFile(this.vaultPath, JSON.stringify(envelope, null, 2) + '\n');
   }
 
@@ -275,9 +450,14 @@ export class EncryptedTokenStore {
     if (!token.connectorId || !token.accessToken) {
       throw new Error('Token record requires connectorId and accessToken');
     }
-    const all = this.loadAll();
-    all[token.connectorId] = { ...token };
-    this.saveAll(all);
+    // Under the vault lock the key is settled before the vault is read, so another start's sign-in
+    // is in what is read here, and the save keeps it.
+    this.withVaultLock(() => {
+      this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
+      const all = this.loadAll();
+      all[token.connectorId] = { ...token };
+      this.saveAll(all);
+    });
   }
 
   /**
@@ -296,11 +476,13 @@ export class EncryptedTokenStore {
   }
 
   deleteToken(connectorId: string): boolean {
-    const all = this.loadAll();
-    if (!(connectorId in all)) return false;
-    delete all[connectorId];
-    this.saveAll(all);
-    return true;
+    return this.withVaultLock(() => {
+      const all = this.loadAll();
+      if (!(connectorId in all)) return false;
+      delete all[connectorId];
+      this.saveAll(all);
+      return true;
+    });
   }
 
   listConnectorIds(): string[] {
