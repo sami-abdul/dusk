@@ -49,8 +49,13 @@ const start = (disableTimer = true, dbPath = ':memory:') => createApp({
 });
 const post = (url: string, payload: Record<string, unknown> = {}) =>
   server.app.inject({ url, method: 'POST', payload });
-const patch = (payload: Record<string, unknown>) => server.app.inject({ url: preferences, method: 'PATCH', payload });
 const settings = async () => (await server.app.inject({ url: preferences })).json().settings;
+// As the Settings page does: a change to the plan names the T3 profile the page read its plans under.
+const patch = async (payload: Record<string, unknown>) => {
+  const plan = 'provider' in payload || 'model' in payload || 'effort' in payload;
+  const body = plan && !('profile' in payload) ? { ...payload, profile: (await settings()).profile } : payload;
+  return server.app.inject({ url: preferences, method: 'PATCH', payload: body });
+};
 const run = async (taskId?: string) => (await post(manual, taskId ? { taskId } : {})).json();
 
 beforeEach(async () => {
@@ -130,7 +135,8 @@ describe('Automation API and schedule', () => {
     expect(saved.tasks[1]).toMatchObject({ enabled: false, lastStatus: 'ok' });
     await server.app.close();
     server = await start(true, file('data.db'));
-    expect(await settings()).toEqual(saved);
+    // The T3 profile is read from the folder, which names none here, not from the stored row.
+    expect(await settings()).toEqual({ ...saved, profile: 'local' });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {

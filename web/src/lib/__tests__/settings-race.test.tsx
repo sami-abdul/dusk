@@ -30,7 +30,7 @@ const providerCatalog: ProviderCatalogEntry[] = [{
   providerId: 'slot', provider: 'other', label: 'Slot', status: 'ok', accentColor: '#aaaaaa', models: [],
 }];
 const initial: AutomationSettingsState = {
-  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null,
+  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local',
   tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
     id, label: id, enabled: true, description: 'Maintenance task', lastStatus: 'idle',
     lastRunAt: null, lastSummary: null, lastError: null, lastDurationMs: null,
@@ -557,7 +557,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
 describe('tidying plan offered while none is picked', () => {
   const suggested = {
     ...initial, providerNote: 'Tidying waits for you to pick a plan.',
-    suggestedPlan: { provider: 'codex-main', model: 'gpt-mini', effort: null, displayName: 'Codex' },
+    suggestedPlan: { provider: 'codex-main', model: 'gpt-mini', effort: null, displayName: 'Codex', profile: 'local' },
   };
 
   it('says what tidying sends and saves the offered plan only when the person taps it', async () => {
@@ -570,7 +570,36 @@ describe('tidying plan offered while none is picked', () => {
     await press('data-use-suggested-plan', true);
     const [, init] = http.mock.calls[1];
     expect(init?.method).toBe('PATCH');
-    expect(JSON.parse(String(init?.body))).toMatchObject({ provider: 'codex-main', model: 'gpt-mini', effort: null });
+    // The pick names the T3 profile the offer was made under.
+    expect(JSON.parse(String(init?.body))).toMatchObject({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' });
+    expect(markup()).not.toContain('Use Codex');
+  });
+
+  it('drops a plan list from another T3 profile and reads the settings and lists again', async () => {
+    const refresh = vi.fn();
+    const props = { providerCatalogProfile: 'B', onRefreshCatalog: refresh };
+    http.mockResolvedValueOnce(Response.json({ settings: { ...initial, profile: 'A' } }));
+    http.mockResolvedValue(Response.json({ settings: { ...initial, profile: 'A' } }));
+    function Capture() {
+      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot, ...props });
+      return null;
+    }
+    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+    await act(async () => root!.render(<Capture />));
+    // The list was read under B and these settings under A: nothing is offered from it.
+    expect(control('triggerVariant', 'field')?.entries).toEqual([]);
+    expect(refresh).toHaveBeenCalledWith(true);
+    expect(methods().filter((m) => m === 'GET').length).toBeGreaterThan(1);
+    // Once the settings name B too, B's list is shown.
+    http.mockResolvedValue(Response.json({ settings: { ...initial, profile: 'B' } }));
+    props.onRefreshCatalog = vi.fn();
+    await act(async () => root!.render(<Capture />));
+    expect((control('triggerVariant', 'field')?.entries as unknown[]).length).toBe(providerCatalog.length);
+  });
+
+  it('does not show an offer that does not name its T3 profile', async () => {
+    const { profile: _dropped, ...unnamed } = suggested.suggestedPlan;
+    await mount(Response.json({ settings: { ...suggested, suggestedPlan: unnamed } }));
     expect(markup()).not.toContain('Use Codex');
   });
 });

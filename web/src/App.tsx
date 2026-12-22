@@ -75,7 +75,7 @@ import {
   isSnapshotStale,
 } from '@/lib/badges';
 import { areAllContextsHidden } from '@/lib/contexts-api';
-import { normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
+import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
@@ -309,6 +309,8 @@ export function App() {
     setView('settings');
   }, []);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
+  // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
+  const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
   const [selectedWorkspace, setWorkspaceFilter] = useState('all');
   // Derive the effective filter before children render so they never see a transient empty queue.
   const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
@@ -524,10 +526,11 @@ export function App() {
       lastCatalogFetchMsRef.current = now;
       const reqSeq = ++catalogReqSeqRef.current;
       void pr11Api
-        .getProviderCatalog()
-        .then((entries) => {
+        .getProviderCatalogListing()
+        .then(({ providers, profile }) => {
           if (reqSeq === catalogReqSeqRef.current) {
-            setProviderCatalog(entries);
+            setProviderCatalog(providers);
+            setProviderCatalogProfile(profile);
           }
         })
         .catch(() => undefined);
@@ -693,6 +696,7 @@ export function App() {
             catalogReqSeqRef.current += 1;
             lastCatalogFetchMsRef.current = Date.now();
             setProviderCatalog(normalizeProviderCatalogPayload(parsed));
+            setProviderCatalogProfile(catalogProfileOf(parsed));
           }
         } catch {
           // ignore malformed SSE catalog event
@@ -1309,6 +1313,7 @@ export function App() {
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     snapshot={snapshot}
                     providerCatalog={providerCatalog}
+                    providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
                     onOpenHealth={() => setView('health')}

@@ -54,3 +54,11 @@
 - [x] 8.1 After a T3 profile change, a failed catalog refresh does not fall back to the old profile's live model list
 - [x] 8.2 Finishing setup records the pick under the profile it just checked, not one read from disk again
 - [x] 8.3 The pick card offers a button that opens Settings on the plan picker, and its note no longer mentions a sign-in
+
+## 9. A plan listed under one T3 profile is never saved under another (review of main at 816461b, and W8)
+
+- [x] 9.1 The offered plan, the settings and the provider catalog name the T3 profile they were read under; an offer from another profile is not shown
+- [x] 9.2 Every change to the plan from Settings (provider, model, effort, or clearing it) names that profile, and the server refuses it with a plain message when the profile on disk is another, leaving the saved pick as it was and offering again
+- [x] 9.3 A request from the page without a profile is refused; nothing falls back to the profile on disk. Setup's consent keeps naming its own profile
+- [x] 9.4 An open Settings page drops a plan list from another profile and reads its settings and list again
+

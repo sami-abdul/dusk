@@ -633,7 +633,8 @@ describe('WhatsApp routes', () => {
     await app.inject({ method: 'POST', url: '/api/whatsapp/connect' });
     await app.inject({ method: 'PUT', url: '/api/whatsapp/selection', payload: { allChats: false, chatIds: [OTHER] } });
     const settings = await app.inject({
-      method: 'PATCH', url: '/api/automation/settings', payload: { provider: 'slot', model: 'model-a', effort: 'high' },
+      method: 'PATCH', url: '/api/automation/settings',
+      payload: { provider: 'slot', model: 'model-a', effort: 'high', profile: (await app.inject({ method: 'GET', url: '/api/automation/settings' })).json().settings.profile },
     });
     expect(settings.statusCode).toBe(200);
     const voiceNote = async () => {

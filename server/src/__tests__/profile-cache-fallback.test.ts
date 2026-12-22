@@ -74,14 +74,14 @@ describe('nothing from one T3 profile is used under another', () => {
     expect(models(catalog.getCachedCatalog(store))).not.toContain('only-on-a');
   });
 
-  it('records a pick under the profile that was checked, not one read from disk again', () => {
+  it('saves no pick checked under a profile the folder no longer names', () => {
     folder('B');
     const store = new Store(':memory:');
     const auto = new AutomationService(store, config(), () => ({}) as never);
-    auto.update({ provider: 'first', model: 'm' }, { profile: 'A' });
-    expect(JSON.parse(store.getMeta('automation_plan_chosen')!)).toMatchObject({ provider: 'first', model: 'm', profile: 'A' });
-    // The folder names B, so a pick checked under A does not count here.
-    expect(new AutomationService(store, config(), () => ({}) as never).settings.provider).toBe('');
+    // Checked under A, while the folder names B: refused, and nothing is recorded under either.
+    expect(() => auto.update({ provider: 'first', model: 'm' }, { profile: 'A' })).toThrow(/profile/);
+    expect(store.getMeta('automation_plan_chosen')).toBeNull();
+    expect(auto.settings.provider).toBe('');
   });
 
   it('the pick card tells the page to open the plan picker in Settings', async () => {

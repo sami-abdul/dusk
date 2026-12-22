@@ -137,8 +137,10 @@ function isRun(value: unknown): value is AutomationRunRecord {
 
 function suggestedPlanFrom(value: unknown): AutomationSettingsState['suggestedPlan'] {
   if (!isRecord(value) || !isNonemptyString(value.provider) || !isNonemptyString(value.model) || !isNonemptyString(value.displayName)) return null;
+  // An offer that does not say which T3 profile it came from cannot be accepted, so it is not shown.
+  if (!isNonemptyString(value.profile)) return null;
   return {
-    provider: value.provider, model: value.model, displayName: value.displayName,
+    provider: value.provider, model: value.model, displayName: value.displayName, profile: value.profile,
     effort: typeof value.effort === 'string' && value.effort.trim() ? value.effort : null,
   };
 }
@@ -367,6 +369,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     intervalMinutes,
     providerNote: typeof src.providerNote === 'string' && src.providerNote.trim() ? src.providerNote : null,
     suggestedPlan: suggestedPlanFrom(src.suggestedPlan),
+    profile: typeof src.profile === 'string' ? src.profile : '',
     tasks,
     recentRuns,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
@@ -377,6 +380,14 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
  * Normalizes a `/api/providers/catalog` JSON payload or SSE `catalog` event payload
  * into enabled `ProviderCatalogEntry[]`.
  */
+/** The T3 profile a catalog payload was read under, or null when it does not say. */
+export function catalogProfileOf(res: unknown): string | null {
+  if (!isRecord(res)) return null;
+  if (typeof res.profile === 'string' && res.profile.trim()) return res.profile;
+  const first = Array.isArray(res.providers) ? res.providers[0] : null;
+  return isRecord(first) && typeof first.profile === 'string' && first.profile.trim() ? first.profile : null;
+}
+
 export function normalizeProviderCatalogPayload(res: unknown): ProviderCatalogEntry[] {
   const outer = (res && typeof res === 'object' ? res : {}) as {
     providers?: unknown[];
@@ -491,6 +502,12 @@ export const pr11Api = {
       { providers?: unknown[]; catalog?: unknown[] } | unknown[]
     >('/api/providers/catalog');
     return normalizeProviderCatalogPayload(res);
+  },
+
+  /** The provider catalog with the T3 profile it was read under. */
+  getProviderCatalogListing: async (): Promise<{ providers: ProviderCatalogEntry[]; profile: string | null }> => {
+    const res = await pr11Fetch<unknown>('/api/providers/catalog');
+    return { providers: normalizeProviderCatalogPayload(res), profile: catalogProfileOf(res) };
   },
 
   /** Submits structured answers to a pending T3 native user-input request via documented MCP. */
