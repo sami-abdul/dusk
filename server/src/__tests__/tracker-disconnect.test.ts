@@ -662,6 +662,33 @@ describe('nothing from an account that was swapped out is kept or returned', () 
 });
 
 describe('a malformed Linear issue', () => {
+  it('an issue read before that comes back without updatedAt keeps its row and its card', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const issue = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, identifier: id.toUpperCase(), title: 'Issue ' + id, dueDate: today, priority: 2,
+      url: `https://linear.example.test/${id}`, updatedAt: '2026-12-01T00:00:00.000Z',
+      state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+      team: { id: 't1', key: 'APP', name: 'Platform' }, project: null, ...extra,
+    });
+    let broken = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: [issue('keep-1', broken ? { updatedAt: undefined } : {})], pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    await fx.engine.syncNow(false);
+    expect(fx.store.listTrackerItems().map((t) => t.id)).toEqual(['linear:keep-1']);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+    broken = true;
+    await fx.engine.syncNow(false);
+    expect(fx.store.listTrackerItems().map((t) => t.id)).toEqual(['linear:keep-1']);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+  });
+
   it('an issue without updatedAt is skipped and the rest are kept', async () => {
     const fx = fixture();
     fs.writeFileSync(fx.config.planeEnvFile, '');

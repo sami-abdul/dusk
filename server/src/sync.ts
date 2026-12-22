@@ -117,6 +117,11 @@ export class SyncEngine {
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
   private readingAccounts = false;
+  /**
+   * While a full pass that may alert waits on account reads, each T3 read alerts its new asks at
+   * once: the pass's own polls and a dashboard watcher pass alike.
+   */
+  private alertDuringAccountReads = false;
   private inFlight: Promise<DashboardSnapshot> | null = null;
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private closing = false;
@@ -1249,9 +1254,12 @@ export class SyncEngine {
           updatedAt: nowIso,
         });
       }
+      const changed = snapshotChanged || changedThreadIds.length > 0 || dbChanged;
+      // A full pass waiting on account reads would alert these asks only after them. They go now.
+      if (changed && this.alertDuringAccountReads && !this.closing) this.pushOpenCards((card) => Boolean(card.threadId));
       return {
         ran: true,
-        changed: snapshotChanged || changedThreadIds.length > 0 || dbChanged,
+        changed,
         dbChanged,
         changedThreadIds,
         snapshot,
@@ -1335,7 +1343,7 @@ export class SyncEngine {
         // A tracker the person disconnected takes its items with it, so its cards close below. A read
         // that failed keeps what it had.
         if (res.disconnected) this.store.replaceTrackerItems(source, []);
-        else if (!res.error) this.store.replaceTrackerItems(source, res.items);
+        else if (!res.error) this.store.replaceTrackerItems(source, res.items, res.keepIds);
       }
 
       // One card a workspace for the overdue and due-today items assigned to the operator.
@@ -1449,8 +1457,10 @@ export class SyncEngine {
     // Only account I/O can overlap the fast watcher. Join it before taking any T3
     // snapshot, so the full pass cannot overwrite a newer ask with an older read.
     this.readingAccounts = true;
+    this.alertDuringAccountReads = notifyPush;
     const accounts = this.readAccounts().finally(() => {
       this.readingAccounts = false;
+      this.alertDuringAccountReads = false;
     });
     // T3 asks and their phone alerts do not wait for Linear, Plane or a linked account: T3 is read
     // again and again while those reads are out, as the fast watcher does with the dashboard open,
@@ -1462,8 +1472,8 @@ export class SyncEngine {
       await Promise.race([accountsSettled, new Promise((resolve) => setTimeout(resolve, EARLY_T3_DELAY_MS).unref?.())]);
       while (!accountsDone && !this.closing) {
         try {
-          const res = await (this.fastInFlight ?? this.syncT3Fast());
-          if (notifyPush && res.ran && res.changed && !this.closing) this.pushOpenCards((card) => Boolean(card.threadId));
+          // The read alerts its own new asks, see alertDuringAccountReads.
+          await (this.fastInFlight ?? this.syncT3Fast());
         } catch (err) {
           console.warn('[sync] T3 read during account reads failed:', err);
         }

@@ -73,6 +73,7 @@
 - [x] 8.13 Preserve unanswered Slack mentions and keep fast T3 updates running during bounded account reads
 - [x] 8.14 Keep nothing from an account swapped out mid-read: Workstreams caches and returns rows only for the account read now, a key check or GitHub CLI sign-in saves only if the account is unchanged, and a settings-file tracker read takes the same check as a linked one
 - [x] 8.15 Read T3 while account reads are out so asks and alerts never wait for them, close an older version's Linear or Plane alert once the linked sign-in card stands for it, keep a card closed on one site after reading another, keep GitLab path case, and skip a malformed Linear issue
+- [x] 8.16 Keep a stored Linear row when its issue comes back malformed, and alert a T3 ask from any T3 read made while a full pass waits on account reads
 - [x] 8.16 Keep completed Slack reads, catch up on history and thread mentions, and settle edited or answered asks
 
 ## 9. Joining the phases

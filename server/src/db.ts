@@ -3163,10 +3163,16 @@ export class Store {
 
   replaceTrackerItems(
     source: 'linear' | 'plane',
-    items: (TrackerItem & { ownerScopes?: readonly TrackerGroup[] })[]
+    items: (TrackerItem & { ownerScopes?: readonly TrackerGroup[] })[],
+    keepIds: readonly string[] = []
   ): void {
     this.runInTransaction(() => {
-      this.db.prepare('DELETE FROM tracker_items WHERE source = ?').run(source);
+      // A row in `keepIds` stays as it was: its item was listed, but its new answer was malformed.
+      const keep = new Set(keepIds);
+      const del = this.db.prepare('DELETE FROM tracker_items WHERE id = ?');
+      for (const row of this.db.prepare('SELECT id FROM tracker_items WHERE source = ?').all(source) as { id: string }[]) {
+        if (!keep.has(row.id)) del.run(row.id);
+      }
       const stmt = this.db.prepare(
         `INSERT INTO tracker_items (
           id, source, workspace, issue_key, title, state_name, state_group, priority,
