@@ -426,11 +426,13 @@ const missingRequestReads = new Map<string, number>();
  * database rebuilt or replaced for a moment does not close every request; a card closed this way opens
  * again when T3 lists the same request as active. Absence from the list of open requests can mean a failed read
  * or a pagination race, so each one is confirmed by ID first; a row missing from a read by ID that
- * worked is gone.
+ * worked is gone. Returns true when a lookup failed or a first miss waits for its second read, so the
+ * caller reads again on its next tick.
  */
 export async function resolveFinishedRuntimeRequests(
   config: RuntimeConfig, store: Store, activeIds: ReadonlySet<string>
-): Promise<void> {
+): Promise<boolean> {
+  let readAgain = false;
   const pending = new Map<string, InboxCard>();
   const unresolved: InboxCard['status'][] = ['open', 'snoozed', 'hidden'];
   for (const card of unresolved.flatMap((status) => store.listCards(status))) {
@@ -453,7 +455,10 @@ export async function resolveFinishedRuntimeRequests(
       FROM orchestration_v2_projection_turn_items i
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
       WHERE i.turn_item_id IN (${quoted.join(',')})`, 1000));
-    if (result.error) continue;
+    if (result.error) {
+      readAgain = true;
+      continue;
+    }
     const rows = new Map(result.rows.map((row) => [row.turn_item_id, row]));
     for (const id of batch) {
       const card = pending.get(id)!;
@@ -463,7 +468,11 @@ export async function resolveFinishedRuntimeRequests(
       if (!row) {
         const misses = (missingRequestReads.get(missKey) ?? 0) + 1;
         missingRequestReads.set(missKey, misses);
-        if (misses < 2) continue;
+        // The second read that confirms the miss comes on the next tick, with or without a change.
+        if (misses < 2) {
+          readAgain = true;
+          continue;
+        }
         missingRequestReads.delete(missKey);
         status = 'removed';
       } else {
@@ -483,4 +492,5 @@ export async function resolveFinishedRuntimeRequests(
       store.updateCardStatus(card.id, 'done', { resolutionNote: `t3_request_${status}` });
     }
   }
+  return readAgain;
 }

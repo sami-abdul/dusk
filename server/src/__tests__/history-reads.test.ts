@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
+import { shaped } from './t3-id-shapes.js';
 import type { RuntimeConfig } from '../types.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -176,7 +177,7 @@ function seedMessage(
        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
        VALUES (?, ?, ?, ?, 0, ?, ?, ?)`
     )
-    .run(id, threadId, runId, role, createdAt, createdAt, JSON.stringify({ createdBy: role === 'user' ? 'user' : 'agent', text, runId }));
+    .run(shaped(id), threadId, runId, role, createdAt, createdAt, JSON.stringify({ createdBy: role === 'user' ? 'user' : 'agent', text, runId }));
 }
 
 function seedTurnItem(
@@ -194,7 +195,7 @@ function seedTurnItem(
        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
        VALUES (?, ?, ?, 1, ?, ?, ?, ?)`
     )
-    .run(turnItemId, threadId, runId, type, status, updatedAt, JSON.stringify(payload));
+    .run(shaped(turnItemId), threadId, runId, type, status, updatedAt, JSON.stringify(shapedPayload(payload)));
 }
 
 function seedRun(runId: string, threadId: string, status: string, requestedAt: string, completedAt: string | null) {
@@ -209,7 +210,14 @@ function seedRun(runId: string, threadId: string, status: string, requestedAt: s
 
 function setStatus(table: 'turn_items' | 'runs', id: string, status: string) {
   const key = table === 'runs' ? 'run_id' : 'turn_item_id';
-  projection.prepare(`UPDATE orchestration_v2_projection_${table} SET status = ? WHERE ${key} = ?`).run(status, id);
+  projection.prepare(`UPDATE orchestration_v2_projection_${table} SET status = ? WHERE ${key} = ?`).run(status, table === 'runs' ? id : shaped(id));
+}
+
+/** A turn item's payload with the IDs it names in their real shapes. */
+function shapedPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...payload };
+  for (const key of ['requestId', 'messageId']) if (typeof out[key] === 'string') out[key] = shaped(out[key] as string);
+  return out;
 }
 
 function bumpDbMtime(offsetMs = 2000) {
@@ -264,6 +272,15 @@ async function startServer() {
   server = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config, uploadsDir: dir });
   await server.sync.syncNow(false);
   await server.sync.syncNow(true);
+  await pushesSettled();
+}
+
+/** Waits until the pushes a sync started are done: each checks T3 before it goes. */
+async function pushesSettled() {
+  for (let seen = -1; seen !== pushed.tries.length; ) {
+    seen = pushed.tries.length;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
 }
 
 beforeEach(() => {
@@ -797,7 +814,7 @@ describe('the fingerprint and kept answers stay honest', () => {
     busyThreadWrite();
     await server!.sync.syncT3Fast();
     setStatus('turn_items', 'req-progress', 'completed');
-    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-progress'`).run();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('req-progress'));
     bumpDbMtime(9000);
     expect((await server!.sync.syncT3Fast()).ran).toBe(true);
     await server!.sync.syncNow(false);
@@ -808,7 +825,7 @@ describe('the fingerprint and kept answers stay honest', () => {
     seedOpenAsks();
     await startServer();
     const card = server!.store.listCards('open').find((c) => c.threadId === 'th-question')!;
-    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-question'`).run();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('req-question'));
     await server!.sync.syncNow(false);
     expect(server!.store.getCardById(card.id)?.status).toBe('open');
     await server!.sync.syncNow(false);

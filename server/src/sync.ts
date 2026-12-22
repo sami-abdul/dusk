@@ -24,6 +24,7 @@ import {
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
+  t3AlertStillDue,
   t3DraftSourceSuperseded,
   resolveStoredCardsFromThreadEval,
   T3KeptReads,
@@ -149,6 +150,8 @@ export class SyncEngine {
   private readonly t3Kept = new T3KeptReads();
   /** The reader, database and profile the last fingerprint was read with. Another one reads again. */
   private lastReaderKey: string | null = null;
+  /** A request lookup that failed was tried again once; the next failure waits for the normal schedule. */
+  private requestLookupRetried = false;
   /** A sync held back alerts it decided on kept answers; a fresh read sends them. */
   private freshReadForPushOwed = false;
   /**
@@ -301,12 +304,27 @@ export class SyncEngine {
     const pushBatch = Promise.allSettled(
       openPushCandidates.map((card) =>
         Promise.race([
-          this.push.notifyForCard(card),
+          this.checkThenNotify(card),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
         ])
       )
     );
     pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+  }
+
+  /**
+   * Pushes a due alert for a card from this device's T3 only after one read by ID shows its thread
+   * under an allowed title and, for a request card, the request still active. Anything else holds it,
+   * and it goes on a later sync if it is still due.
+   */
+  private async checkThenNotify(card: InboxCard): Promise<boolean> {
+    const local = card.threadId && !card.threadId.startsWith('@') && t3HistoryAvailable(this.config);
+    if (local && (this.push.wouldNotify?.(card) ?? true)) {
+      const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
+      const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId }).catch(() => 'unreadable' as const);
+      if (now !== 'due') return false;
+    }
+    return this.push.notifyForCard(card);
   }
 
   emitSnapshot(): DashboardSnapshot {
@@ -1256,7 +1274,7 @@ export class SyncEngine {
       if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
 
       if (!runtime.error) {
-        await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
+        this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
       }
       let refreshedEvalByThread: Map<string, ThreadAskEvalResult> | undefined;
       if (!t3Res.t3Error) {
@@ -1745,6 +1763,21 @@ export class SyncEngine {
   }
 
   /**
+   * A lookup by ID of missing requests that failed, or missed a row once, is tried again on the next
+   * tick with no database change, by dropping what is kept. Once per failure: a lookup that fails again
+   * waits for the normal schedule, so a lookup that keeps failing does not read everything on every tick.
+   */
+  private retryRequestLookup(readAgain: boolean): void {
+    if (!readAgain) {
+      this.requestLookupRetried = false;
+      return;
+    }
+    if (this.requestLookupRetried) return;
+    this.requestLookupRetried = true;
+    this.t3Kept.reset();
+  }
+
+  /**
    * Reads T3 again, past the fingerprint and anything kept, before something is sent on what the
    * inbox shows, so a draft or ask replaced in T3 is not sent. It reads when what the inbox shows may
    * lag T3: a tick skipped on the fingerprint or a sync reused kept answers since the last full read,
@@ -1932,7 +1965,7 @@ export class SyncEngine {
       });
     } else if (!runtime.error) {
       reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
-      await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
+      this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
     }
 
     if (t3Res.t3Error && historyReader) {

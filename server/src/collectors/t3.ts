@@ -2855,12 +2855,37 @@ export interface T3WatchedRows {
 /** The most rows of each kind the fingerprint reads by key. The rest wait for the five-minute read. */
 export const T3_WATCHED_ROWS_MAX = 250;
 
-const WATCHABLE_ID = /^[A-Za-z0-9:_.-]{1,200}$/;
+/**
+ * An ID as an SQL string literal. T3 IDs take many shapes, with `%` and up to hundreds of characters,
+ * so none is refused for its shape: only one the reader cannot be handed, empty or with a NUL, is null.
+ */
+export function sqlId(id: string): string | null {
+  if (id.length === 0 || id.includes('\u0000')) return null;
+  return `'${id.replace(/'/g, "''")}'`;
+}
 
-/** The first `T3_WATCHED_ROWS_MAX` IDs in the caller's order, sorted only so the query text is stable. */
+/**
+ * The most bytes of quoted IDs one watched list adds to the fingerprint query. The reader takes
+ * the query as one argument, and Linux caps one argument at 128 KiB, so the two lists and the rest of
+ * the query, about 3 KiB, stay under it: 61 IDs of 700 ASCII characters fit in one list. IDs past the
+ * budget wait for the five-minute read, as IDs past the count do.
+ */
+export const T3_WATCHED_IDS_MAX_BYTES = 58_000;
+
+/** The first IDs in the caller's order within the count and size budgets, sorted only so the query text is stable. */
 function watchedIdList(ids: readonly string[]): string {
-  const kept = [...new Set(ids.filter((id) => WATCHABLE_ID.test(id)))].slice(0, T3_WATCHED_ROWS_MAX).sort();
-  return kept.map((id) => `'${id}'`).join(',');
+  const kept: string[] = [];
+  let size = 0;
+  for (const id of new Set(ids)) {
+    if (kept.length >= T3_WATCHED_ROWS_MAX) break;
+    const quoted = sqlId(id);
+    if (!quoted) continue;
+    const bytes = Buffer.byteLength(quoted, 'utf8') + 1;
+    if (size + bytes > T3_WATCHED_IDS_MAX_BYTES) continue;
+    kept.push(quoted);
+    size += bytes;
+  }
+  return kept.sort().join(',');
 }
 
 /**
@@ -2944,16 +2969,17 @@ export async function t3DraftSourceSuperseded(
   threadId: string,
   messageId: string
 ): Promise<boolean | null> {
-  if (!isValidThreadId(threadId) || !WATCHABLE_ID.test(messageId)) return null;
+  const message = sqlId(messageId);
+  if (!isValidThreadId(threadId) || !message) return null;
   const thread = threadId.replace(/'/g, "''");
   const { rows, error } = await runT3Sql<{ present: number; newer: number }>(
     config,
     `SELECT
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages
-        WHERE message_id = '${messageId}' AND thread_id = '${thread}') AS present,
+        WHERE message_id = ${message} AND thread_id = '${thread}') AS present,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m,
         (SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
-          WHERE message_id = '${messageId}') s
+          WHERE message_id = ${message}) s
         WHERE m.thread_id = '${thread}'
         AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
         AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*')) AS newer`,
@@ -2961,6 +2987,52 @@ export async function t3DraftSourceSuperseded(
   );
   if (error || rows.length !== 1) return null;
   return Number(rows[0].present) === 0 || Number(rows[0].newer) > 0;
+}
+
+/**
+ * Whether an alert for a card from this device's T3 may go out now, read by ID right before the
+ * push: its thread is there, not archived, deleted or settled, started by the operator under an
+ * allowed title, as the sync's check of open threads requires before it keeps a card open, and,
+ * for a request card, the request is still active. A read that fails is 'unreadable', and the
+ * alert waits for a later check.
+ */
+export async function t3AlertStillDue(
+  config: RuntimeConfig,
+  card: { threadId: string; requestId: string | null }
+): Promise<'due' | 'gone' | 'unreadable'> {
+  const requestId = card.requestId === null ? null : sqlId(card.requestId);
+  if (!isValidThreadId(card.threadId) || (card.requestId !== null && !requestId)) return 'unreadable';
+  const thread = card.threadId.replace(/'/g, "''");
+  const request = requestId
+    ? `(SELECT status FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${requestId} AND thread_id = '${thread}')`
+    : 'NULL';
+  // The first row always comes back, with nulls for a thread that is gone.
+  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
+    title: string | null; deleted: number | null; archived: number | null; settled: number | null;
+    created_by: string | null; parent_id: string | null; lineage_parent_id: string | null;
+    request_status: string | null;
+  }>(
+    config,
+    `SELECT t.title, t.deleted_at IS NOT NULL AS deleted, t.archived_at IS NOT NULL AS archived,
+      ${SETTLED_THREAD_SQL} AS settled,
+      json_extract(t.payload_json, '$.createdBy') AS created_by,
+      json_extract(t.payload_json, '$.parentThreadId') AS parent_id,
+      json_extract(t.payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+      ${request} AS request_status
+      FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = '${thread}'`,
+    1
+  ));
+  if (error || rows.length !== 1) return 'unreadable';
+  const row = rows[0];
+  if (row.title === null || row.title === undefined || Number(row.deleted) === 1) return 'gone';
+  if (Number(row.archived) === 1 || Number(row.settled) === 1) return 'gone';
+  // As in the sync's check of open threads: a thread the operator did not start closes its cards.
+  if (row.created_by !== 'user' || row.parent_id || row.lineage_parent_id ||
+      /^thread:(?:project|delegated-task|subagent):/.test(card.threadId)) return 'gone';
+  if (isExcludedThreadTitle(config, row.title) || isMetaThreadTitle(config, row.title)) return 'gone';
+  if (card.requestId && !['waiting', 'pending', 'in_progress'].includes(String(row.request_status))) return 'gone';
+  return 'due';
 }
 
 /** The fingerprint with no watched rows, as the first read of a new server makes it. */

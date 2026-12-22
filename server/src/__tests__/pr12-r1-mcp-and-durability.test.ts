@@ -1314,6 +1314,7 @@ describe('sync reconciliation', () => {
     vi.spyOn(runtime, 'resolveFinishedRuntimeRequests').mockImplementationOnce(async () => {
       readDone.resolve();
       await resume.promise;
+      return false;
     });
     const pass = fast();
     await readDone.promise;
