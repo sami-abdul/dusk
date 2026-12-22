@@ -2538,7 +2538,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
 
   describe('R4-1. Exact 58/59/60 scoped-DONE boundary keeps unanswered sibling Paper open (Codex R4 #4)', () => {
     const counts = [57, 58, 59, 60, 61] as const;
-    // A clock per test, set when the test starts, as the single test set its own.
+    // Each test builds its own clock when it starts, so seeded timestamps stay four hours behind that test's start.
     const clock = () => {
       const baseMs = Date.now() - 4 * 3600_000;
       return (seq: number) => new Date(baseMs + seq * 1000).toISOString();
@@ -2627,7 +2627,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
 
     it('keeps Paper open across an incremental warm progression 58 -> 59 -> 60 on one thread', async () => {
       const at = clock();
-      // Also verify incremental warm progression 58 -> 59 -> 60 on the exact same thread (deepThreadScanCache transition)
+      // Covers the deepThreadScanCache transition as one thread grows from 58 to 59 to 60 post-DONE messages.
       const inc = createHarness();
       cleanups.push(inc.cleanup);
       const tid = 'th-r4-inc';
