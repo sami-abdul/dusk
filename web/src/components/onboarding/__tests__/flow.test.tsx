@@ -233,6 +233,25 @@ describe('the setup flow', () => {
     expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: { profile: 'env-A' } });
   });
 
+  it('where the window can never show the sentence and Import together, the press after the reveal imports', async () => {
+    vi.useFakeTimers();
+    // A window 30 pixels tall: scrolling cannot fit the foot, so the first press reveals and the next goes on.
+    const view = page(30);
+    view.at.top = 0;
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(3);
+    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+  });
+
   it('with no plan on offer, Enter moves on at once and records nothing', async () => {
     vi.useFakeTimers();
     const view = page(600);

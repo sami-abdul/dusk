@@ -144,6 +144,9 @@ export function planOnScreen(
 type Box = { top: number; bottom: number; left: number; right: number; height: number; width: number };
 type Measured = { getBoundingClientRect(): Box; parentElement: Measured | null };
 
+/** Scroll offsets round to whole device pixels, so a box scrolled flush with an edge can sit a fraction past it. */
+const EDGE_SLACK = 1;
+
 /** Fully inside the window and inside every ancestor that clips what it holds. */
 function fullyVisible(el: Measured, win: { innerHeight: number; innerWidth: number; getComputedStyle?: (el: never) => { overflowX: string; overflowY: string } }): boolean {
   const box = el.getBoundingClientRect();
@@ -156,25 +159,28 @@ function fullyVisible(el: Measured, win: { innerHeight: number; innerWidth: numb
     top = Math.max(top, clip.top); left = Math.max(left, clip.left);
     bottom = Math.min(bottom, clip.bottom); right = Math.min(right, clip.right);
   }
-  return box.top >= top && box.bottom <= bottom && box.left >= left && box.right <= right;
+  return box.top >= top - EDGE_SLACK && box.bottom <= bottom + EDGE_SLACK &&
+    box.left >= left - EDGE_SLACK && box.right <= right + EDGE_SLACK;
 }
 
 /**
  * Whether the import foot's sentence on what tidying sends and its Import button are both fully on
- * screen, measured now. When they are not, `reveal` scrolls the foot into view and puts focus on
- * Import. Null where there is no page to measure.
+ * screen, measured now. When they are not, `reveal` scrolls the foot into view, puts focus on Import
+ * and says whether both now fit; false means this window can never show them together. Null where
+ * there is no page to measure.
  */
-export function importFootInView(): { inView: boolean; reveal: () => void } | null {
+export function importFootInView(): { inView: boolean; reveal: () => boolean } | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') return null;
   const sends = document.querySelector('[data-onb-tidy-sends]') as unknown as (Measured & { closest?: (s: string) => unknown }) | null;
   const button = document.querySelector('[data-onb-continue]') as unknown as (Measured & { focus?: (o?: object) => void }) | null;
-  const inView = Boolean(sends && button && fullyVisible(sends, window as never) && fullyVisible(button, window as never));
+  const measure = () => Boolean(sends && button && fullyVisible(sends, window as never) && fullyVisible(button, window as never));
   return {
-    inView,
+    inView: measure(),
     reveal: () => {
       const foot = (sends?.closest?.('.onb-float-foot') ?? button) as { scrollIntoView?: (o?: object) => void } | null;
       foot?.scrollIntoView?.({ block: 'end' });
       button?.focus?.({ preventScroll: true });
+      return measure();
     },
   };
 }

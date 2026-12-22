@@ -63,6 +63,7 @@ const state = () => js(`JSON.stringify({
   focused: document.activeElement?.hasAttribute('data-onb-continue') ?? false,
 })`).then(JSON.parse);
 let checks = 0;
+const revealed = [];
 let script = null;
 try {
   for (const n of [3, 30]) {
@@ -97,12 +98,15 @@ try {
         await sleep(700);
         assert.equal((await state()).step, 4, `${label}: the next Enter imports`);
         checks += 4;
+        revealed.push(label);
       }
       console.log(`ok  ${label}: ${shown ? 'on screen, first Enter imports' : 'off screen, first Enter reveals, second imports'}`);
     }
   }
+  // The scenario this check exists for: the 700-wide window with 30 projects scrolls the whole page.
+  assert.ok(revealed.includes('700x600 with 30 projects'), 'the 700x600 window with 30 projects starts with the foot off screen');
   assert.deepEqual(browser.pageErrors, [], 'no uncaught page errors');
-  console.log(`IMPORT_ENTER_CHECK_PASSED (${checks + 1} checks)`);
+  console.log(`IMPORT_ENTER_CHECK_PASSED (${checks + 2} checks)`);
 } catch (err) {
   console.error('IMPORT_ENTER_CHECK_FAILED:', err.message);
   process.exitCode = 1;

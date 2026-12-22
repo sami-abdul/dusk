@@ -245,17 +245,21 @@ export function OnboardingFlow({
   // that arrives later, or a scan still loading, records nothing, and Needs You asks after setup.
   // With a plan on offer, leaving also needs the sentence and the Import button fully on screen at
   // this moment. In a narrow window the whole page scrolls, so the first Enter may only bring the foot
-  // into view and focus Import; the next one imports. Nothing is recorded until then.
+  // into view and focus Import; the next one imports. Nothing is recorded until then. Where the window
+  // can never show the sentence and Import together, as at a high zoom, the press after a reveal that
+  // could not fit them goes through, so the step never traps the person.
+  const footWontFit = useRef(false);
   const leaveImport = useCallback(() => {
     const { scan, prefs } = flowRef.current;
     const consent = planOnScreen(scan, prefs.maintenanceModel)?.consent ?? null;
     if (consent) {
       const foot = importFootInView();
-      if (foot && !foot.inView) {
-        foot.reveal();
+      if (foot && !foot.inView && !footWontFit.current) {
+        footWontFit.current = !foot.reveal();
         return;
       }
     }
+    footWontFit.current = false;
     // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
     if (JSON.stringify(consent) !== JSON.stringify(prefs.maintenanceConsent)) updatePrefs({ maintenanceConsent: consent });
     go(4);
