@@ -48,6 +48,8 @@ export interface WorkspaceDefinition extends WorkspaceSummary {
   commsFilePatterns: string[];
   teamMemberNames?: string[];
   trackerSources: ('linear' | 'plane')[];
+  /** Takes the threads, conversations and host alerts no workspace's patterns name. Unset on every workspace, the second one does. */
+  fallback?: boolean;
 }
 
 export interface NeedsOperatorItem {

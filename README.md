@@ -70,7 +70,7 @@ The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Conne
 
 If you chose **Continue without pairing**, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
 
-The workspaces Primary Client, Agency & Products and Personal are defaults. You can hide them in Settings or [choose your own names](#contexts).
+A new install starts with two workspaces, Work and Personal. Anything no workspace's patterns name goes to Work. An inbox set up before this keeps the workspaces it had: Primary Client, Agency & Products and Personal, with the same names and sorting rules. You can hide workspaces in Settings or [choose your own names](#contexts).
 
 ### Keep Dusk running
 
@@ -249,6 +249,8 @@ A context is an area of work, such as one client or one product. Settings lists 
   ]
 }
 ```
+
+Threads, conversations and host alerts that no workspace's patterns name go to the workspace with `"fallback": true`, or to the second workspace when none has it.
 
 `venture` is the older name of this setting. It still works, and `context` wins when a workspace has both.
 

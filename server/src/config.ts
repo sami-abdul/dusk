@@ -8,7 +8,11 @@ import type { RuntimeConfig, WorkspaceDefinition } from './types.js';
 /** The vault updater writes this file, so a folder that has it really is the operator's vault. */
 const VAULT_MARKER = path.join('_index', 'source-sync-state.json');
 
-const DEFAULT_WORKSPACES: WorkspaceDefinition[] = [
+/**
+ * The workspaces every inbox started with before Work and Personal, kept exactly for inboxes made
+ * then: their cards, history and sorting rules are stored under these IDs.
+ */
+export const ORIGINAL_WORKSPACES: WorkspaceDefinition[] = [
   {
     id: 'workspace-a',
     label: 'Primary Client',
@@ -37,6 +41,65 @@ const DEFAULT_WORKSPACES: WorkspaceDefinition[] = [
     isolated: true,
   },
 ];
+
+/**
+ * The workspaces a new install starts with, and the one place to change them. What no pattern names
+ * goes to Work. The operator renames or replaces them in workspaces.json.
+ */
+export const STARTING_WORKSPACES: WorkspaceDefinition[] = [
+  {
+    id: 'work',
+    label: 'Work',
+    description: 'Work threads, conversations and trackers',
+    threadTitlePatterns: [],
+    commsFilePatterns: [],
+    trackerSources: ['plane', 'linear'],
+    isolated: false,
+    fallback: true,
+  },
+  {
+    id: 'personal',
+    label: 'Personal',
+    description: 'Personal threads and standalone notes',
+    threadTitlePatterns: ['health', 'personal', 'diy'],
+    commsFilePatterns: ['personal'],
+    trackerSources: [],
+    isolated: true,
+  },
+];
+
+export const STARTING_WORKSPACES_KEY = 'starting_workspaces';
+
+/**
+ * Picks the built-in workspaces for this inbox, used when workspaces.json names none. A database that
+ * existed before this build first ran belongs to an inbox made with the original workspaces, during
+ * setup or after it, so it keeps them. A database created now starts with Work and Personal. The
+ * choice is stored at the first start even while workspaces.json names workspaces, so an inbox made
+ * now that later drops them gets Work and Personal, and every later start reads the same choice.
+ */
+export function applyStartingWorkspaces(
+  config: Pick<RuntimeConfig, 'workspaces'>,
+  meta: { getMeta(key: string): string | null; setMeta(key: string, value: string): void },
+  databaseExisted: boolean,
+): void {
+  const stored = meta.getMeta(STARTING_WORKSPACES_KEY);
+  let chosen = stored;
+  if (chosen !== 'original' && chosen !== 'work-personal') {
+    chosen = databaseExisted ? 'original' : 'work-personal';
+    // A value this build does not know, such as one a later build wrote, is left for that build to read.
+    if (stored === null) meta.setMeta(STARTING_WORKSPACES_KEY, chosen);
+  }
+  if (config.workspaces !== STARTING_WORKSPACES) return;
+  if (chosen === 'original') config.workspaces = ORIGINAL_WORKSPACES;
+}
+
+/**
+ * Where a thread, conversation or host alert goes when no workspace's patterns name it: the workspace
+ * marked `fallback`, else the second, else the first.
+ */
+export function fallbackWorkspaceId(config: Pick<RuntimeConfig, 'workspaces'>): string {
+  return config.workspaces.find((ws) => ws.fallback === true)?.id ?? config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+}
 
 const DEFAULT_META_PATTERNS = [
   '^Vault Updates \\d\\d:\\d\\d$',
@@ -343,7 +406,7 @@ export function loadConfig(
     workspaces:
       userOverrides.workspaces && userOverrides.workspaces.length > 0
         ? userOverrides.workspaces
-        : DEFAULT_WORKSPACES,
+        : STARTING_WORKSPACES,
   };
   if (!t3Cli) lookUpOnUse(config, () => resolveT3Cli(homeDir, undefined, config.t3DataDir || t3DataDir, env));
   // Assigned, not spread, so a `t3` command looked up on use stays looked up on use.
@@ -386,10 +449,9 @@ export function classifyWorkspace(
 ): string {
   if (kind === 'tracker' && (text === 'linear' || text === 'plane')) {
     return config.workspaces.find((ws) => ws.trackerSources.includes(text))?.id ??
-      config.workspaces[text === 'plane' ? 0 : 1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+      (text === 'plane' ? config.workspaces[0]?.id : null) ?? fallbackWorkspaceId(config);
   }
-  return matchWorkspace(config, text, kind === 'comms' ? 'comms' : 'thread') ??
-    config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+  return matchWorkspace(config, text, kind === 'comms' ? 'comms' : 'thread') ?? fallbackWorkspaceId(config);
 }
 
 /** The first workspace whose patterns name this text, or null when none does. No default is chosen. */

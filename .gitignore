@@ -9,6 +9,8 @@ voice/__pycache__/
 .env
 .env.*
 *.sqlite
+# Made by earlier builds with fixtures/inbox-databases/make-old-db.mjs: no real inbox data.
+!server/src/__tests__/fixtures/inbox-databases/*.sqlite
 *.sqlite-shm
 *.sqlite-wal
 *.t3-key
