@@ -79,6 +79,10 @@ if (args[0] === 'sql') {
     process.stderr.write('no such table: orchestration_v2_projection_turn_items');
     process.exit(2);
   }
+  if (query.replace(/\\s+/g, ' ').includes('WHERE i.turn_item_id IN (') && fs.existsSync(file('fail-resolve'))) {
+    process.stderr.write('database is locked');
+    process.exit(2);
+  }
   if (query.includes('AS lineage_parent_id') && fs.existsSync(file('fail-exclusion'))) {
     process.stderr.write('database is locked');
     process.exit(2);
@@ -282,6 +286,15 @@ async function startServer() {
   server = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config, uploadsDir: dir });
   await server.sync.syncNow(false);
   await server.sync.syncNow(true);
+  await pushesSettled();
+}
+
+/** Waits until the pushes a sync started are done: each checks T3 before it goes. */
+async function pushesSettled() {
+  for (let seen = -1; seen !== pushed.tries.length; ) {
+    seen = pushed.tries.length;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
 }
 
 beforeEach(() => {
@@ -475,6 +488,17 @@ describe('a draft sends only while T3 still shows it as current', { timeout: 60_
     expect(sends()).toHaveLength(1);
   });
 
+  it('refuses a draft edited in T3 in place, with no new message or time, in a thread past the scan window', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    ageDraftThread(['m-d1']);
+    projection
+      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = 'm-d1'`)
+      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE.replace('first version', 'edited version'), runId: 'run-1' }));
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
   it('refuses a revision for a draft a sync archived', async () => {
     const draft = await draftServer();
     publish('m-d2', DRAFT_TWO, t2);
@@ -520,7 +544,11 @@ describe('an alert pushes only after a clean check of its thread', { timeout: 60
 
   it('holds the alert when the fresh read and the next periodic read both fail', async () => {
     await dueGeneralAsk();
+    // Freeze while the alert counts as sent, so the freezing sync does not push it.
+    const general = server!.store.listCards('open').find((c) => c.threadId === 'th-general')!;
+    pushed.fingerprints.add(general.fingerprint);
     await freezeFingerprint();
+    pushed.fingerprints.delete(general.fingerprint);
     seedThread('th-general', 'Private', t0);
     bumpDbMtime(9000);
     fs.writeFileSync(file('fail-reads'), '');
@@ -557,5 +585,18 @@ describe('an alert pushes only after a clean check of its thread', { timeout: 60
     await server.sync.syncNow(true);
     await settle();
     expect(pushed.threads.filter((t) => t === 'th-question')).toEqual([]);
+  });
+
+  it('looks up a removed request again on the next tick after the lookup failed, with no database change', async () => {
+    seedOpenAsks();
+    await startServer();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-question'`).run();
+    bumpDbMtime(9000);
+    fs.writeFileSync(file('fail-resolve'), '');
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+    fs.rmSync(file('fail-resolve'));
+    const isLookup = (q: string) => q.replace(/\s+/g, ' ').includes('WHERE i.turn_item_id IN (');
+    const reads = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(reads.some(isLookup)).toBe(true);
   });
 });
