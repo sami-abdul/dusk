@@ -399,6 +399,16 @@ export class Store {
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
 
+      -- Messages this server wrote into a T3 thread that are not card replies: draft confirmations,
+      -- revision requests, lane switches and request answers. The check before a draft is sent tells
+      -- them from the operator's own words by ID, never by wording.
+      CREATE TABLE IF NOT EXISTS own_t3_messages (
+        thread_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, message_id)
+      );
+
       CREATE TABLE IF NOT EXISTS client_request_reservations (
         request_key TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'reserved',
@@ -777,6 +787,23 @@ export class Store {
       )
       .run(id, threadId, cardId, messageHash, messageId, dispatchedAt, askMessageId, clientRequestId);
     return id;
+  }
+
+  /** Records a message this server wrote into a T3 thread outside a card reply. */
+  recordOwnT3Message(threadId: string, messageId: string | null): void {
+    if (!messageId) return;
+    this.db.prepare('INSERT OR IGNORE INTO own_t3_messages (thread_id, message_id, created_at) VALUES (?, ?, ?)')
+      .run(threadId, messageId, new Date().toISOString());
+  }
+
+  /** The IDs of every message this server is known to have written into a thread, newest first. */
+  ownT3MessageIds(threadId: string): string[] {
+    const rows = this.db.prepare(
+      `SELECT message_id, created_at FROM own_t3_messages WHERE thread_id = ?
+       UNION SELECT message_id, created_at FROM dispatched_replies WHERE thread_id = ? AND message_id IS NOT NULL
+       ORDER BY created_at DESC`
+    ).all(threadId, threadId) as { message_id: string }[];
+    return [...new Set(rows.map((r) => r.message_id))];
   }
 
   finalizeDispatchedReply(id: string, messageId: string | null, resolveOnEcho = false): void {
