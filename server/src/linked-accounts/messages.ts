@@ -82,8 +82,8 @@ interface SlackConversation extends HistoryProgress {
   pendingChecks: Map<string, SlackMessage>;
   directAnswer?: string;
   awaitingNames: Map<string, Inbound>;
-  threads: Map<string, { cursor?: string; answer?: string; discovery?: string }>;
-  inspected: Map<string, string>;
+  threads: Map<string, { cursor?: string; answer?: string; unseen?: Set<string> }>;
+  recent: Map<string, { version?: string; inspected?: string; lastProbe?: number }>;
   discoveryWait: number;
 }
 
@@ -137,6 +137,33 @@ async function readHistory(read: Read, channel: string, progress: HistoryProgres
   return { messages, complete, received };
 }
 
+// Keep three pages of public post IDs, including posts without replies yet.
+// Slack does not move a post back to the top when its first reply arrives.
+function nextPublicThread(state: SlackConversation, messages: Map<string, SlackMessage>) {
+  for (const m of messages.values()) {
+    if (m.thread_ts && m.thread_ts !== m.ts) continue;
+    const version = m.reply_count ? [m.latest_reply, m.reply_count].join('/') : undefined;
+    if (state.recent.get(m.ts)?.version !== version || !state.recent.has(m.ts)) {
+      state.recent.set(m.ts, { version });
+    }
+  }
+  const newest = [...state.recent.keys()].sort().reverse();
+  for (const root of newest.splice(45)) state.recent.delete(root);
+
+  // Prefer newly active public threads. Use spare turns to revisit posts
+  // outside the history page, least recently checked first.
+  let older: string | undefined;
+  for (const root of newest) {
+    if (state.threads.has(root)) continue;
+    const post = state.recent.get(root)!;
+    const changed = post.version && post.version !== post.inspected;
+    if (changed && !post.lastProbe) return root;
+    if ((changed || !messages.has(root)) && (!older ||
+        (post.lastProbe ?? 0) < (state.recent.get(older)!.lastProbe ?? 0))) older = root;
+  }
+  return older;
+}
+
 async function readSlackChannel(
   read: Read, me: string, channel: { id: string; is_im?: boolean; name?: string },
   state: SlackConversation, earlier: CommsItem[], takeReplySlot: () => boolean, canStart: () => boolean
@@ -172,16 +199,6 @@ async function readSlackChannel(
   const answered = (ts: string, root: string) =>
     (state.directAnswer ?? '') > ts || (state.threads.get(root)?.answer ?? '') > ts;
 
-  // A public post need not mention us for a reply to do so. Queue recent
-  // roots once per reply version, even if they fall off the next page.
-  const unchanged = new Set<string>();
-  for (const m of messages.values()) {
-    if (channel.is_im || !m.reply_count || (m.thread_ts && m.thread_ts !== m.ts) || roots.has(m.ts)) continue;
-    const version = m.latest_reply ?? String(m.reply_count);
-    if (state.inspected.get(m.ts) === version) unchanged.add(m.ts);
-    else if (!state.threads.has(m.ts)) state.threads.set(m.ts, { discovery: version });
-  }
-
   // Keep watching known threads, including answered ones. A new reply can be a new ask.
   for (const row of earlier) {
     const ts = row.sourceMessageId;
@@ -191,46 +208,52 @@ async function readSlackChannel(
   // Give newly mentioned threads first look, but reserve a turn for older asks.
   const fresh = [...roots].filter(root => !state.threads.has(root));
   for (const root of fresh) state.threads.set(root, {});
-  // Spend spare calls on discovery. After two busy visits give it first
-  // choice of this channel's slots, still within the account's four calls.
+  const discovery = channel.is_im ? undefined : nextPublicThread(state, messages);
   const order = fresh.slice(0, 3);
-  let discovery: string | undefined;
-  for (const [root, thread] of state.threads) {
-    if (unchanged.has(root) && !thread.cursor) continue;
-    if (thread.discovery && !roots.has(root)) discovery ??= root;
-    else order.push(root);
-  }
-  if (discovery) {
-    if (++state.discoveryWait > 2) order.unshift(discovery);
-    else order.push(discovery);
-  }
+  // Even on a busy visit, new direct mentions go before background checks.
+  state.discoveryWait = discovery ? state.discoveryWait + 1 : 0;
+  if (discovery && state.discoveryWait > 2) order.push(discovery);
+  order.push(...state.threads.keys());
+  if (discovery) order.push(discovery);
+  const deleted = new Set<string>();
   for (const root of new Set(order)) {
-    const thread = state.threads.get(root)!;
+    const thread = state.threads.get(root) ?? {};
     // Slack reports the newest reply on the root. If that is still our answer,
     // there cannot be a newer ask in this thread.
     if (!thread.cursor && thread.answer && messages.get(root)?.latest_reply === thread.answer) continue;
     if (!canStart() || !takeReplySlot()) break;
     state.threads.delete(root);
     state.threads.set(root, thread);
+    if (root === discovery) {
+      state.recent.get(root)!.lastProbe = state.lastTurn;
+      state.discoveryWait = 0;
+    }
     for (let page = 0; page < 2; page++) {
       if (page && (!canStart() || !takeReplySlot())) break;
       const result = await read(`conversations.replies?channel=${channel.id}&ts=${root}&limit=15` +
         (thread.cursor ? '&cursor=' + encodeURIComponent(thread.cursor) : ''), true).catch(error => {
-        if (thread.discovery && !(error instanceof RateLimited)) state.discoveryWait = 0;
         if (error instanceof ExpiredCursor) thread.cursor = undefined;
         if (error instanceof ThreadUnavailable) checked.add(root);
         return null;
       });
       if (result === undefined) {
         missing.add(root);
+        state.recent.delete(root);
         state.threads.delete(root);
         break;
       }
       const history = slackHistory.safeParse(result).data;
       if (!history) break;
-      if (thread.discovery) state.discoveryWait = 0;
+      // Only a complete walk from the parent can prove a reply was deleted.
+      // Carry the unmatched IDs across pages and discard them on a restart.
+      if (!thread.cursor) {
+        thread.unseen = history.messages.some(m => m.ts === root)
+          ? new Set(earlier.filter(row => row.linkedReply?.slackThreadTs === root)
+            .flatMap(row => row.sourceMessageId ? [row.sourceMessageId] : [])) : undefined;
+      }
       for (const m of history.messages) {
         if (m.ts !== root && m.thread_ts !== root) continue;
+        thread.unseen?.delete(m.ts);
         if (!messages.has(m.ts) || resumed.has(m.ts)) messages.set(m.ts, m);
         observed(m);
       }
@@ -239,27 +262,22 @@ async function readSlackChannel(
       if (!thread.cursor) {
         if (!history.has_more && !next) {
           checked.add(root);
-          if (thread.discovery) {
-            state.inspected.delete(root);
-            state.inspected.set(root, thread.discovery);
-            thread.discovery = undefined;
-            if (!roots.has(root)) state.threads.delete(root);
-          }
+          for (const ts of thread.unseen ?? []) deleted.add(ts);
+          thread.unseen = undefined;
+          const post = state.recent.get(root);
+          if (post) post.inspected = post.version;
         }
         break;
       }
     }
+    if (root === discovery && !roots.has(root) && !thread.cursor) state.threads.delete(root);
   }
 
   // Keep a bounded rotation of previously relevant threads outside the current
   // window. Open asks and in-progress reply walks always keep their place.
-  // Three history pages hold at most 45 roots. Keep the oldest waiting
-  // candidates ahead of newer posts without evicting known threads.
-  while (state.inspected.size > 45) state.inspected.delete(state.inspected.keys().next().value!);
-  let inactive = 0, queued = 0;
+  let inactive = 0;
   for (const [root, thread] of state.threads) {
-    if (roots.has(root) || thread.cursor) continue;
-    if (thread.discovery ? ++queued > 45 : ++inactive > 32) state.threads.delete(root);
+    if (!roots.has(root) && !thread.cursor && ++inactive > 32) state.threads.delete(root);
   }
 
   const items: Inbound[] = [];
@@ -273,7 +291,7 @@ async function readSlackChannel(
     if (m.user === me || !m.user || !m.text || m.bot_id || (m.subtype && m.subtype !== 'thread_broadcast')) continue;
     if (!channel.is_im && !m.text.includes(`<@${me}>`)) continue;
     const root = m.thread_ts ?? m.ts;
-    if (answered(m.ts, root) || missing.has(root)) continue;
+    if (answered(m.ts, root) || missing.has(root) || deleted.has(m.ts)) continue;
     // A mention with replies is only a candidate until the operator's answer
     // has been checked. A queue or page limit cannot justify a push alert.
     if ((m.reply_count || root !== m.ts) && !checked.has(root)) {
@@ -293,7 +311,7 @@ async function readSlackChannel(
     const root = row.linkedReply?.slackThreadTs ?? ts;
     if (!ts || !root || state.pendingChecks.has(ts)) continue;
     // A DM history covers top-level messages only. Replies require their own evidence.
-    if (answered(ts, root) || missing.has(root) || messages.has(ts) ||
+    if (answered(ts, root) || deleted.has(ts) || missing.has(root) || messages.has(ts) ||
         (channel.is_im && complete && ts === root)) scanned.push(row.id);
   }
   return { items, scanned };
@@ -332,9 +350,12 @@ async function slack(
   // Reserve three of the account's four reply calls for channels waiting
   // longest. The remaining call can check a new thread in any channel.
   let remaining = 4;
-  const waiting = page.filter(c => state.conversations.get(c.id)?.threads.size);
+  const tracked = (id: string) => !!state.conversations.get(id)?.threads.size;
+  const waiting = page.filter(c => tracked(c.id) || state.conversations.get(c.id)?.discoveryWait);
   const turn = (id: string) => state.conversations.get(id)?.lastTurn ?? 0;
-  const reserved = new Set(waiting.sort((a, b) => turn(a.id) - turn(b.id)).slice(0, 3).map(c => c.id));
+  const reserved = new Set(waiting.sort((a, b) =>
+    Number(tracked(b.id)) - Number(tracked(a.id)) || turn(a.id) - turn(b.id)
+  ).slice(0, 3).map(c => c.id));
 
   // Retry deferred names alongside histories. Giving them only the time left
   // after a slow history can prevent even a healthy lookup from ever finishing.
@@ -347,7 +368,7 @@ async function slack(
     if (!canStart('conversations.history')) return;
     attempted.add(channel.id);
     const conversation: SlackConversation = state.conversations.get(channel.id) ??
-      { threads: new Map(), inspected: new Map(), discoveryWait: 0, awaitingNames: new Map(), pendingChecks: new Map() };
+      { threads: new Map(), recent: new Map(), discoveryWait: 0, awaitingNames: new Map(), pendingChecks: new Map() };
     state.conversations.set(channel.id, conversation);
     const takeReplySlot = () => {
       if (!reserved.delete(channel.id) && remaining <= reserved.size) return false;

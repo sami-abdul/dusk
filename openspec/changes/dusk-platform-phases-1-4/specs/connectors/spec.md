@@ -96,6 +96,8 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 - **WHEN** a post in a joined public channel has replies but the post does not mention the operator
 - **THEN** Dusk checks the thread within its existing reply budget and shows unanswered mentions
 - **AND** it uses the existing history permissions without searching the workspace
+- **AND** fresh direct mentions and channels with tracked asks take priority over background checks
+- **AND** Dusk revisits recent posts outside the current history page and checks open replies for edits and deletions
 
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture
