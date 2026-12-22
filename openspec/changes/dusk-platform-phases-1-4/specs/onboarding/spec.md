@@ -63,21 +63,6 @@ Before anything is saved, Dusk SHALL show the workspaces it found in T3, grouped
 - **WHEN** no T3 answers on the host
 - **THEN** the preview shows a sample and says so
 
-### Requirement: Connectors Screen on the Connector Registry
-The connectors screen SHALL list the MCP servers the paired T3 already holds, read from the connectors platform, and SHALL offer GitHub, Linear, Gmail and Slack through OAuth and the import of one MCP settings file. It SHALL search no disk for accounts. When setup is committed, the chosen T3 servers SHALL be turned on. OAuth and file choices SHALL stay requests that Settings, Connectors marks as picked in setup, each still behind its own consent step.
-
-#### Scenario: T3 server chosen in setup
-- **WHEN** the operator picks a T3 server and finishes setup
-- **THEN** the server is turned on in Connectors, and servers that were not picked are left as they were
-
-#### Scenario: A chosen server cannot be turned on
-- **WHEN** a picked T3 server fails to turn on at commit
-- **THEN** setup names that server and says where to turn it on, and the other choices stay saved
-
-#### Scenario: Account picked in setup
-- **WHEN** the operator picks Gmail in setup and opens Settings, Connectors
-- **THEN** Gmail is marked as picked in setup and is not connected until the operator agrees to its access
-
 ### Requirement: Quiet Alerts and Phone Pairing
 The last screen SHALL turn on alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The screen SHALL offer a QR code and a short typed code that pair a phone. Each code SHALL work once, expire after ten minutes, and stop working when a newer code is issued.
 
