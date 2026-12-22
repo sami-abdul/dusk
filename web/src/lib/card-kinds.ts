@@ -15,7 +15,8 @@ import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
 
 /** A health card whose answer is a pick in Settings, such as the card that asks for a tidying plan. */
 export function opensTidyingPlan(card: Pick<InboxCard, 'metadata'>): boolean {
-  return card.metadata?.settingsTarget === 'tidying-plan';
+  // A pick card raised before `settingsTarget` existed carries only its check id.
+  return card.metadata?.settingsTarget === 'tidying-plan' || card.metadata?.checkId === 'pick-tidying-plan';
 }
 
 /** What an unlinked card says about follow-ups: a pick in Settings, or a sign-in done directly. */

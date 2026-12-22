@@ -420,6 +420,12 @@ describe('the card that asks for a tidying plan', () => {
     expect(html).not.toContain('Complete the sign-in');
   });
 
+  it('offers the same button on a pick card raised before it carried a settings target', () => {
+    const html = render({ checkId: 'pick-tidying-plan' });
+    expect(html).toContain('data-open-tidying-plan');
+    expect(html).not.toContain('Complete the sign-in');
+  });
+
   it('keeps the health button and the sign-in note on other connector alerts', () => {
     const html = render({ checkId: 'linear' });
     expect(html).not.toContain('data-open-tidying-plan');
