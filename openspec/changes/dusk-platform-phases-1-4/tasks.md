@@ -77,6 +77,7 @@
 - [x] 8.17 Keep a stored Linear row when its issue comes back malformed, and alert a T3 ask from any T3 read made while a full pass waits on account reads
 - [x] 8.18 Retry rate-limited Slack histories fairly and find mentions in replies to public posts within the existing call budget
 - [x] 8.19 Treat a Linear answer with an issue that has no usable id as incomplete: keep the stored rows it cannot account for, show Health as degraded while they are kept, and settle them on the next complete read
+- [x] 8.20 Reserve a Slack reply call for overdue public threads and alternate fresh and older pages when Slack limits history reads
 
 ## 9. Joining the phases
 

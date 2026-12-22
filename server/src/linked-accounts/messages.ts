@@ -75,7 +75,7 @@ class ThreadUnavailable extends Error {}
 interface HistoryProgress {
   through?: string;
   // Do not advance through a gap. Finish the walk to the old boundary first.
-  backlog?: { next: string; top: string; oldest?: string };
+  backlog?: { next: string; top: string; oldest?: string; pages: number; first?: boolean };
 }
 interface SlackConversation extends HistoryProgress {
   lastTurn?: number;
@@ -90,14 +90,22 @@ interface SlackConversation extends HistoryProgress {
 async function readHistory(read: Read, channel: string, progress: HistoryProgress) {
   const path = `conversations.history?channel=${channel}&limit=15`;
   const messages = new Map<string, SlackMessage>();
-  // Always visit the newest page, even during a long catch-up.
-  let next = '';
-  let top = '';
+  // If the newest page used the entire window, spend the next turn on
+  // one saved page. An older page alone cannot prove a DM history complete.
+  const resume = progress.backlog?.first ? progress.backlog : undefined;
+  // Return to fresh history even if the saved page is malformed or stalls.
+  if (resume) resume.first = false;
+  let next = resume?.next ?? '';
+  let top = resume?.top ?? '';
+  let pages = resume?.pages ?? 0;
   let complete = false;
   let received = false;
-  for (let page = 0; page < 3; page++) {
+  for (let page = 0; page < (resume ? 1 : 3); page++) {
     const result = await read(path + next).catch(error => {
-      if (!received && error instanceof RateLimited) throw error;
+      if (error instanceof RateLimited) {
+        if (progress.backlog && (received || resume)) progress.backlog.first = true;
+        if (!received) throw error;
+      }
       // A cursor can expire between polls. Resume just before the last message read.
       if (error instanceof ExpiredCursor && progress.backlog) {
         const { oldest } = progress.backlog;
@@ -114,17 +122,18 @@ async function readHistory(read: Read, channel: string, progress: HistoryProgres
     const oldest = rows.at(-1)?.ts;
     const cursor = history.response_metadata?.next_cursor;
     const more = cursor || history.has_more || (history.has_more === undefined && rows.length >= 15);
-    if (!page) {
+    if (!page && !resume) {
       top = rows[0]?.ts ?? '';
       complete = !more;
       if (progress.backlog && more) {
-        ({ next, top } = progress.backlog);
+        ({ next, top, pages } = progress.backlog);
         continue;
       }
     }
     // On first connection import recent history only. On subsequent visits, resume
     // until the previous boundary even if a burst spans more than three pages.
-    if (!more || (!progress.through && page === 2) || (oldest && progress.through && oldest <= progress.through)) {
+    pages++;
+    if (!more || (!progress.through && pages >= 3) || (oldest && progress.through && oldest <= progress.through)) {
       if (top && (!progress.through || top > progress.through)) progress.through = top;
       progress.backlog = undefined;
       break;
@@ -132,14 +141,14 @@ async function readHistory(read: Read, channel: string, progress: HistoryProgres
     const after = cursor ? '&cursor=' + encodeURIComponent(cursor) : oldest ? '&latest=' + oldest : '';
     if (!after || after === next) break;
     next = after;
-    progress.backlog = { next, top, oldest };
+    progress.backlog = { next, top, oldest, pages };
   }
-  return { messages, complete, received };
+  return { messages, complete, received, backlogOnly: !!resume };
 }
 
 // Keep three pages of public post IDs, including posts without replies yet.
 // Slack does not move a post back to the top when its first reply arrives.
-function nextPublicThread(state: SlackConversation, messages: Map<string, SlackMessage>) {
+function nextPublicThread(state: SlackConversation, messages: Map<string, SlackMessage>, backlogOnly: boolean) {
   for (const m of messages.values()) {
     if (m.thread_ts && m.thread_ts !== m.ts) continue;
     const version = m.reply_count ? [m.latest_reply, m.reply_count].join('/') : undefined;
@@ -158,17 +167,28 @@ function nextPublicThread(state: SlackConversation, messages: Map<string, SlackM
     const post = state.recent.get(root)!;
     const changed = post.version && post.version !== post.inspected;
     if (changed && !post.lastProbe) return root;
-    if ((changed || !messages.has(root)) && (!older ||
+    // A saved older page says nothing about what left the newest page.
+    if ((changed || (!backlogOnly && !messages.has(root))) && (!older ||
         (post.lastProbe ?? 0) < (state.recent.get(older)!.lastProbe ?? 0))) older = root;
   }
   return older;
 }
 
-async function readSlackChannel(
+type ReplyKind = 'fresh' | 'tracked' | 'discovery';
+interface ReplySlots {
+  available(): boolean;
+  onlyDiscovery(kind: ReplyKind): boolean;
+  releaseDiscovery(): void;
+  take(kind: ReplyKind): boolean;
+}
+
+// Yield when all remaining calls are reserved. The worker can start the next
+// history, then return here if another channel releases a call.
+async function* readSlackChannel(
   read: Read, me: string, channel: { id: string; is_im?: boolean; name?: string },
-  state: SlackConversation, earlier: CommsItem[], takeReplySlot: () => boolean, canStart: () => boolean
-): Promise<Page | null> {
-  const { messages, complete, received } = await readHistory(read, channel.id, state);
+  state: SlackConversation, earlier: CommsItem[], slots: ReplySlots
+): AsyncGenerator<ReplyKind, Page | null> {
+  const { messages, complete, received, backlogOnly } = await readHistory(read, channel.id, state);
   if (!received) return null;
   const missing = new Set<string>();
   const checked = new Set<string>();
@@ -208,7 +228,8 @@ async function readSlackChannel(
   // Give newly mentioned threads first look, but reserve a turn for older asks.
   const fresh = [...roots].filter(root => !state.threads.has(root));
   for (const root of fresh) state.threads.set(root, {});
-  const discovery = channel.is_im ? undefined : nextPublicThread(state, messages);
+  const discovery = channel.is_im ? undefined : nextPublicThread(state, messages, backlogOnly);
+  if (!discovery) slots.releaseDiscovery();
   const order = fresh.slice(0, 3);
   // Even on a busy visit, new direct mentions go before background checks.
   state.discoveryWait = discovery ? state.discoveryWait + 1 : 0;
@@ -216,12 +237,22 @@ async function readSlackChannel(
   order.push(...state.threads.keys());
   if (discovery) order.push(discovery);
   const deleted = new Set<string>();
-  for (const root of new Set(order)) {
+  const queue = new Set(order);
+  while (queue.size && slots.available()) {
+    // Use the protected call without losing the first waiting direct mention.
+    const [first] = queue;
+    const priority = fresh.includes(first) ? 'fresh' : 'tracked';
+    const root = discovery && queue.has(discovery) && slots.onlyDiscovery(priority) ? discovery : first;
+    const kind = root === discovery ? 'discovery' : priority;
+    queue.delete(root);
     const thread = state.threads.get(root) ?? {};
     // Slack reports the newest reply on the root. If that is still our answer,
     // there cannot be a newer ask in this thread.
     if (!thread.cursor && thread.answer && messages.get(root)?.latest_reply === thread.answer) continue;
-    if (!canStart() || !takeReplySlot()) break;
+    if (!slots.take(kind)) {
+      yield kind;
+      if (!slots.available() || !slots.take(kind)) break;
+    }
     state.threads.delete(root);
     state.threads.set(root, thread);
     if (root === discovery) {
@@ -229,7 +260,13 @@ async function readSlackChannel(
       state.discoveryWait = 0;
     }
     for (let page = 0; page < 2; page++) {
-      if (page && (!canStart() || !takeReplySlot())) break;
+      if (page) {
+        if (!slots.available() || slots.onlyDiscovery('tracked')) break;
+        if (!slots.take('tracked')) {
+          yield 'tracked';
+          if (!slots.available() || !slots.take('tracked')) break;
+        }
+      }
       const result = await read(`conversations.replies?channel=${channel.id}&ts=${root}&limit=15` +
         (thread.cursor ? '&cursor=' + encodeURIComponent(thread.cursor) : ''), true).catch(error => {
         if (error instanceof ExpiredCursor) thread.cursor = undefined;
@@ -347,15 +384,19 @@ async function slack(
   const byId = new Map(joined.map(c => [c.id, c]));
   const pendingIds = state.remaining?.filter(id => byId.has(id)) ?? [...byId.keys()];
   const page = pendingIds.slice(0, 10).map(id => byId.get(id)!);
-  // Reserve three of the account's four reply calls for channels waiting
-  // longest. The remaining call can check a new thread in any channel.
+  // Protect one of the four calls after two missed visits. Keep this
+  // separate from tracked asks, even if they belong to the same channel.
+  const wait = (id: string) => state.conversations.get(id)?.discoveryWait ?? 0;
+  let overdue: string | undefined = page.filter(c => wait(c.id) >= 2).sort((a, b) => wait(b.id) - wait(a.id))[0]?.id;
+  // Leave one call for a new ask, even if its history finishes last.
+  let freshSlot = true;
   let remaining = 4;
   const tracked = (id: string) => !!state.conversations.get(id)?.threads.size;
-  const waiting = page.filter(c => tracked(c.id) || state.conversations.get(c.id)?.discoveryWait);
+  const waiting = page.filter(c => tracked(c.id) || (c.id !== overdue && wait(c.id)));
   const turn = (id: string) => state.conversations.get(id)?.lastTurn ?? 0;
   const reserved = new Set(waiting.sort((a, b) =>
     Number(tracked(b.id)) - Number(tracked(a.id)) || turn(a.id) - turn(b.id)
-  ).slice(0, 3).map(c => c.id));
+  ).slice(0, overdue ? 2 : 3).map(c => c.id));
 
   // Retry deferred names alongside histories. Giving them only the time left
   // after a slow history can prevent even a healthy lookup from ever finishing.
@@ -364,31 +405,81 @@ async function slack(
   const prefetch = forReadBatch(retry, id => lookupSlackName(read, state, id), 1);
   const attempted = new Set<string>();
   let finished = 0;
-  await forReadBatch(page, async channel => {
-    if (!canStart('conversations.history')) return;
-    attempted.add(channel.id);
-    const conversation: SlackConversation = state.conversations.get(channel.id) ??
-      { threads: new Map(), recent: new Map(), discoveryWait: 0, awaitingNames: new Map(), pendingChecks: new Map() };
-    state.conversations.set(channel.id, conversation);
-    const takeReplySlot = () => {
-      if (!reserved.delete(channel.id) && remaining <= reserved.size) return false;
-      remaining--;
-      conversation.lastTurn = ++state.threadTurn;
-      return true;
-    };
-    const result = await readSlackChannel(read, me, channel, conversation,
-      pending.filter(c => c.conversationKey === channel.id), takeReplySlot,
-      () => canStart('conversations.replies')).catch(error => {
-        if (!(error instanceof RateLimited)) throw error;
-        attempted.delete(channel.id);
-        return null;
-      });
-    reserved.delete(channel.id);
+  const workers = retry.length ? 2 : 3;
+  type Walk = ReturnType<typeof readSlackChannel>;
+  const deferredReads: Record<ReplyKind, Walk[]> = { fresh: [], tracked: [], discovery: [] };
+  // Hold released calls for the priority queue. Otherwise later histories
+  // can spend them before earlier walks get to resume.
+  let shared = remaining - reserved.size - Number(!!overdue) - Number(freshSlot);
+  let released = 0;
+  const collect = (result: Page | null) => {
     if (!result) return;
     finished++;
     items.push(...result.items);
     scanned.push(...result.scanned ?? []);
-  }, retry.length ? 2 : 3);
+  };
+  const advance = async (walk: Walk) => {
+    const step = await walk.next();
+    if (step.done) collect(step.value);
+    else deferredReads[step.value].push(walk);
+  };
+  await forReadBatch(page, async channel => {
+    try {
+      if (!canStart('conversations.history')) return;
+      attempted.add(channel.id);
+      const conversation: SlackConversation = state.conversations.get(channel.id) ??
+        { threads: new Map(), recent: new Map(), discoveryWait: 0, awaitingNames: new Map(), pendingChecks: new Map() };
+      state.conversations.set(channel.id, conversation);
+      const hasRegularCall = (kind: ReplyKind) =>
+        reserved.has(channel.id) || (kind === 'fresh' && (freshSlot || released > 0)) || shared > 0;
+      const walk = readSlackChannel(read, me, channel, conversation,
+        pending.filter(c => c.conversationKey === channel.id), {
+          available: () => remaining > 0 && canStart('conversations.replies'),
+          onlyDiscovery: kind => overdue === channel.id && !hasRegularCall(kind),
+          releaseDiscovery() {
+            if (overdue === channel.id) {
+              overdue = undefined;
+              released++;
+            }
+          },
+          take(kind) {
+            if (kind === 'discovery' && overdue === channel.id) overdue = undefined;
+            else if (!hasRegularCall(kind)) return false;
+            else if (!reserved.delete(channel.id)) {
+              if (kind === 'fresh' && freshSlot) freshSlot = false;
+              else if (kind === 'fresh' && released) released--;
+              else shared--;
+            }
+            remaining--;
+            conversation.lastTurn = ++state.threadTurn;
+            return true;
+          },
+        });
+      await advance(walk);
+    } catch (error) {
+      if (!(error instanceof RateLimited)) throw error;
+      attempted.delete(channel.id);
+    } finally {
+      if (reserved.delete(channel.id)) released++;
+      if (overdue === channel.id) {
+        overdue = undefined;
+        released++;
+      }
+      // Spend idle reservations on waiting mentions now. A slow history
+      // on another worker may use the rest of the account deadline.
+      while (released && deferredReads.fresh.length && canStart('conversations.replies')) {
+        await advance(deferredReads.fresh.shift()!);
+      }
+    }
+  }, workers);
+  // Finish fresh walks before starting lower priority ones. This preserves
+  // priority for a second fresh root in the same walk, too.
+  freshSlot = false;
+  released = 0;
+  shared = remaining;
+  for (const kind of ['fresh', 'tracked', 'discovery'] as const) {
+    await forReadBatch(deferredReads[kind], advance, workers);
+  }
   await prefetch;
   const missing = [...new Set(items.map(m => m.sender))].filter(id => !state.names.has(id) && !retry.includes(id));
   await forReadBatch(missing, id => lookupSlackName(read, state, id));
