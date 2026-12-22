@@ -11,4 +11,4 @@
 
 ## 3. Measure
 
-- [ ] 3.1 CPU with a browser open, with none, and without the kit, on a copy under the same load
+- [x] 3.1 CPU with a browser open, with none, and without the kit, on a copy under the same load
