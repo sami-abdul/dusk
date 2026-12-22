@@ -4,3 +4,4 @@
 - [x] 1.2 Only ENOENT means not there, for the key and the vault
 - [x] 1.3 Create the key exclusively, and read the one there on EEXIST
 - [x] 1.4 No permission repair on existing folders when writing the key or vault
+- [x] 1.5 Review: a vault lock for read, change and write; a key made without hard links; the key on disk checked before a vault is written

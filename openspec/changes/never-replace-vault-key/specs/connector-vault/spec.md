@@ -19,3 +19,11 @@ The server SHALL treat the master key and the vault file as missing only when th
 #### Scenario: Two starts at once
 - **WHEN** two starts each find no key and both try to make one
 - **THEN** one key is kept, the other start uses it, and both starts' sign-ins are saved
+
+#### Scenario: Two processes save at once
+- **WHEN** one process saves a sign-in while another is between reading and writing the vault
+- **THEN** it waits for the other and, if it cannot, fails without writing, and no saved sign-in is dropped
+
+#### Scenario: Key file removed while running
+- **WHEN** the key file is removed while the server runs and a sign-in is saved
+- **THEN** the key is put back before the vault is written, and a different key in its place stops the save

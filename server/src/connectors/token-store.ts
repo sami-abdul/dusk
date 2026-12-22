@@ -29,6 +29,8 @@ export interface EncryptedTokenStoreOptions {
    * When omitted and `vaultDir` is set, a dedicated 32-byte key is persisted in `<vaultDir>/connectors.key` with 0o600 perms.
    */
   masterKey?: Buffer;
+  /** How long a save waits for another process's vault lock. */
+  lockWaitMs?: number;
   /** Optional custom filenames within `vaultDir`. */
   vaultFileName?: string;
   keyFileName?: string;
@@ -40,6 +42,21 @@ function enforceMode600(filePath: string): void {
   } catch {
     // Ignore on platforms that do not support POSIX chmod
   }
+}
+
+/** Takes group and other bits off a file that was read, and gives it nothing it lacked. */
+function dropSharedBits(filePath: string): void {
+  try {
+    const mode = fs.statSync(filePath).mode & 0o777;
+    if (mode & 0o077) fs.chmodSync(filePath, mode & 0o700);
+  } catch {
+    // Ignore on platforms that do not support POSIX chmod
+  }
+}
+
+/** Waits without spinning, for the vault lock. */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /** Only ENOENT says a path is not there. Any other failure leaves it unknown, and nothing is made. */
@@ -69,6 +86,12 @@ function ensurePrivateDir(dirPath: string): void {
   } catch (err) {
     if (!isMissing(err)) throw err;
     fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    // Only the folder made just now is set to 0o700, as the umask may have taken owner bits.
+    try {
+      fs.chmodSync(dirPath, 0o700);
+    } catch {
+      // Ignore on platforms that do not support POSIX chmod
+    }
     return;
   }
   if (mode & 0o077) {
@@ -95,7 +118,20 @@ function exclusiveWritePrivateFile(filePath: string, content: string | Buffer): 
     } finally {
       fs.closeSync(fd);
     }
-    fs.linkSync(tmpPath, filePath);
+    try {
+      fs.linkSync(tmpPath, filePath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP') throw err;
+      // A file system without hard links: the file is opened only if none is there.
+      const direct = fs.openSync(filePath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(direct, content);
+        fs.fsyncSync(direct);
+      } finally {
+        fs.closeSync(direct);
+      }
+    }
     return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
@@ -188,6 +224,7 @@ export class EncryptedTokenStore {
   private injectedMasterKey: Buffer | null;
   private cachedMasterKey: Buffer | null = null;
   private memoryEnvelope: EncryptedVaultEnvelope | null = null;
+  private readonly lockWaitMs: number;
 
   constructor(opts: EncryptedTokenStoreOptions) {
     this.vaultDir = opts.vaultDir ? path.resolve(opts.vaultDir) : null;
@@ -198,6 +235,7 @@ export class EncryptedTokenStore {
       ? path.join(this.vaultDir, opts.keyFileName ?? 'connectors.key')
       : null;
 
+    this.lockWaitMs = opts.lockWaitMs ?? 5_000;
     if (opts.masterKey) {
       if (opts.masterKey.length !== KEY_BYTES) {
         throw new Error(`EncryptedTokenStore masterKey must be exactly ${KEY_BYTES} bytes`);
@@ -266,9 +304,66 @@ export class EncryptedTokenStore {
     if (key.length !== KEY_BYTES) {
       throw new Error('Corrupted connector vault master key length');
     }
-    enforceMode600(this.keyPath!);
+    dropSharedBits(this.keyPath!);
     this.cachedMasterKey = key;
     return key;
+  }
+
+  /**
+   * Before a vault is written, its key must be in its file: a key known only to this process would
+   * leave a vault no restart can read. A missing key file is put back, never written over; a file
+   * holding another key stops the save.
+   */
+  private assertKeyOnDisk(key: Buffer): void {
+    if (!this.keyPath || this.injectedMasterKey) return;
+    const raw = readIfPresent(this.keyPath);
+    if (raw === null) {
+      if (exclusiveWritePrivateFile(this.keyPath, key.toString('base64') + '\n')) return;
+      return this.assertKeyOnDisk(key);
+    }
+    if (!Buffer.from(raw.trim(), 'base64').equals(key)) {
+      throw new Error('The connector vault master key on disk changed while the server ran');
+    }
+  }
+
+  /**
+   * Runs a read, change and write of the vault while holding `connectors.lock`, made with `wx`, so a
+   * second process cannot write a vault without the first one's sign-in. A lock left by a process
+   * that died is taken over after a minute.
+   */
+  private withVaultLock<T>(run: () => T): T {
+    if (!this.vaultPath) return run();
+    const lockPath = this.vaultPath + '.lock';
+    ensurePrivateDir(path.dirname(lockPath));
+    const deadline = Date.now() + this.lockWaitMs;
+    for (;;) {
+      try {
+        fs.closeSync(fs.openSync(lockPath, 'wx', 0o600));
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        try {
+          if (Date.now() - fs.statSync(lockPath).mtimeMs > 60_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch (statErr) {
+          if (isMissing(statErr)) continue;
+          throw statErr;
+        }
+        if (Date.now() >= deadline) throw new Error('The connector token vault is busy in another process');
+        pause(25);
+      }
+    }
+    try {
+      return run();
+    } finally {
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
   }
 
   /** Whether the vault file is there. A vault that cannot be looked at throws. */
@@ -347,6 +442,7 @@ export class EncryptedTokenStore {
       this.memoryEnvelope = envelope;
       return;
     }
+    this.assertKeyOnDisk(key);
     atomicWritePrivateFile(this.vaultPath, JSON.stringify(envelope, null, 2) + '\n');
   }
 
@@ -354,12 +450,14 @@ export class EncryptedTokenStore {
     if (!token.connectorId || !token.accessToken) {
       throw new Error('Token record requires connectorId and accessToken');
     }
-    // The key is settled before the vault is read, so a start that made the key first has its
-    // sign-in in what is read here, and the save keeps it.
-    this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
-    const all = this.loadAll();
-    all[token.connectorId] = { ...token };
-    this.saveAll(all);
+    // Under the vault lock the key is settled before the vault is read, so another start's sign-in
+    // is in what is read here, and the save keeps it.
+    this.withVaultLock(() => {
+      this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
+      const all = this.loadAll();
+      all[token.connectorId] = { ...token };
+      this.saveAll(all);
+    });
   }
 
   /**
@@ -378,11 +476,13 @@ export class EncryptedTokenStore {
   }
 
   deleteToken(connectorId: string): boolean {
-    const all = this.loadAll();
-    if (!(connectorId in all)) return false;
-    delete all[connectorId];
-    this.saveAll(all);
-    return true;
+    return this.withVaultLock(() => {
+      const all = this.loadAll();
+      if (!(connectorId in all)) return false;
+      delete all[connectorId];
+      this.saveAll(all);
+      return true;
+    });
   }
 
   listConnectorIds(): string[] {

@@ -1363,24 +1363,78 @@ describe('the connector vault key is never replaced', () => {
     const keyFile = path.join(vaultDir, 'connectors.key');
     const first = new EncryptedTokenStore({ vaultDir });
     const second = new EncryptedTokenStore({ vaultDir });
-    // The second start finds no key, and the first one writes its key just after that look.
+    // The second start finds no key, and the first one makes its key just after that look.
     const read = fs.readFileSync;
     let raced = false;
-    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: unknown) => {
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: unknown) => {
       if (!raced && file === keyFile) {
         raced = true;
-        spy.mockRestore();
-        first.setToken(token('linear'));
-        vi.spyOn(fs, 'readFileSync').mockImplementation(read as never);
+        first.derivedHashKey('tracker-account-stamp:v2');
         throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
       }
       return read(file, options as never);
     }) as never);
-    second.setToken(token('plane'));
+    const theirs = second.derivedHashKey('tracker-account-stamp:v2');
     vi.restoreAllMocks();
+    expect(theirs?.equals(first.derivedHashKey('tracker-account-stamp:v2')!)).toBe(true);
     const key = fs.readFileSync(keyFile);
-    const back = new EncryptedTokenStore({ vaultDir });
-    expect(back.listConnectorIds().sort()).toEqual(['linear', 'plane']);
+    first.setToken(token('linear'));
+    second.setToken(token('plane'));
+    expect(new EncryptedTokenStore({ vaultDir }).listConnectorIds().sort()).toEqual(['linear', 'plane']);
     expect(fs.readFileSync(keyFile).equals(key)).toBe(true);
+  });
+
+  it('a save while another process is between reading and writing the vault waits, and drops no sign-in', () => {
+    const fx = savedSignIns();
+    const first = new EncryptedTokenStore({ vaultDir: fx.vaultDir, lockWaitMs: 50 });
+    const second = new EncryptedTokenStore({ vaultDir: fx.vaultDir, lockWaitMs: 50 });
+    const read = fs.readFileSync;
+    let raced = false;
+    let refused: unknown = null;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: unknown) => {
+      if (!raced && file === fx.vaultFile) {
+        raced = true;
+        // The first process tries its own save while the second one holds the vault.
+        try {
+          first.setToken(token('extra-one'));
+        } catch (err) {
+          refused = err;
+        }
+      }
+      return read(file, options as never);
+    }) as never);
+    second.setToken(token('extra-two'));
+    vi.restoreAllMocks();
+    expect(String(refused)).toMatch(/busy in another process/);
+    first.setToken(token('extra-one'));
+    const back = new EncryptedTokenStore({ vaultDir: fx.vaultDir });
+    expect(back.listConnectorIds().sort()).toEqual([...signIns, 'extra-one', 'extra-two'].sort());
+  });
+
+  it('a key file removed while the server runs is put back before a save, and one replaced stops it', () => {
+    const fx = savedSignIns();
+    const tokens = new EncryptedTokenStore({ vaultDir: fx.vaultDir });
+    tokens.getToken('linear');
+    fs.rmSync(fx.keyFile);
+    tokens.setToken(token('extra'));
+    expect(fs.readFileSync(fx.keyFile).equals(fx.key)).toBe(true);
+    fs.writeFileSync(fx.keyFile, crypto.randomBytes(32).toString('base64') + '\n');
+    expect(() => tokens.setToken(token('later'))).toThrow(/changed while the server ran/);
+    fs.writeFileSync(fx.keyFile, fx.key);
+    expect(new EncryptedTokenStore({ vaultDir: fx.vaultDir }).listConnectorIds()).toContain('extra');
+  });
+
+  it('makes the key on a file system without hard links, and never over one that is there', () => {
+    const { root } = testConfig();
+    const vaultDir = path.join(root, 'connectors');
+    vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+      throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    });
+    const made = new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2');
+    const again = new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2');
+    vi.restoreAllMocks();
+    expect(made).not.toBeNull();
+    expect(again?.equals(made!)).toBe(true);
+    expect(fs.readdirSync(vaultDir).filter((name) => name.includes('.tmp.'))).toEqual([]);
   });
 });
