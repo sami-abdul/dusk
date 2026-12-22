@@ -920,6 +920,108 @@ describe('T3 asks and their alerts never wait for tracker or linked-account read
 });
 
 describe('T3 asks raised during a slow account read', () => {
+  it('a T3 read that started during the account reads alerts even if they end first', async () => {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const pushed: string[] = [];
+    const push = {
+      getPublicKey: () => null,
+      notifyForCard: async (card: { title: string }) => { pushed.push(card.title); return true; },
+    } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    runtime.tokenStore.setToken(token('github'));
+    runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    const gates = [0, 1, 2].map(() => { let open: () => void = () => undefined; const p = new Promise<void>((r) => { open = r; }); return { p, open }; });
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => { await gates[0].p; return githubSearch([]); }, ghApi: noGh });
+    const ask = {
+      ...linkedItemCard(
+        { connectorId: 'github', externalId: 'x', reason: 'Review', title: 'Straddling ask', where: null, url: null, from: null, updatedAt: null },
+        'workspace-a', new Date().toISOString()),
+      kind: 'decision' as const, fingerprint: 't3:thread-4:ask-1', sourceRef: 't3:thread-4', threadId: 'thread-4',
+      title: 'Straddling ask', metadata: {},
+    };
+    const t3 = await import('../collectors/t3.js');
+    const base = await vi.mocked(t3.collectFromT3).getMockImplementation()!(...([] as unknown as Parameters<typeof t3.collectFromT3>));
+    let reads = 0;
+    let started: () => void = () => undefined;
+    const firstReadStarted = new Promise<void>((r) => { started = r; });
+    // The early read waits on gate 1, the pass's own read on gate 2.
+    vi.mocked(t3.collectFromT3).mockImplementation(async () => {
+      const n = ++reads;
+      if (n === 1) { started(); await gates[1].p; }
+      else await gates[2].p;
+      return { ...base, cards: [ask] } as Awaited<ReturnType<typeof t3.collectFromT3>>;
+    });
+    try {
+      const pass = engine.syncNow(true);
+      await firstReadStarted;
+      gates[0].open(); // the account reads end while the early T3 read is out
+      await new Promise((r) => setTimeout(r, 50));
+      gates[1].open();
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && !pushed.includes('Straddling ask')) await new Promise((r) => setTimeout(r, 25));
+      expect(pushed).toContain('Straddling ask');
+      gates[2].open();
+      await pass;
+    } finally {
+      gates.forEach((g) => g.open());
+      vi.mocked(t3.collectFromT3).mockImplementation(async () => base);
+    }
+  });
+
+  it('a dashboard watcher pass that finds an ask during the account reads alerts at once', async () => {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const pushed: string[] = [];
+    const push = {
+      getPublicKey: () => null,
+      notifyForCard: async (card: { title: string }) => { pushed.push(card.title); return true; },
+    } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    runtime.tokenStore.setToken(token('github'));
+    runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => { await gate; return githubSearch([]); }, ghApi: noGh });
+    const ask = {
+      ...linkedItemCard(
+        { connectorId: 'github', externalId: 'x', reason: 'Review', title: 'Watcher ask', where: null, url: null, from: null, updatedAt: null },
+        'workspace-a', new Date().toISOString()),
+      kind: 'decision' as const, fingerprint: 't3:thread-3:ask-1', sourceRef: 't3:thread-3', threadId: 'thread-3',
+      title: 'Watcher ask', metadata: {},
+    };
+    const t3 = await import('../collectors/t3.js');
+    const base = await vi.mocked(t3.collectFromT3).getMockImplementation()!(...([] as unknown as Parameters<typeof t3.collectFromT3>));
+    // T3 does not change after the watcher's read, so the pass's own polls find nothing new.
+    vi.mocked(t3.getT3DbChangeSignature).mockImplementation(() => 'sig-steady');
+    vi.mocked(t3.collectFromT3).mockImplementation(async () => ({ ...base, cards: [ask] }) as Awaited<ReturnType<typeof t3.collectFromT3>>);
+    try {
+      const pass = engine.syncNow(true);
+      await new Promise((r) => setTimeout(r, 50));
+      // The dashboard's watcher reads T3 while the pass waits on GitHub.
+      await engine.syncT3Fast();
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !pushed.includes('Watcher ask')) await new Promise((r) => setTimeout(r, 50));
+      expect(pushed).toContain('Watcher ask');
+      release();
+      await pass;
+    } finally {
+      release();
+      vi.mocked(t3.collectFromT3).mockImplementation(async () => base);
+      vi.mocked(t3.getT3DbChangeSignature).mockImplementation(() => null);
+    }
+  });
+
   it('an ask that appears after the pass started still reaches Needs You before the account read ends', async () => {
     const { config, root } = testConfig();
     const store = new Store(path.join(root, 'inbox.sqlite'));

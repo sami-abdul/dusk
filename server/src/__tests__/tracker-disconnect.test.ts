@@ -662,6 +662,46 @@ describe('nothing from an account that was swapped out is kept or returned', () 
 });
 
 describe('a malformed Linear issue', () => {
+  it('a kept row moves from due today to overdue with the day', () => {
+    const { root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    store.replaceTrackerItems('linear', [{
+      id: 'linear:k', source: 'linear', workspace: 'tools', issueKey: 'APP-9', title: 'Kept', stateName: 'Todo', stateGroup: 'unstarted',
+      priority: 'normal', assigneeName: 'Operator', ownerBucket: 'me', dueDate: '2026-12-22', isOverdue: false, isDueToday: true,
+      url: null, projectName: null, updatedAt: '2026-12-01T00:00:00.000Z',
+    } as never], [], '2026-12-22');
+    store.replaceTrackerItems('linear', [], ['linear:k'], '2026-12-23');
+    const row = store.listTrackerItems()[0];
+    expect([row.isOverdue, row.isDueToday]).toEqual([true, false]);
+  });
+
+  it('an issue read before that comes back without updatedAt keeps its row and its card', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const issue = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, identifier: id.toUpperCase(), title: 'Issue ' + id, dueDate: today, priority: 2,
+      url: `https://linear.example.test/${id}`, updatedAt: '2026-12-01T00:00:00.000Z',
+      state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+      team: { id: 't1', key: 'APP', name: 'Platform' }, project: null, ...extra,
+    });
+    let broken = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: [issue('keep-1', broken ? { updatedAt: undefined } : {})], pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    await fx.engine.syncNow(false);
+    expect(fx.store.listTrackerItems().map((t) => t.id)).toEqual(['linear:keep-1']);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+    broken = true;
+    await fx.engine.syncNow(false);
+    expect(fx.store.listTrackerItems().map((t) => t.id)).toEqual(['linear:keep-1']);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+  });
+
   it('an issue without updatedAt is skipped and the rest are kept', async () => {
     const fx = fixture();
     fs.writeFileSync(fx.config.planeEnvFile, '');
