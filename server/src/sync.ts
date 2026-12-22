@@ -128,6 +128,8 @@ export class SyncEngine {
   private queuedResync = false;
   private queuedNotifyPush = false;
   private trackerFailureSince = new Map<string, number>();
+  /** When each tracker's reads began coming back incomplete, cleared by the first complete read. */
+  private trackerIncompleteSince = new Map<'linear' | 'plane', { since: number; lastSeen: number; account: string | null }>();
   // A successful row action can land while collectors are reading an older snapshot.
   private readonly settledDuringSync = new Set<string>();
   private readonly localSettlements = new Map<string, number>();
@@ -1342,13 +1344,45 @@ export class SyncEngine {
     reads: readonly (readonly ['linear' | 'plane', Awaited<ReturnType<typeof collectLinearTrackers>>])[],
     nowIso: string,
     todayPkt: string
-  ): void {
+  ): Map<'linear' | 'plane', number> {
+    // For Health: how many stored rows each tracker kept from an earlier read.
+    const keptRows = new Map<'linear' | 'plane', number>();
+    // The incomplete-read clocks change only once the rows they describe are committed.
+    const clocks = new Map<'linear' | 'plane', { since: number; lastSeen: number; account: string | null } | null>();
     this.store.transaction(() => {
       for (const [source, res] of reads) {
         // A tracker the person disconnected takes its items with it, so its cards close below. A read
         // that failed keeps what it had.
-        if (res.disconnected) this.store.replaceTrackerItems(source, []);
-        else if (!res.error) this.store.replaceTrackerItems(source, res.items, res.keepIds, todayPkt, res.account ?? null);
+        // A Disconnect ends a run of incomplete answers. A failed read leaves it as it was, so reads
+        // that fail now and then cannot hold rows open past the window.
+        if (res.disconnected) {
+          clocks.set(source, null);
+          this.store.replaceTrackerItems(source, []);
+        } else if (!res.error) {
+          const stored = this.store.listTrackerRowAccounts(source);
+          const account = res.account ?? null;
+          const read = new Set(res.items.map((item) => item.id));
+          const keep = new Set(res.keepIds ?? []);
+          if (!res.incomplete) clocks.set(source, null);
+          else {
+            // An incomplete read cannot say which stored rows its odd items are, so it drops none of
+            // the rows read with this same account. The next complete read settles them, closing the
+            // issues that really closed. Should the answers stay incomplete past the failure window,
+            // the rows settle anyway, so a closed issue never stays open for good. A new account, or
+            // an incomplete answer after a window's length with none, starts a window afresh.
+            const nowMs = Date.parse(nowIso);
+            const prior = this.trackerIncompleteSince.get(source);
+            const since =
+              prior && prior.account === account && nowMs - prior.lastSeen < TRACKER_PERSISTENT_FAILURE_MS ? prior.since : nowMs;
+            clocks.set(source, { since, lastSeen: nowMs, account });
+            if (nowMs - since < TRACKER_PERSISTENT_FAILURE_MS) {
+              for (const row of stored) if (row.account === account && !read.has(row.id)) keep.add(row.id);
+            }
+          }
+          const storedIds = new Set(stored.map((row) => row.id));
+          keptRows.set(source, [...keep].filter((id) => storedIds.has(id) && !read.has(id)).length);
+          this.store.replaceTrackerItems(source, res.items, [...keep], todayPkt, account);
+        }
       }
 
       // One card a workspace for the overdue and due-today items assigned to the operator.
@@ -1418,6 +1452,11 @@ export class SyncEngine {
         });
       }
     });
+    for (const [source, clock] of clocks) {
+      if (clock) this.trackerIncompleteSince.set(source, clock);
+      else this.trackerIncompleteSince.delete(source);
+    }
+    return keptRows;
   }
 
   private async readAccounts() {
@@ -1779,15 +1818,24 @@ export class SyncEngine {
       });
     }
 
-    this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
+    const keptRows = this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
+    // Issues Linear sent incomplete keep their last good rows. Health says so, as a partial read that
+    // turns ok on the next complete one and never counts as a failure.
+    const linearKept = (keptRows.get('linear') ?? 0) > 0;
+    const linearPartial = !linearRes.error && (linearKept || Boolean(linearRes.incomplete));
     evaluateTrackerHealth(
       'connector:linear',
       'Linear Tracker',
-      linearRes.error,
-      `${linearRes.items.length + (linearRes.keepIds?.length ?? 0)} open issues synced` +
-        (linearRes.keepIds?.length ? `, ${linearRes.keepIds.length} kept from the last read because Linear sent them incomplete` : ''),
+      linearRes.error ?? (linearKept
+        ? `Linear read partial: ${linearRes.items.length} open issues synced, and some it sent incomplete keep their last good rows until Linear sends them whole`
+        : linearPartial
+          ? `Linear read partial: ${linearRes.items.length} open issues synced, and some it sent incomplete were left out`
+          : null),
+      `${linearRes.items.length} open issues synced`,
       'Verify Linear API key configuration in local runtime settings.'
     );
+    // A partial read is not a failure, so it starts no clock toward a broken alert.
+    if (linearPartial) this.trackerFailureSince.delete('connector:linear');
 
     evaluateTrackerHealth(
       'connector:plane',

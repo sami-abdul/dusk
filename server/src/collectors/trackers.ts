@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { BRAND } from '@dusk/shared';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
@@ -91,23 +91,51 @@ export interface TrackerReadResult {
   disconnected?: boolean;
   /** Items the service listed but sent malformed this time. Their stored rows stay as they were. */
   keepIds?: string[];
+  /**
+   * Set when an item came back with no usable id, so which stored row it is cannot be told. Every
+   * stored row this read does not replace then stays until a complete read.
+   */
+  incomplete?: boolean;
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
 }
+
+/** Stamps written before they were keyed have no prefix and count as no stamp at all. */
+const STAMP_VERSION = 'v2:';
+/** Used only when the app wired no install secret, so no stamp is ever a plain hash of a key. */
+const processHashKey = randomBytes(32);
 
 /**
  * Names the account a tracker key belongs to, without the key: a settings-file key with the count of
  * Disconnects at the time, or a linked sign-in's generation. A refreshed sign-in token keeps its
  * generation, so it is still the same account; a new sign-in or a Disconnect is not.
  */
+
 export function trackerAccountStamp(
-  config: Pick<RuntimeConfig, 'trackerDisconnects'>,
+  config: Pick<RuntimeConfig, 'trackerDisconnects' | 'trackerAccountHash'>,
   tracker: 'linear' | 'plane',
   fileKey: string | null,
   linked: LinkedTrackerAccess | null | undefined,
   where: readonly string[] = []
 ): string {
-  const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+  const hash = (value: unknown) => {
+    const text = JSON.stringify([tracker, value]);
+    return config.trackerAccountHash?.(text) ?? createHmac('sha256', processHashKey).update(text).digest('hex').slice(0, 32);
+  };
+  // Names the secret without giving it away, so a stamp made with another one, as when the vault key
+  // could not be read, reads as an item not read since, not as another account.
+  const prefix = `${STAMP_VERSION}${hash('key-id').slice(0, 8)}:`;
+  return prefix + accountPart(config, tracker, fileKey, linked, where, hash);
+}
+
+function accountPart(
+  config: Pick<RuntimeConfig, 'trackerDisconnects'>,
+  tracker: 'linear' | 'plane',
+  fileKey: string | null,
+  linked: LinkedTrackerAccess | null | undefined,
+  where: readonly string[],
+  hash: (value: unknown) => string
+): string {
   if (fileKey) return `file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
   if (linked?.generation !== undefined) return `linked:${linked.generation}:${hash(where)}`;
   return `linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
@@ -124,8 +152,8 @@ function readWithOtherAccount(
   return {
     ok: false,
     changed: true,
-    detail: readWith === null
-      ? `${BRAND.name} has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
+    detail: readWith === null || !readWith.startsWith(now.slice(0, now.indexOf(':', STAMP_VERSION.length) + 1))
+      ? `${BRAND.name} needs to read this item again before changing it. It is reading ${name} now; try once the list updates.`
       : `This item was read with a different ${name} account. ${BRAND.name} is reading ${name} again; try once the list updates.`,
   };
 }
@@ -299,6 +327,10 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     }
 
     const mergedMap = new Map<string, LinearNode>();
+    // An issue with no usable id cannot be matched to a stored row, so it makes the whole read incomplete.
+    let incomplete = false;
+    const hasUsableId = (n: unknown): n is LinearNode =>
+      typeof n === 'object' && n !== null && typeof (n as { id?: unknown }).id === 'string' && (n as { id: string }).id !== '' && (n as { id: string }).id.trim() === (n as { id: string }).id;
     const rawMyNodes = json.data?.myIssues?.nodes;
     if (!Array.isArray(rawMyNodes)) {
       return { items: [], error: 'Linear assigned issues response malformed (missing nodes)' };
@@ -307,7 +339,10 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       return { items: [], error: 'Linear team issues response malformed (missing nodes)' };
     }
     const firstMyNodes = rawMyNodes;
-    for (const n of firstMyNodes) mergedMap.set(n.id, n);
+    for (const n of firstMyNodes) {
+      if (hasUsableId(n)) mergedMap.set(n.id, n);
+      else incomplete = true;
+    }
 
     let myPageInfo = json.data?.myIssues?.pageInfo;
     if (!myPageInfo && firstMyNodes.length >= 60) {
@@ -353,7 +388,13 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       }
       const nextNodes = rawNextNodes;
       let added = 0;
+      let usableOnPage = 0;
       for (const n of nextNodes) {
+        if (!hasUsableId(n)) {
+          incomplete = true;
+          continue;
+        }
+        usableOnPage++;
         if (!mergedMap.has(n.id)) added++;
         mergedMap.set(n.id, n);
       }
@@ -363,7 +404,9 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       }
       hasNext = myPageInfo.hasNextPage;
       cursor = myPageInfo.endCursor ?? null;
-      if (hasNext && added === 0) {
+      // A page of nothing but nodes with no id cannot show the cursor is stuck, so only a page with
+      // usable issues and none of them new, or an empty page, counts as not advancing.
+      if (hasNext && added === 0 && (usableOnPage > 0 || nextNodes.length === 0)) {
         return { items: [], error: 'Linear assigned issues pagination did not advance' };
       }
     }
@@ -372,7 +415,8 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     }
 
     for (const n of json.data?.teamIssues?.nodes ?? []) {
-      if (!mergedMap.has(n.id)) mergedMap.set(n.id, n);
+      if (!hasUsableId(n)) incomplete = true;
+      else if (!mergedMap.has(n.id)) mergedMap.set(n.id, n);
     }
     const nodes = Array.from(mergedMap.values());
     const items: OwnedTrackerItem[] = [];
@@ -380,10 +424,10 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     for (const n of nodes) {
       // An issue missing a field the store needs is skipped, so one odd answer never stops the sync.
       // One read before keeps its row: it is still open, only this answer was odd.
-      if (typeof n.id !== 'string' || typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
+      if (typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
           typeof n.state?.name !== 'string' || typeof n.state?.type !== 'string' || typeof n.updatedAt !== 'string' ||
           (n.dueDate != null && typeof n.dueDate !== 'string')) {
-        if (typeof n.id === 'string') keepIds.push(`linear:${n.id}`);
+        keepIds.push(`linear:${n.id}`);
         continue;
       }
       // The same groups and rule as the Workstreams view decide which workspace files the issue.
@@ -428,7 +472,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       });
     }
     guard.check();
-    return { items, error: null, keepIds, account };
+    return { items, error: null, keepIds, incomplete, account };
   } catch (err) {
     if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     return { items: [], error: `Linear fetch error: ${(err as Error).message}` };

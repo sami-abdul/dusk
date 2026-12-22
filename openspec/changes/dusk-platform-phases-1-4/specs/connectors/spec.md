@@ -92,12 +92,22 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 - **THEN** Dusk retries those conversations after the delay before starting untouched ones
 - **AND** completed conversations wait until the next lap
 
+#### Scenario: The next history page hits a rate limit
+- **WHEN** Slack allows one history page per window and more messages remain
+- **THEN** Dusk alternates the newest page with the next unread page after each retry delay
+- **AND** reading older messages alone cannot clear an unseen ask or extend the initial three-page import
+
 #### Scenario: A public thread mentions the operator only in a reply
 - **WHEN** a post in a joined public channel has replies but the post does not mention the operator
 - **THEN** Dusk checks the thread within its existing reply budget and shows unanswered mentions
 - **AND** it uses the existing history permissions without searching the workspace
 - **AND** fresh direct mentions and channels with tracked asks take priority over background checks
 - **AND** Dusk revisits recent posts outside the current history page and checks open replies for edits and deletions
+
+#### Scenario: Busy DMs use every Slack reply call
+- **WHEN** a public channel has waited two visits for a background thread check
+- **THEN** Dusk reserves one of the four reply calls for the longest waiting channel
+- **AND** other calls keep checking direct mentions and tracked conversations
 
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture
@@ -196,6 +206,13 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 #### Scenario: Malformed tracker issue
 - **WHEN** Linear returns an issue without a field the inbox stores, such as its last update time
 - **THEN** that issue is skipped and the sync keeps the others, and an issue stored from an earlier read keeps its row and its card
+- **AND** Health shows Linear as degraded while it keeps that row
+
+#### Scenario: Malformed tracker issue without an id
+- **WHEN** Linear returns an issue with no usable id
+- **THEN** the read counts as incomplete, every stored row it does not replace keeps its row and its card, and Health shows Linear as degraded
+- **AND** the next complete read settles the rows, so an issue that closed meanwhile closes and Health shows Linear as working
+- **AND** when the answers stay incomplete past the failure window, the rows settle anyway, and a failed read in between does not restart that window
 
 #### Scenario: Linked tracker key refused
 - **WHEN** Linear or Plane refuses a key linked in Settings, Connectors

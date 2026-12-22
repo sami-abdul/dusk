@@ -602,6 +602,302 @@ describe('Slack catch-up', () => {
     return fx;
   };
 
+  it('makes room for overdue public discovery while four DMs keep every reply slot busy', async () => {
+    const root = { ...msg(20, 'U3', 'Meeting notes'), reply_count: 1 };
+    const ask = { ...msg(21), thread_ts: root.ts };
+    const dms = ['D1', 'D2', 'D3', 'D4'];
+    const visits = new Set<string>();
+    const { sync, read } = await slack(q => {
+      const id = q.get('channel')!;
+      return { messages: id === 'C1' ? [root] : [{ ...msg(Number(id.slice(1))), reply_count: 1 }] };
+    }, q => {
+      const id = q.get('channel')!;
+      visits.add(id);
+      return { messages: id === 'C1' ? [root, ask] : [] };
+    }, [...dms, 'C1']);
+    for (let i = 0; i < 6; i++) {
+      read.mockClear();
+      await sync.syncNow(false);
+      expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies')).length).toBeLessThanOrEqual(4);
+      if (i === 2) expect(open()).toContain(ask.ts);
+    }
+    expect(visits).toEqual(new Set([...dms, 'C1']));
+    expect(open()).toHaveLength(5);
+  });
+
+  it.each(['limited', 'no replies'])('returns a reserved call to busy DMs when a public check cannot run, %s', async reason => {
+    const root = msg(20, 'U3', 'Meeting notes');
+    let last = false;
+    const { sync, read } = await slack(q => {
+      const id = q.get('channel')!;
+      if (id === 'C1') return { messages: [{ ...root, reply_count: last ? 0 : 1 }] };
+      const n = Number(id.slice(1)) * 2;
+      return { messages: [n, n + 1].map(i => ({ ...msg(i), reply_count: 1 })) };
+    }, () => ({ messages: [] }), ['D1', 'D2', 'D3', 'D4', 'C1']);
+    const base = read.getMockImplementation()!;
+    read.mockImplementation(url => {
+      if (last && reason === 'limited' && url.includes('conversations.history?channel=D3')) {
+        return { status: 429, retryAfterMs: 60_000, body: {} };
+      }
+      return base(url);
+    });
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(read.mock.calls.some(([url]) => url.includes('conversations.replies?channel=C1'))).toBe(false);
+    read.mockClear();
+    last = true;
+    await sync.syncNow(false);
+    expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies?channel=D'))).toHaveLength(4);
+  });
+
+  it('returns to a fresh mention before older asks when another channel releases a call', async () => {
+    let last = false;
+    const discovery = msg(20, 'U3', 'Notes');
+    const release = Promise.withResolvers<void>();
+    const channels = ['D1', 'D2', 'D3', 'C1'];
+    const { sync, read } = await slack(async q => {
+      const id = q.get('channel')!;
+      if (id === 'C1') {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return { messages: [
+          ...(last ? [{ ...msg(30), reply_count: 1 }] : []),
+          { ...msg(15), reply_count: 1 }, { ...discovery, reply_count: 1 },
+        ] };
+      }
+      if (['D2', 'D3'].includes(id) && last) {
+        await release.promise;
+        throw new Error('unavailable');
+      }
+      const n = Number(id.slice(1)) * 2;
+      return { messages: [n, n + 1].map(i => ({ ...msg(i), reply_count: 1 })) };
+    }, async q => {
+      if (q.get('ts') === discovery.ts) {
+        release.resolve();
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return { messages: [] };
+    }, channels);
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(read.mock.calls.some(([url]) => url.includes('ts=' + discovery.ts))).toBe(false);
+    // D9 takes the fresh slot. C1 waits for a tracked DM to release a call.
+    channels.unshift('D9');
+    read.mockClear();
+    last = true;
+    await sync.syncNow(false);
+    expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies?channel=C1'))
+      .map(([url]) => new URL(url).searchParams.get('ts'))).toEqual([discovery.ts, msg(30).ts]);
+  });
+
+  it('keeps a call for a fresh DM alongside tracked DMs and an overdue public thread', async () => {
+    const channels = ['D1', 'D2', 'D3', 'D4', 'C1'];
+    const root = { ...msg(20, 'U3', 'Notes'), reply_count: 1 };
+    const { sync, read } = await slack(q => {
+      const id = q.get('channel')!;
+      return { messages: id === 'C1' ? [root] : [{ ...msg(Number(id.slice(1))), reply_count: 1 }] };
+    }, q => ({ messages: q.get('channel') === 'C1' ? [{ ...msg(21), thread_ts: root.ts }] : [] }), channels);
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    channels.push('D9');
+    read.mockClear();
+    await sync.syncNow(false);
+    expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies'))).toHaveLength(4);
+    expect(open()).toContain(msg(9).ts);
+    expect(open()).toContain(msg(21).ts);
+  });
+
+  it('gives a released call to a waiting fresh mention before a later background check', async () => {
+    const channels = ['D2', 'D3', 'D4', 'D5', 'C9'];
+    let last = false;
+    const { sync, read } = await slack(async q => {
+      const id = q.get('channel')!;
+      if (last && id === 'D2') {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        throw new Error('offline');
+      }
+      if (last && ['D3', 'D4'].includes(id)) await new Promise(resolve => setTimeout(resolve, 30));
+      if (id.startsWith('C')) return { messages: [{ ...msg(20, 'U3', 'Notes'), reply_count: 1 }] };
+      return { messages: [{ ...msg(Number(id.slice(1))), reply_count: 1 }] };
+    }, () => ({ messages: [] }), channels);
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    channels.splice(0, channels.length, 'D1', 'D2', 'D3', 'D4', 'C6', 'C9');
+    read.mockClear();
+    last = true;
+    await sync.syncNow(false);
+    const calls = read.mock.calls.filter(([url]) => url.includes('conversations.replies'));
+    expect(calls.map(([url]) => new URL(url).searchParams.get('channel')).sort()).toEqual(['C9', 'D1', 'D3', 'D4']);
+  });
+
+  it('keeps pending checks if another walk throws before the first batch finishes', async () => {
+    let pass = 0;
+    const channels = ['D1', 'C2', 'C3', 'C4', 'C9'];
+    const { sync } = await slack(async q => {
+      if (q.get('channel') === 'C9') {
+        if (pass !== 1) return { messages: [] };
+        await new Promise(resolve => setTimeout(resolve, 20));
+        // Parsing succeeds, but converting this timestamp to an ISO date throws.
+        return { messages: [{ ...msg(50), ts: '9999999999999999.000001' }] };
+      }
+      if (q.get('channel') !== 'D1') {
+        // Hold reservations so D1 pauses while waiting to check older asks.
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return { messages: [{ ...msg(30), reply_count: 1 }] };
+      }
+      return { has_more: true, messages: pass === 0
+        ? Array.from({ length: 9 }, (_, i) => ({ ...msg(i+1), reply_count: 1 })) : [] };
+    }, () => ({ messages: [] }), channels);
+    await sync.syncNow(false);
+    expect(open()).toHaveLength(4);
+    pass++;
+    await sync.syncNow(false);
+    expect(open()).toHaveLength(4);
+    pass++;
+    channels.splice(1);
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(open()).toHaveLength(9);
+  });
+
+  it.each([false, true])('spends both released calls on waiting fresh asks before tracked replies, stalled history %s', async stalled => {
+    const channels = ['D1', 'D2', 'D3'];
+    let last = false;
+    const { sync, read } = await slack(async q => {
+      const id = q.get('channel')!;
+      if (last && (id === 'D1' || id === 'D2')) {
+        await new Promise(resolve => setTimeout(resolve, id === 'D1' ? 50 : 100));
+        throw new Error('offline');
+      }
+      if (id === 'D9') {
+        if (stalled) await new Promise(resolve => setTimeout(resolve, 3500));
+        return { messages: [] };
+      }
+      const n = Number(id.slice(1)) * 10;
+      const ids = id === 'D8' ? [81, 82, 83] : [n, n+1];
+      return { messages: ids.map(i => ({ ...msg(i), reply_count: 1 })) };
+    }, async q => {
+      if (q.get('ts') === msg(82).ts) await new Promise(resolve => setTimeout(resolve, 120));
+      return { messages: [] };
+    }, channels);
+    await sync.syncNow(false);
+    channels.unshift('D8');
+    channels.push('D9');
+    read.mockClear();
+    last = true;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pass = sync.syncNow(false);
+      await vi.advanceTimersByTimeAsync(4100);
+      await pass;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies')).length).toBeLessThanOrEqual(4);
+    expect(open()).toEqual(expect.arrayContaining([msg(81).ts, msg(82).ts, msg(83).ts]));
+  });
+
+  it('does not treat the fresh public page as missing when reading a saved page', async () => {
+    let limited = true;
+    const { sync, read } = await slack(q => q.has('cursor') ? { messages: [msg(0, 'U3', 'Old')] } : {
+      messages: [msg(1, 'U3', 'New')], response_metadata: { next_cursor: 'older' },
+    });
+    const base = read.getMockImplementation()!;
+    read.mockImplementation(url => limited && url.includes('cursor=older')
+      ? { status: 429, retryAfterMs: 60000, body: {} } : base(url));
+    await sync.syncNow(false);
+    limited = false;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+    try {
+      await sync.syncNow(false);
+      expect(read.mock.calls.some(([url]) => url.includes('conversations.replies'))).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('checks every busy DM and public thread within ten polls with slow histories and repeated pauses', async () => {
+    const channels = ['D1', 'D2', 'D3', 'D4', 'C5', 'C6', 'C7', 'C8'];
+    let poll = 0;
+    const { sync, read } = await slack(async q => {
+      const id = q.get('channel')!;
+      if (id === 'D2' || id === 'C7') await new Promise(resolve => setTimeout(resolve, 1200));
+      const n = Number(id.slice(1)) * 10;
+      return { messages: id.startsWith('D')
+        ? [n, n+1].map(i => ({ ...msg(i), reply_count: 2 }))
+        : [{ ...msg(n, 'U3', 'Notes'), reply_count: 1 }] };
+    }, q => {
+      const id = q.get('channel')!;
+      return { messages: id.startsWith('C')
+        ? [{ ...msg(Number(id.slice(1)) * 10 + 1), thread_ts: q.get('ts')! }] : [] };
+    }, channels);
+    const base = read.getMockImplementation()!;
+    read.mockImplementation(url => poll % 7 === 2 && url.includes('conversations.history?channel=D3')
+      ? { status: 429, retryAfterMs: 60_000, body: {} } : base(url));
+    const lastCheck = new Map(channels.map(id => [id, 0]));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      for (poll = 1; poll <= 30; poll++) {
+        read.mockClear();
+        const pass = sync.syncNow(false);
+        await vi.advanceTimersByTimeAsync(4100);
+        await pass;
+        const calls = read.mock.calls.filter(([url]) => url.includes('conversations.replies'));
+        expect(calls.length).toBeLessThanOrEqual(4);
+        for (const [url] of calls) lastCheck.set(new URL(url).searchParams.get('channel')!, poll);
+        for (const [id, last] of lastCheck) expect(poll - last, id).toBeLessThan(10);
+        if (poll % 7 === 2) {
+          read.mockClear();
+          await sync.syncNow(false);
+          expect(read).not.toHaveBeenCalled();
+        }
+        await vi.advanceTimersByTimeAsync(61_000);
+      }
+      expect(open()).toEqual(expect.arrayContaining([51, 61, 71, 81].map(i => msg(i).ts)));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('alternates fresh and backlog pages with one history per window, more after third page %s', async more => {
+    const pages: string[] = [];
+    const { sync, read } = await slack(q => {
+      const cursor = q.get('cursor') ?? 'fresh';
+      pages.push(cursor);
+      if (cursor === 'third') return { messages: [msg(1)], response_metadata: { next_cursor: more ? 'fourth' : '' } };
+      if (cursor === 'second') return { messages: [msg(2)], response_metadata: { next_cursor: 'third' } };
+      return { messages: pages.length === 1 ? [msg(3)] : [msg(4), msg(3)], response_metadata: { next_cursor: 'second' } };
+    }, undefined, ['D1']);
+    const base = read.getMockImplementation()!;
+    let used = false;
+    read.mockImplementation(url => {
+      if (url.includes('conversations.history')) {
+        if (used) return { status: 429, retryAfterMs: 60_000, body: {} };
+        used = true;
+      }
+      return base(url);
+    });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      for (let i = 0; i < 4; i++) {
+        used = false;
+        await sync.syncNow(false);
+        now += 61_000;
+      }
+      expect(pages).toEqual(['fresh', 'second', 'fresh', 'third']);
+      expect(open()).toEqual([msg(1).ts, msg(2).ts, msg(3).ts, msg(4).ts]);
+      // Stop at the original boundary, even if Slack offers a fourth page.
+      for (let i = 0; i < 2; i++) {
+        used = false;
+        await sync.syncNow(false);
+        now += 61_000;
+      }
+      expect(pages.slice(4)).toEqual(['fresh', 'fresh']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('tries rate-limited histories first and reaches every DM with one success per window', async () => {
     const channels = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6'];
     const { sync, read, store } = await slack(q => ({
