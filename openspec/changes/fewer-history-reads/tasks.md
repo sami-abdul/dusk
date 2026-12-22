@@ -11,4 +11,4 @@
 
 ## 3. Measure
 
-- [ ] 3.1 Before and after on a copy of the database under the same write load, with a browser open, with none, and without the kit
+- [x] 3.1 Before and after on a copy of the database under the same write load, with a browser open, with none, and without the kit
