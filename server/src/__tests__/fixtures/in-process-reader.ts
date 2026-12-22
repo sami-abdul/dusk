@@ -54,6 +54,13 @@ export function runFixtureScript(bin: string, args: readonly string[]): ReaderRu
  * no answer, as `runReader` gives it. Each answer waits one turn of the event loop, so reads stay
  * asynchronous. Call it in `beforeEach`: `vi.restoreAllMocks()` removes it.
  */
+let inFlight = 0;
+
+/** How many history reads have started and not yet answered, in this process or as a process. */
+export function readsInFlight(): number {
+  return inFlight;
+}
+
 export function readFixturesInProcess() {
   const stopped = new WeakSet<object>();
   const stop = history.stopReaders;
@@ -63,11 +70,19 @@ export function readFixturesInProcess() {
     stop(config);
   });
   vi.spyOn(history, 'runReader').mockImplementation(async (config, args, ms) => {
+    inFlight += 1;
+    try {
+      return await answer(config, args, ms);
+    } finally {
+      inFlight -= 1;
+    }
+  });
+  async function answer(...[config, args, ms]: Parameters<typeof history.runReader>): Promise<ReaderRun> {
     await new Promise((resolve) => setImmediate(resolve));
     if (stopped.has(config)) return { code: null, stdout: '', stderr: '', failure: 'stopped' };
     if (!fs.existsSync(config.t3HistoryBin)) return { code: null, stdout: '', stderr: '', failure: 'spawn' };
     // Only a node script runs here. Any other reader starts as a process, as it would outside tests.
     if (!/^#!.*\bnode\b/.test(fs.readFileSync(config.t3HistoryBin, 'utf8').split('\n', 1)[0])) return real(config, args, ms);
     return runFixtureScript(config.t3HistoryBin, args);
-  });
+  }
 }
