@@ -269,6 +269,34 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     expect((await service.get()).configured).toEqual([]);
   });
 
+  it('a Disconnect tells open windows to take that tracker off before the read after it ends', async () => {
+    const Fastify = (await import('fastify')).default;
+    const { registerTrackerWorkstreamsRoutes } = await import('../workstreams/routes.js');
+    let release!: () => void;
+    const request = vi.fn(async () => {
+      await new Promise<void>((r) => (release = r));
+      return Response.json({ results: [], next_page_results: false });
+    }) as unknown as typeof fetch;
+    const broadcast = vi.fn();
+    const app = Fastify();
+    const { refreshNow } = registerTrackerWorkstreamsRoutes(app, {
+      config: {
+        planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'studio', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+        operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['plane' as const] }],
+      },
+      request, readKey: (file: string) => (file === 'plane.env' ? 'file-key' : null), linkedAccess: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: (rows: unknown) => rows as never },
+      broadcast,
+    } as unknown as Parameters<typeof registerTrackerWorkstreamsRoutes>[1]);
+    const done = refreshNow('linear');
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    expect(broadcast).toHaveBeenCalledWith({ changed: [], syncedAt: null, disconnected: ['linear'] });
+    release();
+    await done;
+    expect(broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ reload: true, disconnected: ['linear'] }));
+    await app.close();
+  });
+
   it('Workstreams skips the ignored file key', async () => {
     const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
     const request = vi.fn(async () => Response.json({ data: { viewer: { id: 'v' }, issues: { nodes: [], pageInfo: { hasNextPage: false } } } })) as unknown as typeof fetch;
@@ -394,7 +422,7 @@ describe('a task stops when the account changes between its requests', () => {
         ? await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null)
         : await mutatePlaneIssue(fx.config, 'plane:p1:i1', { close: true }, null);
       expect(calls).toBe(1);
-      expect(res).toEqual({ ok: false, detail: expect.stringMatching(/disconnected or connected to another account/) });
+      expect(res).toEqual({ ok: false, changed: true, detail: expect.stringMatching(/disconnected or connected to another account/) });
     });
   }
 
@@ -876,3 +904,73 @@ describe('a Disconnect and reconnect of the same settings file stops a task star
   });
 });
 
+
+describe('a card change goes out only for the account its item was read with', () => {
+  const appWith = async (config: RuntimeConfig, root: string) => createApp({
+    dbPath: ':memory:', disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+    configOverride: {
+      t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
+      wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+      linearEnvFile: config.linearEnvFile, planeEnvFile: config.planeEnvFile, linearEnvVar: 'LINEAR_API_KEY',
+      planeBaseUrl: config.planeBaseUrl, planeWorkspaceSlug: config.planeWorkspaceSlug,
+      operatorNames: config.operatorNames, workspaces: config.workspaces,
+    },
+    connectors: { vaultDir: null, masterKey: crypto.randomBytes(32) },
+  });
+
+  it('refuses a close when the key changed since the read, and sends nothing', async () => {
+    const { config, root } = testConfig();
+    const linear = fakeLinear();
+    const running = await appWith(config, root);
+    try {
+      await running.sync.syncNow(false);
+      expect(running.store.listTrackerItems().filter((t) => t.source === 'linear')).toHaveLength(1);
+      fs.writeFileSync(config.linearEnvFile, 'LINEAR_API_KEY=other-linear-key\n');
+      linear.keys.length = 0;
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(change.statusCode).toBe(409);
+      expect(change.json().error).toMatch(/different Linear account/);
+      expect(linear.keys.filter((key) => key === 'other-linear-key').length).toBeLessThanOrEqual(1);
+      // Only the read the refusal starts may use the new key; no change was sent with it.
+      const sent = linear.fetchMock.mock.calls.map(([, init]) => String((init as RequestInit | undefined)?.body ?? ''));
+      expect(sent.some((body) => body.includes('issueUpdate'))).toBe(false);
+    } finally {
+      await running.app.close();
+    }
+  });
+
+  it('a row stored by an older build is refused once, read again, and then changed', async () => {
+    const { config, root } = testConfig();
+    const linear = fakeLinear();
+    const running = await appWith(config, root);
+    try {
+      await running.sync.syncNow(false);
+      running.store.db.exec('UPDATE tracker_items SET read_account = NULL');
+      const first = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(first.statusCode).toBe(409);
+      await running.sync.syncNow(false);
+      linear.fetchMock.mockImplementation(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = String(init?.body ?? '');
+        if (body.includes('issueUpdate')) return Response.json({ data: { issueUpdate: { success: true } } });
+        if (body.includes('states')) return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 's-done', type: 'completed' }] } } } } });
+        return Response.json({ data: { viewer: { id: 'v1', name: 'Operator' }, myIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }, teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } });
+      });
+      const second = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(second.statusCode).toBe(200);
+    } finally {
+      await running.app.close();
+    }
+  });
+
+  it('linear: an item read with one linked sign-in is not closed with the next one', async () => {
+    const { config } = testConfig();
+    const noFile = { ...config, linearEnvFile: path.join(MISSING, 'linear.env'), trackerAccessGeneration: () => 2 };
+    const linear = fakeLinear();
+    const read = await collectLinearTrackers({ ...noFile, trackerAccessGeneration: () => 1 }, { authorization: 'Bearer account-a', generation: 1 });
+    expect(read.error).toBeNull();
+    linear.keys.length = 0;
+    const res = await mutateLinearIssue(noFile, 'linear:lin-1', { close: true }, { authorization: 'Bearer account-b', generation: 2 }, read.account);
+    expect(res).toMatchObject({ ok: false, changed: true });
+    expect(linear.keys).toEqual([]);
+  });
+});

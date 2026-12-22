@@ -68,3 +68,19 @@ A tracker read or change that sends more than one request SHALL check, before ea
 - **WHEN** a Workstreams window is hidden when a tracker is disconnected and shows again while an earlier request is still out
 - **THEN** that request's answer is dropped and the window reads again
 
+#### Scenario: Read failed after a Disconnect
+- **WHEN** a tracker is disconnected and the Workstreams read after it fails
+- **THEN** open windows have already taken that tracker's rows off and keep the other trackers' rows
+
+### Requirement: A card change goes out only for the account its item was read with
+
+Each stored tracker item SHALL record which account read it, as a settings-file key with its count of Disconnects or a linked sign-in's generation, and a close or due date change SHALL be refused with a plain message when the account now in use is a different one.
+
+#### Scenario: Account changed since the read
+- **WHEN** the item was read with one Linear or Plane account and another one is in use when the person closes it or moves its date
+- **THEN** nothing is sent, the person is told the item was read with a different account, and the tracker is read again
+
+#### Scenario: Item stored by an older build
+- **WHEN** the item was stored before items recorded their account
+- **THEN** the change is refused with a plain message and the tracker is read again, after which the change goes through
+

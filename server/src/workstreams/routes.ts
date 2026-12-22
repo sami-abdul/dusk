@@ -51,14 +51,16 @@ export function registerTrackerWorkstreamsRoutes(
     const snapshot = await pending;
     return { ...snapshot, workstreams: contexts.placeWorkstreams(snapshot.workstreams) };
   }
-  /** Reads the trackers now and tells open windows, as after a Disconnect. */
-  const refreshNow = async (): Promise<void> => {
+  /** Reads the trackers now and tells open windows, as after a Disconnect of `disconnected`. */
+  const refreshNow = async (disconnected?: 'linear' | 'plane'): Promise<void> => {
     let syncedAt: string | null = null;
+    // Windows take the disconnected tracker's rows off now, not after a read that may wait on the other.
+    if (disconnected) broadcast?.({ changed: [], syncedAt: null, disconnected: [disconnected] });
     try {
       syncedAt = (await tracker.reload()).syncedAt;
     } finally {
       // Windows read again even when the read failed, so the old account's rows never stay.
-      broadcast?.({ changed: [], syncedAt, reload: true });
+      broadcast?.({ changed: [], syncedAt, reload: true, ...(disconnected ? { disconnected: [disconnected] } : {}) });
     }
   };
   app.get(url, (_req, reply) => respond(reply, read()));
