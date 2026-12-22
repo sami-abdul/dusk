@@ -1670,8 +1670,10 @@ export async function createApp(opts?: {
       return { ok: true, settings };
     } catch (error) {
       if (!(error instanceof PickProfileChangedError)) throw error;
-      // The page's plans are out of date: offer again from the profile T3 uses now.
-      void automation.choosePlan().then(() => sync.emitSnapshot()).catch(() => {});
+      // The page's plans are out of date: offer again from the profile T3 uses now, before replying,
+      // so the page's next read of the settings carries that offer.
+      await automation.choosePlan().catch(() => {});
+      sync.emitSnapshot();
       return reply.code(409).send({ ok: false, error: error.message, settings: automation.settings });
     }
   });

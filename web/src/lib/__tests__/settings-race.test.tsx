@@ -575,6 +575,28 @@ describe('tidying plan offered while none is picked', () => {
     expect(markup()).not.toContain('Use Codex');
   });
 
+  it('drops a plan list from another T3 profile and reads the settings and lists again', async () => {
+    const refresh = vi.fn();
+    const props = { providerCatalogProfile: 'B', onRefreshCatalog: refresh };
+    http.mockResolvedValueOnce(Response.json({ settings: { ...initial, profile: 'A' } }));
+    http.mockResolvedValue(Response.json({ settings: { ...initial, profile: 'A' } }));
+    function Capture() {
+      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot, ...props });
+      return null;
+    }
+    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+    await act(async () => root!.render(<Capture />));
+    // The list was read under B and these settings under A: nothing is offered from it.
+    expect(control('triggerVariant', 'field')?.entries).toEqual([]);
+    expect(refresh).toHaveBeenCalledWith(true);
+    expect(methods().filter((m) => m === 'GET').length).toBeGreaterThan(1);
+    // Once the settings name B too, B's list is shown.
+    http.mockResolvedValue(Response.json({ settings: { ...initial, profile: 'B' } }));
+    props.onRefreshCatalog = vi.fn();
+    await act(async () => root!.render(<Capture />));
+    expect((control('triggerVariant', 'field')?.entries as unknown[]).length).toBe(providerCatalog.length);
+  });
+
   it('does not show an offer that does not name its T3 profile', async () => {
     const { profile: _dropped, ...unnamed } = suggested.suggestedPlan;
     await mount(Response.json({ settings: { ...suggested, suggestedPlan: unnamed } }));

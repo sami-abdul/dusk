@@ -516,6 +516,8 @@ export function AutomationSettingsView({
   onSnapshotRef.current = onSnapshot;
   const [fetchedCatalog, setFetchedCatalog] = useState<ProviderCatalogEntry[]>([]);
   const [fetchedProfile, setFetchedProfile] = useState<string | null>(null);
+  // Bumped to read this page's own plan list again, as when it names another T3 profile.
+  const [catalogReads, setCatalogReads] = useState(0);
   const [runsOpen, setRunsOpen] = useState(false);
   const [pushAction, setPushAction] = useState<'enable' | 'test' | null>(null);
 
@@ -581,7 +583,7 @@ export function AutomationSettingsView({
     return () => {
       active = false;
     };
-  }, [providerCatalog, snapshot.syncedAt]);
+  }, [providerCatalog, snapshot.syncedAt, catalogReads]);
 
   const activeLiveCatalog = useMemo(() => {
     if (providerCatalog && providerCatalog.length > 0) return providerCatalog;
@@ -589,15 +591,21 @@ export function AutomationSettingsView({
     return [];
   }, [providerCatalog, fetchedCatalog]);
 
-  // The T3 profile the newest plan list names. When it is not the one these settings were read under,
-  // T3 has moved to another profile: the old list is dropped, and the settings and list read again.
-  const listProfile = providerCatalogProfile ?? fetchedProfile;
-  const listOutOfDate = Boolean(settings && listProfile && listProfile !== settings.profile);
+  // The T3 profile of the plan list on screen, and the newest profile the app's own list names, even
+  // when that list is empty. When either is not the one these settings were read under, T3 has moved
+  // to another profile: no list is shown, and the settings and both lists are read again.
+  const shownProfile = providerCatalog && providerCatalog.length > 0
+    ? providerCatalogProfile
+    : fetchedCatalog.length > 0 ? fetchedProfile : null;
+  const listOutOfDate = Boolean(
+    settings && [shownProfile, providerCatalogProfile].some((profile) => profile && profile !== settings.profile)
+  );
   useEffect(() => {
     if (!listOutOfDate) return;
     void loadAutomationSettings();
     onRefreshCatalog?.(true);
-  }, [listOutOfDate, listProfile, settings?.profile, onRefreshCatalog]);
+    setCatalogReads((n) => n + 1);
+  }, [listOutOfDate, shownProfile, providerCatalogProfile, settings?.profile, onRefreshCatalog]);
 
   const catalogEntries = useMemo(() => {
     if (listOutOfDate) return [];
@@ -626,7 +634,12 @@ export function AutomationSettingsView({
   // once T3 uses another one.
   const handleModelEffortSelect = useCallback(
     (selection: ModelEffortSelection, profile = settingsRef.current?.profile) => {
-      if (!profile) return;
+      if (!profile) {
+        // These settings do not say which T3 profile they came from: read them again, not a silent no-op.
+        toast.error('Settings update failed', { description: 'Reload Settings and pick the plan again.' });
+        void loadAutomationSettings();
+        return;
+      }
       void savePatch(
         'model-effort',
         {

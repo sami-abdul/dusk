@@ -295,7 +295,14 @@ export class AutomationService {
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
     // Plans read under a profile the folder no longer names are not offered or acted on here.
-    if (profileOnDisk(this.config) !== asked) return saved;
+    if (profileOnDisk(this.config) !== asked) {
+      // An offer and its Needs You card from a profile the folder no longer names are withdrawn.
+      if (this.state.suggestedPlan && this.state.suggestedPlan.profile !== profileOnDisk(this.config)) {
+        this.suggest(null);
+        this.closeCard(PICK_CARD_ID);
+      }
+      return saved;
+    }
     const ranked = rankPlans(candidates);
     const best = ranked.find((c) => c.quota.healthy);
     if (!saved.provider || !saved.model) {
