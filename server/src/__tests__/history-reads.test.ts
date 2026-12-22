@@ -325,12 +325,13 @@ describe('reads of T3 history while threads run', () => {
     const addr = server.app.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : 0;
     const before = sqlCalls().length;
+    const fast = vi.spyOn(server.sync, 'syncT3Fast');
     const ac = new AbortController();
     const res = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: ac.signal });
     expect(res.status).toBe(200);
-    await vi.waitFor(() => expect(sqlCalls().slice(before).filter((q) => !isMark(q)).length).toBeGreaterThan(4), {
-      timeout: 4000,
-    });
+    await vi.waitFor(() => expect(fast).toHaveBeenCalledWith({ force: true }));
+    await fast.mock.results[0].value;
+    expect(sqlCalls().slice(before).filter((q) => !isMark(q)).length).toBeGreaterThan(4);
     ac.abort();
   });
 
@@ -412,6 +413,21 @@ describe('reads of T3 history while threads run', () => {
     const failing = await readsDuring(() => server!.sync.syncNow(false));
     expect(failing.some((query) => query.includes('projection_subagents'))).toBe(true);
     fs.rmSync(file('fail-workers'));
+    busyThreadWrite();
+    const reads = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+  });
+
+  it('reads everything again after a pass that threw', async () => {
+    seedOpenAsks();
+    await startServer();
+    const upsert = vi.spyOn(server!.store, 'upsertCard').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    seedMessage('m-reply', 'th-ask', 'user', 'Use Redis for the cache.', new Date().toISOString());
+    bumpDbMtime(9000);
+    await expect(server!.sync.syncT3Fast()).rejects.toThrow('database is locked');
+    upsert.mockRestore();
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);

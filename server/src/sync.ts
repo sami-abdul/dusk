@@ -1121,7 +1121,13 @@ export class SyncEngine {
         return { ran: false, changed: dbChanged, dbChanged, changedThreadIds: [] };
       }
       this.t3Kept.start(mark);
-      return withT3KeptReads(this.t3Kept, () => this.runFastT3Pass(currentSig, dbChanged, alertWhenDone));
+      try {
+        return await withT3KeptReads(this.t3Kept, () => this.runFastT3Pass(currentSig, dbChanged, alertWhenDone));
+      } catch (err) {
+        // A pass that threw filed nothing, so the next tick must not skip on what it kept.
+        this.t3Kept.reset();
+        throw err;
+      }
     })().finally(() => {
       if (this.fastInFlight === pass) {
         this.fastInFlight = null;
@@ -1592,7 +1598,21 @@ export class SyncEngine {
     const mark = await readT3ChangeMark(this.config);
     if (this.closing) return this.buildSnapshot();
     if (!cached || !this.t3Kept.holds(mark)) this.t3Kept.start(mark);
-    return withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, accountReads));
+    try {
+      return await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, accountReads));
+    } catch (err) {
+      // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
+      this.t3Kept.reset();
+      throw err;
+    }
+  }
+
+  /**
+   * Drops the T3 history answers kept against the fingerprint, so the next watch tick or sync reads
+   * everything again, even when a pass running now refuses a new read.
+   */
+  forgetKeptT3Reads(): void {
+    this.t3Kept.reset();
   }
 
   /** The rest of a full pass, with its T3 reads answered from what is kept where that holds. */

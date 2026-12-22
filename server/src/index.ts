@@ -1805,7 +1805,10 @@ export async function createApp(opts?: {
     sseClients.add(clientEntry);
     updateFastWatchLoop();
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
+    // A pass already running refuses the forced read, so what is kept is dropped first and the next
+    // tick reads everything.
     if (fastWatchEnabled) {
+      sync.forgetKeptT3Reads();
       void sync.syncT3Fast({ force: true }).catch((err) => console.warn('[sync] T3 read on connect failed:', err));
     }
 
