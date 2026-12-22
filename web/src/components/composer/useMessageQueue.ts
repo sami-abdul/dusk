@@ -277,19 +277,21 @@ export function markQueueItemSending(
   startedAt = Date.now(),
   baseline?: string[]
 ): QueuedMessageItem[] {
-  return items.map((item) =>
-    item.id === id
-      ? {
-          ...item,
-          payload: { ...item.payload, startedAt, preSendMessageIds: baseline ?? item.payload.preSendMessageIds },
-          delivery: 'sending',
-          errorMessage: null,
-          errorStatus: null,
-          timedOut: false,
-          nonRetryable: false,
-        }
-      : item
-  );
+  return items.map((item) => {
+    if (item.id !== id) return item;
+    // An answer to a question is good for this one attempt: a later Retry, also after a reload,
+    // asks again instead of reusing it.
+    const { sendAnyway: _answered, ...payload } = item.payload;
+    return {
+      ...item,
+      payload: { ...payload, startedAt, preSendMessageIds: baseline ?? item.payload.preSendMessageIds },
+      delivery: 'sending' as const,
+      errorMessage: null,
+      errorStatus: null,
+      timedOut: false,
+      nonRetryable: false,
+    };
+  });
 }
 
 export function markQueueItemSent(
@@ -952,6 +954,8 @@ export function useMessageQueue({
     const dispatchStartedAt = Date.now();
 
     const baseline = cardRef.current.id === dispatchCardId ? timelineRef.current.map((turn) => turn.id) : undefined;
+    // Read before marking: marking the item as sending drops the answer from what is kept.
+    const sendAnyway = candidate.payload.sendAnyway;
     const sending = setCardOutboxItems(dispatchCardId, (prev) =>
       markQueueItemSending(prev, candidate.id, dispatchStartedAt, baseline)
     );
@@ -1011,7 +1015,7 @@ export function useMessageQueue({
             lane: payload.lane,
             attachments: payload.attachments,
             clientRequestId: payload.clientRequestId ?? candidate.id,
-            ...(payload.sendAnyway ? { sendAnyway: payload.sendAnyway } : {}),
+            ...(sendAnyway ? { sendAnyway } : {}),
           }
         );
         receipt = result;

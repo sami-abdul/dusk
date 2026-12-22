@@ -3008,8 +3008,11 @@ export type DraftCheck =
   | { verdict: 'unreadable' }
   | { verdict: 'ask'; later: DraftLaterActivity };
 
-/** Candidate rows read per kind: the newest few, enough to find the newest that parses. */
-const LATER_CANDIDATES = 10;
+/**
+ * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
+ * when the list is full and none of it matches, an older row might, so the check asks.
+ */
+const LATER_CANDIDATES = 100;
 const EXCERPT_CHARS = 160;
 
 function excerptOf(text: string): string {
@@ -3038,7 +3041,6 @@ export async function t3DraftCheck(
   const thread = threadId.replace(/'/g, "''");
   // Own messages the list cannot hold are left out, so they count as the user's: the check then asks.
   const own = watchedIdList(ownMessageIds);
-  const contactNeedle = sqlId(draft.contact.normalize('NFKC').trim().toLowerCase()) ?? "''";
   const after = `(SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
       WHERE message_id = ${message} AND thread_id = '${thread}')`;
   const later = (kind: string, where: string, limit: number) => `SELECT * FROM (SELECT '${kind}' AS kind, m.message_id AS id,
@@ -3058,10 +3060,9 @@ export async function t3DraftCheck(
         FROM orchestration_v2_projection_messages m
         WHERE m.message_id = ${message} AND m.thread_id = '${thread}') src ON 1
       UNION ALL ${later('user', `m.role = 'user'${own ? ` AND m.message_id NOT IN (${own})` : ''}`, 1)}
-      UNION ALL ${later('draft', `m.role = 'assistant' AND m.payload_json GLOB '*Draft for*'
-        AND instr(lower(json_extract(m.payload_json, '$.text')), ${contactNeedle}) > 0`, LATER_CANDIDATES)}
-      UNION ALL ${later('done', `m.role = 'assistant' AND m.payload_json GLOB '*DONE*'`, LATER_CANDIDATES)}`,
-    1 + 1 + 2 * LATER_CANDIDATES
+      UNION ALL ${later('draft', `m.role = 'assistant' AND m.payload_json GLOB '*Draft for*'`, LATER_CANDIDATES + 1)}
+      UNION ALL ${later('done', `m.role = 'assistant' AND m.payload_json GLOB '*DONE*'`, LATER_CANDIDATES + 1)}`,
+    1 + 1 + 2 * (LATER_CANDIDATES + 1)
   ));
   const source = rows.find((r) => r.kind === 'source');
   if (error || !source) return { verdict: 'unreadable' };
@@ -3082,21 +3083,34 @@ export async function t3DraftCheck(
   if (user) {
     found.push({ reason: 'user', messageId: user.id!, excerpt: excerptOf(String(user.text ?? '')), at: user.at, row: Number(user.row) });
   }
-  for (const r of pick('draft')) {
-    const text = asCollectedText(String(r.text ?? ''));
-    const newer = extractDraftBlocks(text).find(forThem);
-    if (!newer) continue;
+  // The SQL only finds rows that mention a draft; the contact and channel are matched here, the way
+  // the collector reads them, since SQLite's lower() and a plain search miss names outside ASCII.
+  const draftRows = pick('draft');
+  const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
+  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) =>
+    extractDraftBlocks(asCollectedText(String(r.text ?? ''))).some(forThem));
+  if (newerDraft) {
+    const newer = extractDraftBlocks(asCollectedText(String(newerDraft.text ?? ''))).find(forThem)!;
     found.push({
-      reason: 'draft', messageId: r.id!, excerpt: excerptOf(newer.body.split('\n').find((l) => l.trim()) ?? ''),
-      at: r.at, row: Number(r.row), contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
+      reason: 'draft', messageId: newerDraft.id!, excerpt: firstLine(newer.body),
+      at: newerDraft.at, row: Number(newerDraft.row), contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
     });
-    break;
+  } else if (draftRows.length > LATER_CANDIDATES) {
+    // More later drafts than one read holds, none of them for this person and channel: an older one
+    // might be. Ask about the newest rather than send.
+    const r = draftRows[0];
+    const shown = extractDraftBlocks(asCollectedText(String(r.text ?? '')))[0];
+    found.push({
+      reason: 'draft', messageId: r.id!, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: Number(r.row),
+      ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
+    });
   }
-  for (const r of pick('done')) {
-    if (parseClosingBlock(asCollectedText(String(r.text ?? '')), r.at ?? undefined)?.state !== 'DONE') continue;
-    found.push({ reason: 'done', messageId: r.id!, excerpt: null, at: r.at, row: Number(r.row) });
-    break;
-  }
+  const doneRows = pick('done');
+  const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
+    parseClosingBlock(asCollectedText(String(r.text ?? '')), r.at ?? undefined)?.state === 'DONE');
+  // As above: a full list with no DONE in it asks about its newest row.
+  const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
+  if (doneRow) found.push({ reason: 'done', messageId: doneRow.id!, excerpt: null, at: doneRow.at, row: Number(doneRow.row) });
   if (found.length === 0) return { verdict: 'send' };
   const newest = found.reduce((a, b) =>
     String(b.at ?? '') > String(a.at ?? '') || (String(b.at ?? '') === String(a.at ?? '') && b.row > a.row) ? b : a);

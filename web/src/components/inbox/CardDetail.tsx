@@ -1648,6 +1648,17 @@ export function CardDetail({
               </div>
             </div>
           )}
+          {reply.laterAsk && !laterQueueItem && (
+            <div className="shrink-0">
+              <LaterActivityNotice
+                activity={reply.laterAsk.activity}
+                mode="revise"
+                busy={reply.sending}
+                onSendAnyway={() => void reply.answerLaterAsk()}
+                onDontSend={reply.dismissLaterAsk}
+              />
+            </div>
+          )}
           {laterQueueItem?.laterActivity && (
             <div className="shrink-0">
               <LaterActivityNotice

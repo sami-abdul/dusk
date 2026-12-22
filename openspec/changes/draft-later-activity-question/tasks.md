@@ -16,3 +16,10 @@
 - [x] 3.1 The five blocked cases on real-shaped IDs
 - [x] 3.2 Cases A to D never send without a question or a refusal
 - [x] 3.3 The answer goes through on the first try, and asks again when something newer arrived
+
+## 4. Third review
+
+- [x] 4.1 Match the contact in code, not with SQLite's lower(); ask when a full list has no match
+- [x] 4.2 Ask, and keep the text, when a retried Inbox revision gets the question
+- [x] 4.3 A Comms revision answered anyway sends the text in the box and keeps its retry flags
+- [x] 4.4 A queued reply uses an answer for one attempt only

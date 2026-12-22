@@ -316,6 +316,31 @@ export interface CommsRevisionAttemptResult {
  * - Emits a warning (never definite-failure copy) for uncertain outcomes.
  * - Clears `clientRequestId` only on success or definite pre-dispatch failure (`dispatchFailedBeforeDelivery`).
  */
+/** How a revision was asked when the server answered with a question: a retry keeps its flags and ID. */
+export interface CommsRevisionRetry {
+  allowRetry: true;
+  confirmNotDelivered?: boolean;
+  overrideClientRequestId?: string;
+}
+
+/**
+ * What "Ask for the change anyway" sends: the text in the box now, or the asked text when the box is
+ * empty. A retry of an uncertain request keeps its retry flags and request ID while the text is the
+ * same, so it is not blocked as uncertain again; edited text is a new request.
+ */
+export function laterRevisionRequest(
+  ask: { note?: string; retry?: CommsRevisionRetry; activity: { messageId: string } },
+  boxNote: string
+): { note: string; opts: { sendAnyway: string; allowRetry?: boolean; confirmNotDelivered?: boolean; overrideClientRequestId?: string } } {
+  const asked = (ask.note ?? '').trim();
+  const note = boxNote.trim() || asked;
+  const sameRequest = note === asked && ask.retry;
+  return {
+    note,
+    opts: { sendAnyway: ask.activity.messageId, ...(sameRequest ? ask.retry : {}) },
+  };
+}
+
 export async function executeCommsRevisionRequest(args: {
   item: CommsItem;
   note: string;
@@ -577,6 +602,7 @@ export function CommsView({
     mode: 'send' | 'revise';
     activity: DraftLaterActivity;
     note?: string;
+    retry?: CommsRevisionRetry;
     target?: { id: string; contact: string; channel: string; workspace: string; bodyHash: string; eventId: string | null; notDelivered?: boolean };
   } | null>(null);
   const handledJumpNonceRef = useRef<number | null>(null);
@@ -909,7 +935,21 @@ export function CommsView({
         sendAnyway: opts?.sendAnyway,
       });
       if (result.outcome === 'asked' && result.laterActivity) {
-        setLaterAsk({ id: item.id, mode: 'revise', activity: result.laterActivity, note: text });
+        setLaterAsk({
+          id: item.id,
+          mode: 'revise',
+          activity: result.laterActivity,
+          note: text,
+          ...(opts?.allowRetry
+            ? {
+                retry: {
+                  allowRetry: true as const,
+                  confirmNotDelivered: opts.confirmNotDelivered,
+                  overrideClientRequestId: opts.overrideClientRequestId ?? result.clientRequestId,
+                },
+              }
+            : {}),
+        });
       } else if (result.outcome === 'sent') {
         setLaterAsk((prev) => (prev?.id === item.id ? null : prev));
         setUncertainRevision((prev) => (prev?.commsId === item.id ? null : prev));
@@ -1305,7 +1345,8 @@ export function CommsView({
                         onSendAnyway={() => {
                           const ask = activeLaterAsk;
                           if (ask.mode === 'revise') {
-                            void requestRevision(active, ask.note ?? '', { sendAnyway: ask.activity.messageId });
+                            const next = laterRevisionRequest(ask, revisionNote);
+                            void requestRevision(active, next.note, next.opts);
                           } else if (ask.target) {
                             confirmDraftSent(ask.target, ask.activity.messageId).catch((err: unknown) => {
                               if (err instanceof ApiError && err.laterActivity) return;

@@ -702,6 +702,61 @@ describe('the cases the second review blocked on', { timeout: 60_000 }, () => {
   });
 });
 
+describe('the third review of the draft question', { timeout: 60_000 }, () => {
+  const at = (ms: number) => new Date(Date.now() + 1000 + ms).toISOString();
+  const draftFor = (who: string, channel: string, body: string) =>
+    `**Draft for ${who}, ${channel}**\n\n${body}\n\nNEEDS YOU\nNeeds operator: Approve the note\nDefault: Hold it`;
+
+  it('asks about a newer draft for a contact whose name is outside ASCII', async () => {
+    seedOpenAsks();
+    publish('m-elodie-1', draftFor('Élodie Durand', 'Email', 'Bonjour Élodie, the first version.'), t1);
+    await startServer();
+    const draft = pendingDrafts().find((d) => d.contact === 'Élodie Durand');
+    expect(draft).toBeDefined();
+    publish('m-elodie-2', draftFor('ÉLODIE DURAND', 'Email', 'Bonjour Élodie, the second version.'), at(0));
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft!.id), 'draft');
+    expect(asked.messageId).toBe(shaped('m-elodie-2'));
+    expect(sends()).toEqual([]);
+  });
+
+  it('finds an Email replacement behind more than ten later WhatsApp drafts for the same person', async () => {
+    const draft = await draftServer();
+    publish('m-replacement', draftFor('Alex', 'Email', 'Hello Alex, the replacement note.'), at(0));
+    for (let i = 1; i <= 12; i += 1) {
+      publish(`m-whatsapp-${i}`, draftFor('Alex', 'WhatsApp', `Hi Alex, WhatsApp note ${i}.`), at(i * 10));
+    }
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'draft');
+    expect(asked.messageId).toBe(shaped('m-replacement'));
+    expect(sends()).toEqual([]);
+  });
+
+  it('asks when more later drafts came than one read holds and none of them is for this person and channel', async () => {
+    const draft = await draftServer();
+    publish('m-replacement-old', draftFor('Alex', 'Email', 'Hello Alex, an older replacement.'), at(0));
+    for (let i = 1; i <= 101; i += 1) {
+      publish(`m-busy-${i}`, draftFor('Alex', 'WhatsApp', `Hi Alex, busy note ${i}.`), at(i * 10));
+    }
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'draft');
+    expect(asked.messageId).toBe(shaped('m-busy-101'));
+    expect(sends()).toEqual([]);
+  });
+
+  it('finds a DONE behind more than ten later messages that only mention DONE', async () => {
+    const draft = await draftServer();
+    seedMessage('m-done-real', 'th-run', 'assistant', 'Sent it myself.\n\nDONE\nNeeds operator: nothing\nDefault: none', at(0), 'run-1');
+    for (let i = 1; i <= 12; i += 1) {
+      seedMessage(`m-mentions-done-${i}`, 'th-run', 'assistant', `Step ${i} is DONE, more to come.`, at(i * 10), 'run-1');
+    }
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'done');
+    expect(asked.messageId).toBe(shaped('m-done-real'));
+    expect(sends()).toEqual([]);
+  });
+});
+
 describe('a draft confirmed from the Inbox', { timeout: 60_000 }, () => {
   it('asks about later activity, and I sent this one sends', async () => {
     const draft = await draftServer();

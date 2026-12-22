@@ -22,6 +22,14 @@ When a live message the server did not send, a live later draft for the same per
 - **WHEN** a later Email draft for the same person mentions "updated venue hours"
 - **THEN** the confirm asks once, and I sent this one confirms it
 
+#### Scenario: Contact name outside ASCII
+- **WHEN** a newer Email draft names the person with letters outside ASCII in another case
+- **THEN** the confirm asks about it
+
+#### Scenario: More later drafts than one read holds
+- **WHEN** more than 100 later drafts follow and none is for this person and channel
+- **THEN** the confirm asks and nothing is sent
+
 #### Scenario: Rolled-back later message
 - **WHEN** the only later message belongs to a rolled-back run, linked only through its turn item
 - **THEN** the draft sends
@@ -39,6 +47,10 @@ When the source holds the draft and nothing live came after it, the server SHALL
 
 ### Requirement: Send Anyway Names What The Operator Saw
 A request with `sendAnyway` SHALL send only when it names the newest later message by ID. When a newer one arrived, the server SHALL ask again about it. The answer SHALL NOT be stored.
+
+#### Scenario: An answer is used once
+- **WHEN** a queued reply that carried an answer fails and is retried by hand, also after a reload
+- **THEN** the retry goes without the answer, so the server asks again if something still came after the draft
 
 #### Scenario: Something newer arrived
 - **WHEN** the operator chooses I sent this one after another later message arrived
