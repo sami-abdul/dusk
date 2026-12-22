@@ -23,19 +23,37 @@ vi.mock('../collectors/trackers.js', () => ({
   collectLinearTrackers: vi.fn(async () => ({ items: [], error: null })),
   collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
 }));
+// Pushes are recorded, never delivered. A card counts as due until it was pushed once.
+const pushed = vi.hoisted(() => ({
+  threads: [] as (string | null)[],
+  fingerprints: new Set<string>(),
+  /** Cards whose push reaches no device: tried, never recorded as sent. */
+  undeliverable: new Set<string>(),
+  tries: [] as (string | null)[],
+}));
 vi.mock('../services/push.js', () => ({
   PushService: class {
     getPublicKey() {
       return null;
     }
-    async notifyForCard() {
-      return false;
+    wouldNotify(card: { fingerprint: string }) {
+      return !pushed.fingerprints.has(card.fingerprint);
+    }
+    async notifyForCard(card: { fingerprint: string; threadId: string | null }) {
+      if (pushed.fingerprints.has(card.fingerprint)) return false;
+      pushed.tries.push(card.threadId);
+      if (pushed.undeliverable.has(card.fingerprint)) return false;
+      pushed.fingerprints.add(card.fingerprint);
+      pushed.threads.push(card.threadId);
+      return true;
     }
   },
 }));
 
 // A stand-in reader: logs each query, answers it from the stand-in database, and fails or cuts the
-// fingerprint read when a flag file says so.
+// fingerprint read when a flag file says so. With a freeze-mark flag, the fingerprint answers as it did
+// the first time after the flag was set, so a test can change T3 without the fingerprint seeing it.
+// Any other command is a send: it is logged and answered as a delivered message.
 const fixtureCli = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -53,6 +71,18 @@ if (args[0] === 'sql') {
     process.stderr.write('database is locked');
     process.exit(2);
   }
+  if (query.includes('AS request_kind') && fs.existsSync(file('fail-requests'))) {
+    process.stderr.write('no such table: orchestration_v2_projection_turn_items');
+    process.exit(2);
+  }
+  if (!isMark && fs.existsSync(file('fail-reads'))) {
+    process.stderr.write('database is locked');
+    process.exit(2);
+  }
+  if (isMark && fs.existsSync(file('frozen-mark.json'))) {
+    process.stdout.write(fs.readFileSync(file('frozen-mark.json'), 'utf8'));
+    process.exit(0);
+  }
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
   let rows = db.prepare(query).all();
@@ -60,11 +90,13 @@ if (args[0] === 'sql') {
   if (isMark && fs.existsSync(file('partial-mark'))) {
     rows = rows.map((row) => { const copy = { ...row }; delete copy[Object.keys(copy)[0]]; return copy; });
   }
+  if (isMark && fs.existsSync(file('freeze-mark'))) fs.writeFileSync(file('frozen-mark.json'), JSON.stringify(rows));
   const maxIdx = args.indexOf('--max-rows');
   const maxRows = maxIdx !== -1 ? Number(args[maxIdx + 1]) : 400;
   process.stdout.write(JSON.stringify(rows.slice(0, maxRows)));
   if (rows.length === 0) process.exitCode = 1;
 } else {
+  fs.appendFileSync(file('cli-calls.log'), JSON.stringify(args) + '\\n');
   process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
 }
 `;
@@ -97,6 +129,28 @@ async function readsDuring(fn: () => Promise<unknown>): Promise<string[]> {
 }
 
 const isMark = (query: string) => query.includes(T3_CHANGE_MARK_TAG);
+
+/** Commands sent to T3 other than history reads. */
+function sends(): string[][] {
+  if (!fs.existsSync(file('cli-calls.log'))) return [];
+  return fs.readFileSync(file('cli-calls.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[]);
+}
+
+/** From here on, the fingerprint keeps the answer it gives on its next read. */
+async function freezeFingerprint() {
+  fs.writeFileSync(file('freeze-mark'), '');
+  await server!.sync.syncNow(true, { cached: true });
+  fs.rmSync(file('freeze-mark'));
+  expect(fs.existsSync(file('frozen-mark.json'))).toBe(true);
+}
+
+/** Moves the wall clock and the monotonic clock by different amounts. */
+function moveClocks(wallMs: number, monotonicMs: number) {
+  const wall = Date.now();
+  const mono = performance.now();
+  vi.spyOn(Date, 'now').mockReturnValue(wall + wallMs);
+  vi.spyOn(performance, 'now').mockReturnValue(mono + monotonicMs);
+}
 
 function seedThread(id: string, title: string, updatedAt = t0, extraPayload: Record<string, unknown> = {}) {
   projection
@@ -202,15 +256,22 @@ function seedOpenAsks() {
 const openCardThreads = () =>
   new Set(server!.store.listCards('open').map((card) => card.threadId).filter(Boolean) as string[]);
 
-/** A server after two full reads: the second one reads with the asks the first one filed. */
+/**
+ * A server after two full reads: the second one reads with the asks the first one filed and pushes
+ * them, so no push is due when a test starts.
+ */
 async function startServer() {
   server = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config, uploadsDir: dir });
   await server.sync.syncNow(false);
-  await server.sync.syncNow(false);
+  await server.sync.syncNow(true);
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  pushed.threads.length = 0;
+  pushed.fingerprints.clear();
+  pushed.undeliverable.clear();
+  pushed.tries.length = 0;
   toolCalls = 0;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-reads-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('config.json'));
@@ -355,8 +416,7 @@ describe('reads of T3 history while threads run', () => {
   it('reads everything again on a watch tick after five minutes', async () => {
     seedOpenAsks();
     await startServer();
-    const realNow = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(realNow + 5 * 60_000 + 1_000);
+    moveClocks(5 * 60_000 + 1_000, 5 * 60_000 + 1_000);
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
@@ -365,8 +425,7 @@ describe('reads of T3 history while threads run', () => {
   it('reads everything again on the 30-second sync after five minutes, even with no change at all', async () => {
     seedOpenAsks();
     await startServer();
-    const realNow = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(realNow + 5 * 60_000 + 1_000);
+    moveClocks(5 * 60_000 + 1_000, 5 * 60_000 + 1_000);
     const reads = await readsDuring(() => server!.sync.syncNow(true, { cached: true }));
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
   });
@@ -519,5 +578,278 @@ describe('asks closed in T3 close here on the next watch tick', () => {
     bumpDbMtime(12000);
     expect((await server!.sync.syncT3Fast()).ran).toBe(true);
     expect(openCardThreads().has('th-run')).toBe(true);
+  });
+});
+
+describe('sends and pushes decide on a fresh read', () => {
+  const DRAFT_ONE =
+    '**Draft for Alex, Email**\n\nHello Alex, the first version of the note.\n\nNEEDS YOU\nNeeds operator: Approve the note\nDefault: Hold it';
+  const DRAFT_TWO =
+    'Discard the previous draft.\n\n**Draft for Alex, Email**\n\nHello Alex, the second version of the note.\n\nNEEDS YOU\nNeeds operator: Approve the note\nDefault: Hold it';
+
+  /** An assistant message a running run has published: its turn item is complete. */
+  const publish = (id: string, text: string, at: string) => {
+    seedMessage(id, 'th-run', 'assistant', text, at, 'run-1');
+    seedTurnItem(`ti-${id}`, 'th-run', 'assistant_message', 'completed', at, { runId: 'run-1', messageId: id });
+  };
+
+  const pendingDrafts = () => server!.store.listComms().filter((c) => c.state === 'pending_review');
+
+  it('shows a draft written during a running run on the next watch tick', async () => {
+    seedOpenAsks();
+    publish('m-d1', DRAFT_ONE, t1);
+    await startServer();
+    expect(pendingDrafts().map((c) => c.preview)).toEqual([expect.stringContaining('first version')]);
+    busyThreadWrite();
+    await server!.sync.syncT3Fast();
+    publish('m-d2', DRAFT_TWO, t2);
+    bumpDbMtime(9000);
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+    expect(pendingDrafts().map((c) => c.preview)).toEqual([expect.stringContaining('second version')]);
+  });
+
+  it('refuses to confirm a draft replaced in T3 even when the fingerprint did not see it', async () => {
+    seedOpenAsks();
+    publish('m-d1', DRAFT_ONE, t1);
+    await startServer();
+    const [oldDraft] = pendingDrafts();
+    await freezeFingerprint();
+    publish('m-d2', DRAFT_TWO, t2);
+    bumpDbMtime(9000);
+    await server!.sync.syncT3Fast();
+    await server!.sync.syncNow(true, { cached: true });
+    expect(server!.store.getCommsById(oldDraft.id)?.state).toBe('pending_review');
+    const res = await server!.app.inject({
+      method: 'POST',
+      url: `/api/comms/${encodeURIComponent(oldDraft.id)}/confirm`,
+      payload: { action: 'approved_sent' },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(sends()).toEqual([]);
+  });
+
+  const post = (url: string, payload: Record<string, unknown>) => server!.app.inject({ method: 'POST', url, payload });
+
+  it.each([
+    ['reply', { message: 'Use Redis.' }],
+    ['decide', { decisions: [{ index: 0, choice: 'default' }] }],
+    ['take-default', {}],
+  ] as const)('checks the ask in T3 itself before %s, past anything kept', async (route, payload) => {
+    seedOpenAsks();
+    await startServer();
+    await freezeFingerprint();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-ask')!;
+    fs.writeFileSync(file('fail-reads'), '');
+    const failing = await post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, payload);
+    expect(failing.statusCode).toBe(503);
+    fs.rmSync(file('fail-reads'));
+    // Answered in T3 meanwhile: the fingerprint cannot see it, the check before sending can.
+    seedMessage('m-reply', 'th-ask', 'user', 'Use Redis for the cache.', new Date().toISOString());
+    bumpDbMtime(9000);
+    const res = await post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, payload);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain('in T3');
+    expect(sends()).toEqual([]);
+  });
+
+  it('refuses to send a replaced draft back for revision', async () => {
+    seedOpenAsks();
+    publish('m-d1', DRAFT_ONE, t1);
+    await startServer();
+    const [oldDraft] = pendingDrafts();
+    await freezeFingerprint();
+    publish('m-d2', DRAFT_TWO, t2);
+    bumpDbMtime(9000);
+    await server!.sync.syncNow(true, { cached: true });
+    const res = await post(`/api/comms/${encodeURIComponent(oldDraft.id)}/action`, {
+      action: 'request_revision',
+      revisionNote: 'Shorter, please.',
+    });
+    expect(res.statusCode).toBe(409);
+    expect(sends()).toEqual([]);
+  });
+
+  it('sends nothing for a draft when the read before it fails', async () => {
+    seedOpenAsks();
+    publish('m-d1', DRAFT_ONE, t1);
+    await startServer();
+    const [draft] = pendingDrafts();
+    // T3 changed since the last read, so the confirm must read it first.
+    bumpDbMtime(9000);
+    fs.writeFileSync(file('fail-reads'), '');
+    const res = await post(`/api/comms/${encodeURIComponent(draft.id)}/confirm`, { action: 'approved_sent' });
+    expect(res.statusCode).toBe(503);
+    expect(sends()).toEqual([]);
+  });
+
+  it('pushes only after a fresh read, so a thread renamed to an excluded title gets no push', async () => {
+    seedOpenAsks();
+    seedThread('th-general', 'General', t0);
+    seedMessage('m-general', 'th-general', 'assistant', ASK.replace('cache backend', 'release day'), t0);
+    // Quiet until the general ask exists, so its first push is still due.
+    await startServer();
+    pushed.fingerprints.clear();
+    pushed.threads.length = 0;
+    for (const card of server!.store.listCards('open')) {
+      if (card.threadId !== 'th-general') pushed.fingerprints.add(card.fingerprint);
+    }
+    await freezeFingerprint();
+    pushed.threads.length = 0;
+    seedThread('th-general', 'Private', t0);
+    bumpDbMtime(9000);
+    await server!.sync.syncNow(true, { cached: true });
+    await vi.waitFor(async () => {
+      expect(server!.store.listCards('open').some((c) => c.threadId === 'th-general')).toBe(false);
+    });
+    expect(pushed.threads).not.toContain('th-general');
+  });
+
+  it('pushes a due card from a sync that reused kept answers, after a fresh read', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-ask')!;
+    pushed.fingerprints.delete(card.fingerprint);
+    pushed.threads.length = 0;
+    const reads = await readsDuring(async () => {
+      await server!.sync.syncNow(true, { cached: true });
+      await vi.waitFor(() => expect(pushed.threads).toContain('th-ask'));
+    });
+    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+  });
+});
+
+describe('fresh reads stay bounded', () => {
+  const DRAFT =
+    '**Draft for Alex, Email**\n\nHello Alex, a short note.\n\nNEEDS YOU\nNeeds operator: Approve the note\nDefault: Hold it';
+
+  it('confirms a draft when only the pending requests read fails, as on an older T3', async () => {
+    seedOpenAsks();
+    seedMessage('m-draft', 'th-run', 'assistant', DRAFT, t1, 'run-1');
+    seedTurnItem('ti-m-draft', 'th-run', 'assistant_message', 'completed', t1, { runId: 'run-1', messageId: 'm-draft' });
+    await startServer();
+    const [draft] = server!.store.listComms().filter((c) => c.state === 'pending_review');
+    fs.writeFileSync(file('fail-requests'), '');
+    bumpDbMtime(9000);
+    const res = await server!.app.inject({
+      method: 'POST',
+      url: `/api/comms/${encodeURIComponent(draft.id)}/confirm`,
+      payload: { action: 'approved_sent' },
+    });
+    // It gets past the read to the send, which this stand-in folder cannot make.
+    expect([409, 503], res.body).not.toContain(res.statusCode);
+    expect(res.json().error).toMatch(/t3 command cannot reach/);
+  });
+
+  it('retries a read that keeps failing once per database change, not on every tick', async () => {
+    seedOpenAsks();
+    await startServer();
+    fs.writeFileSync(file('fail-workers'), '');
+    setStatus('turn_items', 'req-approve', 'completed');
+    bumpDbMtime(9000);
+    await server!.sync.syncT3Fast();
+    const retry = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(retry.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    for (let i = 0; i < 3; i += 1) {
+      expect(await readsDuring(() => server!.sync.syncT3Fast())).toEqual([]);
+    }
+  });
+
+  it('reads once for an alert that reaches no device, not on every sync', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-ask')!;
+    pushed.fingerprints.delete(card.fingerprint);
+    pushed.undeliverable.add(card.fingerprint);
+    pushed.tries.length = 0;
+    pushed.threads.length = 0;
+    await server!.sync.syncNow(true, { cached: true });
+    await vi.waitFor(() => expect(pushed.tries).toContain('th-ask'));
+    const later = await readsDuring(async () => {
+      await server!.sync.syncNow(true, { cached: true });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(later.filter((q) => !isMark(q))).toEqual([]);
+    expect(pushed.threads).not.toContain('th-ask');
+  });
+});
+
+describe('the fingerprint and kept answers stay honest', () => {
+  it('sees a thread renamed to a title of the same length', async () => {
+    seedOpenAsks();
+    seedThread('th-general', 'General', t0);
+    await startServer();
+    busyThreadWrite();
+    await server!.sync.syncT3Fast();
+    seedThread('th-general', 'Private', t0);
+    bumpDbMtime(9000);
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+  });
+
+  it('closes a question that finished and then lost its row in T3', async () => {
+    seedOpenAsks();
+    seedThread('th-progress', 'Alpha Progress', t0);
+    seedTurnItem('req-progress', 'th-progress', 'user_input_request', 'in_progress', t0, {
+      requestId: 'req-progress',
+      questions: [{ id: 'q1', header: 'Size', question: 'Which size?', options: [{ label: 'Small' }] }],
+    });
+    await startServer();
+    expect(openCardThreads().has('th-progress')).toBe(true);
+    busyThreadWrite();
+    await server!.sync.syncT3Fast();
+    setStatus('turn_items', 'req-progress', 'completed');
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-progress'`).run();
+    bumpDbMtime(9000);
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+    await server!.sync.syncNow(false);
+    expect(openCardThreads().has('th-progress')).toBe(false);
+  });
+
+  it('opens a removed question again when T3 lists it as waiting again', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-question')!;
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-question'`).run();
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCardById(card.id)?.status).toBe('open');
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_removed' });
+    seedTurnItem('req-question', 'th-question', 'user_input_request', 'waiting', t0, {
+      requestId: 'req-question',
+      questions: [{ id: 'q1', header: 'Region', question: 'Which region?', options: [{ label: 'East' }] }],
+    });
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCardById(card.id)?.status).toBe('open');
+  });
+
+  it('lets kept answers expire five minutes after they were read when the wall clock moves back', async () => {
+    seedOpenAsks();
+    await startServer();
+    moveClocks(-55 * 60_000, 5 * 60_000 + 1_000);
+    busyThreadWrite();
+    const reads = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+  });
+
+  it('reads on the next watch tick after a failed read, with no database change', async () => {
+    seedOpenAsks();
+    await startServer();
+    fs.writeFileSync(file('fail-workers'), '');
+    // A change the fingerprint sees, so the tick reads, and one of its reads fails.
+    setStatus('turn_items', 'req-approve', 'completed');
+    bumpDbMtime(9000);
+    const failing = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(failing.some((query) => query.includes('projection_subagents'))).toBe(true);
+    fs.rmSync(file('fail-workers'));
+    const reads = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+  });
+
+  it('reads on the next watch tick after the reader was replaced, with no database change', async () => {
+    seedOpenAsks();
+    await startServer();
+    fs.rmSync(file('t3.cjs'));
+    fs.writeFileSync(file('t3.cjs'), fixtureCli + '\n// replaced\n', { mode: 0o700 });
+    const reads = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
   });
 });

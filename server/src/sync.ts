@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
-import { t3HistoryAvailable } from './adapters/t3-history.js';
+import { readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
@@ -24,8 +24,12 @@ import {
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
+  t3DraftSourceSuperseded,
   resolveStoredCardsFromThreadEval,
   T3KeptReads,
+  T3_KEPT_READ_MAX_AGE_MS,
+  T3_WATCHED_ROWS_MAX,
+  type T3WatchedRows,
   withT3KeptReads,
   type T3CollectionResult,
   type ThreadAskEvalResult,
@@ -78,6 +82,12 @@ export interface T3FastWatchResult {
   dbChanged: boolean;
   changedThreadIds: string[];
   snapshot?: DashboardSnapshot;
+  /** Set when the pass ran and its read of T3 history failed, so what it filed may be stale. */
+  readError?: string;
+  /** Threads whose run and item details could not be read in the pass, so their drafts may be stale. */
+  unreadThreadIds?: ReadonlySet<string>;
+  /** Threads the pass read, whose drafts it filed again. */
+  scannedThreadIds?: ReadonlySet<string>;
 }
 
 const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
@@ -137,6 +147,21 @@ export class SyncEngine {
    * tick and the 30-second sync reuses them while it holds, for five minutes at most.
    */
   private readonly t3Kept = new T3KeptReads();
+  /** The reader, database and profile the last fingerprint was read with. Another one reads again. */
+  private lastReaderKey: string | null = null;
+  /** A sync held back alerts it decided on kept answers; a fresh read sends them. */
+  private freshReadForPushOwed = false;
+  /**
+   * Whether what the inbox shows of T3 may lag T3: a tick skipped on the fingerprint, or a sync
+   * reused kept answers, since the last pass that read everything.
+   */
+  private t3ViewMayLag: boolean;
+  /** The database signature an owed read was last retried at, so a read that keeps failing retries once per change. */
+  private owedRetrySig: string | null = null;
+  /** When a fresh read last ran for each held alert, so one that keeps failing to deliver reads once per window. */
+  private readonly freshPushReads = new Map<string, number>();
+  /** Held alerts waiting for the fresh read that sends them. */
+  private readonly pendingFreshPushKeys = new Set<string>();
   private trackerFailureSince = new Map<string, number>();
   /** When each tracker's reads began coming back incomplete, cleared by the first complete read. */
   private trackerIncompleteSince = new Map<'linear' | 'plane', { since: number; lastSeen: number; account: string | null }>();
@@ -161,6 +186,9 @@ export class SyncEngine {
   ) {
     this.adapters = adapters ?? createHostAdapters(config, voice);
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
+    // A store an earlier server synced may hold drafts that one filed from kept answers, so sends read
+    // T3 first until a pass of this server has read everything.
+    this.t3ViewMayLag = this.store.getMeta('last_synced_at') !== null;
   }
 
   subscribe(fn: (snapshot: DashboardSnapshot) => void): () => void {
@@ -237,12 +265,38 @@ export class SyncEngine {
    * Alerts for every open card. The push log drops a card already delivered, and a card held back
    * in quiet hours goes once they end.
    */
-  private pushOpenCards(only: (card: InboxCard) => boolean = () => true): void {
+  private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
+    const filter = this.contexts.pushFilter();
+    let stored = this.store.listCards('open').filter(filter).filter(only);
+    // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
+    // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
+    // only after T3 is read again.
+    if (decidedOnKeptReads && t3HistoryAvailable(this.config)) {
+      const held = stored.filter((card) => card.threadId && (this.push.wouldNotify?.(card) ?? true));
+      if (held.length > 0) {
+        const heldIds = new Set(held.map((card) => card.id));
+        stored = stored.filter((card) => !heldIds.has(card.id));
+        // An alert that a fresh read already tried, and that did not reach a device, waits for the
+        // next read of everything, at most five minutes away, so a push that keeps failing does not
+        // read T3 on every sync.
+        const now = performance.now();
+        for (const [key, at] of this.freshPushReads) {
+          if (now - at >= T3_KEPT_READ_MAX_AGE_MS || now < at) this.freshPushReads.delete(key);
+        }
+        for (const card of held) {
+          const key = `${card.fingerprint}:${card.askCreatedAt}`;
+          if (this.freshPushReads.has(key)) continue;
+          this.pendingFreshPushKeys.add(key);
+          this.freshReadForPushOwed = true;
+        }
+      }
+    }
     const openPushCandidates = [
-      ...this.store.listCards('open'),
-      // Paired machines' asks wait in their own table. They alert through the same filter.
-      ...(this.environmentPushCards?.() ?? []),
-    ].filter(this.contexts.pushFilter()).filter(only);
+      ...stored,
+      // Paired machines' asks wait in their own table, read from their own stream, not from kept
+      // answers. They alert through the same filter.
+      ...(this.environmentPushCards?.() ?? []).filter(filter).filter(only),
+    ];
     if (openPushCandidates.length === 0) return;
     const pushBatch = Promise.allSettled(
       openPushCandidates.map((card) =>
@@ -404,7 +458,10 @@ export class SyncEngine {
    * are marked done.
    */
   private listOpenOrParkedT3ThreadIds(): string[] {
-    const ids = new Set<string>(this.store.listOpenT3ThreadIds());
+    // A draft's thread is read on every pass, ahead of open cards under the reader's cap, so a draft
+    // replaced there is retired before it can be sent.
+    const ids = new Set<string>(this.store.listPendingDraftThreadIds());
+    for (const threadId of this.store.listOpenT3ThreadIds()) ids.add(threadId);
     for (const c of this.store.listCards('done')) {
       if (
         c.resolutionNote === 'capped_by_per_thread_limit' &&
@@ -1088,7 +1145,7 @@ export class SyncEngine {
    * on changed reads nothing more, while the answers kept from the last read are under five minutes
    * old. `force` reads even when the database did not change; `fresh` reads everything again.
    */
-  async syncT3Fast(opts?: { force?: boolean; fresh?: boolean }): Promise<T3FastWatchResult> {
+  async syncT3Fast(opts?: { force?: boolean; fresh?: boolean; pushAfter?: boolean }): Promise<T3FastWatchResult> {
     if (this.closing || (this.inFlight && !this.readingAccounts) || this.fastInFlight) {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
@@ -1097,24 +1154,36 @@ export class SyncEngine {
       currentSig !== null &&
       this.lastT3DbSignature !== null &&
       currentSig !== this.lastT3DbSignature;
+    // A read that failed, or a reader replaced, is read again on the next tick, also when the
+    // database file did not change since.
+    // A read that fails every time, such as one an older T3 cannot answer, retries once per database
+    // change, not on every tick.
+    const readerChanged = readerProfileKey(this.config) !== this.lastReaderKey;
+    if (!this.t3Kept.owed) this.owedRetrySig = null;
+    const retryOwed = this.t3Kept.owed && t3HistoryAvailable(this.config) && this.owedRetrySig !== currentSig;
     if (
       !opts?.force &&
+      !readerChanged &&
+      !retryOwed &&
       currentSig !== null &&
       currentSig === this.lastT3DbSignature
     ) {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
+    if (retryOwed) this.owedRetrySig = currentSig;
 
     // Taken when the read starts: a full pass that may alert was waiting on account reads then.
     const alertWhenDone = this.alertDuringAccountReads;
     const fresh = Boolean(opts?.force || opts?.fresh);
+    const pushAfter = Boolean(opts?.pushAfter);
     const pass = (async (): Promise<T3FastWatchResult> => {
-      const mark = await readT3ChangeMark(this.config);
+      const mark = await this.readT3Mark();
       if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
       if (!fresh && this.t3Kept.holds(mark)) {
         // T3 wrote only what asks do not depend on, such as a step of a running thread. An open
         // thread view still hears that T3 changed, so its timeline refreshes.
         if (currentSig !== null) this.lastT3DbSignature = currentSig;
+        this.t3ViewMayLag = true;
         if (dbChanged) {
           this.emitTimelineUpdated({ threadIds: [], dbChanged: true, updatedAt: new Date().toISOString() });
         }
@@ -1122,7 +1191,9 @@ export class SyncEngine {
       }
       this.t3Kept.start(mark);
       try {
-        return await withT3KeptReads(this.t3Kept, () => this.runFastT3Pass(currentSig, dbChanged, alertWhenDone));
+        return await withT3KeptReads(this.t3Kept, () =>
+          this.runFastT3Pass(currentSig, dbChanged, alertWhenDone, pushAfter)
+        );
       } catch (err) {
         // A pass that threw filed nothing, so the next tick must not skip on what it kept.
         this.t3Kept.reset();
@@ -1141,7 +1212,8 @@ export class SyncEngine {
   private async runFastT3Pass(
     currentSig: string | null,
     dbChanged: boolean,
-    alertWhenDone: boolean
+    alertWhenDone: boolean,
+    pushAfter = false
   ): Promise<T3FastWatchResult> {
     {
       this.settledDuringSync.clear();
@@ -1314,8 +1386,25 @@ export class SyncEngine {
       const changed = snapshotChanged || changedThreadIds.length > 0 || dbChanged;
       // A full pass waiting on account reads would alert these asks only after them. They go now,
       // also when the account reads ended while this read was out.
-      if (changed && (alertWhenDone || this.alertDuringAccountReads) && !this.closing) {
-        this.pushOpenCards((card) => Boolean(card.threadId));
+      // Pending requests read on their own, and an older T3 cannot answer them, so only the history
+      // read decides whether the pass read T3. A thread whose details failed is listed apart.
+      const readError = t3Res.t3Error ?? undefined;
+      const unreadThreadIds = new Set<string>();
+      for (const [threadId, input] of t3Res.threadEvalInputsByThread ?? []) {
+        if (input.metadataUnavailable) unreadThreadIds.add(threadId);
+      }
+      // The pending requests read does not count, as for readError, but a thread whose details failed does.
+      if (!readError && unreadThreadIds.size === 0) this.t3ViewMayLag = false;
+      // An alert a sync held back goes after this read, which read everything again. A read that
+      // failed sends nothing it held, and the next sync decides again.
+      const sendHeld = pushAfter && !readError;
+      if (((changed && (alertWhenDone || this.alertDuringAccountReads)) || sendHeld) && !this.closing) {
+        // A card whose thread, or whose request, this read could not read waits for the next one.
+        this.pushOpenCards((card) =>
+          Boolean(card.threadId) &&
+          !unreadThreadIds.has(card.threadId!) &&
+          !(runtime.error && card.metadata?.t3RuntimeRequest && !card.threadId!.startsWith('@'))
+        );
       }
       return {
         ran: true,
@@ -1323,6 +1412,9 @@ export class SyncEngine {
         dbChanged,
         changedThreadIds,
         snapshot,
+        ...(readError ? { readError } : {}),
+        unreadThreadIds,
+        scannedThreadIds: new Set(t3Res.threadEvalInputsByThread?.keys() ?? []),
       };
     }
   }
@@ -1369,6 +1461,10 @@ export class SyncEngine {
       const passPromise = this.runSyncPass(allowPush, keep).finally(() => {
         if (this.inFlight === passPromise) {
           this.inFlight = null;
+        }
+        if (this.freshReadForPushOwed && !this.queuedResync && !this.closing) {
+          this.freshReadForPushOwed = false;
+          void this.freshReadThenPush().catch((err) => console.warn('[sync] T3 read before alerts failed:', err));
         }
         if (this.queuedResync && !this.closing) {
           const nextPush = this.queuedNotifyPush;
@@ -1595,11 +1691,13 @@ export class SyncEngine {
     }
     if (this.closing) return this.buildSnapshot();
     // The fingerprint is read before anything else, so a change made during the reads shows next time.
-    const mark = await readT3ChangeMark(this.config);
+    const mark = await this.readT3Mark();
     if (this.closing) return this.buildSnapshot();
-    if (!cached || !this.t3Kept.holds(mark)) this.t3Kept.start(mark);
+    const reusing = cached && this.t3Kept.holds(mark);
+    if (reusing) this.t3ViewMayLag = true;
+    else this.t3Kept.start(mark);
     try {
-      return await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, accountReads));
+      return await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, accountReads, reusing));
     } catch (err) {
       // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
       this.t3Kept.reset();
@@ -1615,10 +1713,79 @@ export class SyncEngine {
     this.t3Kept.reset();
   }
 
+  /** The fingerprint, with the rows open cards and pending drafts rest on, and the reader it was read with. */
+  private readT3Mark(): Promise<string | null> {
+    this.lastReaderKey = readerProfileKey(this.config);
+    return readT3ChangeMark(this.config, this.t3WatchedRows());
+  }
+
+  /** The request items and messages pending drafts and open, snoozed and hidden cards rest on. */
+  private t3WatchedRows(): T3WatchedRows {
+    return this.store.listT3WatchedRows(T3_WATCHED_ROWS_MAX);
+  }
+
+  /** Reads T3 again, past the fingerprint, and sends the alerts a sync held back on kept answers. */
+  private async freshReadThenPush(): Promise<void> {
+    for (let attempt = 0; attempt < 3 && !this.closing; attempt += 1) {
+      if (this.fastInFlight) await this.fastInFlight.catch(() => undefined);
+      // A sync running now reads and alerts on its own, and hands this back when it reused answers.
+      if (this.inFlight && !this.readingAccounts) {
+        this.freshReadForPushOwed = true;
+        return;
+      }
+      if ((await this.syncT3Fast({ force: true, pushAfter: true })).ran) {
+        const now = performance.now();
+        for (const key of this.pendingFreshPushKeys) this.freshPushReads.set(key, now);
+        this.pendingFreshPushKeys.clear();
+        return;
+      }
+    }
+    // No read ran, so the held alerts are not counted as tried: the next sync holds them and asks again.
+    this.pendingFreshPushKeys.clear();
+  }
+
+  /**
+   * Reads T3 again, past the fingerprint and anything kept, before something is sent on what the
+   * inbox shows, so a draft or ask replaced in T3 is not sent. It reads when what the inbox shows may
+   * lag T3: a tick skipped on the fingerprint or a sync reused kept answers since the last full read,
+   * or the database changed since. Otherwise the last read was a full one of T3 as it is now. Without
+   * the reader nothing is kept. Fails when the read fails, so the caller sends nothing.
+   */
+  async readT3BeforeSend(
+    threadId: string,
+    sourceMessageId?: string | null
+  ): Promise<{ ok: true } | { ok: false; changed?: boolean; error: string }> {
+    if (!t3HistoryAvailable(this.config)) return { ok: true };
+    const sig = getT3DbChangeSignature(this.config);
+    // The reader reads the same database file the signature stats, so with the reader there is a signature.
+    const changedSinceRead = sig !== null && this.lastT3DbSignature !== null && sig !== this.lastT3DbSignature;
+    if (!this.t3ViewMayLag && !changedSinceRead && !this.fastInFlight && !this.inFlight) return { ok: true };
+    for (let attempt = 0; attempt < 3 && !this.closing; attempt += 1) {
+      if (this.inFlight && !this.readingAccounts) await this.inFlight.catch(() => undefined);
+      if (this.fastInFlight) await this.fastInFlight.catch(() => undefined);
+      const result = await this.syncT3Fast({ force: true });
+      if (!result.ran) continue;
+      if (result.readError) return { ok: false, error: result.readError };
+      if (result.unreadThreadIds?.has(threadId)) return { ok: false, error: 'The thread could not be read in full' };
+      if (result.scannedThreadIds?.has(threadId)) return { ok: true };
+      // The pass reads the most recently active threads. For one past them, the draft stands only if
+      // its message is still there and nothing came after it.
+      const superseded = sourceMessageId
+        ? await t3DraftSourceSuperseded(this.config, threadId, sourceMessageId)
+        : null;
+      if (superseded === false) return { ok: true };
+      return superseded === true
+        ? { ok: false, changed: true, error: 'The draft has a later message in T3' }
+        : { ok: false, error: 'The thread was not read' };
+    }
+    return { ok: false, error: 'T3 could not be read' };
+  }
+
   /** The rest of a full pass, with its T3 reads answered from what is kept where that holds. */
   private async runSyncPassReads(
     notifyPush: boolean,
-    accountReads: Awaited<ReturnType<SyncEngine['readAccounts']>>
+    accountReads: Awaited<ReturnType<SyncEngine['readAccounts']>>,
+    reusedKeptReads = false
   ): Promise<DashboardSnapshot> {
     let { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse } = accountReads;
     const todayPkt = getTodayPkt();
@@ -1659,6 +1826,7 @@ export class SyncEngine {
     }
     // A read that failed keeps nothing, so the next pass reads everything.
     if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
+    else if (!reusedKeptReads && !t3Res.metadataUnavailable) this.t3ViewMayLag = false;
     if (t3Res.t3Error) {
       // Without the reader nothing here reads T3 history, so there is no partial coverage to report.
       if (t3HistoryAvailable(this.config)) this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
@@ -2370,7 +2538,7 @@ export class SyncEngine {
           afterT3.cardThreadById
         );
 
-    if (notifyPush) this.pushOpenCards();
+    if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;

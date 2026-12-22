@@ -3,7 +3,7 @@ import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
@@ -417,7 +417,17 @@ const TERMINAL_RUNTIME_STATES = new Set([
   'completed', 'cancelled', 'canceled', 'interrupted', 'approved', 'denied', 'rejected', 'dismissed', 'expired', 'failed',
 ]);
 
-/** Absence can mean a failed read or a pagination race. Confirm a terminal status by ID first. */
+/** Request rows a by-ID read did not find, keyed by card and row, with how many reads in a row missed them. */
+const missingRequestReads = new Map<string, number>();
+
+/**
+ * Closes cards whose request finished, whose thread was archived or deleted, or whose request row is
+ * gone from T3, as a revert leaves it. A row counts as gone once two by-ID reads in a row miss it, so a
+ * database rebuilt or replaced for a moment does not close every request; a card closed this way opens
+ * again when T3 lists the same request as active. Absence from the list of open requests can mean a failed read
+ * or a pagination race, so each one is confirmed by ID first; a row missing from a read by ID that
+ * worked is gone.
+ */
 export async function resolveFinishedRuntimeRequests(
   config: RuntimeConfig, store: Store, activeIds: ReadonlySet<string>
 ): Promise<void> {
@@ -429,26 +439,43 @@ export async function resolveFinishedRuntimeRequests(
   }
 
   const ids = [...pending.keys()];
-  const terminalSql = [...TERMINAL_RUNTIME_STATES].map((s) => `'${s}'`).join(', ');
+  // A miss counts only next to the read right after it: a request listed as active in between starts over.
+  const pendingKeys = new Set(ids.map((id) => `${pending.get(id)!.id}\0${id}`));
+  for (const key of missingRequestReads.keys()) if (!pendingKeys.has(key)) missingRequestReads.delete(key);
   for (let start = 0; start < ids.length; start += 40) {
-    const quoted = ids.slice(start, start + 40).map((id) => `'${id.replaceAll("'", "''")}'`);
-    const result = await runT3Sql<{
+    const batch = ids.slice(start, start + 40);
+    const quoted = batch.map((id) => `'${id.replaceAll("'", "''")}'`);
+    // Read past kept answers: each miss must come from its own read of T3.
+    const result = await withT3KeptReads(null, () => runT3Sql<{
       turn_item_id: string; thread_id: string; status: string; archived: number;
     }>(config, `SELECT i.turn_item_id, i.thread_id, i.status,
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
-      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-      WHERE i.turn_item_id IN (${quoted.join(',')}) AND i.type IN ${REQUEST_TYPES}
-        AND (i.status IN (${terminalSql}) OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL)`);
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      WHERE i.turn_item_id IN (${quoted.join(',')})`, 1000));
     if (result.error) continue;
-    for (const row of result.rows) {
-      const card = pending.get(row.turn_item_id);
-      if (!card || row.thread_id !== card.threadId ||
-          !(row.archived || TERMINAL_RUNTIME_STATES.has(row.status))) continue;
+    const rows = new Map(result.rows.map((row) => [row.turn_item_id, row]));
+    for (const id of batch) {
+      const card = pending.get(id)!;
+      const row = rows.get(id);
+      const missKey = `${card.id}\0${id}`;
+      let status: string;
+      if (!row) {
+        const misses = (missingRequestReads.get(missKey) ?? 0) + 1;
+        missingRequestReads.set(missKey, misses);
+        if (misses < 2) continue;
+        missingRequestReads.delete(missKey);
+        status = 'removed';
+      } else {
+        missingRequestReads.delete(missKey);
+        if (row.thread_id !== card.threadId) continue;
+        if (row.archived) status = 'archived';
+        else if (TERMINAL_RUNTIME_STATES.has(row.status)) status = row.status;
+        else continue;
+      }
       const fresh = store.getCardById(card.id);
-      if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== row.thread_id ||
-          record(fresh.metadata.t3RuntimeRequest).turnItemId !== row.turn_item_id) continue;
-      const status = row.archived ? 'archived' : row.status;
+      if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== card.threadId ||
+          record(fresh.metadata.t3RuntimeRequest).turnItemId !== id) continue;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,
         t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status },

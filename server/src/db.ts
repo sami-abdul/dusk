@@ -893,6 +893,39 @@ export class Store {
     return rows.map((r) => this.rowToCard(r));
   }
 
+  /**
+   * The rows the T3 fingerprint reads by key, newest first by when each draft or ask was made, which a
+   * pass does not rewrite: source messages of drafts waiting for review, then the ask messages and
+   * request items of open cards ahead of snoozed and hidden ones. Up to `limit` of each query.
+   */
+  listT3WatchedRows(limit: number): { turnItemIds: string[]; messageIds: string[] } {
+    const order = `ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, ask_created_at DESC, id`;
+    const live = `thread_id IS NOT NULL AND thread_id NOT LIKE '@%' AND status IN ('open', 'snoozed', 'hidden')`;
+    const drafts = this.db.prepare(
+      `SELECT source_message_id AS id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL
+         AND source_message_id IS NOT NULL ORDER BY created_at DESC, id LIMIT ?`
+    ).all(limit) as { id: string }[];
+    const asks = this.db.prepare(
+      `SELECT ask_message_id AS id FROM cards WHERE ${live} AND ask_message_id IS NOT NULL ${order} LIMIT ?`
+    ).all(limit) as { id: string }[];
+    const items = this.db.prepare(
+      `SELECT json_extract(metadata_json, '$.t3RuntimeRequest.turnItemId') AS id FROM cards
+         WHERE ${live} AND json_type(metadata_json, '$.t3RuntimeRequest.turnItemId') = 'text' ${order} LIMIT ?`
+    ).all(limit) as { id: string }[];
+    return {
+      turnItemIds: items.map((row) => String(row.id)),
+      messageIds: [...drafts, ...asks].map((row) => String(row.id)),
+    };
+  }
+
+  /** Threads of drafts waiting for review, so a read of T3 scans them first and files them again. */
+  listPendingDraftThreadIds(): string[] {
+    const rows = this.db
+      .prepare(`SELECT DISTINCT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL`)
+      .all() as { thread_id: string }[];
+    return rows.map((r) => String(r.thread_id));
+  }
+
   listOpenT3ThreadIds(): string[] {
     const rows = this.db
       .prepare(
@@ -1007,6 +1040,8 @@ export class Store {
       const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const replacedRequest = input.status === 'open' && existing.status === 'done' &&
         previousRequest && nextRequest && (
+          // A request closed because its row was gone comes back when T3 lists it as active again.
+          existing.resolutionNote === 't3_request_removed' ||
           previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
           previousRequest.questionsHash !== nextRequest.questionsHash ||
           existing.summary !== input.summary || existing.body !== input.body ||

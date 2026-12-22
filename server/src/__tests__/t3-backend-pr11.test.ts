@@ -638,7 +638,7 @@ describe('runtime requests', () => {
     });
   });
 
-  it('keeps equal prompts separate, ignores generic reply inference and closes only confirmed terminal requests', async () => {
+  it('keeps equal prompts separate, ignores generic reply inference and closes only confirmed terminal or removed requests', async () => {
     request('a', 'approval_request', 'pending', { prompt: 'Allow access' });
     request('b', 'approval_request', 'pending', { prompt: 'Allow access' });
     request('c', 'secret_request', 'waiting', { label: 'Sign in' });
@@ -658,12 +658,16 @@ describe('runtime requests', () => {
       UPDATE orchestration_v2_projection_turn_items SET status = 'cancelled' WHERE turn_item_id = 'b';
       DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'c';
       UPDATE orchestration_v2_projection_turn_items SET updated_at = '2099-01-01' WHERE turn_item_id = 'd'`);
-    const next = await sync.syncNow(false);
+    await sync.syncNow(false);
     expect(store.getCardById(a.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_completed' });
     expect(store.getCardById(b.id)).toMatchObject({ status: 'done', snoozedUntil: null, resolutionNote: 't3_request_cancelled' });
+    // One read that misses a row may be a database rebuilt for a moment, so the card stays open.
     expect(store.getCardById(c.id)?.status).toBe('open');
+    // A second read in a row that misses it closes the card, as a revert leaves it.
+    const next = await sync.syncNow(false);
+    expect(store.getCardById(c.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_removed' });
     expect(store.getCardById(d.id)).toMatchObject({ status: 'done', resolutionNote: 'manual' });
-    expect(next.workstreams[0].blockedOnMeCount).toBe(1);
+    expect(next.workstreams[0].blockedOnMeCount).toBe(0);
     expect(next.cards).toHaveLength(4);
   }, 15000);
 

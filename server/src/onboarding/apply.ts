@@ -41,6 +41,15 @@ export class OnboardingAwarePushService extends PushService {
     super(store, runtimeConfig, dataDir);
   }
 
+  override wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
+    const committed = this.onboarding.committedPreferences();
+    if (committed) {
+      if (!alertAllows(committed.alerts, card.kind)) return false;
+      applyQuietHours(this.runtimeConfig, committed, nowDate);
+    }
+    return super.wouldNotify(card, nowDate);
+  }
+
   override async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
     const committed = this.onboarding.committedPreferences();
     if (committed) {
