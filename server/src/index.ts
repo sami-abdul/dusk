@@ -39,11 +39,10 @@ import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } f
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
-import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
+import { stopReaders } from './adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
-  t3DraftCurrent,
   type DispatchedReplyRecord,
   extractDraftBlocks,
   getT3DbChangeSignature,
@@ -3789,38 +3788,29 @@ export async function createApp(opts?: {
         }
       }
 
-      // The last check before a draft goes to T3: one read by ID of the thread as it is now. Nothing is
-      // kept, so a retry reads again and refuses again while T3 shows the draft as stale.
-      const refuseStaleDraft = async (): Promise<boolean> => {
-        if (!item.threadId) return false;
-        if (item.state !== 'pending_review') {
-          reply.code(409).send({ error: `Draft is already ${item.state}`, dispatchFailedBeforeDelivery: true });
-          return true;
+      // What the inbox shows of a T3 draft can be read from answers kept against the fingerprint,
+      // which may miss a draft replaced during a running run. T3 is read again before anything goes
+      // to it, and a draft that changed or closed in that read is refused below.
+      if ((body.action === 'approved_sent' || body.action === 'request_revision') && item.threadId) {
+        const fresh = await sync.readT3BeforeSend(item.threadId, item.sourceMessageId).catch(
+          (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) })
+        );
+        if (!fresh.ok && 'changed' in fresh && fresh.changed) {
+          return reply.code(409).send({ error: 'The draft changed. Review the latest version.', dispatchFailedBeforeDelivery: true });
         }
-        // A draft that did not come from a T3 message, such as one from a Comms file, has nothing in T3
-        // that could replace it.
-        if (!t3HistoryAvailable(config) || !item.sourceMessageId) return false;
-        const now = await t3DraftCurrent(config, {
-          threadId: item.threadId,
-          sourceMessageId: item.sourceMessageId ?? null,
-          contact: item.contact,
-          channel: item.channel,
-          fullText: item.fullText,
-        }).catch(() => 'unreadable' as const);
-        if (now === 'current') return false;
-        if (now === 'stale') {
-          reply.code(409).send({
-            error: 'This draft is no longer the latest in T3. Nothing was sent to T3.',
-            dispatchFailedBeforeDelivery: true,
-          });
-        } else {
-          reply.code(503).send({
+        if (!fresh.ok) {
+          return reply.code(503).send({
             error: 'Could not read T3 right now. Nothing was sent to T3; retry shortly.',
             dispatchFailedBeforeDelivery: true,
           });
         }
-        return true;
-      };
+        const cur = store.getCommsById(id);
+        if (!cur || cur.state !== item.state || cur.fullText !== item.fullText || cur.threadId !== item.threadId ||
+            cur.sourceMessageId !== item.sourceMessageId || cur.contact !== item.contact || cur.channel !== item.channel) {
+          return reply.code(409).send({ error: 'The draft changed. Review the latest version.', dispatchFailedBeforeDelivery: true });
+        }
+      }
+
       const inboundChanged = (current: CommsItem) =>
         body.expectedLastInboundAt !== undefined &&
         (current.lastInboundAt ?? current.lastActivityAt ?? current.createdAt ?? null) !== body.expectedLastInboundAt;
@@ -3973,7 +3963,6 @@ export async function createApp(opts?: {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         if (await blockWaitingPrompt(reply, item.threadId)) return reply;
-        if (await refuseStaleDraft()) return reply;
         if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
         try {
           store.assertWritable();
@@ -4027,10 +4016,6 @@ export async function createApp(opts?: {
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 &&
           await blockWaitingPrompt(reply, item.threadId)) return reply;
-      // Checked before the request is reserved, so a refusal leaves no reservation behind.
-      if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 && await refuseStaleDraft()) {
-        return reply;
-      }
       if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
       if (!alreadyNotifiedT3 && !reserveRequest(commsRequestKey, {
         retryInterrupted: body.confirmNotDelivered,

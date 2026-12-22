@@ -19,7 +19,6 @@ import {
 } from '../collectors/t3.js';
 import * as healthCollector from '../collectors/health.js';
 import * as runtimeCollector from '../collectors/t3-runtime-requests.js';
-import * as t3Collector from '../collectors/t3.js';
 import * as trackers from '../collectors/trackers.js';
 import { createApp } from '../index.js';
 import * as llm from '../services/automation-llm.js';
@@ -773,12 +772,6 @@ describe('Structured provider checks', () => {
 });
 
 describe('Final QA hardening regressions', () => {
-  // These cases test receipts, locks and dispatch failures with stand-in readers that do not hold the
-  // drafts' source messages. Whether T3 still shows a draft as current is tested in stale-sends.test.ts.
-  beforeEach(() => {
-    vi.spyOn(t3Collector, 't3DraftCurrent').mockResolvedValue('current');
-  });
-
   it('preserves directional, environment-distinct, and compound PR cards during deduplication', async () => {
     seed('dir-a', 'Send the report from Finance to Billing.', { askCreatedAt: first });
     seed('dir-b', 'Send the report from Billing to Finance.', { askCreatedAt: second });
