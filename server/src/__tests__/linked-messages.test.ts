@@ -602,6 +602,173 @@ describe('Slack catch-up', () => {
     return fx;
   };
 
+  it('tries rate-limited histories first and reaches every DM with one success per window', async () => {
+    const channels = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6'];
+    const { sync, read, store } = await slack(q => ({
+      messages: q.get('channel') === 'D2' ? [msg(2)] : [],
+    }), undefined, channels);
+    const base = read.getMockImplementation()!;
+    const completed: string[] = [];
+    let used = false;
+    read.mockImplementation(url => {
+      if (url.includes('conversations.history')) {
+        if (used) return { status: 429, retryAfterMs: 60000, body: { ok: false, error: 'ratelimited' } };
+        used = true;
+        completed.push(new URL(url).searchParams.get('channel')!);
+      }
+      return base(url);
+    });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      for (let i = 0; i < 12; i++) {
+        used = false;
+        await sync.syncNow(false);
+        now += 61000;
+      }
+      expect(completed).toEqual([...channels, ...channels]);
+      expect(open()).toEqual([msg(2).ts]);
+      expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('retries a limited history ahead of untouched DMs without repeating other successes', async () => {
+    const { sync, read } = await slack(() => ({ messages: [] }), undefined, ['D1','D2','D3','D4']);
+    const base = read.getMockImplementation()!;
+    const attempts: string[] = [];
+    read.mockImplementation(url => {
+      if (url.includes('conversations.history')) {
+        const id = new URL(url).searchParams.get('channel')!;
+        attempts.push(id);
+        if (attempts.length === 2) return { status: 429, retryAfterMs: 60000, body: {} };
+      }
+      return base(url);
+    });
+    await sync.syncNow(false);
+    expect(attempts).toEqual(['D1', 'D2', 'D3']);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+    try {
+      await sync.syncNow(false);
+      expect(attempts.slice(3)).toEqual(['D2', 'D4']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('finds a reply-only mention under an unrelated public post without search', async () => {
+    const root = { ...msg(0, 'U3', 'Meeting notes'), reply_count: 1, latest_reply: msg(1).ts };
+    const reply = { ...msg(1), thread_ts: root.ts };
+    const { sync, store, read } = await slack(() => ({ messages: [root] }), () => ({ messages: [root, reply] }));
+    for (let i = 0; i < 3; i++) await sync.syncNow(false);
+    expect(open()).toEqual([reply.ts]);
+    expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toHaveLength(1);
+    expect(store.listComms()[0].linkedReply?.slackThreadTs).toBe(root.ts);
+    // Recheck open asks for edits even if the latest reply timestamp stays the same.
+    expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies'))).toHaveLength(3);
+    expect(read.mock.calls.some(([url]) => url.includes('search.'))).toBe(false);
+  });
+
+  it('gives a public thread a turn among busy asks and checks it again after a new reply', async () => {
+    const root = msg(0, 'U3', 'Notes');
+    let mentioned = false;
+    const { sync, read } = await slack(() => ({ messages: [
+      ...Array.from({ length: 5 }, (_, i) => ({ ...msg(i+5), reply_count: 1 })),
+      { ...root, reply_count: mentioned ? 2 : 1, latest_reply: msg(mentioned ? 2 : 1).ts },
+    ] }), q => ({ messages: q.get('ts') === root.ts
+      ? [{ ...msg(1, 'U3', 'Notes'), thread_ts: root.ts }, ...(mentioned ? [{ ...msg(2), thread_ts: root.ts }] : [])]
+      : [{ ...msg(25, 'U1', 'Done'), thread_ts: q.get('ts')! }] }));
+    for (let i = 0; i < 6; i++) {
+      read.mockClear();
+      mentioned = i >= 3;
+      await sync.syncNow(false);
+      const calls = read.mock.calls.filter(([url]) => url.includes('conversations.replies'));
+      expect(calls.length).toBeLessThanOrEqual(4);
+      if (i === 2 || i === 5) expect(calls.some(([url]) => url.includes('ts=' + root.ts))).toBe(true);
+    }
+    expect(open()).toEqual([msg(2).ts]);
+  });
+
+  it.each(['edited', 'deleted'])('clears a reply-only ask when the source reply is %s', async kind => {
+    const root = { ...msg(0, 'U3', 'Notes'), reply_count: 2, latest_reply: msg(2).ts };
+    const reply = { ...msg(1), thread_ts: root.ts };
+    let changed = false;
+    const { sync } = await slack(() => ({ messages: [root] }), () => ({ messages: [
+      root, ...(!changed ? [reply] : kind === 'deleted' ? [] : [{ ...reply, text: 'Handled' }]),
+      { ...msg(2, 'U3', 'Other reply'), thread_ts: root.ts },
+    ] }));
+    await sync.syncNow(false);
+    expect(open()).toEqual([reply.ts]);
+    changed = true;
+    await sync.syncNow(false);
+    expect(open()).toEqual([]);
+  });
+
+  it('reserves a turn for a tracked DM even when nine channels have unchecked posts', async () => {
+    const channels = ['D1', ...Array.from({ length: 9 }, (_, i) => 'C' + i)];
+    const { sync, read } = await slack(async q => {
+      if (q.get('channel') === 'D1') {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return { messages: [{ ...msg(0), reply_count: 1 }] };
+      }
+      return { messages: Array.from({ length: 6 }, (_, i) => ({ ...msg(10-i, 'U3', 'Notes'), reply_count: 1 })) };
+    }, () => ({ messages: [] }), channels);
+    for (let i = 0; i < 4; i++) {
+      read.mockClear();
+      await sync.syncNow(false);
+      const calls = read.mock.calls.filter(([url]) => url.includes('conversations.replies'));
+      expect(calls.length).toBeLessThanOrEqual(4);
+      if (i) expect(calls.some(([url]) => url.includes('channel=D1'))).toBe(true);
+    }
+  });
+
+  it('checks a new public thread ahead of a backlog of 45 posts', async () => {
+    let fresh = false;
+    const { sync } = await slack(q => {
+      if (fresh) return { messages: [{ ...msg(60, 'U3', 'New post'), reply_count: 1 }] };
+      const page = Number(q.get('cursor'));
+      return { messages: Array.from({ length: 15 }, (_, i) => ({
+        ...msg(45 - 15 * page - i, 'U3', 'Notes'), reply_count: 1,
+      })), response_metadata: { next_cursor: page < 2 ? String(page + 1) : '' } };
+    }, q => ({ messages: q.get('ts') === msg(60).ts ? [{ ...msg(61), thread_ts: msg(60).ts }] : [] }));
+    await sync.syncNow(false);
+    fresh = true;
+    await sync.syncNow(false);
+    expect(open()).toEqual([msg(61).ts]);
+  });
+
+  it('checks a fresh direct mention before a waiting public thread', async () => {
+    let fresh = false;
+    const { sync, read } = await slack(() => ({ messages: [
+      ...(fresh ? [{ ...msg(50), reply_count: 1 }] : []),
+      ...Array.from({ length: 5 }, (_, i) => ({ ...msg(10-i), reply_count: 1 })),
+      { ...msg(1, 'U3', 'Notes'), reply_count: 1 },
+    ] }), () => ({ messages: [] }));
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    fresh = true;
+    read.mockClear();
+    await sync.syncNow(false);
+    expect(read.mock.calls.find(([url]) => url.includes('conversations.replies'))?.[0]).toContain('ts=' + msg(50).ts);
+  });
+
+  it('finds a first reply after a public post has fallen off the history page', async () => {
+    let burst = false;
+    const root = msg(0, 'U3', 'Notes');
+    const { sync } = await slack(q => {
+      if (!burst) return { messages: [root] };
+      if (q.has('cursor')) return { messages: [root] };
+      return { messages: Array.from({ length: 15 }, (_, i) => msg(20-i, 'U3', 'Other')),
+        response_metadata: { next_cursor: 'older' } };
+    }, q => ({ messages: q.get('ts') === root.ts ? [{ ...msg(21), thread_ts: root.ts }] : [] }));
+    await sync.syncNow(false);
+    burst = true;
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(open()).toEqual([msg(21).ts]);
+  });
+
   it('publishes finished histories, visits channel eleven and retries a slow channel', async () => {
     const slow = Promise.withResolvers<object>();
     const started = Promise.withResolvers<void>();

@@ -87,6 +87,18 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 - **AND** a thread answer stays effective for earlier asks while later mentions in that thread remain open
 - **AND** an edit that removes a mention clears its card
 
+#### Scenario: Slack allows one history per window
+- **WHEN** Slack rate limits some concurrent history requests
+- **THEN** Dusk retries those conversations after the delay before starting untouched ones
+- **AND** completed conversations wait until the next lap
+
+#### Scenario: A public thread mentions the operator only in a reply
+- **WHEN** a post in a joined public channel has replies but the post does not mention the operator
+- **THEN** Dusk checks the thread within its existing reply budget and shows unanswered mentions
+- **AND** it uses the existing history permissions without searching the workspace
+- **AND** fresh direct mentions and channels with tracked asks take priority over background checks
+- **AND** Dusk revisits recent posts outside the current history page and checks open replies for edits and deletions
+
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture
 - **THEN** Slack posts a thread reply, Missive sends an email reply or Outlook saves a draft without sending it
@@ -183,7 +195,7 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 
 #### Scenario: Malformed tracker issue
 - **WHEN** Linear returns an issue without a field the inbox stores, such as its last update time
-- **THEN** that issue is skipped and the sync keeps the others
+- **THEN** that issue is skipped and the sync keeps the others, and an issue stored from an earlier read keeps its row and its card
 
 #### Scenario: Linked tracker key refused
 - **WHEN** Linear or Plane refuses a key linked in Settings, Connectors

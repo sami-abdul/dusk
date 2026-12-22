@@ -460,6 +460,11 @@ export class Store {
       // The groups an item's workspace was worked out from. Rows from older builds have none.
       this.db.exec('ALTER TABLE tracker_items ADD COLUMN owner_scopes_json TEXT');
     }
+    if (!trackerCols.some((c) => c.name === 'read_account')) {
+      // Which account read the item. Rows from older builds have none, and a change to one is refused
+      // until the next read stores it.
+      this.db.exec('ALTER TABLE tracker_items ADD COLUMN read_account TEXT');
+    }
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -3161,18 +3166,37 @@ export class Store {
     return r ? this.rowToTracker(r) : null;
   }
 
+  /** The account the item was read with, null for a row an older build stored, undefined when it is gone. */
+  getTrackerItemReadAccount(id: string): string | null | undefined {
+    const r = this.db.prepare('SELECT read_account FROM tracker_items WHERE id = ?').get(id) as { read_account?: string | null } | undefined;
+    return r ? (r.read_account ?? null) : undefined;
+  }
+
   replaceTrackerItems(
     source: 'linear' | 'plane',
-    items: (TrackerItem & { ownerScopes?: readonly TrackerGroup[] })[]
+    items: (TrackerItem & { ownerScopes?: readonly TrackerGroup[] })[],
+    keepIds: readonly string[] = [],
+    todayPkt?: string,
+    account: string | null = null
   ): void {
     this.runInTransaction(() => {
-      this.db.prepare('DELETE FROM tracker_items WHERE source = ?').run(source);
+      // A row in `keepIds` stays as it was: its item was listed, but its new answer was malformed.
+      // Only its due state moves on with the day.
+      const keep = new Set(keepIds);
+      const del = this.db.prepare('DELETE FROM tracker_items WHERE id = ?');
+      const redate = this.db.prepare(
+        `UPDATE tracker_items SET is_overdue = (due_date IS NOT NULL AND due_date < ?), is_due_today = (due_date IS NOT NULL AND due_date = ?) WHERE id = ?`
+      );
+      for (const row of this.db.prepare('SELECT id FROM tracker_items WHERE source = ?').all(source) as { id: string }[]) {
+        if (!keep.has(row.id)) del.run(row.id);
+        else if (todayPkt) redate.run(todayPkt, todayPkt, row.id);
+      }
       const stmt = this.db.prepare(
         `INSERT INTO tracker_items (
           id, source, workspace, issue_key, title, state_name, state_group, priority,
           assignee_name, owner_bucket, due_date, is_overdue, is_due_today, url, project_name, updated_at,
-          owner_scopes_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          owner_scopes_json, read_account
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const t of items) {
         stmt.run(
@@ -3192,7 +3216,8 @@ export class Store {
           t.url,
           t.projectName,
           t.updatedAt,
-          t.ownerScopes ? storedGroups(t.ownerScopes) : null
+          t.ownerScopes ? storedGroups(t.ownerScopes) : null,
+          account
         );
       }
     });

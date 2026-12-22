@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { BRAND } from '@dusk/shared';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
@@ -87,6 +89,45 @@ export interface TrackerReadResult {
   items: OwnedTrackerItem[];
   error: string | null;
   disconnected?: boolean;
+  /** Items the service listed but sent malformed this time. Their stored rows stay as they were. */
+  keepIds?: string[];
+  /** Which account the read used, stored with its items so a later change goes out only for it. */
+  account?: string;
+}
+
+/**
+ * Names the account a tracker key belongs to, without the key: a settings-file key with the count of
+ * Disconnects at the time, or a linked sign-in's generation. A refreshed sign-in token keeps its
+ * generation, so it is still the same account; a new sign-in or a Disconnect is not.
+ */
+export function trackerAccountStamp(
+  config: Pick<RuntimeConfig, 'trackerDisconnects'>,
+  tracker: 'linear' | 'plane',
+  fileKey: string | null,
+  linked: LinkedTrackerAccess | null | undefined,
+  where: readonly string[] = []
+): string {
+  const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+  if (fileKey) return `file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
+  if (linked?.generation !== undefined) return `linked:${linked.generation}:${hash(where)}`;
+  return `linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
+}
+
+/** A change for an item read with another account, or before reads named their account, is refused. */
+function readWithOtherAccount(
+  tracker: 'linear' | 'plane',
+  readWith: string | null | undefined,
+  now: string
+): { ok: false; detail: string; changed: true } | null {
+  if (readWith === undefined || readWith === now) return null;
+  const name = tracker === 'linear' ? 'Linear' : 'Plane';
+  return {
+    ok: false,
+    changed: true,
+    detail: readWith === null
+      ? `${BRAND.name} has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
+      : `This item was read with a different ${name} account. ${BRAND.name} is reading ${name} again; try once the list updates.`,
+  };
 }
 
 /** No key anywhere: a tracker the person disconnected, or one nobody set up. */
@@ -105,6 +146,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'linear', { fromFile: Boolean(fileKey), key: fileKey, generation: fileKey ? undefined : linked?.generation });
   const fetch = guard.fetch;
+  const account = trackerAccountStamp(config, 'linear', fileKey, fileKey ? null : linked);
 
   const todayPkt = getTodayPkt();
   // Initiatives are read only when a workspace claims issues by initiative.
@@ -334,11 +376,14 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     }
     const nodes = Array.from(mergedMap.values());
     const items: OwnedTrackerItem[] = [];
+    const keepIds: string[] = [];
     for (const n of nodes) {
       // An issue missing a field the store needs is skipped, so one odd answer never stops the sync.
+      // One read before keeps its row: it is still open, only this answer was odd.
       if (typeof n.id !== 'string' || typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
           typeof n.state?.name !== 'string' || typeof n.state?.type !== 'string' || typeof n.updatedAt !== 'string' ||
           (n.dueDate != null && typeof n.dueDate !== 'string')) {
+        if (typeof n.id === 'string') keepIds.push(`linear:${n.id}`);
         continue;
       }
       // The same groups and rule as the Workstreams view decide which workspace files the issue.
@@ -383,7 +428,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       });
     }
     guard.check();
-    return { items, error: null };
+    return { items, error: null, keepIds, account };
   } catch (err) {
     if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     return { items: [], error: `Linear fetch error: ${(err as Error).message}` };
@@ -416,6 +461,14 @@ function resolvePlaneAccess(
   return { baseUrl, workspace, headers, linkedKey: useLinked, fileKey: useLinked ? null : fileKey };
 }
 
+function planeAccount(
+  config: RuntimeConfig,
+  access: { baseUrl: string; workspace: string; fileKey: string | null },
+  linked?: LinkedTrackerAccess | null
+): string {
+  return trackerAccountStamp(config, 'plane', access.fileKey, access.fileKey ? null : linked, [access.baseUrl, access.workspace]);
+}
+
 export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
   const access = resolvePlaneAccess(config, linked);
   if ('error' in access) {
@@ -425,10 +478,11 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
   }
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
+  const account = planeAccount(config, access, linked);
   try {
     const result = await readPlane(config, access, guard.fetch);
     guard.check();
-    return result;
+    return { ...result, account };
   } catch (err) {
     if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     throw err;
@@ -816,12 +870,15 @@ export async function mutateLinearIssue(
   config: RuntimeConfig,
   issueId: string,
   mutation: { dueDate?: string; close?: boolean },
-  linked?: LinkedTrackerAccess | null
-): Promise<{ ok: boolean; detail: string }> {
+  linked?: LinkedTrackerAccess | null,
+  readWith?: string | null
+): Promise<{ ok: boolean; detail: string; changed?: boolean }> {
   // The same key the collector read the item with: the settings file, else a linked account's.
   const fileKey = readTrackerFileKey(config, 'linear');
   const apiKey = fileKey || linked?.authorization || null;
   if (!apiKey) return { ok: false, detail: 'Linear API key missing' };
+  const other = readWithOtherAccount('linear', readWith, trackerAccountStamp(config, 'linear', fileKey, fileKey ? null : linked));
+  if (other) return other;
   const rawId = issueId.replace(/^linear:/, '');
   // The write goes out only for the account the lookup used: a Disconnect or a new account in
   // between stops it.
@@ -871,13 +928,16 @@ export async function mutatePlaneIssue(
   config: RuntimeConfig,
   compositeId: string,
   mutation: { dueDate?: string; close?: boolean },
-  linked?: LinkedTrackerAccess | null
-): Promise<{ ok: boolean; detail: string }> {
+  linked?: LinkedTrackerAccess | null,
+  readWith?: string | null
+): Promise<{ ok: boolean; detail: string; changed?: boolean }> {
   // The same address and key the collector read the item with.
   const access = resolvePlaneAccess(config, linked);
   if ('error' in access) {
     return { ok: false, detail: /key/i.test(access.error) ? 'Plane API key missing' : access.error };
   }
+  const other = readWithOtherAccount('plane', readWith, planeAccount(config, access, linked));
+  if (other) return other;
   const parts = compositeId.split(':');
   if (parts.length !== 3) return { ok: false, detail: 'Invalid Plane item id' };
   const [, projectId, issueId] = parts;
@@ -925,11 +985,12 @@ export async function mutatePlaneIssue(
 }
 
 /** Runs a tracker change, and turns an account change between its requests into a plain refusal. */
-async function stopWhenAccessChanges(run: () => Promise<{ ok: boolean; detail: string }>): Promise<{ ok: boolean; detail: string }> {
+async function stopWhenAccessChanges(run: () => Promise<{ ok: boolean; detail: string }>): Promise<{ ok: boolean; detail: string; changed?: boolean }> {
   try {
     return await run();
   } catch (err) {
-    if (err instanceof TrackerAccessChangedError) return { ok: false, detail: err.message };
+    // The account changed partway, so the change is refused like one for an item read with another.
+    if (err instanceof TrackerAccessChangedError) return { ok: false, detail: err.message, changed: true };
     throw err;
   }
 }
