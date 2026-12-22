@@ -1797,6 +1797,8 @@ describe('durable client request IDs', () => {
     await start();
     vi.spyOn(t3, 'lookupActiveT3Project').mockResolvedValue({ excluded: false, exists: true, title: 'Project' });
     vi.spyOn(t3, 'latestAssistantAt').mockResolvedValue(now);
+    // These tests cover request IDs; the check of a draft against T3 has its own tests in stale-sends.
+    vi.spyOn(t3, 't3DraftCheck').mockResolvedValue({ verdict: 'send' });
     const response = { ok: true, threadId, stdout: '', stderr: '' };
     const launch = vi.spyOn(dispatch, 'startT3Thread').mockResolvedValue(response);
     const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue(response);

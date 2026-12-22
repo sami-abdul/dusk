@@ -296,6 +296,8 @@ async function main() {
       await cdp.waitFor(`Boolean(document.querySelector('[data-comms-detail] [data-chat-variant="draft"]'))`, 'draft bubble');
       equal(await js(`document.querySelector('[data-comms-detail] [data-chat-row][data-chat-variant="draft"]').getAttribute('data-chat-side')`), 'out', 'a draft sits on the operator side');
       check(await js(`Boolean(document.querySelector('[data-comms-dock] [role="slider"]'))`), 'a draft is confirmed by sliding, after sending it by hand');
+      await sleep(1500);
+      equal(await count('[data-comms-dock] [data-draft-confirm]'), 1, 'the dock shows one confirm bar, also after updates');
       check(await js(`Boolean(document.querySelector('[data-comms-dock] [data-copy-draft]'))`), 'the draft can be copied');
 
       // Asking for a revision talks to the agent thread, never to the person.

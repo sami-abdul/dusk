@@ -5658,9 +5658,14 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     const commsSrc = readFileSync(new URL('../../components/CommsView.tsx', import.meta.url), 'utf8');
     expect(commsSrc).toContain('key={activeDraftConfirmKey}');
     expect(commsSrc).toContain('confirmKey={activeDraftConfirmKey}');
-    expect(commsSrc).toContain('expectedEventId: targetEventId');
-    expect(commsSrc).toContain('expectedContact: targetContact');
-    expect(commsSrc).toContain('expectedChannel: targetChannel');
+    // The slide captures the draft's identity, then one confirm function binds it to the request.
+    expect(commsSrc).toContain('eventId: targetEventId');
+    expect(commsSrc).toContain('contact: targetContact');
+    expect(commsSrc).toContain('channel: targetChannel');
+    expect(commsSrc).toContain('expectedEventId: target.eventId');
+    expect(commsSrc).toContain('expectedContact: target.contact');
+    expect(commsSrc).toContain('expectedChannel: target.channel');
+    expect(commsSrc).toContain('key={`revision:${activeDraftConfirmKey}`}');
 
     const detailSrc = readFileSync(new URL('../../components/inbox/CardDetail.tsx', import.meta.url), 'utf8');
     expect(detailSrc).toContain('confirmKey={cardDraftConfirmKey}');

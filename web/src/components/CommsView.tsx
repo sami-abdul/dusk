@@ -1410,7 +1410,8 @@ export function CommsView({
                     )}
                     {active.threadId && (
                       <InputMessage
-                        key={activeDraftConfirmKey}
+                        // Its own key: sharing the confirm bar's key left a copy of the bar behind on each update.
+                        key={`revision:${activeDraftConfirmKey}`}
                         data-revision-composer
                         value={revisionNote}
                         onValueChange={setRevisionNote}
