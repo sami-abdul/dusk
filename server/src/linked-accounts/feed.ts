@@ -26,6 +26,7 @@ const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
 
 export interface LinkedFeedResult {
+  afterStored?: () => void;
   cards: NewCard[];
   comms?: import('../types.js').CommsItem[];
   scanned?: Map<string, string[]>;
@@ -146,6 +147,7 @@ export async function collectLinkedAccounts(
   const seen = new Set<string>();
   const generations = new Map<string, number>();
   const changed = new Set<string>();
+  const acknowledgements = new Map<string, () => void>();
   const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
   const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
@@ -197,6 +199,7 @@ export async function collectLinkedAccounts(
       health.push(linkedHealthCheck(id, 'degraded', `${connectorName(id)} ${res.error}. Its cards stay as they were.`, nowIso));
       continue;
     }
+    if (res.afterStored) acknowledgements.set(id, res.afterStored);
     const route = deps.route(id);
     // Slack already bounds channels and history. Cutting that page again can hide an ask.
     const items = id === 'slack' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
@@ -262,6 +265,9 @@ export async function collectLinkedAccounts(
   return {
     cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
     generations, changedConnectorIds: changed, legacyFingerprints: legacy,
+    afterStored() {
+      for (const [id, acknowledge] of acknowledgements) if (!changed.has(id)) acknowledge();
+    },
   };
 }
 
