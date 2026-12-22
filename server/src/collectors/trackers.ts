@@ -307,7 +307,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     // An issue with no usable id cannot be matched to a stored row, so it makes the whole read incomplete.
     let incomplete = false;
     const hasUsableId = (n: unknown): n is LinearNode =>
-      typeof n === 'object' && n !== null && typeof (n as { id?: unknown }).id === 'string' && Boolean((n as { id: string }).id.trim());
+      typeof n === 'object' && n !== null && typeof (n as { id?: unknown }).id === 'string' && (n as { id: string }).id !== '' && (n as { id: string }).id.trim() === (n as { id: string }).id;
     const rawMyNodes = json.data?.myIssues?.nodes;
     if (!Array.isArray(rawMyNodes)) {
       return { items: [], error: 'Linear assigned issues response malformed (missing nodes)' };

@@ -779,7 +779,18 @@ describe('a malformed Linear issue', () => {
       expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
       // B closes while the answers stay incomplete. Past the window, the rows settle anyway.
       state.nodes = [issue('a-1'), null];
-      vi.setSystemTime(Date.now() + 16 * 60_000);
+      // A failed read between incomplete ones does not restart the window.
+      const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+      const ok = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(async (url: string | URL | Request) =>
+        String(url).includes('linear.app') ? new Response('down', { status: 503 }) : ok(url));
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      await fx.engine.syncNow(false);
+      fetchMock.mockImplementation(ok);
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      await fx.engine.syncNow(false);
+      expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
+      vi.setSystemTime(Date.now() + 6 * 60_000);
       await fx.engine.syncNow(false);
       expect(ids()).toEqual(['linear:a-1']);
       expect(health()?.state).toBe('degraded');
@@ -799,7 +810,7 @@ describe('a malformed Linear issue', () => {
     expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
   });
 
-  it('a failed read starts the incomplete window afresh', async () => {
+  it('an incomplete answer after a window with none starts the window afresh', async () => {
     const { fx, issue, state, ids } = incompleteFixture();
     await fx.engine.syncNow(false);
     state.nodes = [issue('a-1'), null];
