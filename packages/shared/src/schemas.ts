@@ -358,8 +358,9 @@ export const automationSettingsStateSchema = z.object({
   updatedAt: nullableText,
   providerNote: nullableText,
   suggestedPlan: z.object({
-    provider: z.string(), model: z.string(), effort: nullableText, displayName: z.string(),
+    provider: z.string(), model: z.string(), effort: nullableText, displayName: z.string(), profile: z.string(),
   }).nullable(),
+  profile: z.string(),
 }) satisfies z.ZodType<AutomationSettingsState>;
 
 // ---- Snapshot and live events ----

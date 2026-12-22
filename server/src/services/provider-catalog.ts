@@ -29,6 +29,8 @@ export interface ProviderCatalogEntry {
   enabled: boolean;
   status: 'ok' | 'limited' | 'signed_out' | 'unknown';
   models: ProviderModelSpec[];
+  /** The T3 profile this entry was read under, which a pick from it must name back. */
+  profile?: string;
 }
 
 export interface ProviderHome {
@@ -480,7 +482,9 @@ export class ProviderCatalogService {
     const manifest = directory ? unwrapModelManifest(readJson(directory, 'model-manifest.json')) : {};
     const liveProviders = livePayload ? parseOrchestratorCapabilities(livePayload, manifest) : null;
     if (!directory && (!liveProviders || liveProviders.size === 0)) return [];
-    return mergeCatalogEntries(settings, manifest, store, liveProviders && liveProviders.size > 0 ? liveProviders : null);
+    const entries = mergeCatalogEntries(settings, manifest, store, liveProviders && liveProviders.size > 0 ? liveProviders : null);
+    const profile = this.profileNow();
+    return profile ? entries.map((entry) => ({ ...entry, profile })) : entries;
   }
 
   private async fetchLivePayload(forceRefresh: boolean): Promise<unknown | null> {

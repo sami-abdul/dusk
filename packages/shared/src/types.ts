@@ -363,6 +363,8 @@ export interface AutomationSettingsState {
    * until the person picks; null once a plan is saved or none can serve.
    */
   suggestedPlan: AutomationSuggestedPlan | null;
+  /** The T3 profile on disk when these settings were read. A pick made from this page names it back. */
+  profile: string;
 }
 
 export interface AutomationSuggestedPlan {
@@ -370,6 +372,8 @@ export interface AutomationSuggestedPlan {
   model: string;
   effort: string | null;
   displayName: string;
+  /** The T3 profile the offer was made under. It is withdrawn while the folder names another. */
+  profile: string;
 }
 
 export interface T3Coverage {

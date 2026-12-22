@@ -36,6 +36,19 @@ export const PICK_CARD_ID = 'auto-health:pick-tidying-plan';
 export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.';
 const PAUSED = 'Tidying is paused. ';
 
+/** Whether a settings change sets the plan: its provider, model or effort, or clears it. */
+export function touchesPlan(patch: { provider?: unknown; model?: unknown; effort?: unknown }): boolean {
+  return patch.provider !== undefined || patch.model !== undefined || patch.effort !== undefined;
+}
+
+/** A pick named a T3 profile other than the one on disk now, so it was not saved. */
+export class PickProfileChangedError extends Error {
+  constructor() {
+    super('T3 switched to another profile since this page listed its plans, so that pick was not saved. Settings now shows the plans of the profile T3 uses, so pick again.');
+    this.name = 'PickProfileChangedError';
+  }
+}
+
 interface TaskContext {
   store: Store;
   config: RuntimeConfig;
@@ -113,6 +126,8 @@ function initialSettings(store: Store): AutomationSettingsState {
     updatedAt: saved.updatedAt ?? null,
     providerNote: autoPicked ? WAITING_NOTE : typeof saved.providerNote === 'string' ? saved.providerNote.slice(0, 400) : null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
+    // Filled in from the folder each time the settings are read.
+    profile: '',
   };
 }
 
@@ -120,10 +135,11 @@ function suggestedFrom(value: unknown): AutomationSuggestedPlan | null {
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
   const text = (x: unknown) => typeof x === 'string' && x.length > 0 && x.length <= 200;
-  if (!text(v.provider) || !text(v.model) || !text(v.displayName)) return null;
+  // An offer saved without its profile, by an earlier build, is dropped: the next pass offers again.
+  if (!text(v.provider) || !text(v.model) || !text(v.displayName) || !text(v.profile)) return null;
   if (!isValidProviderOrModel(v.provider as string) || !isValidProviderOrModel(v.model as string)) return null;
   const effort = typeof v.effort === 'string' && EFFORT_PATTERN.test(v.effort) ? v.effort : null;
-  return { provider: v.provider as string, model: v.model as string, effort, displayName: v.displayName as string };
+  return { provider: v.provider as string, model: v.model as string, effort, displayName: v.displayName as string, profile: v.profile as string };
 }
 
 export class AutomationService {
@@ -143,11 +159,16 @@ export class AutomationService {
   }
 
   private save() {
-    this.store.setMeta(SETTINGS_KEY, JSON.stringify(this.state));
+    // The profile is read from the folder each time the settings are read, so it is not stored.
+    const { profile: _readEachTime, ...stored } = this.state;
+    this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
   }
 
   get settings(): AutomationSettingsState {
     const settings = structuredClone(this.state);
+    settings.profile = profileOnDisk(this.config);
+    // An offer made under another T3 profile is not shown: its plan may not exist on this one.
+    if (settings.suggestedPlan && settings.suggestedPlan.profile !== settings.profile) settings.suggestedPlan = null;
     // A pick made under another T3 profile does not count here, so Settings shows no plan.
     if (settings.provider && !this.currentPick()) Object.assign(settings, { provider: '', model: '', effort: null });
     // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
@@ -162,11 +183,17 @@ export class AutomationService {
   }
 
   /**
-   * Applies a settings change. A new plan is recorded as the person's pick under `opts.profile`, the
-   * T3 profile the caller already checked it against, or else the profile on disk now.
+   * Applies a settings change. A change to the plan, its provider, model or effort, names
+   * `opts.profile`, the T3 profile the plan was listed under, and is applied only while that is the
+   * profile on disk. Nothing falls back to the disk, so a plan listed under one profile is never saved
+   * under another, and a refused change leaves the saved pick as it was.
    */
   update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string } = {}) {
     const { tasks: enabled, ...options } = patch;
+    if (touchesPlan(options)) {
+      if (opts.profile === undefined) throw new Error('A plan is saved only with the T3 profile it was listed under.');
+      if (opts.profile !== profileOnDisk(this.config)) throw new PickProfileChangedError();
+    }
     const changedProvider = (options.provider !== undefined && options.provider !== this.state.provider) ||
       (options.model !== undefined && options.model !== this.state.model);
     for (const [id, controller] of this.active) {
@@ -179,7 +206,7 @@ export class AutomationService {
     if (changedProvider) this.state.providerNote = null;
     if ((options.provider !== undefined || options.model !== undefined) && this.state.provider && this.state.model) {
       this.store.setMeta(CHOSEN_KEY, JSON.stringify({
-        provider: this.state.provider, model: this.state.model, profile: opts.profile ?? profileOnDisk(this.config),
+        provider: this.state.provider, model: this.state.model, profile: opts.profile!,
       }));
       this.state.suggestedPlan = null;
       this.closeCard(PICK_CARD_ID);
@@ -263,15 +290,18 @@ export class AutomationService {
     }
     if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
     if (!this.planner) return this.currentPick() ?? rulesOnly;
+    const asked = profileOnDisk(this.config);
     const { candidates } = await this.planner.candidates();
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
+    // Plans read under a profile the folder no longer names are not offered or acted on here.
+    if (profileOnDisk(this.config) !== asked) return saved;
     const ranked = rankPlans(candidates);
     const best = ranked.find((c) => c.quota.healthy);
     if (!saved.provider || !saved.model) {
       if (best) {
         const pick = candidateChoice(best);
-        this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName });
+        this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
         this.closeCard(PLAN_CARD_ID);
         this.raisePickCard(best);
         this.note(WAITING_NOTE);

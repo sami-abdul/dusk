@@ -74,7 +74,7 @@ import { isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3P
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { normalizeCommsChannel, Store } from './db.js';
-import { AutomationService, automationSettingsPatch, isAutomationTask } from './services/automation.js';
+import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -1068,9 +1068,11 @@ export async function createApp(opts?: {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
     autoRegister: t3Consented,
   });
+  // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
+    const profile = providers[0]?.profile ?? t3ProfileOnDisk(config);
     for (const client of Array.from(sseClients)) {
-      client.sendEvent('catalog', { providers });
+      client.sendEvent('catalog', { providers, profile });
     }
   };
   let fastWatchInterval: NodeJS.Timeout | null = null;
@@ -1655,10 +1657,23 @@ export async function createApp(opts?: {
     return { settings: automation.settings };
   });
 
-  app.patch('/api/automation/settings', async (req) => {
-    const settings = automation.update(automationSettingsPatch.parse(req.body));
-    configureAutomationTimer();
-    return { ok: true, settings };
+  app.patch('/api/automation/settings', async (req, reply) => {
+    // Any change to the plan names the T3 profile the page listed it under, and is saved only while
+    // that is still the profile on disk.
+    const { profile, ...patch } = automationSettingsPatch.extend({ profile: z.string().min(1).max(200).optional() }).parse(req.body);
+    if (touchesPlan(patch) && !profile) {
+      return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
+    }
+    try {
+      const settings = automation.update(patch, { profile });
+      configureAutomationTimer();
+      return { ok: true, settings };
+    } catch (error) {
+      if (!(error instanceof PickProfileChangedError)) throw error;
+      // The page's plans are out of date: offer again from the profile T3 uses now.
+      void automation.choosePlan().then(() => sync.emitSnapshot()).catch(() => {});
+      return reply.code(409).send({ ok: false, error: error.message, settings: automation.settings });
+    }
   });
 
   app.post('/api/automation/run', async (req) => {
@@ -2924,7 +2939,7 @@ export async function createApp(opts?: {
     if (changed) {
       broadcastCatalog(providers);
     }
-    return { ok: true, providers };
+    return { ok: true, providers, profile: providers[0]?.profile ?? t3ProfileOnDisk(config) };
   });
 
   app.post('/api/threads/start', async (req, reply) => {

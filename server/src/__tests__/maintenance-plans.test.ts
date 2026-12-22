@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
-import { loadConfig } from '../config.js';
+import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { OnboardingStore } from '../onboarding/store.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
@@ -67,7 +67,7 @@ describe('tidying plan at run time', () => {
     expect(automation.settings.providerNote).toBe(WAITING_NOTE);
     expect(store.getCardById(PICK_CARD_ID)?.body).toMatch(/Codex has the most room \(80% left\)/);
     // The operator's own pick clears the note.
-    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
     expect(automation.settings.providerNote).toBeNull();
   });
 
@@ -82,14 +82,14 @@ describe('tidying plan at run time', () => {
     store.setMeta('automation_settings', JSON.stringify({ provider: 'codex-main', model: 'gpt-mini', providerNote: null }));
     expect(new AutomationService(store, config(), () => ({}) as never).settings).toMatchObject({ provider: '' });
     // A plan the person picked loads as it is, after a restart too.
-    new AutomationService(store, config(), () => ({}) as never).update({ provider: 'codex-main', model: 'gpt-mini' });
+    new AutomationService(store, config(), () => ({}) as never).update({ provider: 'codex-main', model: 'gpt-mini' }, { profile: t3ProfileOnDisk(config()) });
     expect(new AutomationService(store, config(), () => ({}) as never).settings).toMatchObject({ provider: 'codex-main', model: 'gpt-mini' });
   });
 
   it('moves to another plan when the saved one runs out, and goes back when it has room', async () => {
     let claude = 100;
     const { automation } = setup(() => [limits('claude-main', claude), limits('codex-main', 50)]);
-    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
     expect(await automation.choosePlan()).toMatchObject({ provider: 'codex-main' });
     // The saved plan stays the operator's; only this run moves.
     expect(automation.settings.provider).toBe('claude-main');
@@ -105,7 +105,7 @@ describe('tidying plan at run time', () => {
       limits('codex-main', 10, { auth: 'unauthenticated' }),
     ];
     const { automation, store } = setup(() => state);
-    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
     expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
     const card = store.getCardById(PLAN_CARD_ID);
     expect(card).toMatchObject({ status: 'open', title: 'Give tidying a subscription' });
@@ -136,7 +136,7 @@ describe('tidying plan at run time', () => {
     });
     const automation = new AutomationService(store, config(), () => ({}) as never, planner);
     const pending = automation.choosePlan();
-    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
     release();
     expect(await pending).toMatchObject({ provider: 'claude-main' });
     expect(automation.settings).toMatchObject({ provider: 'claude-main', model: 'small-haiku', providerNote: null });

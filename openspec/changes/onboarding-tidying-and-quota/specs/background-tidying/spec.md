@@ -121,3 +121,11 @@ The import step SHALL show the chosen plan's name and the sentence on what tidyi
 #### Scenario: The pick card's action
 - **WHEN** the person opens the "Pick a plan for tidying" card
 - **THEN** it offers a button that opens Settings on the plan picker, and says nothing about completing a sign-in
+
+#### Scenario: Offer accepted after T3 changed profile
+- **WHEN** Settings or the pick card offered a plan under T3 profile A, the folder now names profile B, and the person accepts the offer
+- **THEN** the pick is refused with a plain message, nothing is saved under either profile, and Settings shows profile B's plans
+
+#### Scenario: Plan changed from a page left open on another profile
+- **WHEN** the person picked a plan on profile A, left Automation & Rules open, T3 moved to profile B, and the person picks a model, an effort or no plan from the old list
+- **THEN** the change is refused, A's pick stays saved for when T3 returns to A, B has no pick, and the page drops A's list

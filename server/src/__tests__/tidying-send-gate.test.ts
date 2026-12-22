@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { loadConfig } from '../config.js';
+import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
@@ -109,10 +109,10 @@ describe('one gate in front of every model call', () => {
     t3Folder(file('t3'), 'A');
     const store = new Store(':memory:');
     const auto = new AutomationService(store, config(), () => ({}) as never);
-    auto.update({ provider: 'first', model: 'm' });
+    auto.update({ provider: 'first', model: 'm' }, { profile: t3ProfileOnDisk(config()) });
     duplicateAsks(store);
     waitingChat(store, 'a');
-    afterFirstCall(() => auto.update({ provider: 'second', model: 'm' }));
+    afterFirstCall(() => auto.update({ provider: 'second', model: 'm' }, { profile: t3ProfileOnDisk(config()) }));
     const result = await auto.run();
     // The asks went to the first plan; the conversation went nowhere, not to the old plan.
     expect(starts(file('t3'))).toEqual(['first']);
@@ -126,7 +126,7 @@ describe('one gate in front of every model call', () => {
     const cfg = config();
     const intake = new WhatsAppIntake(store, cfg, { isMac: () => false } as unknown as WhatsAppMacAdapter);
     const auto = new AutomationService(store, cfg, () => ({}) as never);
-    auto.update({ provider: 'first', model: 'm' });
+    auto.update({ provider: 'first', model: 'm' }, { profile: t3ProfileOnDisk(cfg) });
     for (let i = 0; i < 13; i++) waitingChat(store, 'chat' + i);
     afterFirstCall(() => intake.disconnect());
     const result = await auto.run('reconcile_comms');
@@ -150,7 +150,7 @@ describe('one gate in front of every model call', () => {
     t3Folder(file('t3'), 'A');
     const store = new Store(':memory:');
     const auto = new AutomationService(store, config(), () => ({}) as never);
-    auto.update({ provider: 'first', model: 'm' });
+    auto.update({ provider: 'first', model: 'm' }, { profile: t3ProfileOnDisk(config()) });
     // The T3 folder now names another profile, with the same plan names. Dusk is not bound yet.
     fs.writeFileSync(file('t3', 'environment-id'), 'B');
     waitingChat(store, 'a');
@@ -168,7 +168,7 @@ describe('review round 1', () => {
     t3Folder(file('t3'), 'A');
     fs.rmSync(file('t3', 'environment-id'));
     const store = new Store(':memory:');
-    new AutomationService(store, config(), () => ({}) as never).update({ provider: 'first', model: 'm' });
+    new AutomationService(store, config(), () => ({}) as never).update({ provider: 'first', model: 'm' }, { profile: t3ProfileOnDisk(config()) });
     expect(JSON.parse(store.getMeta('automation_plan_chosen')!).profile).toBe('local');
     fs.writeFileSync(file('t3', 'environment-id'), 'A');
     expect(new AutomationService(store, config(), () => ({}) as never).settings.provider).toBe('first');
@@ -206,7 +206,7 @@ describe('review round 1', () => {
     const candidate = { providerInstanceId: 'first', recommendedModel: 'm', recommendedEffort: null, displayName: 'first', driver: 'claudeAgent',
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' } };
     auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => {
-      auto.update({ provider: 'first', model: 'm' });
+      auto.update({ provider: 'first', model: 'm' }, { profile: t3ProfileOnDisk(config()) });
       return { candidates: [candidate], notes: [] };
     } } as never);
     waitingChat(store, 'a');
@@ -218,7 +218,7 @@ describe('review round 1', () => {
     t3Folder(file('t3'), 'A');
     const store = new Store(':memory:');
     const auto = new AutomationService(store, config(), () => ({}) as never);
-    auto.update({ provider: 'first', model: 'm' });
+    auto.update({ provider: 'first', model: 'm' }, { profile: t3ProfileOnDisk(config()) });
     for (let i = 0; i < 13; i++) waitingChat(store, 'chat' + i);
     afterFirstCall(() => store.db.prepare("update comms_items set messages_json = ? where id = 'chat12'")
       .run(JSON.stringify([{ sender: 'Tester', isOperator: false, text: 'One more question about the draft?' }])));

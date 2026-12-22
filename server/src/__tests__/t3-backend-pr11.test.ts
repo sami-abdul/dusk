@@ -203,7 +203,7 @@ describe('provider catalog', () => {
   it('reads both files afresh, handles absent and invalid JSON and never sends runner paths', async () => {
     const { app } = await api();
     const get = () => app.inject({ method: 'GET', url: '/api/providers/catalog' });
-    expect((await get()).json()).toEqual({ ok: true, providers: [] });
+    expect((await get()).json()).toEqual({ ok: true, providers: [], profile: 'local' });
     fs.writeFileSync(file('settings.json'), '{"serverPassword":"private-fixture"');
     expect((await get()).json().providers).toEqual([]);
     json('settings.json', { providerInstances: {

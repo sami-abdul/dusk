@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { loadConfig, t3ProfileMismatch } from '../config.js';
+import { loadConfig, t3ProfileOnDisk, t3ProfileMismatch } from '../config.js';
 import { Store } from '../db.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID } from '../services/automation.js';
@@ -99,7 +99,7 @@ describe('tidying waits for the person to pick a plan', () => {
   it('closes the card and clears the suggestion once the person picks', async () => {
     const { store, automation } = setup();
     await automation.choosePlan();
-    automation.update({ provider: 'codex-main', model: 'gpt-mini' });
+    automation.update({ provider: 'codex-main', model: 'gpt-mini' }, { profile: t3ProfileOnDisk(config()) });
     expect(store.getCardById(PICK_CARD_ID)?.status).toBe('done');
     expect(automation.settings.suggestedPlan).toBeNull();
     expect(await automation.choosePlan()).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null });
@@ -160,7 +160,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     expect((await planner.candidates()).candidates.every((c) => !c.quota.healthy)).toBe(true);
 
     const automation = new AutomationService(store, cfg, () => ({}) as never, guarded);
-    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(cfg) });
     const assist = vi.spyOn(llm, 'runStructuredLlm');
     expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
     expect(automation.settings.provider).toBe('claude-main');
