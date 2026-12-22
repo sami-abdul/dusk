@@ -1261,3 +1261,126 @@ describe('the stamp key holds across restarts', () => {
     store.db.close();
   });
 });
+
+describe('the connector vault key is never replaced', () => {
+  const signIns = ['linear', 'plane', 'github', 'slack', 'notion'];
+  const token = (connectorId: string) => ({
+    connectorId, accessToken: `token-${connectorId}`, refreshToken: null, tokenType: 'Bearer', scope: '', scopes: [],
+    expiresAt: null, obtainedAt: '2026-12-01T00:00:00.000Z', accountLabel: connectorId, authMode: 'oauth_pkce' as const,
+  });
+  /** A data folder with five saved sign-ins, as an install has it. */
+  function savedSignIns() {
+    const { config, root } = testConfig();
+    const dataDir = path.join(root, 'data');
+    const vaultDir = path.join(dataDir, 'connectors');
+    const tokens = new EncryptedTokenStore({ vaultDir });
+    for (const id of signIns) tokens.setToken(token(id));
+    const keyFile = path.join(vaultDir, 'connectors.key');
+    const vaultFile = path.join(vaultDir, 'connectors.vault.enc');
+    return { config, root, dataDir, vaultDir, keyFile, vaultFile, key: fs.readFileSync(keyFile), vault: fs.readFileSync(vaultFile) };
+  }
+  /** Gives every folder back its execute bit, as a person fixing the chmod would, and reads the vault as a rollback would. */
+  function rollBack(fx: ReturnType<typeof savedSignIns>) {
+    for (const dir of [fx.dataDir, fx.vaultDir]) fs.chmodSync(dir, 0o700);
+    if (fs.existsSync(fx.keyFile)) fs.chmodSync(fx.keyFile, 0o600);
+    expect(fs.readFileSync(fx.keyFile).equals(fx.key)).toBe(true);
+    const back = new EncryptedTokenStore({ vaultDir: fx.vaultDir });
+    expect(back.listConnectorIds().sort()).toEqual([...signIns].sort());
+    for (const id of signIns) expect(back.getToken(id)?.accessToken).toBe(`token-${id}`);
+  }
+  const chmodTree = (dir: string, mode: number) => {
+    for (const name of fs.readdirSync(dir)) {
+      const child = path.join(dir, name);
+      if (fs.statSync(child).isDirectory()) chmodTree(child, mode);
+      fs.chmodSync(child, mode);
+    }
+    fs.chmodSync(dir, mode);
+  };
+
+  it('chmod -R 600 on the data folder, then the first sync, then a rollback keeps every sign-in', async () => {
+    const fx = savedSignIns();
+    fakeLinear();
+    chmodTree(fx.dataDir, 0o600);
+    // The app reopens its database folder, as it always has; the connectors folder stays shut.
+    fs.chmodSync(fx.dataDir, 0o700);
+    const running = await createApp({
+      dbPath: path.join(fx.dataDir, 'inbox.sqlite'), disableTimer: true, webDistDir: path.join(fx.root, 'no-web-build'),
+      configOverride: {
+        t3EnvironmentId: 'env-test', t3DataDir: fx.root, t3HistoryBin: path.join(fx.root, 'no-t3-history'),
+        wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+        linearEnvFile: fx.config.linearEnvFile, planeEnvFile: fx.config.planeEnvFile, linearEnvVar: 'LINEAR_API_KEY',
+        planeBaseUrl: fx.config.planeBaseUrl, planeWorkspaceSlug: fx.config.planeWorkspaceSlug,
+        operatorNames: fx.config.operatorNames, workspaces: fx.config.workspaces,
+      },
+    });
+    try {
+      await running.sync.syncNow(false);
+      expect(running.store.getTrackerItemReadAccount('linear:lin-1')).toMatch(/^v2:/);
+    } finally {
+      await running.app.close();
+    }
+    expect((fs.statSync(fx.vaultDir).mode & 0o777).toString(8)).toBe('600');
+    rollBack(fx);
+  });
+
+  it('a folder without its execute bit makes no key and saves no sign-in over the vault', () => {
+    const fx = savedSignIns();
+    fs.chmodSync(fx.vaultDir, 0o600);
+    const tokens = new EncryptedTokenStore({ vaultDir: fx.vaultDir });
+    expect(() => tokens.derivedHashKey('tracker-account-stamp:v2')).toThrow();
+    expect(() => tokens.setToken(token('extra'))).toThrow();
+    expect(() => tokens.deleteToken('linear')).toThrow();
+    expect((fs.statSync(fx.vaultDir).mode & 0o777).toString(8)).toBe('600');
+    rollBack(fx);
+  });
+
+  it('an unreadable key file makes no new key', () => {
+    const fx = savedSignIns();
+    fs.chmodSync(fx.keyFile, 0o000);
+    const tokens = new EncryptedTokenStore({ vaultDir: fx.vaultDir });
+    expect(() => tokens.derivedHashKey('tracker-account-stamp:v2')).toThrow();
+    expect(() => tokens.setToken(token('extra'))).toThrow();
+    expect(fs.readFileSync(fx.vaultFile).equals(fx.vault)).toBe(true);
+    rollBack(fx);
+  });
+
+  it('a vault with its key missing gets no new key and keeps its sign-ins', () => {
+    const fx = savedSignIns();
+    const moved = fx.keyFile + '.aside';
+    fs.renameSync(fx.keyFile, moved);
+    const tokens = new EncryptedTokenStore({ vaultDir: fx.vaultDir });
+    expect(tokens.derivedHashKey('tracker-account-stamp:v2')).toBeNull();
+    expect(() => tokens.setToken(token('extra'))).toThrow();
+    expect(fs.existsSync(fx.keyFile)).toBe(false);
+    expect(fs.readFileSync(fx.vaultFile).equals(fx.vault)).toBe(true);
+    fs.renameSync(moved, fx.keyFile);
+    rollBack(fx);
+  });
+
+  it('two starts at once end with one key, and a sign-in each saved under it', () => {
+    const { root } = testConfig();
+    const vaultDir = path.join(root, 'connectors');
+    const keyFile = path.join(vaultDir, 'connectors.key');
+    const first = new EncryptedTokenStore({ vaultDir });
+    const second = new EncryptedTokenStore({ vaultDir });
+    // The second start finds no key, and the first one writes its key just after that look.
+    const read = fs.readFileSync;
+    let raced = false;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: unknown) => {
+      if (!raced && file === keyFile) {
+        raced = true;
+        spy.mockRestore();
+        first.setToken(token('linear'));
+        vi.spyOn(fs, 'readFileSync').mockImplementation(read as never);
+        throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+      }
+      return read(file, options as never);
+    }) as never);
+    second.setToken(token('plane'));
+    vi.restoreAllMocks();
+    const key = fs.readFileSync(keyFile);
+    const back = new EncryptedTokenStore({ vaultDir });
+    expect(back.listConnectorIds().sort()).toEqual(['linear', 'plane']);
+    expect(fs.readFileSync(keyFile).equals(key)).toBe(true);
+  });
+});
