@@ -3795,6 +3795,9 @@ export async function createApp(opts?: {
         const fresh = await sync.readT3BeforeSend(item.threadId, item.sourceMessageId).catch(
           (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) })
         );
+        if (!fresh.ok && 'changed' in fresh && fresh.changed) {
+          return reply.code(409).send({ error: 'The draft changed. Review the latest version.', dispatchFailedBeforeDelivery: true });
+        }
         if (!fresh.ok) {
           return reply.code(503).send({
             error: 'Could not read T3 right now. Nothing was sent to T3; retry shortly.',

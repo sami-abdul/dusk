@@ -28,6 +28,7 @@ import {
   resolveStoredCardsFromThreadEval,
   T3KeptReads,
   T3_KEPT_READ_MAX_AGE_MS,
+  T3_WATCHED_ROWS_MAX,
   type T3WatchedRows,
   withT3KeptReads,
   type T3CollectionResult,
@@ -458,6 +459,8 @@ export class SyncEngine {
    */
   private listOpenOrParkedT3ThreadIds(): string[] {
     const ids = new Set<string>(this.store.listOpenT3ThreadIds());
+    // A draft's thread is read on every pass, so a draft replaced there is retired before it can be sent.
+    for (const threadId of this.store.listPendingDraftThreadIds()) ids.add(threadId);
     for (const c of this.store.listCards('done')) {
       if (
         c.resolutionNote === 'capped_by_per_thread_limit' &&
@@ -1395,7 +1398,12 @@ export class SyncEngine {
       // failed sends nothing it held, and the next sync decides again.
       const sendHeld = pushAfter && !readError;
       if (((changed && (alertWhenDone || this.alertDuringAccountReads)) || sendHeld) && !this.closing) {
-        this.pushOpenCards((card) => Boolean(card.threadId));
+        // A card whose thread, or whose request, this read could not read waits for the next one.
+        this.pushOpenCards((card) =>
+          Boolean(card.threadId) &&
+          !unreadThreadIds.has(card.threadId!) &&
+          !(runtime.error && card.metadata?.t3RuntimeRequest)
+        );
       }
       return {
         ran: true,
@@ -1710,31 +1718,9 @@ export class SyncEngine {
     return readT3ChangeMark(this.config, this.t3WatchedRows());
   }
 
-  /**
-   * The request items and messages pending drafts and open, snoozed and hidden cards rest on: drafts
-   * first, then open cards, then snoozed and hidden ones, each newest first, so the cap of watched rows
-   * drops the least current.
-   */
+  /** The request items and messages pending drafts and open, snoozed and hidden cards rest on. */
   private t3WatchedRows(): T3WatchedRows {
-    // Ordered by when each ask or draft was made, which a pass does not rewrite, so the rows kept under
-    // the cap stay the same from tick to tick while the inbox does not change.
-    const newestFirst = (a: string | null | undefined, b: string | null | undefined) => (b ?? '').localeCompare(a ?? '');
-    const turnItemIds: string[] = [];
-    const messageIds: string[] = [];
-    const drafts = this.store.listComms().filter((c) => c.state === 'pending_review');
-    for (const item of drafts.sort((a, b) => newestFirst(a.createdAt, b.createdAt) || a.id.localeCompare(b.id))) {
-      if (item.threadId && item.sourceMessageId) messageIds.push(item.sourceMessageId);
-    }
-    for (const status of ['open', 'snoozed', 'hidden'] as const) {
-      const cards = this.store.listCards(status);
-      for (const card of cards.sort((a, b) => newestFirst(a.askCreatedAt, b.askCreatedAt) || a.id.localeCompare(b.id))) {
-        if (!card.threadId || card.threadId.startsWith('@')) continue;
-        const request = card.metadata?.t3RuntimeRequest as { turnItemId?: unknown } | undefined;
-        if (typeof request?.turnItemId === 'string') turnItemIds.push(request.turnItemId);
-        if (card.askMessageId) messageIds.push(card.askMessageId);
-      }
-    }
-    return { turnItemIds, messageIds };
+    return this.store.listT3WatchedRows(T3_WATCHED_ROWS_MAX);
   }
 
   /** Reads T3 again, past the fingerprint, and sends the alerts a sync held back on kept answers. */
@@ -1767,9 +1753,10 @@ export class SyncEngine {
   async readT3BeforeSend(
     threadId: string,
     sourceMessageId?: string | null
-  ): Promise<{ ok: true } | { ok: false; error: string }> {
+  ): Promise<{ ok: true } | { ok: false; changed?: boolean; error: string }> {
     if (!t3HistoryAvailable(this.config)) return { ok: true };
     const sig = getT3DbChangeSignature(this.config);
+    // The reader reads the same database file the signature stats, so with the reader there is a signature.
     const changedSinceRead = sig !== null && this.lastT3DbSignature !== null && sig !== this.lastT3DbSignature;
     if (!this.t3ViewMayLag && !changedSinceRead && !this.fastInFlight && !this.inFlight) return { ok: true };
     for (let attempt = 0; attempt < 3 && !this.closing; attempt += 1) {
@@ -1785,7 +1772,10 @@ export class SyncEngine {
       const superseded = sourceMessageId
         ? await t3DraftSourceSuperseded(this.config, threadId, sourceMessageId)
         : null;
-      return superseded === false ? { ok: true } : { ok: false, error: 'The thread was not read' };
+      if (superseded === false) return { ok: true };
+      return superseded === true
+        ? { ok: false, changed: true, error: 'The draft has a later message in T3' }
+        : { ok: false, error: 'The thread was not read' };
     }
     return { ok: false, error: 'T3 could not be read' };
   }

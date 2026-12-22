@@ -3,7 +3,7 @@ import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
@@ -445,13 +445,14 @@ export async function resolveFinishedRuntimeRequests(
   for (let start = 0; start < ids.length; start += 40) {
     const batch = ids.slice(start, start + 40);
     const quoted = batch.map((id) => `'${id.replaceAll("'", "''")}'`);
-    const result = await runT3Sql<{
+    // Read past kept answers: each miss must come from its own read of T3.
+    const result = await withT3KeptReads(null, () => runT3Sql<{
       turn_item_id: string; thread_id: string; status: string; archived: number;
     }>(config, `SELECT i.turn_item_id, i.thread_id, i.status,
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-      WHERE i.turn_item_id IN (${quoted.join(',')})`, 1000);
+      WHERE i.turn_item_id IN (${quoted.join(',')})`, 1000));
     if (result.error) continue;
     const rows = new Map(result.rows.map((row) => [row.turn_item_id, row]));
     for (const id of batch) {
