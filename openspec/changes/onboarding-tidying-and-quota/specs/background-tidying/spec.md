@@ -97,3 +97,11 @@ The import step SHALL show the chosen plan's name and the sentence on what tidyi
 #### Scenario: Enter while the foot is off screen
 - **WHEN** a plan is on offer and the person presses Enter on the import step while the sentence or the Import button is not fully on screen, as in a window 700 pixels wide where the whole page scrolls
 - **THEN** the foot scrolls into view, focus moves to Import, nothing is recorded, and the next Enter imports
+
+#### Scenario: Enter held down
+- **WHEN** the person holds Enter on any setup step, with focus on the page or on its Continue or Import button
+- **THEN** setup moves one step at most, and on step 3 with the foot off screen it only reveals the foot
+
+#### Scenario: Second press right after the reveal
+- **WHEN** the person presses Enter again within 600 ms of step 3 bringing the plan into view
+- **THEN** nothing is recorded and the step stays, while a click on Import in that time imports

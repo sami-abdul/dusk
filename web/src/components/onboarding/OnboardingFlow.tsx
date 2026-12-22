@@ -51,6 +51,8 @@ export type { OnboardingFinish } from './onboarding-types';
 
 /** Draft choices save this long after the last change, so a burst of clicks is one request. */
 export const SAVE_DELAY_MS = 450;
+/** After step 3 brings the plan into view, Enter waits this long, so the plan is seen before it is agreed to. */
+export const REVEAL_HOLD_MS = 600;
 /** How soon setup reads T3 again while a paired machine is still sending its threads. */
 export const CONNECTING_RESCAN_MS = 1_000;
 /**
@@ -249,6 +251,13 @@ export function OnboardingFlow({
   // can never show the sentence and Import together, as at a high zoom, the press after a reveal that
   // could not fit them goes through, so the step never traps the person.
   const footWontFit = useRef(false);
+  // When the plan last came into view on step 3: a reveal, arriving on the step, or a scan that
+  // finished there. Enter on step 3 is held back for REVEAL_HOLD_MS after it; a click is not.
+  const revealedAt = useRef<number | null>(null);
+  const planShownKey = flow.step === 3 ? JSON.stringify(planOnScreen(flow.scan, flow.prefs.maintenanceModel)?.consent ?? null) : null;
+  useEffect(() => {
+    if (planShownKey && planShownKey !== 'null') revealedAt.current = Date.now();
+  }, [planShownKey]);
   const leaveImport = useCallback(() => {
     const { scan, prefs } = flowRef.current;
     const consent = planOnScreen(scan, prefs.maintenanceModel)?.consent ?? null;
@@ -256,10 +265,12 @@ export function OnboardingFlow({
       const foot = importFootInView();
       if (foot && !foot.inView && !footWontFit.current) {
         footWontFit.current = !foot.reveal();
+        revealedAt.current = Date.now();
         return;
       }
     }
     footWontFit.current = false;
+    revealedAt.current = null;
     // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
     if (JSON.stringify(consent) !== JSON.stringify(prefs.maintenanceConsent)) updatePrefs({ maintenanceConsent: consent });
     go(4);
@@ -470,14 +481,29 @@ export function OnboardingFlow({
         else void finish();
       }
     };
+    // Runs before anything else sees the key, the focused button included. A held Enter repeats, and a
+    // repeat on a focused Import or Continue button would click it, so one press moves one step at
+    // most. Just after step 3 brought the plan into view, Enter waits until it has been seen.
+    const onEnterGuard = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter') return;
+      const revealed = revealedAt.current;
+      // A clock set back since the reveal makes the gap negative: treat that as past the wait.
+      const since = revealed === null ? null : Date.now() - revealed;
+      const tooSoon = flowRef.current.step === 3 && since !== null && since >= 0 && since < REVEAL_HOLD_MS;
+      if (!event.repeat && !tooSoon) return;
+      event.preventDefault();
+      event.stopPropagation?.();
+    };
     const onKeyUp = (event: KeyboardEvent) => {
       if (flowRef.current.step === 1) demoRef.current.handleKey(event, 'up');
     };
     const onBlur = () => demoRef.current.dispatch({ type: 'voice-stop' });
+    window.addEventListener('keydown', onEnterGuard, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
+      window.removeEventListener('keydown', onEnterGuard, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);

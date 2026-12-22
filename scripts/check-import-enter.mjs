@@ -65,28 +65,59 @@ const state = () => js(`JSON.stringify({
 let checks = 0;
 const revealed = [];
 let script = null;
+
+/** Enter as the browser sends it: one keydown, then, when held, repeats about every 40 ms after 320 ms. */
+const ENTER = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+const keyDown = (autoRepeat = false) => cdp.send('Input.dispatchKeyEvent', { ...ENTER, type: 'keyDown', text: '\r', autoRepeat });
+const keyUp = () => cdp.send('Input.dispatchKeyEvent', { ...ENTER, type: 'keyUp' });
+async function holdEnter() {
+  await keyDown();
+  await sleep(320);
+  for (let i = 0; i < 20; i++) {
+    await keyDown(true);
+    await sleep(40);
+  }
+  await keyUp();
+}
+async function doublePress() {
+  await keyDown();
+  await keyUp();
+  await sleep(55);
+  await keyDown();
+  await keyUp();
+}
+
+/** Opens setup on step 3 with `n` projects at `vp`, scrolled to the top with nothing focused. */
+async function arrive(n, vp, label) {
+  if (script) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
+  script = (await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: stubScan(n) })).identifier;
+  await cdp.setViewport(vp);
+  await browser.navigate(synthetic.baseUrl + '/?onboarding=1');
+  await cdp.waitFor(`Boolean(document.querySelector('[data-onb-title]'))`, 'setup open');
+  for (let i = 0; i < 4 && !(await js(`Boolean(document.querySelector('[data-onb-import]'))`)); i++) {
+    await js(`document.querySelector('[data-onb-continue]')?.click()`);
+    await sleep(1000);
+  }
+  await cdp.waitFor(`Boolean(document.querySelector('[data-onb-foot-plan]'))`, `${label}: a plan in the foot`, 20000);
+  // Start from the top of every scrolling box, as someone arriving on the step does.
+  await js(`(window.scrollTo(0, 0), document.querySelectorAll('*').forEach((el) => { if (el.scrollTop) el.scrollTop = 0; }), document.activeElement?.blur?.(), true)`);
+  // Longer than the 600 ms Enter waits after the plan appears, as someone reading the step would be.
+  await sleep(700);
+  const before = await state();
+  return before.sends && before.button;
+}
+
 try {
   for (const n of [3, 30]) {
     for (const vp of VIEWPORTS) {
       const label = `${vp.name} with ${n} projects`;
-      if (script) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
-      script = (await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: stubScan(n) })).identifier;
-      await cdp.setViewport(vp);
-      await browser.navigate(synthetic.baseUrl + '/?onboarding=1');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-onb-title]'))`, 'setup open');
-      for (let i = 0; i < 4 && !(await js(`Boolean(document.querySelector('[data-onb-import]'))`)); i++) {
-        await js(`document.querySelector('[data-onb-continue]')?.click()`);
-        await sleep(1000);
-      }
-      await cdp.waitFor(`Boolean(document.querySelector('[data-onb-foot-plan]'))`, `${label}: a plan in the foot`, 20000);
-      // Start from the top of every scrolling box, as someone arriving on the step does.
-      await js(`(window.scrollTo(0, 0), document.querySelectorAll('*').forEach((el) => { if (el.scrollTop) el.scrollTop = 0; }), document.activeElement?.blur?.(), true)`);
-      await sleep(400);
-      const before = await state();
-      const shown = before.sends && before.button;
-      await cdp.press('Enter');
+
+      // One press at a time.
+      let shown = await arrive(n, vp, label);
+      await keyDown();
+      await keyUp();
       await sleep(700);
-      const after = await state();
+      let after = await state();
       if (shown) {
         assert.equal(after.step, 4, `${label}: Enter imports when the plan is already on screen`);
         checks += 1;
@@ -94,13 +125,34 @@ try {
         assert.equal(after.step, 3, `${label}: Enter does not import while the plan is off screen`);
         assert.ok(after.sends && after.button, `${label}: Enter brings the sentence and Import fully on screen`);
         assert.ok(after.focused, `${label}: Enter puts focus on Import`);
-        await cdp.press('Enter');
+        await keyDown();
+        await keyUp();
         await sleep(700);
         assert.equal((await state()).step, 4, `${label}: the next Enter imports`);
         checks += 4;
         revealed.push(label);
       }
-      console.log(`ok  ${label}: ${shown ? 'on screen, first Enter imports' : 'off screen, first Enter reveals, second imports'}`);
+
+      // Enter held down: one step at most, and never an import of a plan only just brought into view.
+      shown = await arrive(n, vp, label);
+      await holdEnter();
+      await sleep(300);
+      after = await state();
+      assert.equal(after.step, shown ? 4 : 3, `${label}: holding Enter moves ${shown ? 'one step' : 'nowhere, it only reveals'}`);
+      checks += 1;
+
+      // Two presses 55 ms apart: with the foot off screen, the second falls inside the wait after the reveal.
+      shown = await arrive(n, vp, label);
+      await doublePress();
+      await sleep(300);
+      after = await state();
+      if (shown) {
+        assert.equal(after.step, 5, `${label}: two quick presses with the plan already seen move exactly two steps`);
+      } else {
+        assert.equal(after.step, 3, `${label}: a second press 55 ms after the reveal does not import`);
+      }
+      checks += 1;
+      console.log(`ok  ${label}: ${shown ? 'on screen' : 'off screen'}; single, held and double presses behave`);
     }
   }
   // The scenario this check exists for: the 700-wide window with 30 projects scrolls the whole page.
