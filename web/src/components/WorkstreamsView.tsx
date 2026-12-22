@@ -70,7 +70,13 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     };
     void load();
     document.addEventListener('visibilitychange', sync);
-    const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload }) => {
+    const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload, disconnected }) => {
+      // A disconnected tracker's rows leave at once, so they never stay when the read after it fails.
+      if (disconnected?.length) {
+        setData(shown => shown && {
+          ...shown, workstreams: shown.workstreams.filter(w => !disconnected.includes(w.tracker as 'linear' | 'plane')),
+        });
+      }
       if (changed.length) {
         const moved = new Map(changed.map(row => [row.id, row]));
         setData(shown => shown && {

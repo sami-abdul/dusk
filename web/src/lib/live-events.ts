@@ -18,7 +18,7 @@ export function subscribeWorkstreamsUpdated(listener: WorkstreamsListener): () =
 /** Passes on a `workstreams_updated` event. Malformed fields are dropped, never guessed. */
 export function notifyWorkstreamsUpdated(raw: unknown): void {
   if (!raw || typeof raw !== 'object') return;
-  const { changed, syncedAt, reload } = raw as Partial<Record<keyof WorkstreamsUpdatedEvent, unknown>>;
+  const { changed, syncedAt, reload, disconnected } = raw as Partial<Record<keyof WorkstreamsUpdatedEvent, unknown>>;
   const event: WorkstreamsUpdatedEvent = {
     changed: (Array.isArray(changed) ? changed : []).filter(
       (row): row is WorkstreamsUpdatedEvent['changed'][number] =>
@@ -27,6 +27,9 @@ export function notifyWorkstreamsUpdated(raw: unknown): void {
     ).map(({ id, contextId, contextLabel }) => ({ id, contextId, contextLabel })),
     syncedAt: typeof syncedAt === 'string' ? syncedAt : null,
     ...(reload === true ? { reload: true } : {}),
+    ...(Array.isArray(disconnected)
+      ? { disconnected: disconnected.filter((t): t is 'linear' | 'plane' => t === 'linear' || t === 'plane') }
+      : {}),
   };
   for (const listener of workstreamsListeners) {
     try {

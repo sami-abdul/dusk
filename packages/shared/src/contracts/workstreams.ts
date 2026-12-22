@@ -80,4 +80,6 @@ export interface WorkstreamsUpdatedEvent {
    * as it is when the tracker left and the one still shown could not be read.
    */
   reload?: boolean;
+  /** The trackers the person disconnected. Open windows take their rows off at once. */
+  disconnected?: Tracker[];
 }

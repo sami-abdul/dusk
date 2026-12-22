@@ -1335,7 +1335,7 @@ export class SyncEngine {
         // A tracker the person disconnected takes its items with it, so its cards close below. A read
         // that failed keeps what it had.
         if (res.disconnected) this.store.replaceTrackerItems(source, []);
-        else if (!res.error) this.store.replaceTrackerItems(source, res.items);
+        else if (!res.error) this.store.replaceTrackerItems(source, res.items, res.account ?? null);
       }
 
       // One card a workspace for the overdue and due-today items assigned to the operator.

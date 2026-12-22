@@ -4108,11 +4108,18 @@ export async function createApp(opts?: {
     } catch {
       linkedTrackers = null;
     }
+    // The change goes out only with the account the item was read with.
+    const readWith = store.getTrackerItemReadAccount(item.id);
     const res =
       item.source === 'linear'
-        ? await mutateLinearIssue(config, item.id, body, linkedTrackers?.linear)
-        : await mutatePlaneIssue(config, item.id, body, linkedTrackers?.plane);
+        ? await mutateLinearIssue(config, item.id, body, linkedTrackers?.linear, readWith)
+        : await mutatePlaneIssue(config, item.id, body, linkedTrackers?.plane, readWith);
 
+    if (res.changed) {
+      // A read with the account now in use replaces the item, so the next try can go through.
+      void sync.syncNow(false).catch(() => undefined);
+      return reply.code(409).send({ error: res.detail });
+    }
     if (!res.ok) {
       return reply.code(502).send({ error: res.detail });
     }
@@ -4353,7 +4360,7 @@ export async function createApp(opts?: {
     onDisconnected: (connectorId) => {
       if (connectorId !== 'linear' && connectorId !== 'plane') return;
       sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a tracker disconnect failed'));
-      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
+      trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
     },
     setup: {
       t3: { agentMcpServers: () => environments.localAgentMcpServers(), online: () => environments.localOnline() },

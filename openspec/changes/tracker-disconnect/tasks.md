@@ -13,3 +13,4 @@
 - [x] 2.3 One guard, trackerAccessGuard, checks the connector generation and file key before every Linear and Plane request
 - [x] 2.4 Workstreams readers send every request, retries included, through trackerAccessGuard; open windows read again after a Disconnect
 - [x] 2.5 Pin settings-file tasks to a count of Disconnects; a hidden window keeps a Disconnect for when it shows and drops the earlier answer
+- [x] 2.6 Store the account each tracker item was read with and refuse a card change for another; a Disconnect takes that tracker's Workstreams rows off at once

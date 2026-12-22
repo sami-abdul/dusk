@@ -361,6 +361,17 @@ describe('contexts in the Workstreams tab', () => {
     expect(shown()).toEqual(['Tickets in Care']);
   });
 
+  it('takes the disconnected tracker\'s rows off at once, even when the read after it fails', async () => {
+    await open();
+    http.mockImplementationOnce(async () => new Response('down', { status: 503 }));
+    await act(async () => {
+      notifyWorkstreamsUpdated({ changed: [], syncedAt: readAt, reload: true, disconnected: ['linear'] });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(requests()).toEqual(Array(2).fill('GET ' + url));
+    expect(shown()).toEqual(['Tickets in Care']);
+  });
+
   it('a hidden window keeps a Disconnect for when it shows, and drops the answer it was waiting for', async () => {
     await open();
     let release!: () => void;
