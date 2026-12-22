@@ -2537,14 +2537,19 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
   });
 
   describe('R4-1. Exact 58/59/60 scoped-DONE boundary keeps unanswered sibling Paper open (Codex R4 #4)', () => {
-    it('keeps Paper open across 58, 59, and 60 status/progress messages after Copper approval + scoped DONE on cold, warm-full, and warm-fast sync', async () => {
-      const counts = [57, 58, 59, 60, 61] as const;
+    const counts = [57, 58, 59, 60, 61] as const;
+    // Each test builds its own clock when it starts, so seeded timestamps stay four hours behind that test's start.
+    const clock = () => {
       const baseMs = Date.now() - 4 * 3600_000;
-      const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
-      const approvalText = '[Re: May I deploy Copper?]\n\nApproved. Please proceed.';
-      const scopedDoneText = 'Copper deployed.\n\nDONE\nNeeds operator: none\nDefault: none';
+      return (seq: number) => new Date(baseMs + seq * 1000).toISOString();
+    };
+    const approvalText = '[Re: May I deploy Copper?]\n\nApproved. Please proceed.';
+    const scopedDoneText = 'Copper deployed.\n\nDONE\nNeeds operator: none\nDefault: none';
 
-      for (const mode of ['cold-no-receipt', 'cold-with-receipt', 'warm-full', 'warm-fast'] as const) {
+    it.each(['cold-no-receipt', 'cold-with-receipt', 'warm-full', 'warm-fast'] as const)(
+      'keeps Paper open across 58, 59, and 60 status/progress messages after Copper approval + scoped DONE on %s sync',
+      async (mode) => {
+        const at = clock();
         const h = createHarness();
         cleanups.push(h.cleanup);
 
@@ -2616,9 +2621,13 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
           const paperCard = snap.cards.find((c) => c.askMessageId === `${tid}__Paper`);
           expect(paperCard?.status, `${mode} Paper status at ${afterDoneCount}`).toBe('open');
         }
-      }
+      },
+      30_000
+    );
 
-      // Also verify incremental warm progression 58 -> 59 -> 60 on the exact same thread (deepThreadScanCache transition)
+    it('keeps Paper open across an incremental warm progression 58 -> 59 -> 60 on one thread', async () => {
+      const at = clock();
+      // Covers the deepThreadScanCache transition as one thread grows from 58 to 59 to 60 post-DONE messages.
       const inc = createHarness();
       cleanups.push(inc.cleanup);
       const tid = 'th-r4-inc';
