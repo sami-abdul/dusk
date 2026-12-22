@@ -71,8 +71,10 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     void load();
     document.addEventListener('visibilitychange', sync);
     const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload, disconnected }) => {
-      // A disconnected tracker's rows leave at once, so they never stay when the read after it fails.
+      // A disconnected tracker's rows leave at once, so they never stay when the read after it fails,
+      // and an answer asked for before the Disconnect is dropped so it cannot bring them back.
       if (disconnected?.length) {
+        drop();
         setData(shown => shown && {
           ...shown, workstreams: shown.workstreams.filter(w => !(disconnected as string[]).includes(w.tracker)),
         });

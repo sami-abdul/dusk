@@ -465,6 +465,9 @@ export class Store {
       // until the next read stores it.
       this.db.exec('ALTER TABLE tracker_items ADD COLUMN read_account TEXT');
     }
+    // A stamp from before stamps were keyed held a plain hash of the key. It goes, and its item is
+    // read again before a change.
+    this.db.exec("UPDATE tracker_items SET read_account = NULL WHERE read_account IS NOT NULL AND read_account NOT LIKE 'v2:%'");
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');

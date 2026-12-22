@@ -13,6 +13,7 @@ import {
   linkedTrackerKeyInUse,
   mutateLinearIssue,
   mutatePlaneIssue,
+  trackerAccountStamp,
 } from '../collectors/trackers.js';
 import { Store } from '../db.js';
 import { createLinkedAccountsProvider } from '../linked-accounts/index.js';
@@ -972,5 +973,62 @@ describe('a card change goes out only for the account its item was read with', (
     const res = await mutateLinearIssue(noFile, 'linear:lin-1', { close: true }, { authorization: 'Bearer account-b', generation: 2 }, read.account);
     expect(res).toMatchObject({ ok: false, changed: true });
     expect(linear.keys).toEqual([]);
+  });
+});
+
+describe('the stored read account reveals nothing about the key', () => {
+  const plainHash = (key: string) => crypto.createHash('sha256').update(JSON.stringify([key])).digest('hex').slice(0, 16);
+  const keyed = (secret: string) => (value: string) => crypto.createHmac('sha256', secret).update(value).digest('hex');
+
+  it('is keyed by the install secret and never holds the plain key hash', () => {
+    const one = trackerAccountStamp({ trackerAccountHash: keyed('install-one') }, 'linear', 'file-linear-key', null);
+    const two = trackerAccountStamp({ trackerAccountHash: keyed('install-two') }, 'linear', 'file-linear-key', null);
+    const bare = trackerAccountStamp({}, 'linear', 'file-linear-key', null);
+    for (const stamp of [one, two, bare]) {
+      expect(stamp).toMatch(/^v2:/);
+      expect(stamp).not.toContain(plainHash('file-linear-key'));
+    }
+    expect(one).not.toBe(two);
+    expect(trackerAccountStamp({ trackerAccountHash: keyed('install-one') }, 'linear', 'file-linear-key', null)).toBe(one);
+  });
+
+  it('a running app stores keyed stamps, clears old ones on open, and refuses a change to such a row once', async () => {
+    const { config, root } = testConfig();
+    const linear = fakeLinear();
+    const dbPath = path.join(root, 'inbox.sqlite');
+    const options = (masterKey: Buffer) => ({
+      dbPath, disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: {
+        t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
+        wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+        linearEnvFile: config.linearEnvFile, planeEnvFile: config.planeEnvFile, linearEnvVar: 'LINEAR_API_KEY',
+        planeBaseUrl: config.planeBaseUrl, planeWorkspaceSlug: config.planeWorkspaceSlug,
+        operatorNames: config.operatorNames, workspaces: config.workspaces,
+      },
+      connectors: { vaultDir: null, masterKey },
+    });
+    const masterKey = crypto.randomBytes(32);
+    let running = await createApp(options(masterKey));
+    try {
+      await running.sync.syncNow(false);
+      const stored = running.store.getTrackerItemReadAccount('linear:lin-1');
+      expect(stored).toMatch(/^v2:/);
+      expect(stored).not.toContain(plainHash('file-linear-key'));
+      // A stamp the previous build wrote: the plain hash.
+      running.store.db.prepare('UPDATE tracker_items SET read_account = ?').run('file:0:' + plainHash('file-linear-key'));
+    } finally {
+      await running.app.close();
+    }
+    running = await createApp(options(masterKey));
+    try {
+      expect(running.store.getTrackerItemReadAccount('linear:lin-1')).toBeNull();
+      running.store.db.prepare('UPDATE tracker_items SET read_account = ?').run('file:0:' + plainHash('file-linear-key'));
+      linear.keys.length = 0;
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(change.statusCode).toBe(409);
+      expect(change.json().error).toMatch(/has not read this item/);
+    } finally {
+      await running.app.close();
+    }
   });
 });

@@ -50,6 +50,8 @@ export interface RuntimeConfig {
    * stops when it moves, even if the same file was connected again. Unset means 0.
    */
   trackerDisconnects?: (tracker: 'linear' | 'plane') => number;
+  /** Hashes a value with this install's secret, for the tracker account stored with each item. */
+  trackerAccountHash?: (value: string) => string;
   planeBaseUrl: string;
   planeWorkspaceSlug: string;
   operatorNames: string[];

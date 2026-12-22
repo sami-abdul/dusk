@@ -4395,6 +4395,14 @@ export async function createApp(opts?: {
   // Every connect and Disconnect moves this on; a tracker read or change checks it before each request.
   config.trackerAccessGeneration = (tracker) => connectorRuntime.connectorStore.getGeneration(tracker);
   config.trackerDisconnects = (tracker) => connectorRuntime.connectorStore.getDisconnectCount(tracker);
+  // The tracker account stored with each item is hashed with a key from the connector vault, so a copy
+  // of the database cannot confirm a guessed tracker key. Without a vault key the running process
+  // makes one, and items read before a restart are read again before a change. The key is taken once.
+  let accountHashKey: Buffer | undefined;
+  config.trackerAccountHash = (value) => {
+    accountHashKey ??= connectorRuntime.tokenStore.derivedHashKey('dusk-tracker-account') ?? crypto.randomBytes(32);
+    return crypto.createHmac('sha256', accountHashKey).update(value).digest('hex').slice(0, 32);
+  };
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);

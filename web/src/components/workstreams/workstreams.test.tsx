@@ -372,6 +372,21 @@ describe('contexts in the Workstreams tab', () => {
     expect(shown()).toEqual(['Tickets in Care']);
   });
 
+  it('an answer asked for before a Disconnect lands between its two events and puts no rows back', async () => {
+    await open();
+    let release!: () => void;
+    http.mockImplementationOnce(async (...args) => { const old = await respond(...args); await new Promise<void>((r) => (release = r)); return old; });
+    await poll();
+    saved = [sibling];
+    await act(async () => {
+      notifyWorkstreamsUpdated({ changed: [], syncedAt: null, disconnected: ['linear'] });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(shown()).toEqual(['Tickets in Care']);
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(shown()).toEqual(['Tickets in Care']);
+  });
+
   it('a hidden window keeps a Disconnect for when it shows, and drops the answer it was waiting for', async () => {
     await open();
     let release!: () => void;

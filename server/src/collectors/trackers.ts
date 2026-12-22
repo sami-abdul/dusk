@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { BRAND } from '@dusk/shared';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
@@ -100,17 +100,25 @@ export interface TrackerReadResult {
  * Disconnects at the time, or a linked sign-in's generation. A refreshed sign-in token keeps its
  * generation, so it is still the same account; a new sign-in or a Disconnect is not.
  */
+/** Stamps written before they were keyed have no prefix and count as no stamp at all. */
+const STAMP_VERSION = 'v2:';
+/** Used only when the app wired no install secret, so no stamp is ever a plain hash of a key. */
+const processHashKey = randomBytes(32);
+
 export function trackerAccountStamp(
-  config: Pick<RuntimeConfig, 'trackerDisconnects'>,
+  config: Pick<RuntimeConfig, 'trackerDisconnects' | 'trackerAccountHash'>,
   tracker: 'linear' | 'plane',
   fileKey: string | null,
   linked: LinkedTrackerAccess | null | undefined,
   where: readonly string[] = []
 ): string {
-  const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
-  if (fileKey) return `file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
-  if (linked?.generation !== undefined) return `linked:${linked.generation}:${hash(where)}`;
-  return `linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
+  const hash = (value: unknown) => {
+    const text = JSON.stringify([tracker, value]);
+    return config.trackerAccountHash?.(text) ?? createHmac('sha256', processHashKey).update(text).digest('hex').slice(0, 32);
+  };
+  if (fileKey) return `${STAMP_VERSION}file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
+  if (linked?.generation !== undefined) return `${STAMP_VERSION}linked:${linked.generation}:${hash(where)}`;
+  return `${STAMP_VERSION}linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
 }
 
 /** A change for an item read with another account, or before reads named their account, is refused. */
@@ -124,7 +132,7 @@ function readWithOtherAccount(
   return {
     ok: false,
     changed: true,
-    detail: readWith === null
+    detail: readWith === null || !readWith.startsWith(STAMP_VERSION)
       ? `${BRAND.name} has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
       : `This item was read with a different ${name} account. ${BRAND.name} is reading ${name} again; try once the list updates.`,
   };
