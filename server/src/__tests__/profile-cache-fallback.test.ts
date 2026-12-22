@@ -57,6 +57,23 @@ describe('nothing from one T3 profile is used under another', () => {
     expect(models(catalog.getCachedCatalog(store))).toContain('only-on-a');
   });
 
+  it('an answer that lands after a profile change is neither used nor kept', async () => {
+    folder('A');
+    let answer!: (value: unknown) => void;
+    const client = { callTool: () => new Promise((resolve) => { answer = resolve; }) };
+    const catalog = new ProviderCatalogService({ t3DataDir: file('t3') }, client as never, 60_000);
+    const store = new Store(':memory:');
+    const models = (entries: { models: { id: string }[] }[]) => entries.flatMap((e) => e.models.map((m) => m.id));
+    const pending = catalog.getCatalog(store);
+    fs.writeFileSync(file('t3', 'environment-id'), 'B');
+    answer({ ok: true, data: { providers: [{ providerInstanceId: 'first', driverKind: 'codex', models: ['only-on-a'] }] } });
+    const result = await pending;
+    expect(result.source).toBe('fallback');
+    expect(models(result.providers)).not.toContain('only-on-a');
+    fs.writeFileSync(file('t3', 'environment-id'), 'A');
+    expect(models(catalog.getCachedCatalog(store))).not.toContain('only-on-a');
+  });
+
   it('records a pick under the profile that was checked, not one read from disk again', () => {
     folder('B');
     const store = new Store(':memory:');

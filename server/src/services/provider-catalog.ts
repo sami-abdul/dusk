@@ -498,7 +498,9 @@ export class ProviderCatalogService {
       .then((res) => {
         if (res.ok && res.data && typeof res.data === 'object') {
           const parsed = parseOrchestratorCapabilities(res.data);
-          if (parsed.size > 0) {
+          // An answer that lands after the folder moved to another profile is not kept, so it never
+          // replaces the newer profile's own answer.
+          if (parsed.size > 0 && this.profileNow() === profile) {
             this.livePayload = res.data;
             this.liveFetchedAtMs = Date.now();
             this.liveProfile = profile;
@@ -531,8 +533,11 @@ export class ProviderCatalogService {
     store: StatusReader,
     opts?: { forceRefresh?: boolean }
   ): Promise<{ providers: ProviderCatalogEntry[]; source: 'live' | 'fallback'; changed: boolean }> {
-    const live = await this.fetchLivePayload(opts?.forceRefresh === true);
-    // A failed refresh falls back to the last answer only when it is this profile's own.
+    const asked = this.profileNow();
+    const answer = await this.fetchLivePayload(opts?.forceRefresh === true);
+    // An answer read under a profile the folder no longer names is dropped, and a failed refresh
+    // falls back to the last answer only when it is this profile's own.
+    const live = answer !== null && this.profileNow() === asked ? answer : null;
     const providers = this.buildFromCache(store, live ?? this.livePayloadForProfile());
     const hash = createHash('sha256').update(JSON.stringify(providers)).digest('hex');
     const changed = this.lastCatalogHash !== null && this.lastCatalogHash !== hash;
