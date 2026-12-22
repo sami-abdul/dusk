@@ -1271,7 +1271,7 @@ export class SyncEngine {
       // A read that failed keeps nothing, so the next tick reads everything.
       if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
 
-      // A lookup by ID that failed keeps nothing, so the next tick looks again with no database change.
+      // A lookup by ID that failed, or a first miss, keeps nothing, so the next tick looks again with no database change.
       if (!runtime.error &&
           await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds)) {
         this.t3Kept.reset();

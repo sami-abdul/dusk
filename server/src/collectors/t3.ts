@@ -3012,7 +3012,8 @@ const liveMessageSql = (m: string) => `(COALESCE(json_extract(${m}.payload_json,
 
 /**
  * Whether a draft is still the one to send, read by ID in one statement right before the send: its
- * source message is there and still holds it, no later draft for the same person and channel replaces
+ * source message is there in a thread that is not archived or deleted and still holds it, no later
+ * draft for the same person and channel replaces
  * it, and the operator wrote nothing after it in the thread that retires it. Anything T3 cannot answer
  * is 'unreadable'. Nothing is kept, so a retry reads again.
  */
@@ -3033,7 +3034,9 @@ export async function t3DraftCurrent(
       SELECT CASE WHEN EXISTS (SELECT 1 FROM s) THEN 'source' ELSE 'missing' END AS kind,
         src.text, src.at, src.created_by, src.live
       FROM (SELECT 1) LEFT JOIN (SELECT json_extract(m.payload_json, '$.text') AS text, m.created_at AS at,
-          json_extract(m.payload_json, '$.createdBy') AS created_by, ${liveMessageSql('m')} AS live
+          json_extract(m.payload_json, '$.createdBy') AS created_by, (${liveMessageSql('m')}
+            AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = m.thread_id
+              AND t.archived_at IS NULL AND t.deleted_at IS NULL)) AS live
         FROM orchestration_v2_projection_messages m
         WHERE m.message_id = '${sourceMessageId}' AND m.thread_id = '${thread}') src ON 1
       UNION ALL
@@ -3076,8 +3079,10 @@ export async function t3DraftCurrent(
 
 /**
  * Whether an alert for a card from this device's T3 may go out now, read by ID right before the
- * push: its thread is there under an allowed title and, for a request card, the request is still
- * active. A read that fails is 'unreadable', and the alert waits for a later check.
+ * push: its thread is there, not archived, deleted or settled, started by the operator under an
+ * allowed title, as the sync's check of open threads requires before it keeps a card open, and,
+ * for a request card, the request is still active. A read that fails is 'unreadable', and the
+ * alert waits for a later check.
  */
 export async function t3AlertStillDue(
   config: RuntimeConfig,
@@ -3090,22 +3095,30 @@ export async function t3AlertStillDue(
     ? `(SELECT status FROM orchestration_v2_projection_turn_items
         WHERE turn_item_id = '${card.requestId}' AND thread_id = '${thread}')`
     : 'NULL';
+  // The first row always comes back, with nulls for a thread that is gone.
   const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
-    title: string | null; deleted: number | null; request_status: string | null;
+    title: string | null; deleted: number | null; archived: number | null; settled: number | null;
+    created_by: string | null; parent_id: string | null; lineage_parent_id: string | null;
+    request_status: string | null;
   }>(
     config,
-    `SELECT
-      (SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = '${thread}') AS title,
-      (SELECT deleted_at IS NOT NULL FROM orchestration_v2_projection_threads WHERE thread_id = '${thread}') AS deleted,
-      ${request} AS request_status`,
+    `SELECT t.title, t.deleted_at IS NOT NULL AS deleted, t.archived_at IS NOT NULL AS archived,
+      ${SETTLED_THREAD_SQL} AS settled,
+      json_extract(t.payload_json, '$.createdBy') AS created_by,
+      json_extract(t.payload_json, '$.parentThreadId') AS parent_id,
+      json_extract(t.payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+      ${request} AS request_status
+      FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = '${thread}'`,
     1
   ));
   if (error || rows.length !== 1) return 'unreadable';
   const row = rows[0];
   if (row.title === null || row.title === undefined || Number(row.deleted) === 1) return 'gone';
-  if (isExcludedThreadTitle(config, row.title)) return 'gone';
-  // A request card comes only from a thread that is not a meta thread, as the request list reads it.
-  if (card.requestId && isMetaThreadTitle(config, row.title)) return 'gone';
+  if (Number(row.archived) === 1 || Number(row.settled) === 1) return 'gone';
+  // As in the sync's check of open threads: a thread the operator did not start closes its cards.
+  if (row.created_by !== 'user' || row.parent_id || row.lineage_parent_id ||
+      /^thread:(?:project|delegated-task|subagent):/.test(card.threadId)) return 'gone';
+  if (isExcludedThreadTitle(config, row.title) || isMetaThreadTitle(config, row.title)) return 'gone';
   if (card.requestId && !['waiting', 'pending', 'in_progress'].includes(String(row.request_status))) return 'gone';
   return 'due';
 }
