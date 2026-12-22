@@ -95,8 +95,9 @@ it('answers with nothing the shared schemas do not describe', async () => {
     expect(snapshot[list].length, list).toBeGreaterThan(0);
   }
   // Parsing drops a field the schema does not know, so equality proves that no field is missing from it.
-  // The one exception is on purpose: the browser does not need a workspace's routing patterns.
-  const { threadTitlePatterns, commsFilePatterns, trackerSources, ...summary } = snapshot.workspaces[0];
+  // The one exception is on purpose: the browser does not need a workspace's routing patterns, nor
+  // the mark on the workspace that takes what no pattern names.
+  const { threadTitlePatterns, commsFilePatterns, trackerSources, fallback: _fallback, ...summary } = snapshot.workspaces[0];
   expect([threadTitlePatterns, commsFilePatterns, trackerSources].every(Array.isArray)).toBe(true);
   const parsed = dashboardSnapshotSchema.parse(snapshot);
   expect(parsed.workspaces[0]).toEqual(summary);

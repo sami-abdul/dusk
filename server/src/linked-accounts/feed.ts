@@ -1,5 +1,6 @@
 import type { HealthCheck } from '@dusk/shared/types';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
+import { fallbackWorkspaceId } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import {
   connectorName,
@@ -149,7 +150,7 @@ export async function collectLinkedAccounts(
   const changed = new Set<string>();
   const acknowledgements = new Map<string, () => void>();
   const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
-  const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+  const alertWorkspace = fallbackWorkspaceId(config);
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
   const signIn = new Set<string>();
