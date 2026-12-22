@@ -2933,6 +2933,32 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
 }
 
+/**
+ * Whether a draft's source message is gone from its thread or an assistant message came after it, read
+ * by ID for a thread the last pass did not scan. Null when it cannot be read.
+ */
+export async function t3DraftSourceSuperseded(
+  config: RuntimeConfig,
+  threadId: string,
+  messageId: string
+): Promise<boolean | null> {
+  if (!isValidThreadId(threadId) || !WATCHABLE_ID.test(messageId)) return null;
+  const thread = threadId.replace(/'/g, "''");
+  const { rows, error } = await runT3Sql<{ present: number; newer: number }>(
+    config,
+    `SELECT
+      (SELECT COUNT(*) FROM orchestration_v2_projection_messages
+        WHERE message_id = '${messageId}' AND thread_id = '${thread}') AS present,
+      (SELECT COUNT(*) FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id = '${thread}' AND m.role = 'assistant'
+        AND m.created_at > (SELECT created_at FROM orchestration_v2_projection_messages
+          WHERE message_id = '${messageId}')) AS newer`,
+    1
+  );
+  if (error || rows.length !== 1) return null;
+  return Number(rows[0].present) === 0 || Number(rows[0].newer) > 0;
+}
+
 /** The fingerprint with no watched rows, as the first read of a new server makes it. */
 export const T3_CHANGE_MARK_SQL = t3ChangeMarkSql();
 

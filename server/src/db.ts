@@ -1007,6 +1007,8 @@ export class Store {
       const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const replacedRequest = input.status === 'open' && existing.status === 'done' &&
         previousRequest && nextRequest && (
+          // A request closed because its row was gone comes back when T3 lists it as active again.
+          existing.resolutionNote === 't3_request_removed' ||
           previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
           previousRequest.questionsHash !== nextRequest.questionsHash ||
           existing.summary !== input.summary || existing.body !== input.body ||

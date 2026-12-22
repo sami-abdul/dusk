@@ -3792,7 +3792,7 @@ export async function createApp(opts?: {
       // which may miss a draft replaced during a running run. T3 is read again before anything goes
       // to it, and a draft that changed or closed in that read is refused below.
       if ((body.action === 'approved_sent' || body.action === 'request_revision') && item.threadId) {
-        const fresh = await sync.readT3BeforeSend(item.threadId).catch(
+        const fresh = await sync.readT3BeforeSend(item.threadId, item.sourceMessageId).catch(
           (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) })
         );
         if (!fresh.ok) {

@@ -804,6 +804,23 @@ describe('the fingerprint and kept answers stay honest', () => {
     expect(openCardThreads().has('th-progress')).toBe(false);
   });
 
+  it('opens a removed question again when T3 lists it as waiting again', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-question')!;
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-question'`).run();
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCardById(card.id)?.status).toBe('open');
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_removed' });
+    seedTurnItem('req-question', 'th-question', 'user_input_request', 'waiting', t0, {
+      requestId: 'req-question',
+      questions: [{ id: 'q1', header: 'Region', question: 'Which region?', options: [{ label: 'East' }] }],
+    });
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCardById(card.id)?.status).toBe('open');
+  });
+
   it('lets kept answers expire five minutes after they were read when the wall clock moves back', async () => {
     seedOpenAsks();
     await startServer();
