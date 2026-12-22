@@ -2857,8 +2857,9 @@ export const T3_WATCHED_ROWS_MAX = 250;
 
 const WATCHABLE_ID = /^[A-Za-z0-9:_.-]{1,200}$/;
 
+/** The first `T3_WATCHED_ROWS_MAX` IDs in the caller's order, sorted only so the query text is stable. */
 function watchedIdList(ids: readonly string[]): string {
-  const kept = [...new Set(ids.filter((id) => WATCHABLE_ID.test(id)))].sort().slice(0, T3_WATCHED_ROWS_MAX);
+  const kept = [...new Set(ids.filter((id) => WATCHABLE_ID.test(id)))].slice(0, T3_WATCHED_ROWS_MAX).sort();
   return kept.map((id) => `'${id}'`).join(',');
 }
 

@@ -3792,7 +3792,9 @@ export async function createApp(opts?: {
       // which may miss a draft replaced during a running run. T3 is read again before anything goes
       // to it, and a draft that changed or closed in that read is refused below.
       if ((body.action === 'approved_sent' || body.action === 'request_revision') && item.threadId) {
-        const fresh = await sync.readT3BeforeSend();
+        const fresh = await sync.readT3BeforeSend(item.threadId).catch(
+          (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) })
+        );
         if (!fresh.ok) {
           return reply.code(503).send({
             error: 'Could not read T3 right now. Nothing was sent to T3; retry shortly.',

@@ -24,7 +24,13 @@ vi.mock('../collectors/trackers.js', () => ({
   collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
 }));
 // Pushes are recorded, never delivered. A card counts as due until it was pushed once.
-const pushed = vi.hoisted(() => ({ threads: [] as (string | null)[], fingerprints: new Set<string>() }));
+const pushed = vi.hoisted(() => ({
+  threads: [] as (string | null)[],
+  fingerprints: new Set<string>(),
+  /** Cards whose push reaches no device: tried, never recorded as sent. */
+  undeliverable: new Set<string>(),
+  tries: [] as (string | null)[],
+}));
 vi.mock('../services/push.js', () => ({
   PushService: class {
     getPublicKey() {
@@ -35,6 +41,8 @@ vi.mock('../services/push.js', () => ({
     }
     async notifyForCard(card: { fingerprint: string; threadId: string | null }) {
       if (pushed.fingerprints.has(card.fingerprint)) return false;
+      pushed.tries.push(card.threadId);
+      if (pushed.undeliverable.has(card.fingerprint)) return false;
       pushed.fingerprints.add(card.fingerprint);
       pushed.threads.push(card.threadId);
       return true;
@@ -61,6 +69,10 @@ if (args[0] === 'sql') {
   }
   if (isMark && fs.existsSync(file('fail-mark'))) {
     process.stderr.write('database is locked');
+    process.exit(2);
+  }
+  if (query.includes('AS request_kind') && fs.existsSync(file('fail-requests'))) {
+    process.stderr.write('no such table: orchestration_v2_projection_turn_items');
     process.exit(2);
   }
   if (!isMark && fs.existsSync(file('fail-reads'))) {
@@ -258,6 +270,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   pushed.threads.length = 0;
   pushed.fingerprints.clear();
+  pushed.undeliverable.clear();
+  pushed.tries.length = 0;
   toolCalls = 0;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-reads-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('config.json'));
@@ -701,6 +715,61 @@ describe('sends and pushes decide on a fresh read', () => {
       await vi.waitFor(() => expect(pushed.threads).toContain('th-ask'));
     });
     expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+  });
+});
+
+describe('fresh reads stay bounded', () => {
+  const DRAFT =
+    '**Draft for Alex, Email**\n\nHello Alex, a short note.\n\nNEEDS YOU\nNeeds operator: Approve the note\nDefault: Hold it';
+
+  it('confirms a draft when only the pending requests read fails, as on an older T3', async () => {
+    seedOpenAsks();
+    seedMessage('m-draft', 'th-run', 'assistant', DRAFT, t1, 'run-1');
+    seedTurnItem('ti-m-draft', 'th-run', 'assistant_message', 'completed', t1, { runId: 'run-1', messageId: 'm-draft' });
+    await startServer();
+    const [draft] = server!.store.listComms().filter((c) => c.state === 'pending_review');
+    fs.writeFileSync(file('fail-requests'), '');
+    bumpDbMtime(9000);
+    const res = await server!.app.inject({
+      method: 'POST',
+      url: `/api/comms/${encodeURIComponent(draft.id)}/confirm`,
+      payload: { action: 'approved_sent' },
+    });
+    // It gets past the read to the send, which this stand-in folder cannot make.
+    expect([409, 503], res.body).not.toContain(res.statusCode);
+    expect(res.json().error).toMatch(/t3 command cannot reach/);
+  });
+
+  it('retries a read that keeps failing once per database change, not on every tick', async () => {
+    seedOpenAsks();
+    await startServer();
+    fs.writeFileSync(file('fail-workers'), '');
+    setStatus('turn_items', 'req-approve', 'completed');
+    bumpDbMtime(9000);
+    await server!.sync.syncT3Fast();
+    const retry = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(retry.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    for (let i = 0; i < 3; i += 1) {
+      expect(await readsDuring(() => server!.sync.syncT3Fast())).toEqual([]);
+    }
+  });
+
+  it('reads once for an alert that reaches no device, not on every sync', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-ask')!;
+    pushed.fingerprints.delete(card.fingerprint);
+    pushed.undeliverable.add(card.fingerprint);
+    pushed.tries.length = 0;
+    pushed.threads.length = 0;
+    await server!.sync.syncNow(true, { cached: true });
+    await vi.waitFor(() => expect(pushed.tries).toContain('th-ask'));
+    const later = await readsDuring(async () => {
+      await server!.sync.syncNow(true, { cached: true });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(later.filter((q) => !isMark(q))).toEqual([]);
+    expect(pushed.threads).not.toContain('th-ask');
   });
 });
 
