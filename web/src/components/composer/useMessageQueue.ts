@@ -46,7 +46,7 @@ export interface QueueDispatchPayload {
   startedAt?: number;
   /** Original File objects retained so clicking Edit on a failed bubble restores attachments too. */
   files?: File[];
-  /** Newest later T3 message the operator saw when choosing Send anyway on a draft card. */
+  /** Newest later T3 message the operator saw when choosing Ask for the change anyway on a draft card. */
   sendAnyway?: string;
 }
 

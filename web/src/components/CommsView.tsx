@@ -931,7 +931,7 @@ export function CommsView({
 
   /**
    * Tells T3 the operator sent a draft. When something came after the draft in its thread, the server
-   * asks first and nothing is sent: the question shows above the slider, and Send anyway repeats the
+   * asks first and nothing is sent: the question shows above the slider, and I sent this one repeats the
    * request naming the newest later message the operator saw.
    */
   const confirmDraftSent = async (

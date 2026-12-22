@@ -9,10 +9,10 @@ A draft was refused whenever its wording looked replaced or retired, and the old
 - Ask (409 with code `later_activity`) when something came after the draft: a later message the operator wrote that the server did not send, a later draft for the same person and channel, or a later DONE from the agent. The answer carries the reason, the newest such message's ID, a short plain excerpt and its time. Nothing is sent.
 - Send otherwise.
 - The server knows its own messages by its record of what it dispatched, not by their wording. A message it cannot prove is its own counts as the operator's.
-- "Send anyway" repeats the request naming the newest later message by ID. The server sends only while that is still the newest; otherwise it asks again about the new one. The answer is not stored.
+- The answer, "I sent this one" for a confirm or "Ask for the change anyway" for a revision, repeats the request naming the newest later message by ID. The server goes ahead only while that is still the newest; otherwise it asks again about the new one. The answer is not stored.
 - Rows T3 rolled back or cancelled, including a run linked only through its turn item, never count as later activity.
 - The wording rules, the stop words, the housekeeping and follow-up tests in this check, and paging through later rows are removed. The collector's own rules are unchanged.
-- Comms and the Inbox show the question as an inline notice above the confirm slider, with "Send anyway" (or "Ask for the change anyway" for a revision) and "Don't send". Focus starts on "Don't send".
+- Comms and the Inbox show the question as an inline notice above the confirm slider, with "I sent this one" (or "Ask for the change anyway" for a revision) and "Go back". Focus starts on "Go back". A confirm comes after the person sent the message by hand, so the words say so.
 
 ## Capabilities
 

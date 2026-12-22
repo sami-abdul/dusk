@@ -571,7 +571,7 @@ describe('a draft asks when something came after it', { timeout: 60_000 }, () =>
     expect(asked.excerpt).toBeNull();
   });
 
-  it('sends on the first Send anyway', async () => {
+  it('sends on the first I sent this one', async () => {
     const draft = await draftServer();
     seedMessage('m-question', 'th-run', 'user', 'Can you check the venue hours?', later(), 'run-1');
     bumpDbMtime(9000);
@@ -581,7 +581,7 @@ describe('a draft asks when something came after it', { timeout: 60_000 }, () =>
     expect(sends()).toHaveLength(1);
   });
 
-  it('asks again when something newer arrived before Send anyway', async () => {
+  it('asks again when something newer arrived before I sent this one', async () => {
     const draft = await draftServer();
     seedMessage('m-question', 'th-run', 'user', 'Can you check the venue hours?', later(), 'run-1');
     bumpDbMtime(9000);
@@ -596,7 +596,7 @@ describe('a draft asks when something came after it', { timeout: 60_000 }, () =>
     expect(sends()).toHaveLength(1);
   });
 
-  it('asks before a revision request, which Send anyway then sends', async () => {
+  it('asks before a revision request, which Ask for the change anyway then sends', async () => {
     const draft = await draftServer();
     seedMessage('m-question', 'th-run', 'user', 'Wait, which venue?', later(), 'run-1');
     bumpDbMtime(9000);
@@ -666,7 +666,7 @@ describe('the cases the second review blocked on', { timeout: 60_000 }, () => {
     expect(sends()).toHaveLength(2);
   });
 
-  it('asks once about a separate Email draft that mentions updated venue hours, and Send anyway sends', async () => {
+  it('asks once about a separate Email draft that mentions updated venue hours, and I sent this one sends', async () => {
     const draft = await draftServer();
     publish('m-venue', draftFor('Alex', 'Email', 'Hello Alex, here are the updated venue hours.', 'Approve the venue note'), later());
     bumpDbMtime(9000);
@@ -703,7 +703,7 @@ describe('the cases the second review blocked on', { timeout: 60_000 }, () => {
 });
 
 describe('a draft confirmed from the Inbox', { timeout: 60_000 }, () => {
-  it('asks about later activity, and Send anyway sends', async () => {
+  it('asks about later activity, and I sent this one sends', async () => {
     const draft = await draftServer();
     const card = server!.store.listCards('open').find((c) => c.kind === 'outbound_draft');
     expect(card).toBeDefined();
@@ -718,7 +718,7 @@ describe('a draft confirmed from the Inbox', { timeout: 60_000 }, () => {
     expect(draft.threadId).toBe('th-run');
   });
 
-  it('asks before a revision reply, and Send anyway with the same request ID sends it', async () => {
+  it('asks before a revision reply, and Ask for the change anyway with the same request ID sends it', async () => {
     await draftServer();
     const card = server!.store.listCards('open').find((c) => c.kind === 'outbound_draft');
     expect(card).toBeDefined();

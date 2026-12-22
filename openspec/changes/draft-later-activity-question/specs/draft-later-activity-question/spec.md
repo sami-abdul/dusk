@@ -20,7 +20,7 @@ When a live message the server did not send, a live later draft for the same per
 
 #### Scenario: A separate draft mentions updated hours
 - **WHEN** a later Email draft for the same person mentions "updated venue hours"
-- **THEN** the confirm asks once, and Send anyway sends
+- **THEN** the confirm asks once, and I sent this one confirms it
 
 #### Scenario: Rolled-back later message
 - **WHEN** the only later message belongs to a rolled-back run, linked only through its turn item
@@ -41,12 +41,12 @@ When the source holds the draft and nothing live came after it, the server SHALL
 A request with `sendAnyway` SHALL send only when it names the newest later message by ID. When a newer one arrived, the server SHALL ask again about it. The answer SHALL NOT be stored.
 
 #### Scenario: Something newer arrived
-- **WHEN** the operator chooses Send anyway after another later message arrived
+- **WHEN** the operator chooses I sent this one after another later message arrived
 - **THEN** the server asks again about the newer message and nothing is sent
 
 ### Requirement: Every Draft Path Asks The Same Question
-The Comms confirm, the Comms revision, the Inbox confirm and an Inbox reply on a draft card SHALL use the same check. The screen SHALL show the question inline with "Send anyway", or "Ask for the change anyway" for a revision, and "Don't send", which closes it and leaves the draft as it was. Enter alone SHALL NOT choose Send anyway.
+The Comms confirm, the Comms revision, the Inbox confirm and an Inbox reply on a draft card SHALL use the same check. The screen SHALL show the question inline with "I sent this one", or "Ask for the change anyway" for a revision, and "Go back", which closes it and leaves the draft as it was. Enter alone SHALL NOT choose either answer that goes to T3.
 
 #### Scenario: Confirmed from the Inbox
 - **WHEN** something came after the draft and the operator slides to confirm in the Inbox
-- **THEN** the card shows the question and nothing is sent until Send anyway
+- **THEN** the card shows the question and nothing goes to T3 until I sent this one

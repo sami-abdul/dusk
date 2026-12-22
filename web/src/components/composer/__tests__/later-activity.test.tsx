@@ -26,15 +26,16 @@ describe('the question asked before a draft goes to T3', () => {
     expect(laterActivityTitle(done)).toBe('The agent has finished since this draft');
   });
 
-  it('shows the excerpt, the time and both answers', () => {
+  it('shows the excerpt, the time and both answers to a confirm', () => {
     const html = renderToStaticMarkup(
       <LaterActivityNotice activity={draft} mode="send" onSendAnyway={() => {}} onDontSend={() => {}} />
     );
     expect(html).toContain('data-later-activity="draft"');
     expect(html).toContain('Hi Alex, the venue opens at nine.');
     expect(html).toContain(`dateTime="${at}"`);
-    expect(html).toContain('Send anyway');
-    expect(html).toContain('Don&#x27;t send');
+    expect(html).toContain('I sent this one');
+    expect(html).toContain('Go back');
+    expect(html).not.toContain('Send anyway');
     expect(html.indexOf('data-send-anyway')).toBeLessThan(html.indexOf('data-dont-send'));
   });
 
@@ -43,7 +44,8 @@ describe('the question asked before a draft goes to T3', () => {
       <LaterActivityNotice activity={done} mode="revise" onSendAnyway={() => {}} onDontSend={() => {}} />
     );
     expect(html).toContain('Ask for the change anyway');
-    expect(html).not.toContain('Send anyway');
+    expect(html).toContain('Go back');
+    expect(html).not.toContain('I sent this one');
     expect(html).not.toContain('data-later-activity-excerpt');
   });
 

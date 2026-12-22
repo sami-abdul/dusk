@@ -699,8 +699,9 @@ export async function createApp(opts?: {
   /**
    * The check right before a draft is confirmed or sent back for revision, from Comms or the Inbox.
    * It refuses only on facts, asks when something came after the draft in its thread, and sends
-   * otherwise. The person answers an ask with Send anyway, which repeats the request with the ID of the
-   * newest later message they saw; it sends only while that is still the newest. Nothing is kept.
+   * otherwise. The person answers an ask with I sent this one or Ask for the change anyway, which
+   * repeats the request with the ID of the newest later message they saw; it goes to T3 only while
+   * that is still the newest. Nothing is kept.
    * Returns true when it answered the request.
    */
   /** Notes the ID of a message this server just wrote into a thread, when the CLI reported one. */
@@ -2155,7 +2156,7 @@ export async function createApp(opts?: {
         }
         // A draft confirmed or revised from the Inbox gets the same check by ID as one from Comms, in
         // place of the ask check: it refuses on facts and asks about later activity, which the person
-        // can answer with Send anyway. A card the collector filed without a parsed draft keeps the ask check.
+        // can answer with I sent this one. A card the collector filed without a parsed draft keeps the ask check.
         const checksDraft = card.kind === 'outbound_draft' && Boolean(card.askMessageId) &&
           Boolean(cardDraftContact && cardDraftChannel && cardDraftBody) && t3HistoryAvailable(config) &&
           !card.threadId.startsWith('@');
