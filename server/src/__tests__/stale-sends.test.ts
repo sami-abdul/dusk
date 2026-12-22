@@ -51,13 +51,12 @@ vi.mock('../services/push.js', () => ({
   },
 }));
 
-// A stand-in reader: logs each query. With fail-exclusion it fails the inactive-thread lookup, and
-// with inject.json it writes rows to T3 just before the first read that matches, as T3 would while a
-// read is out. The temp folder is named userdata, so sends reach the stand-in CLI and are logged.
 // A stand-in reader: logs each query, answers it from the stand-in database, and fails or cuts the
 // fingerprint read when a flag file says so. With a freeze-mark flag, the fingerprint answers as it did
 // the first time after the flag was set, so a test can change T3 without the fingerprint seeing it.
-// Any other command is a send: it is logged and answered as a delivered message.
+// With inject.json it writes rows to T3 just before the first read that matches, as T3 would while a
+// read is out. Any other command is a send: it is logged and answered as a delivered message. The
+// temp folder is named userdata, so sends reach the stand-in CLI.
 const fixtureCli = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -495,6 +494,24 @@ describe('a draft sends only while T3 still shows it as current', { timeout: 60_
     projection
       .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = 'm-d1'`)
       .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE.replace('first version', 'edited version'), runId: 'run-1' }));
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('still sends a draft after the inbox confirmed a draft for someone else in the same thread', async () => {
+    const draft = await draftServer();
+    seedMessage('m-sent-sam', 'th-run', 'user', 'Sent message to Sam.', new Date().toISOString(), 'run-1');
+    bumpDbMtime(9000);
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('refuses a draft whose source message T3 marked deleted, also on a retry', async () => {
+    const draft = await draftServer();
+    projection
+      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = 'm-d1'`)
+      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE, runId: 'run-1', deletedAt: new Date().toISOString() }));
     bumpDbMtime(9000);
     await expectRefusedTwice(draft.id);
   });

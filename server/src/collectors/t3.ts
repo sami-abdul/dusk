@@ -2969,11 +2969,52 @@ const sameContact = (a: string, b: string) =>
 const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
 
+/** A draft message that says it replaces an earlier draft for the same person and channel. */
+const DRAFT_REPLACE_RE =
+  /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i;
+
+/** The ask a draft message closes with, as the collector keys drafts by it. Empty without one. */
+function draftAskKey(text: string, createdAt?: string): string {
+  const parsed = parseClosingBlock(text, createdAt);
+  if (!parsed) return '';
+  return (parsed.items.length > 1 ? parsed.items.map((it) => it.ask).join('\n') : (parsed.items[0]?.ask ?? ''))
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+/** A message's text as the collector reads it: a very long one keeps its start and its end. */
+function asCollectedText(text: string): string {
+  const chars = Array.from(text);
+  if (chars.length <= 24000) return text;
+  return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;
+}
+
+/**
+ * Whether a later user message retires a draft. Only the operator's own turns count. Status pings,
+ * lane switches, and the inbox's own confirm and revision messages for someone else leave it standing,
+ * as they do when the collector reads the thread.
+ */
+function userRowRetiresDraft(text: string, createdBy: string | null | undefined, contact: string): boolean {
+  if (createdBy !== null && createdBy !== undefined && createdBy !== 'user') return false;
+  const t = normalizeSpaces(text);
+  const named = /^Sent message to (.+)\.$/i.exec(t) ?? /^Revise the draft for ([^:]+):/i.exec(t);
+  if (named) return sameContact(named[1], contact);
+  if (/^Go with your default:/i.test(t) || /^Confirmed sent\.$/i.test(t)) return true;
+  return !isPureStatusOrLaneHousekeeping(t);
+}
+
+/** Whether a message row is still part of the thread: not deleted, cancelled or rolled back. */
+const liveMessageSql = (m: string) => `(COALESCE(json_extract(${m}.payload_json, '$.deletedAt'), '') = ''
+  AND COALESCE(json_extract(${m}.payload_json, '$.cancelledAt'), '') = ''
+  AND COALESCE(json_extract(${m}.payload_json, '$.canceledAt'), '') = ''
+  AND lower(trim(COALESCE(json_extract(${m}.payload_json, '$.status'), ''))) NOT IN ('deleted', 'rolled_back', 'cancelled', 'canceled'))`;
+
 /**
  * Whether a draft is still the one to send, read by ID in one statement right before the send: its
- * source message is there and still holds it, no later draft for the same person and channel follows it, and the user
- * wrote nothing after it in the thread. Anything T3 cannot answer is 'unreadable'. Nothing is kept,
- * so a retry reads again.
+ * source message is there and still holds it, no later draft for the same person and channel replaces
+ * it, and the operator wrote nothing after it in the thread that retires it. Anything T3 cannot answer
+ * is 'unreadable'. Nothing is kept, so a retry reads again.
  */
 export async function t3DraftCurrent(
   config: RuntimeConfig,
@@ -2983,15 +3024,21 @@ export async function t3DraftCurrent(
   if (!isValidThreadId(threadId) || !sourceMessageId || !WATCHABLE_ID.test(sourceMessageId)) return 'stale';
   const thread = threadId.replace(/'/g, "''");
   // The first row always comes back, so an empty answer is a failed read, not a missing source.
-  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{ kind: string; text: string | null }>(
+  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
+    kind: string; text: string | null; at: string | null; created_by: string | null; live: number | string | null;
+  }>(
     config,
     `WITH s AS (SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
         WHERE message_id = '${sourceMessageId}' AND thread_id = '${thread}')
       SELECT CASE WHEN EXISTS (SELECT 1 FROM s) THEN 'source' ELSE 'missing' END AS kind,
-        (SELECT json_extract(payload_json, '$.text') FROM orchestration_v2_projection_messages
-          WHERE message_id = '${sourceMessageId}' AND thread_id = '${thread}') AS text
+        src.text, src.at, src.created_by, src.live
+      FROM (SELECT 1) LEFT JOIN (SELECT json_extract(m.payload_json, '$.text') AS text, m.created_at AS at,
+          json_extract(m.payload_json, '$.createdBy') AS created_by, ${liveMessageSql('m')} AS live
+        FROM orchestration_v2_projection_messages m
+        WHERE m.message_id = '${sourceMessageId}' AND m.thread_id = '${thread}') src ON 1
       UNION ALL
-      SELECT * FROM (SELECT m.role AS kind, json_extract(m.payload_json, '$.text') AS text
+      SELECT * FROM (SELECT m.role AS kind, json_extract(m.payload_json, '$.text') AS text, m.created_at AS at,
+          json_extract(m.payload_json, '$.createdBy') AS created_by, ${liveMessageSql('m')} AS live
         FROM orchestration_v2_projection_messages m, s
         WHERE m.thread_id = '${thread}'
         AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
@@ -3000,17 +3047,29 @@ export async function t3DraftCurrent(
     LATER_ROWS_MAX + 2
   ));
   if (error || rows.length === 0) return 'unreadable';
-  if (rows[0].kind !== 'source' || rows.length > LATER_ROWS_MAX + 1) return 'stale';
-  // The source must still hold this draft word for word: T3 can edit a message in place.
+  const [source, ...later] = rows;
+  if (source.kind !== 'source' || Number(source.live) !== 1 || later.length > LATER_ROWS_MAX) return 'stale';
+  // The source must still hold this draft word for word: T3 can edit a message in place. The inbox
+  // filed it from the text as the collector reads it, which shortens a very long message.
   const forThem = (d: { contact: string; channel: string }) =>
     sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel);
-  if (!extractDraftBlocks(String(rows[0].text ?? '')).some((d) => forThem(d) && d.body === String(draft.fullText ?? '').trim())) {
-    return 'stale';
-  }
-  for (const row of rows.slice(1)) {
-    if (row.kind === 'user') return 'stale';
-    const later = extractDraftBlocks(String(row.text ?? ''));
-    if (later.some(forThem)) return 'stale';
+  const body = String(draft.fullText ?? '').trim();
+  const holds = (text: string) => extractDraftBlocks(text).some((d) => forThem(d) && d.body === body);
+  const sourceText = String(source.text ?? '');
+  if (!holds(asCollectedText(sourceText)) && !holds(sourceText)) return 'stale';
+  const sourceAsk = draftAskKey(asCollectedText(sourceText), source.at ?? undefined);
+  for (const row of later) {
+    if (Number(row.live) !== 1) continue;
+    const text = asCollectedText(String(row.text ?? ''));
+    if (row.kind === 'user') {
+      if (userRowRetiresDraft(text, row.created_by, draft.contact)) return 'stale';
+      continue;
+    }
+    if (!extractDraftBlocks(text).some(forThem)) continue;
+    // As in the collector: a later draft for the same person and channel replaces this one when it
+    // says so, or when it closes with the same ask.
+    const laterAsk = draftAskKey(text, row.at ?? undefined);
+    if (DRAFT_REPLACE_RE.test(text) || (laterAsk !== '' && laterAsk === sourceAsk)) return 'stale';
   }
   return 'current';
 }
@@ -3045,6 +3104,8 @@ export async function t3AlertStillDue(
   const row = rows[0];
   if (row.title === null || row.title === undefined || Number(row.deleted) === 1) return 'gone';
   if (isExcludedThreadTitle(config, row.title)) return 'gone';
+  // A request card comes only from a thread that is not a meta thread, as the request list reads it.
+  if (card.requestId && isMetaThreadTitle(config, row.title)) return 'gone';
   if (card.requestId && !['waiting', 'pending', 'in_progress'].includes(String(row.request_status))) return 'gone';
   return 'due';
 }
@@ -7505,10 +7566,7 @@ async function readT3History(
               .toLowerCase()
               .replace(/\s+/g, ' ')
           : '';
-        const explicitReplace =
-          /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i.test(
-            msg.text
-          );
+        const explicitReplace = DRAFT_REPLACE_RE.test(msg.text);
         for (const dr of drafts) {
           const normChannel = normalizeCommsChannel(dr.channel);
           const commId = draftId(dr.contact, normChannel, dr.body, msg.message_id);

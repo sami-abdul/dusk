@@ -3996,8 +3996,8 @@ export async function createApp(opts?: {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         if (await blockWaitingPrompt(reply, item.threadId)) return reply;
-        if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
         if (await refuseStaleDraft()) return reply;
+        if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
         try {
           store.assertWritable();
         } catch (err) {
@@ -4050,15 +4050,16 @@ export async function createApp(opts?: {
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 &&
           await blockWaitingPrompt(reply, item.threadId)) return reply;
+      // Checked before the request is reserved, so a refusal leaves no reservation behind.
+      if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 && await refuseStaleDraft()) {
+        return reply;
+      }
       if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
       if (!alreadyNotifiedT3 && !reserveRequest(commsRequestKey, {
         retryInterrupted: body.confirmNotDelivered,
         retryReceipts: hadPriorUncertainReceipt ? confirmReceiptKeys : undefined,
       })) {
         return reply.code(409).send({ error: 'This comms action was already submitted. Check the thread before retrying.' });
-      }
-      if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 && await refuseStaleDraft()) {
-        return reply;
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3) {
         // Durably reserve an 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage
