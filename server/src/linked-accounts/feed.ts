@@ -26,6 +26,7 @@ const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
 
 export interface LinkedFeedResult {
+  afterStored?: () => void;
   cards: NewCard[];
   comms?: import('../types.js').CommsItem[];
   scanned?: Map<string, string[]>;
@@ -35,6 +36,8 @@ export interface LinkedFeedResult {
   seenFingerprints: Set<string>;
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
   settledConnectorIds: Set<string>;
+  /** For a settled connector read on one site, the start of that site's item ids. */
+  settledScopes: Map<string, string>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
   signInConnectorIds: Set<string>;
   /** The generation each connector read, or raised as waiting, was on when this pass took it. */
@@ -45,7 +48,7 @@ export interface LinkedFeedResult {
    */
   changedConnectorIds: Set<string>;
   /** Fingerprints an earlier version gave items read this pass, by the fingerprint they have now. */
-  legacyFingerprints: Map<string, { fingerprint: string; url: string }>;
+  legacyFingerprints: Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>;
 }
 
 export interface LinkedFeedDeps {
@@ -139,11 +142,13 @@ export async function collectLinkedAccounts(
   const health: HealthCheck[] = [];
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
+  const settledScopes = new Map<string, string>();
   const scanned = new Map<string, string[]>();
   const seen = new Set<string>();
   const generations = new Map<string, number>();
   const changed = new Set<string>();
-  const legacy = new Map<string, { fingerprint: string; url: string }>();
+  const acknowledgements = new Map<string, () => void>();
+  const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
   const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -194,6 +199,7 @@ export async function collectLinkedAccounts(
       health.push(linkedHealthCheck(id, 'degraded', `${connectorName(id)} ${res.error}. Its cards stay as they were.`, nowIso));
       continue;
     }
+    if (res.afterStored) acknowledgements.set(id, res.afterStored);
     const route = deps.route(id);
     // Slack already bounds channels and history. Cutting that page again can hide an ask.
     const items = id === 'slack' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
@@ -224,13 +230,20 @@ export async function collectLinkedAccounts(
       if (item.comms) continue;
       const fingerprint = linkedItemFingerprint(item);
       seen.add(fingerprint);
-      if (item.legacyExternalId && item.url) {
-        legacy.set(fingerprint, { fingerprint: linkedItemFingerprint({ ...item, externalId: item.legacyExternalId }), url: item.url });
+      if (item.url) {
+        const olds = [item.legacyExternalId, ...(item.legacyExternalIds ?? [])]
+          .filter((old): old is string => Boolean(old))
+          .map((old) => linkedItemFingerprint({ ...item, externalId: old }))
+          .filter((old) => old !== fingerprint);
+        if (olds.length) legacy.set(fingerprint, { fingerprint: olds[0], fingerprints: olds, url: item.url });
       }
     }
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;
     if (res.scanned) scanned.set(id, res.scanned);
-    else if (!res.truncated) settled.add(id);
+    else if (!res.truncated) {
+      settled.add(id);
+      if (res.scope) settledScopes.set(id, res.scope);
+    }
     health.push(
       linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)
     );
@@ -250,8 +263,11 @@ export async function collectLinkedAccounts(
   }
 
   return {
-    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, seenFingerprints: seen, signInConnectorIds: signIn,
+    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
     generations, changedConnectorIds: changed, legacyFingerprints: legacy,
+    afterStored() {
+      for (const [id, acknowledge] of acknowledgements) if (!changed.has(id)) acknowledge();
+    },
   };
 }
 
@@ -270,6 +286,7 @@ export function dropChangedAccounts(res: LinkedFeedResult, generation: (connecto
     res.generations.delete(id);
     res.changedConnectorIds.add(id);
     res.settledConnectorIds.delete(id);
+    res.settledScopes.delete(id);
     res.signInConnectorIds.delete(id);
     res.scanned?.delete(id);
   }

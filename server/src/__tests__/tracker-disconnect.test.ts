@@ -661,6 +661,29 @@ describe('nothing from an account that was swapped out is kept or returned', () 
   });
 });
 
+describe('a malformed Linear issue', () => {
+  it('an issue without updatedAt is skipped and the rest are kept', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const issue = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, identifier: id.toUpperCase(), title: 'Issue ' + id, dueDate: today, priority: 2,
+      url: `https://linear.example.test/${id}`, updatedAt: '2026-12-01T00:00:00.000Z',
+      state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+      team: { id: 't1', key: 'APP', name: 'Platform' }, project: null, ...extra,
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: [issue('good-1'), issue('bad-1', { updatedAt: undefined }), issue('no-url', { url: undefined }), issue('bad-due', { dueDate: 5 })], pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    await expect(fx.engine.syncNow(false)).resolves.toBeTruthy();
+    expect(fx.store.listTrackerItems().map((t) => t.id).sort()).toEqual(['linear:good-1', 'linear:no-url']);
+  });
+});
+
 describe('Workstreams sends nothing with an account that was disconnected during its read', () => {
   const wsConfig = (tracker: 'linear' | 'plane', extra: Record<string, unknown> = {}) => ({
     planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'demo', planeEnvFile: 'plane', linearEnvVar: 'LINEAR_API_KEY',
@@ -761,3 +784,55 @@ describe('Workstreams sends nothing with an account that was disconnected during
     expect(calls).toBe(2);
   });
 });
+
+describe('a Disconnect and reconnect of the same settings file stops a task started before it', () => {
+  it('plane: the rate-limit retry is not sent when the file was disconnected and connected again during the wait', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let ignored = false;
+    let disconnects = 0;
+    let generation = 1;
+    let calls = 0;
+    const service = createTrackerWorkstreamsService({
+      config: {
+        planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'demo', planeEnvFile: 'plane', linearEnvVar: 'LINEAR_API_KEY',
+        linearEnvFile: 'linear', operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['plane' as const] }],
+        trackerFileKeyIgnored: () => ignored, trackerDisconnects: () => disconnects, trackerAccessGeneration: () => generation,
+      },
+      readKey: (file) => (file === 'plane' ? 'file-key' : null), runGh: async () => '[]', warn: () => undefined,
+      // The person disconnects Plane and connects the same plane.env again while Plane's wait runs.
+      plane: { paceMs: 0, sleep: async () => { ignored = true; disconnects++; generation++; ignored = false; generation++; } },
+      request: (async () => {
+        calls++;
+        return new Response(null, { status: 429, headers: { 'retry-after': '1' } });
+      }) as typeof fetch,
+    });
+    await service.get();
+    expect(calls).toBe(1);
+  });
+
+  it('a Disconnect is counted, survives a restart, and createApp pins file-key tasks to it', async () => {
+    const { root } = testConfig();
+    const file = path.join(root, 'count.sqlite');
+    const first = new ConnectorStore(file);
+    expect(first.getDisconnectCount('linear')).toBe(0);
+    first.db.close();
+    const running = await createApp({
+      dbPath: ':memory:', disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: { t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'none'), wattsonDir: '', vaultDir: '', t3WatchEntry: '' },
+      connectors: { vaultDir: null, masterKey: crypto.randomBytes(32) },
+    });
+    try {
+      expect(running.config.trackerDisconnects?.('linear')).toBe(0);
+      await running.app.inject({ method: 'POST', url: '/api/connectors/linear/revoke' });
+      expect(running.config.trackerDisconnects?.('linear')).toBe(1);
+      expect(running.config.trackerDisconnects?.('plane')).toBe(0);
+    } finally {
+      await running.app.close();
+    }
+    const store = new ConnectorStore(file);
+    store.recordDisconnect('plane');
+    store.db.close();
+    expect(new ConnectorStore(file).getDisconnectCount('plane')).toBe(1);
+  });
+});
+

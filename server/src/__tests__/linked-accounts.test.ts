@@ -870,3 +870,180 @@ describe('Jira and GitLab cards name their site', () => {
     expect(ops2[0].id).not.toBe(other.id);
   });
 });
+
+describe('T3 asks and their alerts never wait for tracker or linked-account reads', () => {
+  it('a slow linked account does not hold back a new T3 ask or its phone alert', async () => {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const pushed: string[] = [];
+    const push = {
+      getPublicKey: () => null,
+      notifyForCard: async (card: { title: string }) => { pushed.push(card.title); return true; },
+    } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    runtime.tokenStore.setToken(token('github'));
+    runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, {
+      http: async () => { await gate; return githubSearch([]); }, ghApi: noGh,
+    });
+    const ask = {
+      ...linkedItemCard(
+        { connectorId: 'github', externalId: 'x', reason: 'Review', title: 'Pick a database', where: null, url: null, from: null, updatedAt: null },
+        'workspace-a', new Date().toISOString()),
+      kind: 'decision' as const, fingerprint: 't3:thread-1:ask-1', sourceRef: 't3:thread-1', threadId: 'thread-1',
+      title: 'Pick a database', priority: 'urgent' as const, basePriority: 'urgent' as const, metadata: {},
+    };
+    const t3 = await import('../collectors/t3.js');
+    const base = await vi.mocked(t3.collectFromT3).getMockImplementation()!(...([] as unknown as Parameters<typeof t3.collectFromT3>));
+    vi.mocked(t3.collectFromT3).mockImplementation(async () => ({ ...base, cards: [ask] }) as Awaited<ReturnType<typeof t3.collectFromT3>>);
+    try {
+      const pass = engine.syncNow(true);
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !pushed.includes('Pick a database')) await new Promise((r) => setTimeout(r, 20));
+      // GitHub has not answered yet, and the ask is already in Needs You and on the phone.
+      expect(store.listCards('open').map((c) => c.title)).toContain('Pick a database');
+      expect(pushed).toContain('Pick a database');
+      release();
+      await pass;
+    } finally {
+      release();
+      vi.mocked(t3.collectFromT3).mockImplementation(async () => base);
+    }
+  });
+});
+
+describe('T3 asks raised during a slow account read', () => {
+  it('an ask that appears after the pass started still reaches Needs You before the account read ends', async () => {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const push = { getPublicKey: () => null, notifyForCard: async () => true } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    runtime.tokenStore.setToken(token('github'));
+    runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => { await gate; return githubSearch([]); }, ghApi: noGh });
+    const ask = {
+      ...linkedItemCard(
+        { connectorId: 'github', externalId: 'x', reason: 'Review', title: 'Late ask', where: null, url: null, from: null, updatedAt: null },
+        'workspace-a', new Date().toISOString()),
+      kind: 'decision' as const, fingerprint: 't3:thread-2:ask-1', sourceRef: 't3:thread-2', threadId: 'thread-2',
+      title: 'Late ask', metadata: {},
+    };
+    const t3 = await import('../collectors/t3.js');
+    const base = await vi.mocked(t3.collectFromT3).getMockImplementation()!(...([] as unknown as Parameters<typeof t3.collectFromT3>));
+    let reads = 0;
+    let signature = 0;
+    vi.mocked(t3.getT3DbChangeSignature).mockImplementation(() => `sig-${++signature}`);
+    // The ask shows up in T3 only from the second read on, after the pass has started.
+    vi.mocked(t3.collectFromT3).mockImplementation(async () => ({ ...base, cards: ++reads >= 2 ? [ask] : [] }) as Awaited<ReturnType<typeof t3.collectFromT3>>);
+    try {
+      const pass = engine.syncNow(true);
+      const deadline = Date.now() + 4500;
+      while (Date.now() < deadline && !store.listCards('open').some((c) => c.title === 'Late ask')) await new Promise((r) => setTimeout(r, 50));
+      expect(store.listCards('open').map((c) => c.title)).toContain('Late ask');
+      release();
+      await pass;
+    } finally {
+      release();
+      vi.mocked(t3.collectFromT3).mockImplementation(async () => base);
+      vi.mocked(t3.getT3DbChangeSignature).mockImplementation(() => null);
+    }
+  });
+});
+
+describe('follow-ups from the account-swap review', () => {
+  it('a Linear alert left by an older version closes once the linked account has its sign-in card', async () => {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const push = { getPublicKey: () => null, notifyForCard: async () => false } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => githubSearch([]), ghApi: noGh });
+    const old = 'auto-health:connector:linear';
+    store.upsertCard({
+      ...linkedItemCard({ connectorId: 'linear', externalId: '1', reason: 'Sign in', title: 'Linear', where: null, url: null, from: null, updatedAt: null },
+        'workspace-a', new Date().toISOString()),
+      id: old, fingerprint: old, kind: 'auth_grant', metadata: { checkId: 'connector:linear' },
+    });
+    runtime.tokenStore.setToken(token('linear', { authMode: 'api_key' }));
+    runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+    await engine.syncNow(false);
+    await engine.syncNow(false);
+    const open = store.listCards('open').map((c) => c.id).filter((id) => /linear/.test(id));
+    expect(open).toEqual(['auto-health:linked:linear']);
+  });
+
+  it('a Jira card the user closed on site A stays closed after a full read on site B and a switch back', () => {
+    const { root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const mk = (site: string) => linkedItemCard(
+      { connectorId: 'jira', externalId: `${site}/T-1`, reason: 'Due', title: 'T-1', where: null, url: `https://${site}/browse/T-1`, from: null, updatedAt: null },
+      'workspace-a', new Date().toISOString());
+    const a = mk('a.test');
+    const b = mk('b.test');
+    const first = store.upsertCard(a).card;
+    store.updateCardStatus(first.id, 'done');
+    store.upsertCard(b);
+    // A full read of site B says nothing about site A's items.
+    store.resolveStaleLinkedItems(new Set([b.fingerprint]), new Set(['jira']), new Map([['jira', 'b.test/']]));
+    expect(store.upsertCard(a).card.status).toBe('done');
+  });
+
+  it('a closed card on a GitLab server under a path stays closed after reading the root server on the same host', () => {
+    const { root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const card = linkedItemCard(
+      { connectorId: 'gitlab', externalId: 'git.example.test/sub/todo-1', reason: 'To do', title: 't', where: null, url: 'https://git.example.test/sub/x', from: null, updatedAt: null },
+      'workspace-a', new Date().toISOString());
+    const stored = store.upsertCard(card).card;
+    store.updateCardStatus(stored.id, 'done');
+    store.resolveStaleLinkedItems(new Set(), new Set(['gitlab']), new Map([['gitlab', 'git.example.test/']]));
+    expect(store.upsertCard(card).card.status).toBe('done');
+  });
+
+  it('a GitLab card closed under the lower-case id of the version before keeps its state', async () => {
+    const { root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const base = 'https://example.test/GitLab';
+    const todo = { id: 7, target: { title: 'Fix CI' }, target_url: `${base}/a/-/issues/1` };
+    const res = await collectLinkedAccounts({ workspaces: [] }, {
+      credentials: { list: () => [cred('gitlab', { via: 'api_key', settings: { baseUrl: base } })] },
+      readers: { gitlab: readGitLab }, knownConnectorIds: ['gitlab'], signInAlerts: () => [],
+      route: () => ({ mode: 'all' as const, workspaceIds: [], updatedAt: null }),
+      http: async () => ({ status: 200, body: [todo] }), ghApi: noGh,
+    });
+    const current = res.cards[0];
+    const before = store.upsertCard({ ...current, fingerprint: 'linked:gitlab:example.test/gitlab/todo-7', sourceRef: 'linked:gitlab:example.test/gitlab/todo-7' }).card;
+    store.updateCardStatus(before.id, 'done');
+    store.adoptLegacyLinkedCards(res.legacyFingerprints);
+    expect(store.upsertCard(current).card.id).toBe(before.id);
+    expect(store.getCardById(before.id)?.status).toBe('done');
+  });
+
+  it('GitLab servers whose paths differ only in letter case keep separate cards', async () => {
+    const id = async (baseUrl: string) => linkedItemCard((await readGitLab(
+      cred('gitlab', { via: 'api_key', settings: { baseUrl } }),
+      { http: async () => ({ status: 200, body: [{ id: 1, target: { title: 't' }, target_url: baseUrl + '/item' }] }), ghApi: noGh },
+    )).items[0], 'w', new Date().toISOString()).fingerprint;
+    expect(await id('https://git.example.test/A')).not.toBe(await id('https://git.example.test/a'));
+    expect(await id('https://GIT.example.test/a')).toBe(await id('https://git.example.test/a'));
+  });
+});
