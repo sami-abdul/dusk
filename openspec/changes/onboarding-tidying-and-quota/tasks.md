@@ -48,3 +48,9 @@
 - [x] 7.6 Enter on the import step imports only while the sentence and Import are fully on screen; otherwise it reveals the foot and focuses Import (browser check: pnpm test:import-enter)
 - [x] 7.7 Setup ignores held Enter (repeats), on the page and on a focused button; after a reveal, Enter on step 3 waits 600 ms, while a click does not
 - [x] 7.8 Enter on step 3 passes only with a record that this exact plan has been fully on screen for 600 ms on a monotonic clock, checked in the key handler; no record or another plan's record refuses and starts the clock
+
+## 8. Profile cache fallback and the pick card (review of main at 33386f9)
+
+- [x] 8.1 After a T3 profile change, a failed catalog refresh does not fall back to the old profile's live model list
+- [x] 8.2 Finishing setup records the pick under the profile it just checked, not one read from disk again
+- [x] 8.3 The pick card offers a button that opens Settings on the plan picker, and its note no longer mentions a sign-in

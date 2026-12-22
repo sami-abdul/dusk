@@ -291,9 +291,19 @@ export function App() {
     const href = withoutParams(window.location.href, ['view', 'tab']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
+  // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
+  const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
   useEffect(() => {
-    if (view !== 'settings') setSettingsSection('general');
+    if (view !== 'settings') {
+      setSettingsSection('general');
+      setSettingsFocus(null);
+    }
   }, [view]);
+  const openTidyingPlan = useCallback(() => {
+    setSettingsSection('general');
+    setSettingsFocus('tidying-plan');
+    setView('settings');
+  }, []);
   const openConnectors = useCallback(() => {
     setSettingsSection('connectors');
     setView('settings');
@@ -1242,6 +1252,7 @@ export function App() {
                 onSelectCard={setSelectedCardId}
                 onSnapshot={setSnapshot}
                 onOpenHealth={() => setView('health')}
+                onOpenTidyingPlan={openTidyingPlan}
                 onBusyChange={setInboxBusy}
                 sseDisconnected={sseDisconnected}
                 providerCatalog={providerCatalog}
@@ -1295,6 +1306,7 @@ export function App() {
                   <AutomationSettingsView
                     key={settingsSection}
                     initialSection={settingsSection}
+                    focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     snapshot={snapshot}
                     providerCatalog={providerCatalog}
                     onRefreshCatalog={refreshProviderCatalog}

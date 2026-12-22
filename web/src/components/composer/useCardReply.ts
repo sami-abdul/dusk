@@ -27,6 +27,7 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+import { unlinkedCardNote } from '@/lib/card-kinds';
 import {
   clearStaleOutboxForAsk,
   resolveUnconfirmedOutboxItems,
@@ -1078,7 +1079,7 @@ export function useCardReply({
       if (selections.length === 0 && hasUnavailableReplyDestination(card, text)) {
         cardToast.error('No T3 thread is linked to this card', {
           ...toastLink,
-          description: 'This card cannot dispatch follow-ups to an agent. Complete the sign-in directly, then mark done or confirm completion.',
+          description: unlinkedCardNote(card),
         });
         return false;
       }

@@ -113,3 +113,11 @@ The import step SHALL show the chosen plan's name and the sentence on what tidyi
 #### Scenario: Plan changed on step 3
 - **WHEN** the person picks another plan on step 3 and presses Enter at once
 - **THEN** nothing is recorded until the new plan has been on screen for 600 ms
+
+#### Scenario: Refresh fails after a profile change
+- **WHEN** the T3 folder names another profile and the next live catalog read fails
+- **THEN** the model list comes from the new profile's files alone, never from the old profile's last answer
+
+#### Scenario: The pick card's action
+- **WHEN** the person opens the "Pick a plan for tidying" card
+- **THEN** it offers a button that opens Settings on the plan picker, and says nothing about completing a sign-in
