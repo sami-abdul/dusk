@@ -89,9 +89,9 @@ async function doublePress() {
 }
 
 /** Opens setup on step 3 with `n` projects at `vp`, scrolled to the top with nothing focused. */
-async function arrive(n, vp, label, delayMs = 0) {
+async function arrive(n, vp, label) {
   if (script) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
-  script = (await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: stubScan(n, delayMs) })).identifier;
+  script = (await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: stubScan(n) })).identifier;
   await cdp.setViewport(vp);
   await browser.navigate(synthetic.baseUrl + '/?onboarding=1');
   await cdp.waitFor(`Boolean(document.querySelector('[data-onb-title]'))`, 'setup open');

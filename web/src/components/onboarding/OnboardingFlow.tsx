@@ -56,6 +56,8 @@ export type { OnboardingFinish } from './onboarding-types';
 export const SAVE_DELAY_MS = 450;
 /** After the plan comes into view on step 3, Enter waits this long, so it is seen before it is agreed to. */
 export const REVEAL_HOLD_MS = PLAN_SEEN_MS;
+/** How many frames the import step watches for its foot to settle on screen before waiting for a scroll or resize. */
+const FOOT_WATCH_FRAMES = 90;
 /** How soon setup reads T3 again while a paired machine is still sending its threads. */
 export const CONNECTING_RESCAN_MS = 1_000;
 /**
@@ -260,23 +262,46 @@ export function OnboardingFlow({
   const seenPlan = useRef<SeenPlan>(null);
   const planShownKey = flow.step === 3 ? planKey(flow.scan, flow.prefs.maintenanceModel) : null;
   // The clock starts once the foot is fully on screen, which can be a few frames after the render
-  // while the step animates in. Each frame checks again until it is, or the plan changes.
+  // while the step animates in. Frames check again for a short while; after that a scroll or a resize
+  // does, so a foot left off screen costs nothing. A plan that leaves the screen, by leaving the step
+  // or a rescan, loses its record, so the clock starts again when it comes back.
   useEffect(() => {
-    if (planShownKey === null) return;
+    if (planShownKey === null) {
+      seenPlan.current = null;
+      return;
+    }
+    const key = planShownKey;
     let frame = 0;
-    const check = () => {
-      if (seenPlan.current?.key === planShownKey) return;
+    let frames = 0;
+    const stop = () => {
+      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+      frame = 0;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('scroll', check, true);
+        window.removeEventListener('resize', check);
+      }
+    };
+    function check() {
+      if (seenPlan.current?.key === key) return stop();
       const foot = importFootInView();
       if (!foot || foot.inView) {
-        seenPlan.current = { key: planShownKey, since: performance.now() };
-        return;
+        seenPlan.current = { key, since: performance.now() };
+        return stop();
       }
-      if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(check);
-    };
+      if (frame === 0 && frames < FOOT_WATCH_FRAMES && typeof requestAnimationFrame === 'function') {
+        frames += 1;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          check();
+        });
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('scroll', check, { capture: true, passive: true });
+      window.addEventListener('resize', check, { passive: true });
+    }
     check();
-    return () => {
-      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
-    };
+    return stop;
   }, [planShownKey]);
   const leaveImport = useCallback(() => {
     const { scan, prefs } = flowRef.current;
@@ -514,9 +539,14 @@ export function OnboardingFlow({
       if (flowRef.current.step !== 3 || done.current || finishing.current) return;
       const key = planKey(flowRef.current.scan, flowRef.current.prefs.maintenanceModel);
       if (key === null) return;
-      // Off screen: this press only brings the plan into view, and the clock starts there.
+      // Off screen: a press that would import only brings the plan into view, and the clock starts
+      // there. Enter in a field, on another control, with a modifier or mid-composition belongs to
+      // that control; Enter on Import itself reveals through its click.
       const foot = importFootInView();
       if (foot && !foot.inView && !footWontFit.current) {
+        const { typing, onControl } = describeTarget(event.target);
+        const modifier = event.metaKey || event.ctrlKey || event.altKey;
+        if (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next') return;
         footWontFit.current = !foot.reveal();
         seenPlan.current = { key, since: performance.now() };
         return refuse();

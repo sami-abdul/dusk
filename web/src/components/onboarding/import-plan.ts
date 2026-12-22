@@ -172,7 +172,8 @@ function fullyVisible(el: Measured, win: { innerHeight: number; innerWidth: numb
 /**
  * Whether the import foot's sentence on what tidying sends and its Import button are both fully on
  * screen, measured now. When they are not, `reveal` scrolls the foot into view, puts focus on Import
- * and says whether both now fit; false means this window can never show them together. Null where
+ * and says whether both now fit; false means this window can never show them together, and a foot
+ * not mounted yet counts as fitting, so the next press measures again. Null where
  * there is no page to measure.
  */
 export function importFootInView(): { inView: boolean; reveal: () => boolean } | null {
@@ -183,9 +184,12 @@ export function importFootInView(): { inView: boolean; reveal: () => boolean } |
   return {
     inView: measure(),
     reveal: () => {
-      const foot = (sends?.closest?.('.onb-float-foot') ?? button) as { scrollIntoView?: (o?: object) => void } | null;
+      // Not mounted yet, as while the step animates in, when the button found may be the last step's:
+      // touch nothing, and since nothing says it can never fit, the next press measures again.
+      if (!sends || !button) return true;
+      const foot = (sends.closest?.('.onb-float-foot') ?? button) as { scrollIntoView?: (o?: object) => void } | null;
       foot?.scrollIntoView?.({ block: 'end' });
-      button?.focus?.({ preventScroll: true });
+      button.focus?.({ preventScroll: true });
       return measure();
     },
   };

@@ -370,6 +370,53 @@ describe('the setup flow', () => {
       .toBe(other.providerInstanceId);
   });
 
+  it('coming back to step 3 starts the wait again, so a quick second Enter from step 2 does not import', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    expect(step(flow)).toBe(2);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect(step(flow)).toBe(3);
+    await act(async () => vi.advanceTimersByTime(55));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('a rescan on step 3 starts the wait again once the plan is back', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    await call(byType(flow.view(), ImportPreviewStep).onRescan);
+    await settle();
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('with the plan off screen, Enter in a field or on another control is left to it and does not scroll', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('input') })).toEqual({ prevented: false });
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.button.focus).not.toHaveBeenCalled();
+    expect(step(flow)).toBe(3);
+  });
+
   it('a click right after a reveal is not held back', async () => {
     vi.useFakeTimers();
     const view = page(600);
