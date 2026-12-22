@@ -54,6 +54,16 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
   const syncedAt = useRef<string | null>(null);
   useEffect(() => { syncedAt.current = data?.syncedAt ?? null; }, [data]);
   useEffect(() => {
+    /** Reads again if the reload after a Disconnect never comes, as when the live stream dropped. */
+    let lateReload: ReturnType<typeof setTimeout> | undefined;
+    const readLater = () => {
+      clearTimeout(lateReload);
+      lateReload = setTimeout(() => {
+        lateReload = undefined;
+        if (document.hidden) owed.current = true;
+        else void load(false, true);
+      }, 10_000);
+    };
     const drop = () => {
       current.current?.abort();
       current.current = null;
@@ -71,8 +81,11 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     void load();
     document.addEventListener('visibilitychange', sync);
     const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload, disconnected }) => {
-      // A disconnected tracker's rows leave at once, so they never stay when the read after it fails.
+      // A disconnected tracker's rows leave at once, so they never stay when the read after it fails,
+      // and an answer asked for before the Disconnect is dropped so it cannot bring them back.
       if (disconnected?.length) {
+        drop();
+        if (!reload) readLater();
         setData(shown => shown && {
           ...shown, workstreams: shown.workstreams.filter(w => !(disconnected as string[]).includes(w.tracker)),
         });
@@ -86,12 +99,15 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       // A Disconnect can leave the read time as it was, so it asks for a read of its own. An answer
       // still out was asked for before it, so it is dropped at once, not shown.
       if (reload) {
+        clearTimeout(lateReload);
+        lateReload = undefined;
         drop();
         if (document.hidden) owed.current = true;
         else void load(false, true);
       } else if (!disconnected?.length && read !== syncedAt.current && !document.hidden) void load();
     });
     return () => {
+      clearTimeout(lateReload);
       stop();
       document.removeEventListener('visibilitychange', sync);
       current.current?.abort();

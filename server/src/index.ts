@@ -4395,6 +4395,24 @@ export async function createApp(opts?: {
   // Every connect and Disconnect moves this on; a tracker read or change checks it before each request.
   config.trackerAccessGeneration = (tracker) => connectorRuntime.connectorStore.getGeneration(tracker);
   config.trackerDisconnects = (tracker) => connectorRuntime.connectorStore.getDisconnectCount(tracker);
+  // The tracker account stored with each item is hashed with a key from the connector vault, so a copy
+  // of the database cannot confirm a guessed tracker key. The vault key is created if missing. Only if
+  // it cannot be read does the running process make one, and items are then read again before a change.
+  // A key that could not be had is asked for again on the next stamp; meanwhile one stand-in is used.
+  let accountHashKey: Buffer | undefined;
+  const standInKey = crypto.randomBytes(32);
+  let warned = false;
+  config.trackerAccountHash = (value) => {
+    if (!accountHashKey) {
+      try {
+        accountHashKey = connectorRuntime.tokenStore.derivedHashKey('tracker-account-stamp:v2') ?? undefined;
+      } catch (err) {
+        if (!warned) app.log.warn({ err }, 'The connector vault key could not be read or created; tracker items are read again before a change');
+        warned = true;
+      }
+    }
+    return crypto.createHmac('sha256', accountHashKey ?? standInKey).update(value).digest('hex').slice(0, 32);
+  };
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);

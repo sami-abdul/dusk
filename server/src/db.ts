@@ -465,6 +465,9 @@ export class Store {
       // until the next read stores it.
       this.db.exec('ALTER TABLE tracker_items ADD COLUMN read_account TEXT');
     }
+    // A stamp from before stamps were keyed held a plain hash of the key. It goes, and its item is
+    // read again before a change.
+    this.db.exec("UPDATE tracker_items SET read_account = NULL WHERE read_account IS NOT NULL AND read_account NOT LIKE 'v2:%'");
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -3189,15 +3192,20 @@ export class Store {
   ): void {
     this.runInTransaction(() => {
       // A row in `keepIds` stays as it was: its item was listed, but its new answer was malformed.
-      // Only its due state moves on with the day.
+      // Only its due state moves on with the day. A row with no account takes the one of the read that
+      // listed it; a row read with another account keeps its own, so a change to it is still refused.
       const keep = new Set(keepIds);
       const del = this.db.prepare('DELETE FROM tracker_items WHERE id = ?');
       const redate = this.db.prepare(
         `UPDATE tracker_items SET is_overdue = (due_date IS NOT NULL AND due_date < ?), is_due_today = (due_date IS NOT NULL AND due_date = ?) WHERE id = ?`
       );
+      const restamp = this.db.prepare('UPDATE tracker_items SET read_account = ? WHERE id = ? AND (read_account IS NULL OR read_account = ?)');
       for (const row of this.db.prepare('SELECT id FROM tracker_items WHERE source = ?').all(source) as { id: string }[]) {
         if (!keep.has(row.id)) del.run(row.id);
-        else if (todayPkt) redate.run(todayPkt, todayPkt, row.id);
+        else {
+          if (todayPkt) redate.run(todayPkt, todayPkt, row.id);
+          if (account) restamp.run(account, row.id, account);
+        }
       }
       const stmt = this.db.prepare(
         `INSERT INTO tracker_items (

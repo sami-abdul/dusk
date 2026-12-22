@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { BRAND } from '@dusk/shared';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
@@ -100,19 +100,42 @@ export interface TrackerReadResult {
   account?: string;
 }
 
+/** Stamps written before they were keyed have no prefix and count as no stamp at all. */
+const STAMP_VERSION = 'v2:';
+/** Used only when the app wired no install secret, so no stamp is ever a plain hash of a key. */
+const processHashKey = randomBytes(32);
+
 /**
  * Names the account a tracker key belongs to, without the key: a settings-file key with the count of
  * Disconnects at the time, or a linked sign-in's generation. A refreshed sign-in token keeps its
  * generation, so it is still the same account; a new sign-in or a Disconnect is not.
  */
+
 export function trackerAccountStamp(
-  config: Pick<RuntimeConfig, 'trackerDisconnects'>,
+  config: Pick<RuntimeConfig, 'trackerDisconnects' | 'trackerAccountHash'>,
   tracker: 'linear' | 'plane',
   fileKey: string | null,
   linked: LinkedTrackerAccess | null | undefined,
   where: readonly string[] = []
 ): string {
-  const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+  const hash = (value: unknown) => {
+    const text = JSON.stringify([tracker, value]);
+    return config.trackerAccountHash?.(text) ?? createHmac('sha256', processHashKey).update(text).digest('hex').slice(0, 32);
+  };
+  // Names the secret without giving it away, so a stamp made with another one, as when the vault key
+  // could not be read, reads as an item not read since, not as another account.
+  const prefix = `${STAMP_VERSION}${hash('key-id').slice(0, 8)}:`;
+  return prefix + accountPart(config, tracker, fileKey, linked, where, hash);
+}
+
+function accountPart(
+  config: Pick<RuntimeConfig, 'trackerDisconnects'>,
+  tracker: 'linear' | 'plane',
+  fileKey: string | null,
+  linked: LinkedTrackerAccess | null | undefined,
+  where: readonly string[],
+  hash: (value: unknown) => string
+): string {
   if (fileKey) return `file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
   if (linked?.generation !== undefined) return `linked:${linked.generation}:${hash(where)}`;
   return `linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
@@ -129,8 +152,8 @@ function readWithOtherAccount(
   return {
     ok: false,
     changed: true,
-    detail: readWith === null
-      ? `${BRAND.name} has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
+    detail: readWith === null || !readWith.startsWith(now.slice(0, now.indexOf(':', STAMP_VERSION.length) + 1))
+      ? `${BRAND.name} needs to read this item again before changing it. It is reading ${name} now; try once the list updates.`
       : `This item was read with a different ${name} account. ${BRAND.name} is reading ${name} again; try once the list updates.`,
   };
 }
