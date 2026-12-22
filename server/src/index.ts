@@ -39,10 +39,11 @@ import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } f
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
-import { stopReaders } from './adapters/t3-history.js';
+import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
+  t3DraftCurrent,
   type DispatchedReplyRecord,
   extractDraftBlocks,
   getT3DbChangeSignature,
@@ -3811,6 +3812,38 @@ export async function createApp(opts?: {
         }
       }
 
+      // The last check before a draft goes to T3: one read by ID of the thread as it is now. Nothing is
+      // kept, so a retry reads again and refuses again while T3 shows the draft as stale.
+      const refuseStaleDraft = async (): Promise<boolean> => {
+        if (!item.threadId) return false;
+        if (item.state !== 'pending_review') {
+          reply.code(409).send({ error: `Draft is already ${item.state}`, dispatchFailedBeforeDelivery: true });
+          return true;
+        }
+        // A draft that did not come from a T3 message, such as one from a Comms file, has nothing in T3
+        // that could replace it.
+        if (!t3HistoryAvailable(config) || !item.sourceMessageId) return false;
+        const now = await t3DraftCurrent(config, {
+          threadId: item.threadId,
+          sourceMessageId: item.sourceMessageId ?? null,
+          contact: item.contact,
+          channel: item.channel,
+          fullText: item.fullText,
+        }).catch(() => 'unreadable' as const);
+        if (now === 'current') return false;
+        if (now === 'stale') {
+          reply.code(409).send({
+            error: 'This draft is no longer the latest in T3. Nothing was sent to T3.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        } else {
+          reply.code(503).send({
+            error: 'Could not read T3 right now. Nothing was sent to T3; retry shortly.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        return true;
+      };
       const inboundChanged = (current: CommsItem) =>
         body.expectedLastInboundAt !== undefined &&
         (current.lastInboundAt ?? current.lastActivityAt ?? current.createdAt ?? null) !== body.expectedLastInboundAt;
@@ -3964,6 +3997,7 @@ export async function createApp(opts?: {
         }
         if (await blockWaitingPrompt(reply, item.threadId)) return reply;
         if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+        if (await refuseStaleDraft()) return reply;
         try {
           store.assertWritable();
         } catch (err) {
@@ -4022,6 +4056,9 @@ export async function createApp(opts?: {
         retryReceipts: hadPriorUncertainReceipt ? confirmReceiptKeys : undefined,
       })) {
         return reply.code(409).send({ error: 'This comms action was already submitted. Check the thread before retrying.' });
+      }
+      if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 && await refuseStaleDraft()) {
+        return reply;
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3) {
         // Durably reserve an 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage

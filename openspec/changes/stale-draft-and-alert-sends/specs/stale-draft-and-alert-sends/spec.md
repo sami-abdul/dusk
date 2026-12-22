@@ -11,6 +11,10 @@ Right before a draft is confirmed or sent back for revision, the server SHALL re
 - **WHEN** a replacement draft lands while the read before the send is out
 - **THEN** the confirmation is refused and nothing is sent
 
+#### Scenario: Draft edited in place
+- **WHEN** T3 edits a draft's source message in place, with no new message or time
+- **THEN** the confirmation is refused and nothing is sent
+
 #### Scenario: A good draft in an old thread
 - **WHEN** a draft is still the newest for its person and channel in a thread older than the scan window
 - **THEN** the confirmation sends
@@ -29,3 +33,10 @@ Right before an alert for a card from this device's T3 is pushed, the server SHA
 #### Scenario: Question removed before its first push
 - **WHEN** a waiting question's row is gone from T3 before its first push
 - **THEN** no push goes out
+
+### Requirement: A Failed Request Lookup Is Tried Again
+When the lookup by ID of requests missing from the list of open requests fails, the next watch tick SHALL look again, also when the database did not change.
+
+#### Scenario: Lookup locked
+- **WHEN** the lookup by ID fails because the database is locked
+- **THEN** the next tick runs the lookup again

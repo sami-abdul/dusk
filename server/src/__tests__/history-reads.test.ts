@@ -264,6 +264,15 @@ async function startServer() {
   server = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config, uploadsDir: dir });
   await server.sync.syncNow(false);
   await server.sync.syncNow(true);
+  await pushesSettled();
+}
+
+/** Waits until the pushes a sync started are done: each checks T3 before it goes. */
+async function pushesSettled() {
+  for (let seen = -1; seen !== pushed.tries.length; ) {
+    seen = pushed.tries.length;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
 }
 
 beforeEach(() => {

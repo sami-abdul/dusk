@@ -24,6 +24,7 @@ import {
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
+  t3AlertStillDue,
   t3DraftSourceSuperseded,
   resolveStoredCardsFromThreadEval,
   T3KeptReads,
@@ -301,12 +302,27 @@ export class SyncEngine {
     const pushBatch = Promise.allSettled(
       openPushCandidates.map((card) =>
         Promise.race([
-          this.push.notifyForCard(card),
+          this.checkThenNotify(card),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
         ])
       )
     );
     pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+  }
+
+  /**
+   * Pushes a due alert for a card from this device's T3 only after one read by ID shows its thread
+   * under an allowed title and, for a request card, the request still active. Anything else holds it,
+   * and it goes on a later sync if it is still due.
+   */
+  private async checkThenNotify(card: InboxCard): Promise<boolean> {
+    const local = card.threadId && !card.threadId.startsWith('@') && t3HistoryAvailable(this.config);
+    if (local && (this.push.wouldNotify?.(card) ?? true)) {
+      const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
+      const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId }).catch(() => 'unreadable' as const);
+      if (now !== 'due') return false;
+    }
+    return this.push.notifyForCard(card);
   }
 
   emitSnapshot(): DashboardSnapshot {
@@ -1255,8 +1271,10 @@ export class SyncEngine {
       // A read that failed keeps nothing, so the next tick reads everything.
       if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
 
-      if (!runtime.error) {
-        await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
+      // A lookup by ID that failed keeps nothing, so the next tick looks again with no database change.
+      if (!runtime.error &&
+          await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds)) {
+        this.t3Kept.reset();
       }
       let refreshedEvalByThread: Map<string, ThreadAskEvalResult> | undefined;
       if (!t3Res.t3Error) {
@@ -1932,7 +1950,9 @@ export class SyncEngine {
       });
     } else if (!runtime.error) {
       reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
-      await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
+      if (await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds)) {
+        this.t3Kept.reset();
+      }
     }
 
     if (t3Res.t3Error && historyReader) {

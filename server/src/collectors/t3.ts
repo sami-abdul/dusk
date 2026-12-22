@@ -2963,6 +2963,92 @@ export async function t3DraftSourceSuperseded(
   return Number(rows[0].present) === 0 || Number(rows[0].newer) > 0;
 }
 
+const LATER_ROWS_MAX = 200;
+const sameContact = (a: string, b: string) =>
+  a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+const sameChannel = (a: string, b: string) =>
+  normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
+
+/**
+ * Whether a draft is still the one to send, read by ID in one statement right before the send: its
+ * source message is there and still holds it, no later draft for the same person and channel follows it, and the user
+ * wrote nothing after it in the thread. Anything T3 cannot answer is 'unreadable'. Nothing is kept,
+ * so a retry reads again.
+ */
+export async function t3DraftCurrent(
+  config: RuntimeConfig,
+  draft: { threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string | null }
+): Promise<'current' | 'stale' | 'unreadable'> {
+  const { threadId, sourceMessageId } = draft;
+  if (!isValidThreadId(threadId) || !sourceMessageId || !WATCHABLE_ID.test(sourceMessageId)) return 'stale';
+  const thread = threadId.replace(/'/g, "''");
+  // The first row always comes back, so an empty answer is a failed read, not a missing source.
+  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{ kind: string; text: string | null }>(
+    config,
+    `WITH s AS (SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
+        WHERE message_id = '${sourceMessageId}' AND thread_id = '${thread}')
+      SELECT CASE WHEN EXISTS (SELECT 1 FROM s) THEN 'source' ELSE 'missing' END AS kind,
+        (SELECT json_extract(payload_json, '$.text') FROM orchestration_v2_projection_messages
+          WHERE message_id = '${sourceMessageId}' AND thread_id = '${thread}') AS text
+      UNION ALL
+      SELECT * FROM (SELECT m.role AS kind, json_extract(m.payload_json, '$.text') AS text
+        FROM orchestration_v2_projection_messages m, s
+        WHERE m.thread_id = '${thread}'
+        AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
+        AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*')
+        LIMIT ${LATER_ROWS_MAX + 1})`,
+    LATER_ROWS_MAX + 2
+  ));
+  if (error || rows.length === 0) return 'unreadable';
+  if (rows[0].kind !== 'source' || rows.length > LATER_ROWS_MAX + 1) return 'stale';
+  // The source must still hold this draft word for word: T3 can edit a message in place.
+  const forThem = (d: { contact: string; channel: string }) =>
+    sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel);
+  if (!extractDraftBlocks(String(rows[0].text ?? '')).some((d) => forThem(d) && d.body === String(draft.fullText ?? '').trim())) {
+    return 'stale';
+  }
+  for (const row of rows.slice(1)) {
+    if (row.kind === 'user') return 'stale';
+    const later = extractDraftBlocks(String(row.text ?? ''));
+    if (later.some(forThem)) return 'stale';
+  }
+  return 'current';
+}
+
+/**
+ * Whether an alert for a card from this device's T3 may go out now, read by ID right before the
+ * push: its thread is there under an allowed title and, for a request card, the request is still
+ * active. A read that fails is 'unreadable', and the alert waits for a later check.
+ */
+export async function t3AlertStillDue(
+  config: RuntimeConfig,
+  card: { threadId: string; requestId: string | null }
+): Promise<'due' | 'gone' | 'unreadable'> {
+  if (!isValidThreadId(card.threadId)) return 'gone';
+  if (card.requestId !== null && !WATCHABLE_ID.test(card.requestId)) return 'gone';
+  const thread = card.threadId.replace(/'/g, "''");
+  const request = card.requestId
+    ? `(SELECT status FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = '${card.requestId}' AND thread_id = '${thread}')`
+    : 'NULL';
+  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
+    title: string | null; deleted: number | null; request_status: string | null;
+  }>(
+    config,
+    `SELECT
+      (SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = '${thread}') AS title,
+      (SELECT deleted_at IS NOT NULL FROM orchestration_v2_projection_threads WHERE thread_id = '${thread}') AS deleted,
+      ${request} AS request_status`,
+    1
+  ));
+  if (error || rows.length !== 1) return 'unreadable';
+  const row = rows[0];
+  if (row.title === null || row.title === undefined || Number(row.deleted) === 1) return 'gone';
+  if (isExcludedThreadTitle(config, row.title)) return 'gone';
+  if (card.requestId && !['waiting', 'pending', 'in_progress'].includes(String(row.request_status))) return 'gone';
+  return 'due';
+}
+
 /** The fingerprint with no watched rows, as the first read of a new server makes it. */
 export const T3_CHANGE_MARK_SQL = t3ChangeMarkSql();
 
