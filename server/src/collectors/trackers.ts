@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { BRAND } from '@dusk/shared';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
@@ -122,8 +123,8 @@ function readWithOtherAccount(
     ok: false,
     changed: true,
     detail: readWith === null
-      ? `Dusk has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
-      : `This item was read with a different ${name} account. Dusk is reading ${name} again; try once the list updates.`,
+      ? `${BRAND.name} has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
+      : `This item was read with a different ${name} account. ${BRAND.name} is reading ${name} again; try once the list updates.`,
   };
 }
 
@@ -979,11 +980,12 @@ export async function mutatePlaneIssue(
 }
 
 /** Runs a tracker change, and turns an account change between its requests into a plain refusal. */
-async function stopWhenAccessChanges(run: () => Promise<{ ok: boolean; detail: string }>): Promise<{ ok: boolean; detail: string }> {
+async function stopWhenAccessChanges(run: () => Promise<{ ok: boolean; detail: string }>): Promise<{ ok: boolean; detail: string; changed?: boolean }> {
   try {
     return await run();
   } catch (err) {
-    if (err instanceof TrackerAccessChangedError) return { ok: false, detail: err.message };
+    // The account changed partway, so the change is refused like one for an item read with another.
+    if (err instanceof TrackerAccessChangedError) return { ok: false, detail: err.message, changed: true };
     throw err;
   }
 }

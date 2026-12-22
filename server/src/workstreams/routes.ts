@@ -54,6 +54,8 @@ export function registerTrackerWorkstreamsRoutes(
   /** Reads the trackers now and tells open windows, as after a Disconnect of `disconnected`. */
   const refreshNow = async (disconnected?: 'linear' | 'plane'): Promise<void> => {
     let syncedAt: string | null = null;
+    // Windows take the disconnected tracker's rows off now, not after a read that may wait on the other.
+    if (disconnected) broadcast?.({ changed: [], syncedAt: null, disconnected: [disconnected] });
     try {
       syncedAt = (await tracker.reload()).syncedAt;
     } finally {

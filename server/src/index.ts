@@ -4110,6 +4110,7 @@ export async function createApp(opts?: {
     }
     // The change goes out only with the account the item was read with.
     const readWith = store.getTrackerItemReadAccount(item.id);
+    if (readWith === undefined) return reply.code(404).send({ error: 'Tracker item not found' });
     const res =
       item.source === 'linear'
         ? await mutateLinearIssue(config, item.id, body, linkedTrackers?.linear, readWith)

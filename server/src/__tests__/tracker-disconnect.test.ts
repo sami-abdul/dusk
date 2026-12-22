@@ -269,6 +269,34 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     expect((await service.get()).configured).toEqual([]);
   });
 
+  it('a Disconnect tells open windows to take that tracker off before the read after it ends', async () => {
+    const Fastify = (await import('fastify')).default;
+    const { registerTrackerWorkstreamsRoutes } = await import('../workstreams/routes.js');
+    let release!: () => void;
+    const request = vi.fn(async () => {
+      await new Promise<void>((r) => (release = r));
+      return Response.json({ results: [], next_page_results: false });
+    }) as unknown as typeof fetch;
+    const broadcast = vi.fn();
+    const app = Fastify();
+    const { refreshNow } = registerTrackerWorkstreamsRoutes(app, {
+      config: {
+        planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'studio', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+        operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['plane' as const] }],
+      },
+      request, readKey: (file: string) => (file === 'plane.env' ? 'file-key' : null), linkedAccess: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: (rows: unknown) => rows as never },
+      broadcast,
+    } as unknown as Parameters<typeof registerTrackerWorkstreamsRoutes>[1]);
+    const done = refreshNow('linear');
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    expect(broadcast).toHaveBeenCalledWith({ changed: [], syncedAt: null, disconnected: ['linear'] });
+    release();
+    await done;
+    expect(broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ reload: true, disconnected: ['linear'] }));
+    await app.close();
+  });
+
   it('Workstreams skips the ignored file key', async () => {
     const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
     const request = vi.fn(async () => Response.json({ data: { viewer: { id: 'v' }, issues: { nodes: [], pageInfo: { hasNextPage: false } } } })) as unknown as typeof fetch;
@@ -394,7 +422,7 @@ describe('a task stops when the account changes between its requests', () => {
         ? await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null)
         : await mutatePlaneIssue(fx.config, 'plane:p1:i1', { close: true }, null);
       expect(calls).toBe(1);
-      expect(res).toEqual({ ok: false, detail: expect.stringMatching(/disconnected or connected to another account/) });
+      expect(res).toEqual({ ok: false, changed: true, detail: expect.stringMatching(/disconnected or connected to another account/) });
     });
   }
 

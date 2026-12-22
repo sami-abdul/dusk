@@ -3166,10 +3166,10 @@ export class Store {
     return r ? this.rowToTracker(r) : null;
   }
 
-  /** The account the item was read with, or null for a row an older build stored. */
-  getTrackerItemReadAccount(id: string): string | null {
+  /** The account the item was read with, null for a row an older build stored, undefined when it is gone. */
+  getTrackerItemReadAccount(id: string): string | null | undefined {
     const r = this.db.prepare('SELECT read_account FROM tracker_items WHERE id = ?').get(id) as { read_account?: string | null } | undefined;
-    return r?.read_account ?? null;
+    return r ? (r.read_account ?? null) : undefined;
   }
 
   replaceTrackerItems(

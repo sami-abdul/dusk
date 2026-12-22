@@ -74,7 +74,7 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       // A disconnected tracker's rows leave at once, so they never stay when the read after it fails.
       if (disconnected?.length) {
         setData(shown => shown && {
-          ...shown, workstreams: shown.workstreams.filter(w => !disconnected.includes(w.tracker as 'linear' | 'plane')),
+          ...shown, workstreams: shown.workstreams.filter(w => !(disconnected as string[]).includes(w.tracker)),
         });
       }
       if (changed.length) {
@@ -89,7 +89,7 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
         drop();
         if (document.hidden) owed.current = true;
         else void load(false, true);
-      } else if (read !== syncedAt.current && !document.hidden) void load();
+      } else if (!disconnected?.length && read !== syncedAt.current && !document.hidden) void load();
     });
     return () => {
       stop();
