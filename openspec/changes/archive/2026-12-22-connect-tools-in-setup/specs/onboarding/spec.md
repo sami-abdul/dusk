@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Connect Tools During Setup
-Setup's tools screen SHALL list every service in the connector catalog except Gmail and the WhatsApp bridge, each with its real logo where Simple Icons has one, and each with its own Connect action that finishes the connection on that screen. The user MAY connect any number of services, or none, and continue. Setup SHALL NOT record services to connect later. Settings, Connectors SHALL show what is connected and how. This requirement supersedes "Connectors Screen on the Connector Registry".
+Setup's tools screen SHALL list every service in the connector catalog except Gmail and the WhatsApp bridge, and a WhatsApp row whose Connect opens the same panel as Settings, each with its real logo where Simple Icons has one, and each with its own Connect action that finishes the connection on that screen. The user MAY connect any number of services, or none, and continue. Setup SHALL NOT record services to connect later. Settings, Connectors SHALL show what is connected and how. This requirement supersedes "Connectors Screen on the Connector Registry".
 
 #### Scenario: Connect during setup
 - **WHEN** the user connects Linear on the tools screen and continues

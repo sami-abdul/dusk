@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Read WhatsApp On The Mac With Consent
-On macOS, the server SHALL read the WhatsApp desktop app's database only after the user pressed Connect for WhatsApp. It SHALL open the database read-only for one short read at a time, SHALL NOT write to it or change its journal mode, and SHALL read it again only when the database or its write-ahead log changed. Before the user connects, the server SHALL NOT open the database. On any other system the status SHALL say that WhatsApp needs Dusk running on the Mac where WhatsApp is installed, and nothing SHALL be read.
+On macOS, the server SHALL read the WhatsApp desktop app's database only after the user pressed Connect for WhatsApp. It SHALL open the database read-only for one short read at a time, SHALL NOT write to it or change its journal mode, and the sync SHALL read conversations again only when the database or its write-ahead log changed. Before the user connects, the server SHALL NOT open the database. On any other system the status SHALL say that WhatsApp needs Dusk running on the Mac where WhatsApp is installed, and nothing SHALL be read.
 
 #### Scenario: Not connected yet
 - **WHEN** the server runs on a Mac with WhatsApp installed and the user has not pressed Connect
@@ -20,7 +20,7 @@ On macOS, the server SHALL read the WhatsApp desktop app's database only after t
 - **THEN** the server reuses the last result and does not open the database
 
 ### Requirement: Full Disk Access Guidance
-When macOS refuses the read, the status SHALL be `needs_full_disk_access` and SHALL name the app to grant (the terminal that started Dusk, or the Node.js program when Dusk runs as a background service), the System Settings link, and the steps, ending with restarting Dusk.
+When macOS refuses the read, the status SHALL be `needs_full_disk_access` and SHALL name the app to grant (the terminal that started Dusk, or the Node.js program when Dusk runs as a background service), the System Settings link, and the steps, which have the user restart Dusk and then press Try again.
 
 #### Scenario: Permission refused
 - **WHEN** the user connects and opening the database fails with a permission error
@@ -35,7 +35,7 @@ Before reading, the server SHALL check the tables and columns it needs. When one
 
 #### Scenario: Older schema without optional columns
 - **WHEN** the database lacks `ZMESSAGETYPE` and `ZWAGROUPMEMBER`
-- **THEN** the chats are still read, with senders from the chat name
+- **THEN** the chats are still read. A person's messages take the sender from the chat name, and a group's show `Group member`
 
 ### Requirement: Choose Which Chats Dusk Reads
 After Connect, the server SHALL list the user's chats, people and groups, without Status or broadcast lists, newest first. The user SHALL be able to choose chats one by one or select all, where select all also covers chats that start later. Only chosen chats SHALL reach the inbox. Changing the choice SHALL remove the stored conversations of chats no longer chosen. Disconnect SHALL stop the reads, clear the choice and the consent, and remove every stored WhatsApp desktop conversation.
@@ -57,7 +57,7 @@ After Connect, the server SHALL list the user's chats, people and groups, withou
 - **THEN** the server stops reading and removes every stored WhatsApp desktop conversation
 
 ### Requirement: WhatsApp Conversations In Comms
-Each chosen chat with a message in the last 7 days SHALL be one Comms conversation on channel WhatsApp, keyed by its chat ID, with its newest 40 messages. The user's own messages SHALL be marked from WhatsApp's own sent flag. A conversation SHALL wait on the user when the other side wrote last, by the same attention rules as the vault logs.
+Each chosen chat with a message in the last 7 days SHALL be one Comms conversation on channel WhatsApp, keyed by its chat ID, with its newest 40 messages. The user's own messages SHALL be marked from WhatsApp's own sent flag. A conversation SHALL wait on the user when the other side wrote last, by the same attention rules as the vault logs. A sticker is a reaction: it does not make a conversation wait on the user, and a sticker from the user does not count as a reply.
 
 #### Scenario: Contact wrote last
 - **WHEN** the newest message in a chosen chat is from the other person

@@ -1,7 +1,12 @@
-## ADDED Requirements
+# t3-setup Specification
+
+## Purpose
+How setup finds T3 on this machine, says what to do when it is missing, and explains what pairing does.
+
+## Requirements
 
 ### Requirement: Finding the t3 Command Where T3 Puts It
-Without `T3_CLI_BIN` or a `t3CliBin` setting, the server SHALL look for the `t3` command on `PATH`, then in `$T3CODE_HOME/bin` (default `~/.t3/bin`), then at each absolute path listed in `$T3CODE_HOME/runtime/launchers`, then in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and T3's `userdata/bin`, and on Linux at `$T3CODE_HOME/runtime/versions/<serverVersion>/t3` when T3's `server-runtime.json` names that version. Every path SHALL be fixed or written by T3, and the server SHALL NOT search the disk. On macOS the server SHALL NOT take an Electron profile folder such as `~/Library/Application Support/t3code` as T3's data folder.
+Without `T3_CLI_BIN` or a `t3CliBin` setting, the server SHALL look for the `t3` command on `PATH`, then in `$T3CODE_HOME/bin` (default `~/.t3/bin`), then at each absolute path listed in `$T3CODE_HOME/runtime/launchers`, then in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and T3's `userdata/bin`, and at `$T3CODE_HOME/runtime/versions/<serverVersion>/t3` when T3's `server-runtime.json` names that version. Every path SHALL be fixed or written by T3, and the server SHALL NOT search the disk. On macOS the server SHALL NOT take an Electron profile folder such as `~/Library/Application Support/t3code` as T3's data folder.
 
 #### Scenario: Shim in T3's bin folder
 - **WHEN** T3 wrote its command only to `~/.t3/bin/t3` and nothing names the command
@@ -20,7 +25,7 @@ Without `T3_CLI_BIN` or a `t3CliBin` setting, the server SHALL look for the `t3`
 - **THEN** the server keeps `~/.t3/userdata` as T3's data folder
 
 ### Requirement: Plain Guidance When T3 Is Missing
-The onboarding state SHALL say whether T3 is ready, installed but never opened, or not installed, judged only from fixed paths. The connect screen SHALL say in plain words what to do in each case: install T3 Code, or open T3 Code once, then try again. A failed pairing SHALL say whether T3 is not running or its command is missing, with the step that fixes it. No message on these screens SHALL name an environment variable, except when the user set `T3_CLI_BIN` or `t3CliBin` to a path with no command: then the message SHALL name that path and setting, because opening T3 cannot fix it.
+The onboarding state SHALL say whether T3 is ready, installed but never opened, or not installed, judged from fixed paths and, on macOS, the top level of the Applications folders. The connect screen SHALL say in plain words what to do in each case: install T3 Code, or open T3 Code once, then try again. A failed pairing SHALL say whether T3 is not running or its command is missing, with the step that fixes it. No message on these screens SHALL name an environment variable, except when the user set `T3_CLI_BIN` or `t3CliBin` to a path with no command: then the message SHALL name that path and setting, because opening T3 cannot fix it.
 
 #### Scenario: T3 not installed
 - **WHEN** no T3 data folder, command, shim or app exists
@@ -58,11 +63,11 @@ The repository SHALL ship a script that installs, removes and reports a per-user
 - **THEN** the service is stopped and its file removed, and the checkout is left as it was
 
 ### Requirement: Connect Screen Says What Pairing Does
-Step 2 SHALL keep the title `Connect your T3` and SHALL say `Dusk pairs with the T3 on this machine so it can read your threads and send your replies. Machines your T3 links to show up here too.` Until this device is paired, its card SHALL say `Not paired yet` in place of the live count and `Press Scan T3 to pair this machine` in place of the route hint.
+Step 2 SHALL keep the title `Connect your T3` and SHALL say `Dusk pairs with the T3 on this machine so it can read your threads and send your replies. Machines your T3 links to show up here too.` Until this device is paired and while no machine is live, the list head SHALL say `Not paired yet` in place of the live count. Until this device is paired, the list SHALL say `Press Scan T3 to pair this machine`, or `Tap Scan T3 to pair this machine` on a touch screen, in place of the route hint.
 
 #### Scenario: First visit
 - **WHEN** a first run opens step 2 with nothing paired
-- **THEN** the card says `Not paired yet` and `Press Scan T3 to pair this machine`
+- **THEN** the list says `Not paired yet` and `Press Scan T3 to pair this machine`
 
 ### Requirement: No T3 Connect Sign-In Note
 Setup and the add-machine dialog SHALL NOT say that T3 Connect sign-in is off on this server. When sign-in is not set up they SHALL offer pairing with a link or code and no sign-in action. Dusk SHALL NOT ship T3's own client ID. This supersedes `portable-setup`'s "Guidance Without T3 Connect".

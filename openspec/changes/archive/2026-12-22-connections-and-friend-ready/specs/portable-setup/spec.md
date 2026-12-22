@@ -4,7 +4,7 @@ Lets another person clone Dusk, start it on their own macOS or Linux machine and
 ## ADDED Requirements
 
 ### Requirement: Finding T3 Without Searching
-The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings file, then the first of a fixed list of known folders that holds one of T3's own files: `$T3CODE_HOME/userdata`, `~/.t3/userdata`, and on macOS the T3 Code application support folders. It SHALL find the `t3` command from `T3_CLI_BIN`, then the settings file, then `PATH`, then a fixed list of install folders, and without the first two it SHALL look the command up each time it uses it, so a command installed after startup is found without a restart. It SHALL NOT search the disk beyond these paths. The history reader and the `t3` command SHALL use that folder: the server SHALL name it to them whenever it differs from the folder they pick on their own. Local pairing SHALL name the data folder to the `t3` command when the folder is named `userdata`, and SHALL say how to pair with a link from T3 when the folder has another name or the `t3` command is missing. When the folder has another name, the server SHALL NOT run the `t3` command or T3's MCP for replies, thread commands or sessions either, because the command would act on another T3.
+The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings file, then `$T3CODE_HOME/userdata` when `T3CODE_HOME` is set, then the first of `~/.t3/userdata` and, on macOS, the T3 Code application support folders that holds one of T3's own files. It SHALL find the `t3` command from `T3_CLI_BIN`, then the settings file, then `PATH`, then T3's `bin` folder, the launchers T3 lists in `runtime/launchers`, a fixed list of install folders, and the running T3 server's binary, and without the first two it SHALL look the command up each time it uses it, so a command installed after startup is found without a restart. Every path SHALL be fixed or written by T3, and the server SHALL NOT search the disk. The history reader and the `t3` command SHALL use that folder: the server SHALL name it to them whenever it differs from the folder they pick on their own. Local pairing SHALL name the data folder to the `t3` command when the folder is named `userdata`, and SHALL say how to pair with a link from T3 when the folder has another name or the `t3` command is missing. When the folder has another name, the server SHALL NOT run the `t3` command or T3's MCP for replies, thread commands or sessions either, because the command would act on another T3.
 
 #### Scenario: Data folder override
 - **WHEN** `T3_DATA_DIR` names a folder
@@ -39,7 +39,7 @@ The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings fil
 - **THEN** it fails with the same message, and no command runs against the default T3
 
 ### Requirement: Clean Start on a New Machine
-`pnpm start` SHALL refuse to run on Node.js older than 24 with one plain message naming the version it needs, and the root package SHALL declare that version. pnpm 10, 11 and 12 SHALL install the workspace without stopping on a build script. The README SHALL give a pnpm install step that works on Node.js 24 and later, including releases that ship without Corepack, and SHALL say when that step needs `sudo`. pnpm 12 SHALL NOT end an install with a package awaiting approval. A fresh install with only T3 Code SHALL start without errors, open setup by itself, raise no alert or card about tools that only some hosts have, and show no partial-coverage banner when the history reader is absent.
+`pnpm start` SHALL refuse to run on Node.js older than 24 with one plain message naming the version it needs, and the root package SHALL declare that version. pnpm 10, 11 and 12 SHALL install the workspace without stopping on a build script. The README SHALL give a pnpm install step that works on Node.js 24 and later, including releases that ship without Corepack, and needs no `sudo`. pnpm 12 SHALL NOT end an install with a package awaiting approval. A fresh install with only T3 Code SHALL start without errors, open setup by itself, raise no alert or card about tools that only some hosts have, and show no partial-coverage banner when the history reader is absent.
 
 #### Scenario: Old Node.js
 - **WHEN** the operator runs `pnpm start` on Node.js 22
@@ -51,7 +51,7 @@ The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings fil
 
 #### Scenario: Node.js installed for the whole system
 - **WHEN** Node.js came from the nodejs.org installer, a Linux package or a tarball under `/usr/local`, and the operator follows the README to install pnpm
-- **THEN** the README's step names `sudo` for that case and pnpm installs, and with nvm, fnm, Volta or Homebrew the step runs without `sudo`
+- **THEN** pnpm installs under the operator's own home folder without `sudo`
 
 #### Scenario: Install on pnpm 12
 - **WHEN** the operator runs `pnpm install` with pnpm 12
@@ -127,9 +127,9 @@ The web app SHALL show clock times and day labels in the viewer's own time zone 
 - **WHEN** a host whose earlier build committed quiet hours without a zone starts this version
 - **THEN** the quiet hours keep the same Pakistan times
 
-### Requirement: Guidance Without T3 Connect
-When the server has no T3 Connect client ID, setup and the add-machine dialog SHALL say that sign-in is not set up on this server, SHALL NOT offer a sign-in action that fails, and SHALL point to This device and direct pairing. Address examples SHALL be ones the server accepts, such as https addresses.
+### Requirement: Address Examples The Server Accepts
+Address examples in setup and the add-machine dialog SHALL be ones the server accepts, such as https addresses. What setup says when T3 Connect sign-in is not set up is in `t3-setup`'s "No T3 Connect Sign-In Note".
 
-#### Scenario: Setup without a client ID
-- **WHEN** the operator reaches the connect screen on a server without a T3 Connect client ID
-- **THEN** the screen explains that sign-in is off and offers This device and direct pairing, and no request fails
+#### Scenario: Example address
+- **WHEN** the operator opens the add-machine dialog to pair with an address
+- **THEN** the example address is an https address the server would accept
