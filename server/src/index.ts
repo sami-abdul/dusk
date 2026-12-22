@@ -1804,6 +1804,10 @@ export async function createApp(opts?: {
     clientEntry.cleanup = cleanup;
     sseClients.add(clientEntry);
     updateFastWatchLoop();
+    // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
+    if (fastWatchEnabled) {
+      void sync.syncT3Fast({ force: true }).catch((err) => console.warn('[sync] T3 read on connect failed:', err));
+    }
 
     req.raw.on('close', cleanup);
     reply.raw.on('error', cleanup);
@@ -4474,7 +4478,7 @@ export async function createApp(opts?: {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
         lastUploadPruneMs = Date.now();
       }
-      void sync.syncNow(true).catch((err) => console.warn('[sync] periodic sync failed:', err));
+      void sync.syncNow(true, { cached: true }).catch((err) => console.warn('[sync] periodic sync failed:', err));
     }, 30000);
   }
 

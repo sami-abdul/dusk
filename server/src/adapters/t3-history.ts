@@ -71,6 +71,16 @@ function checkKey(config: ReaderConfig): string | null {
   return reader && db ? `${reader}\0${db}` : null;
 }
 
+/**
+ * The reader, database file and T3 profile a read of history answers for, or null when the reader
+ * or its database is missing. A reader or database file replaced, or another bound profile, is
+ * another key, so nothing read under the old one is reused.
+ */
+export function readerProfileKey(config: ReaderConfig): string | null {
+  const key = checkKey(config);
+  return key ? `${key}\0${config.t3BoundEnvironmentId ?? ''}` : null;
+}
+
 /** How the last check of each reader and database went: a read that worked, or one that failed. */
 const checks = new Map<string, boolean>();
 /** The check of each reader and database that is running, which a second caller shares. */

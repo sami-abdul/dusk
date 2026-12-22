@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,7 +9,7 @@ import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { READER_BOUNDS, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
+import { READER_BOUNDS, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2833,6 +2834,136 @@ export function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: stri
   return clauses.join('\n      ');
 }
 
+/** Marks the fingerprint read, so a log or a stand-in reader can tell it apart. */
+export const T3_CHANGE_MARK_TAG = '/* t3 change mark */';
+
+const ACTIVE_RUN_STATES = `('queued', 'preparing', 'starting', 'running', 'waiting')`;
+const OPEN_ITEM_STATES = `('pending', 'running', 'waiting')`;
+
+/**
+ * One row that changes whenever T3 writes something an ask, a closed ask or a running thread depends
+ * on, and stays the same while threads only work: T3 bumps a thread's time and adds tool calls on
+ * every step. Its parts, each read through an index T3 keeps:
+ * - runs: each queued or active run and its state, so a run that starts, fails or is interrupted shows;
+ * - newest_run: the newest run row;
+ * - requests: each open approval, question, secret request and user message, so one answered or
+ *   cancelled in T3 shows;
+ * - late_final: assistant items still open after their run ended;
+ * - newest_message: the newest message outside an active run;
+ * - recent_runs: the newest change to a message of the last 30 runs that have ended, so a final
+ *   message written or rewritten after its run ended shows;
+ * - user_messages: the newest user message and their count, so a reply sent in T3 shows;
+ * - threads: counts and lengths of archive, delete, title and settle fields.
+ * Row numbers stand in for T3's IDs, which the reader may mask. `length(turn_item_id)` keeps SQLite
+ * on the small index of open items.
+ */
+export const T3_CHANGE_MARK_SQL = `SELECT ${T3_CHANGE_MARK_TAG}
+  (SELECT COALESCE(group_concat(rowid || ' ' || status), '') FROM orchestration_v2_projection_runs
+    WHERE status IN ${ACTIVE_RUN_STATES}) AS runs,
+  (SELECT COALESCE(MAX(rowid), 0) FROM orchestration_v2_projection_runs) AS newest_run,
+  (SELECT COALESCE(group_concat(rowid || ' ' || status || ' ' || length(turn_item_id)), '')
+    FROM orchestration_v2_projection_turn_items WHERE status IN ${OPEN_ITEM_STATES}
+    AND +type IN ('secret_request', 'user_input_request', 'approval_request', 'user_message')) AS requests,
+  (SELECT COALESCE(group_concat(i.rowid), '') FROM orchestration_v2_projection_turn_items i
+    WHERE i.status IN ${OPEN_ITEM_STATES} AND +i.type = 'assistant_message'
+    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+      WHERE r.run_id = i.run_id AND r.status IN ${ACTIVE_RUN_STATES})) AS late_final,
+  (SELECT COALESCE((SELECT m.rowid FROM orchestration_v2_projection_messages m
+    WHERE NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+      WHERE r.run_id = m.run_id AND r.status IN ${ACTIVE_RUN_STATES})
+    ORDER BY m.rowid DESC LIMIT 1), 0)) AS newest_message,
+  (SELECT COALESCE(MAX(m.updated_at), '') || ' ' || COUNT(*) FROM orchestration_v2_projection_runs r
+    JOIN orchestration_v2_projection_messages m ON m.run_id = r.run_id
+    WHERE r.rowid > (SELECT COALESCE(MAX(rowid), 0) - 30 FROM orchestration_v2_projection_runs)
+    AND r.status NOT IN ${ACTIVE_RUN_STATES}) AS recent_runs,
+  (SELECT COALESCE(MAX(updated_at), '') || ' ' || COUNT(*) FROM orchestration_v2_projection_messages
+    WHERE role = 'user') AS user_messages,
+  (SELECT COUNT(*) || ' ' || total(archived_at IS NOT NULL) || ' ' || total(deleted_at IS NOT NULL)
+    || ' ' || total(length(title))
+    || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledAt'), '')))
+    || ' ' || total(length(COALESCE(json_extract(payload_json, '$.unsettledAt'), '')))
+    || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledOverride'), '')))
+    FROM orchestration_v2_projection_threads) AS threads`;
+
+const T3_CHANGE_MARK_COLUMNS = [
+  'runs', 'newest_run', 'requests', 'late_final', 'newest_message', 'recent_runs', 'user_messages', 'threads',
+] as const;
+
+/** How long answers kept against an unchanged fingerprint are reused before everything is read again. */
+export const T3_KEPT_READ_MAX_AGE_MS = 5 * 60_000;
+
+/**
+ * Answers of T3 history reads kept against one fingerprint. They are reused while the fingerprint
+ * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them. Each answer is
+ * kept as the reader printed it and parsed again on every use, so a caller that changes its rows
+ * changes only its own copy. A read that failed is never kept, and drops the rest, so the next
+ * pass reads everything.
+ */
+export class T3KeptReads {
+  private mark: string | null = null;
+  private since = 0;
+  private readonly answers = new Map<string, string>();
+
+  /** Whether the answers were read under `mark` and are young enough to reuse. */
+  holds(mark: string | null, now = Date.now()): boolean {
+    return mark !== null && this.mark === mark && now - this.since < T3_KEPT_READ_MAX_AGE_MS;
+  }
+
+  /** Drops every answer and keeps new ones under `mark`, which null stops. */
+  start(mark: string | null, now = Date.now()): void {
+    this.mark = mark;
+    this.since = now;
+    this.answers.clear();
+  }
+
+  /** Drops every answer, so the next pass reads everything. */
+  reset(): void {
+    this.start(null, 0);
+  }
+
+  /** A read in this pass failed: nothing it or the reads after it answer is trusted next time. */
+  failed(): void {
+    this.reset();
+  }
+
+  get(key: string): string | undefined {
+    return this.mark === null ? undefined : this.answers.get(key);
+  }
+
+  set(key: string, stdout: string): void {
+    if (this.mark !== null) this.answers.set(key, stdout);
+  }
+}
+
+const keptReadScope = new AsyncLocalStorage<T3KeptReads | null>();
+
+/** Runs `fn` with its T3 history reads answered from `kept` where it holds them, and kept there. */
+export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T>): Promise<T> {
+  return keptReadScope.run(kept, fn);
+}
+
+/**
+ * The fingerprint of what T3's asks depend on, keyed with the reader, database file and profile it
+ * was read from. Null when it cannot be read, or comes back without every part: the caller counts
+ * that as a change and reads everything.
+ */
+export async function readT3ChangeMark(config: RuntimeConfig): Promise<string | null> {
+  if (!t3HistoryAvailable(config)) return null;
+  const profile = readerProfileKey(config);
+  if (!profile) return null;
+  const { rows, error } = await withT3KeptReads(null, () =>
+    runT3SqlDetailed<Record<string, unknown>>(config, T3_CHANGE_MARK_SQL, 1)
+  );
+  if (error || rows.length !== 1) return null;
+  const parts: (string | number)[] = [];
+  for (const column of T3_CHANGE_MARK_COLUMNS) {
+    const value = rows[0][column];
+    if (typeof value !== 'string' && typeof value !== 'number') return null;
+    parts.push(value);
+  }
+  return `${profile}\0${JSON.stringify(parts)}`;
+}
+
 async function runT3SqlDetailed<T>(
   config: RuntimeConfig,
   query: string,
@@ -2843,6 +2974,12 @@ async function runT3SqlDetailed<T>(
   // A host without the reader reads T3 through its own interface. Starting a missing program on
   // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
   if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
+  // Inside a watch tick or the 30-second sync, an answer read under the same fingerprint is reused.
+  // The check of the reader always runs: it tests the reader, not T3.
+  const kept = query === LOCAL_HISTORY_CHECK ? null : keptReadScope.getStore() ?? null;
+  const keptKey = `${clampedMaxRows}\0${query}`;
+  const keptAnswer = kept?.get(keptKey);
+  if (keptAnswer !== undefined) return { rows: JSON.parse(keptAnswer) as T[], error: null, stderr: '' };
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
   const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
   const run = await runReader(
@@ -2850,23 +2987,33 @@ async function runT3SqlDetailed<T>(
     ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(clampedMaxRows), '--timeout', seconds, query],
     ms
   );
-  if (run.failure === 'timeout') return { rows: [], error: 't3-history sql timed out', stderr: '' };
-  if (run.failure) return { rows: [], error: 't3-history sql failed', stderr: '' };
+  if (run.failure) {
+    kept?.failed();
+    return { rows: [], error: run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed', stderr: '' };
+  }
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
       const parsed = JSON.parse(run.stdout);
-      return Array.isArray(parsed)
-        ? { rows: parsed as T[], error: null, stderr: '' }
-        : { rows: [], error: 'Invalid T3 history response', stderr: '' };
+      if (!Array.isArray(parsed)) {
+        kept?.failed();
+        return { rows: [], error: 'Invalid T3 history response', stderr: '' };
+      }
+      kept?.set(keptKey, run.stdout);
+      return { rows: parsed as T[], error: null, stderr: '' };
     } catch {
+      kept?.failed();
       return { rows: [], error: 't3-history sql failed', stderr: '' };
     }
   }
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
-  if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
+  if (run.code === 1 && !stderr && run.stdout.trim() === '[]') {
+    kept?.set(keptKey, '[]');
+    return { rows: [], error: null, stderr: '' };
+  }
   // Errors can include a CLI command or a fragment of the response.
+  kept?.failed();
   return { rows: [], error: 't3-history sql failed', stderr };
 }
 
@@ -3693,7 +3840,8 @@ export async function findInactiveThreadIds(
 ): Promise<{ nonUser: Set<string>; settled: Set<string> }> {
   const nonUser = new Set<string>();
   const settled = new Set<string>();
-  const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id));
+  // Sorted, so the same threads make the same queries and a kept answer can be reused.
+  const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id)).sort();
 
   for (let i = 0; i < validIds.length; i += 50) {
     const chunk = validIds.slice(i, i + 50);
@@ -6073,8 +6221,10 @@ async function filterInactiveAndQueuedT3Messages(
   const turnItemByThreadAndMsg = new Map<string, RawTurnItemMetaRow>();
   const turnItemsFailedThreads = new Set<string>();
   if (turnItemsAvailable && threadsUsingTurnItems.size > 0) {
-    const TI_MSG_IDS_CHAR_BUDGET = 22_000;
-    const TI_MAX_MSG_IDS_PER_BATCH = 750;
+    // The IDs appear twice in the query, which must stay inside one argument's 128 KB on Linux with
+    // up to 200 thread IDs beside them.
+    const TI_MSG_IDS_CHAR_BUDGET = 50_000;
+    const TI_MAX_MSG_IDS_PER_BATCH = 900;
     interface TurnItemBatch {
       threadIds: Set<string>;
       msgIds: Set<string>;
@@ -6529,6 +6679,16 @@ function failedRead(coverage: T3Coverage, pullRequestsByThread: Map<string, Pull
   };
 }
 
+/**
+ * The start of a window that ends now, rounded down to five minutes, so a query that names it reads
+ * the same while answers kept against the fingerprint are reused. The window is up to five minutes
+ * longer than asked.
+ */
+function windowStart(lengthMs: number, now = Date.now()): string {
+  const step = 5 * 60_000;
+  return new Date(Math.floor((now - lengthMs) / step) * step).toISOString();
+}
+
 async function readT3History(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
@@ -6536,8 +6696,8 @@ async function readT3History(
   openThreadIds: readonly string[] = [],
   options?: CollectFromT3Options
 ): Promise<T3CollectionResult> {
-  const since14d = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
-  const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const since14d = windowStart(14 * 24 * 3600 * 1000);
+  const since24h = windowStart(24 * 3600 * 1000);
   const titleExclSql = buildSqlExclusionClauses(config, 't.title');
   const parentTitleExclSql = buildSqlExclusionClauses(config, 'pt.title');
 
@@ -6547,7 +6707,8 @@ async function readT3History(
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
   const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
   const priorityIds = [...new Set([...openThreadSet, ...runtimeThreadIds])].filter(isValidThreadId)
-    .slice(0, 200).map((id) => "'" + id + "'").join(',') || 'NULL';
+    // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
+    .slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
