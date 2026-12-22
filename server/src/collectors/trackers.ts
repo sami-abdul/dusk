@@ -91,6 +91,11 @@ export interface TrackerReadResult {
   disconnected?: boolean;
   /** Items the service listed but sent malformed this time. Their stored rows stay as they were. */
   keepIds?: string[];
+  /**
+   * Set when an item came back with no usable id, so which stored row it is cannot be told. Every
+   * stored row this read does not replace then stays until a complete read.
+   */
+  incomplete?: boolean;
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
 }
@@ -299,6 +304,10 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     }
 
     const mergedMap = new Map<string, LinearNode>();
+    // An issue with no usable id cannot be matched to a stored row, so it makes the whole read incomplete.
+    let incomplete = false;
+    const hasUsableId = (n: unknown): n is LinearNode =>
+      typeof n === 'object' && n !== null && typeof (n as { id?: unknown }).id === 'string' && (n as { id: string }).id !== '' && (n as { id: string }).id.trim() === (n as { id: string }).id;
     const rawMyNodes = json.data?.myIssues?.nodes;
     if (!Array.isArray(rawMyNodes)) {
       return { items: [], error: 'Linear assigned issues response malformed (missing nodes)' };
@@ -307,7 +316,10 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       return { items: [], error: 'Linear team issues response malformed (missing nodes)' };
     }
     const firstMyNodes = rawMyNodes;
-    for (const n of firstMyNodes) mergedMap.set(n.id, n);
+    for (const n of firstMyNodes) {
+      if (hasUsableId(n)) mergedMap.set(n.id, n);
+      else incomplete = true;
+    }
 
     let myPageInfo = json.data?.myIssues?.pageInfo;
     if (!myPageInfo && firstMyNodes.length >= 60) {
@@ -353,7 +365,13 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       }
       const nextNodes = rawNextNodes;
       let added = 0;
+      let usableOnPage = 0;
       for (const n of nextNodes) {
+        if (!hasUsableId(n)) {
+          incomplete = true;
+          continue;
+        }
+        usableOnPage++;
         if (!mergedMap.has(n.id)) added++;
         mergedMap.set(n.id, n);
       }
@@ -363,7 +381,9 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       }
       hasNext = myPageInfo.hasNextPage;
       cursor = myPageInfo.endCursor ?? null;
-      if (hasNext && added === 0) {
+      // A page of nothing but nodes with no id cannot show the cursor is stuck, so only a page with
+      // usable issues and none of them new, or an empty page, counts as not advancing.
+      if (hasNext && added === 0 && (usableOnPage > 0 || nextNodes.length === 0)) {
         return { items: [], error: 'Linear assigned issues pagination did not advance' };
       }
     }
@@ -372,7 +392,8 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     }
 
     for (const n of json.data?.teamIssues?.nodes ?? []) {
-      if (!mergedMap.has(n.id)) mergedMap.set(n.id, n);
+      if (!hasUsableId(n)) incomplete = true;
+      else if (!mergedMap.has(n.id)) mergedMap.set(n.id, n);
     }
     const nodes = Array.from(mergedMap.values());
     const items: OwnedTrackerItem[] = [];
@@ -380,10 +401,10 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     for (const n of nodes) {
       // An issue missing a field the store needs is skipped, so one odd answer never stops the sync.
       // One read before keeps its row: it is still open, only this answer was odd.
-      if (typeof n.id !== 'string' || typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
+      if (typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
           typeof n.state?.name !== 'string' || typeof n.state?.type !== 'string' || typeof n.updatedAt !== 'string' ||
           (n.dueDate != null && typeof n.dueDate !== 'string')) {
-        if (typeof n.id === 'string') keepIds.push(`linear:${n.id}`);
+        keepIds.push(`linear:${n.id}`);
         continue;
       }
       // The same groups and rule as the Workstreams view decide which workspace files the issue.
@@ -428,7 +449,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       });
     }
     guard.check();
-    return { items, error: null, keepIds, account };
+    return { items, error: null, keepIds, incomplete, account };
   } catch (err) {
     if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     return { items: [], error: `Linear fetch error: ${(err as Error).message}` };
