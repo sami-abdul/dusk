@@ -3184,15 +3184,19 @@ export class Store {
   ): void {
     this.runInTransaction(() => {
       // A row in `keepIds` stays as it was: its item was listed, but its new answer was malformed.
-      // Only its due state moves on with the day.
+      // Only its due state moves on with the day, and it takes the account of the read that listed it.
       const keep = new Set(keepIds);
       const del = this.db.prepare('DELETE FROM tracker_items WHERE id = ?');
       const redate = this.db.prepare(
         `UPDATE tracker_items SET is_overdue = (due_date IS NOT NULL AND due_date < ?), is_due_today = (due_date IS NOT NULL AND due_date = ?) WHERE id = ?`
       );
+      const restamp = this.db.prepare('UPDATE tracker_items SET read_account = ? WHERE id = ?');
       for (const row of this.db.prepare('SELECT id FROM tracker_items WHERE source = ?').all(source) as { id: string }[]) {
         if (!keep.has(row.id)) del.run(row.id);
-        else if (todayPkt) redate.run(todayPkt, todayPkt, row.id);
+        else {
+          if (todayPkt) redate.run(todayPkt, todayPkt, row.id);
+          if (account) restamp.run(account, row.id);
+        }
       }
       const stmt = this.db.prepare(
         `INSERT INTO tracker_items (

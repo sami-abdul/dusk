@@ -95,15 +95,16 @@ export interface TrackerReadResult {
   account?: string;
 }
 
+/** Stamps written before they were keyed have no prefix and count as no stamp at all. */
+const STAMP_VERSION = 'v2:';
+/** Used only when the app wired no install secret, so no stamp is ever a plain hash of a key. */
+const processHashKey = randomBytes(32);
+
 /**
  * Names the account a tracker key belongs to, without the key: a settings-file key with the count of
  * Disconnects at the time, or a linked sign-in's generation. A refreshed sign-in token keeps its
  * generation, so it is still the same account; a new sign-in or a Disconnect is not.
  */
-/** Stamps written before they were keyed have no prefix and count as no stamp at all. */
-const STAMP_VERSION = 'v2:';
-/** Used only when the app wired no install secret, so no stamp is ever a plain hash of a key. */
-const processHashKey = randomBytes(32);
 
 export function trackerAccountStamp(
   config: Pick<RuntimeConfig, 'trackerDisconnects' | 'trackerAccountHash'>,
@@ -116,8 +117,8 @@ export function trackerAccountStamp(
     const text = JSON.stringify([tracker, value]);
     return config.trackerAccountHash?.(text) ?? createHmac('sha256', processHashKey).update(text).digest('hex').slice(0, 32);
   };
-  // Names the secret without giving it away, so a stamp made with another one, as before a restart
-  // with no vault key, reads as an item not read since, not as another account.
+  // Names the secret without giving it away, so a stamp made with another one, as when the vault key
+  // could not be read, reads as an item not read since, not as another account.
   const prefix = `${STAMP_VERSION}${hash('key-id').slice(0, 8)}:`;
   return prefix + accountPart(config, tracker, fileKey, linked, where, hash);
 }

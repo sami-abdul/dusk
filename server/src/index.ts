@@ -4396,15 +4396,15 @@ export async function createApp(opts?: {
   config.trackerAccessGeneration = (tracker) => connectorRuntime.connectorStore.getGeneration(tracker);
   config.trackerDisconnects = (tracker) => connectorRuntime.connectorStore.getDisconnectCount(tracker);
   // The tracker account stored with each item is hashed with a key from the connector vault, so a copy
-  // of the database cannot confirm a guessed tracker key. Without a vault key the running process
-  // makes one, and items read before a restart are read again before a change. The key is taken once.
+  // of the database cannot confirm a guessed tracker key. The vault key is created if missing. Only if
+  // it cannot be read does the running process make one, and items are then read again before a change.
   let accountHashKey: Buffer | undefined;
   config.trackerAccountHash = (value) => {
     if (!accountHashKey) {
       try {
         accountHashKey = connectorRuntime.tokenStore.derivedHashKey('tracker-account-stamp:v2') ?? undefined;
       } catch (err) {
-        app.log.warn({ err }, 'The connector vault key could not be read; tracker items are read again after each restart');
+        app.log.warn({ err }, 'The connector vault key could not be read or created; tracker items are read again after each restart');
       }
       accountHashKey ??= crypto.randomBytes(32);
     }

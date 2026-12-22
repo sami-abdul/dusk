@@ -164,11 +164,11 @@ export class EncryptedTokenStore {
 
   /**
    * A key for hashing values this install stores outside the vault, such as which tracker account
-   * read an item. It is derived from the master key, which never leaves its file, and is null while
-   * there is no master key. Reading it never creates one; a corrupt key file throws.
+   * read an item. It is derived from the master key, which never leaves its file and is created
+   * there if this install has none yet, so the key holds across restarts. A corrupt key file throws.
    */
   derivedHashKey(label: string): Buffer | null {
-    const master = this.resolveMasterKey(false);
+    const master = this.resolveMasterKey(true);
     return master ? Buffer.from(crypto.hkdfSync('sha256', master, Buffer.alloc(0), label, KEY_BYTES)) : null;
   }
 

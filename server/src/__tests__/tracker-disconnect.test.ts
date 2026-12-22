@@ -16,6 +16,7 @@ import {
   trackerAccountStamp,
 } from '../collectors/trackers.js';
 import { Store } from '../db.js';
+import { EncryptedTokenStore } from '../connectors/token-store.js';
 import { createLinkedAccountsProvider } from '../linked-accounts/index.js';
 import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
@@ -1074,5 +1075,33 @@ describe('the stored read account reveals nothing about the key', () => {
     } finally {
       await running.app.close();
     }
+  });
+});
+
+describe('the stamp key holds across restarts', () => {
+  it('is created in the vault folder when the install has none, and read back after a restart', () => {
+    const { root } = testConfig();
+    const vaultDir = path.join(root, 'vault');
+    fs.mkdirSync(vaultDir);
+    const first = new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2');
+    expect(first).toHaveLength(32);
+    expect(fs.existsSync(path.join(vaultDir, 'connectors.key'))).toBe(true);
+    const again = new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2');
+    expect(again?.equals(first!)).toBe(true);
+  });
+
+  it('a row kept from a malformed answer takes the account of the read that listed it', () => {
+    const { root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const item = {
+      id: 'linear:lin-1', source: 'linear' as const, workspace: 'tools', issueKey: 'APP-1', title: 'Ship the fix', stateName: 'Todo',
+      stateGroup: 'unstarted', priority: 'normal' as const, assigneeName: null, ownerBucket: 'me' as const, dueDate: null,
+      isOverdue: false, isDueToday: false, url: null, projectName: null, updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    store.replaceTrackerItems('linear', [item]);
+    expect(store.getTrackerItemReadAccount('linear:lin-1')).toBeNull();
+    store.replaceTrackerItems('linear', [], ['linear:lin-1'], today, 'v2:abcd1234:file:0:stamp');
+    expect(store.getTrackerItemReadAccount('linear:lin-1')).toBe('v2:abcd1234:file:0:stamp');
+    store.db.close();
   });
 });
