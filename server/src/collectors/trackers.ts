@@ -148,7 +148,7 @@ function readWithOtherAccount(
     ok: false,
     changed: true,
     detail: readWith === null || !readWith.startsWith(now.slice(0, now.indexOf(':', STAMP_VERSION.length) + 1))
-      ? `${BRAND.name} has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
+      ? `${BRAND.name} needs to read this item again before changing it. It is reading ${name} now; try once the list updates.`
       : `This item was read with a different ${name} account. ${BRAND.name} is reading ${name} again; try once the list updates.`,
   };
 }

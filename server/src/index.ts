@@ -4398,17 +4398,20 @@ export async function createApp(opts?: {
   // The tracker account stored with each item is hashed with a key from the connector vault, so a copy
   // of the database cannot confirm a guessed tracker key. The vault key is created if missing. Only if
   // it cannot be read does the running process make one, and items are then read again before a change.
+  // A key that could not be had is asked for again on the next stamp; meanwhile one stand-in is used.
   let accountHashKey: Buffer | undefined;
+  const standInKey = crypto.randomBytes(32);
+  let warned = false;
   config.trackerAccountHash = (value) => {
     if (!accountHashKey) {
       try {
         accountHashKey = connectorRuntime.tokenStore.derivedHashKey('tracker-account-stamp:v2') ?? undefined;
       } catch (err) {
-        app.log.warn({ err }, 'The connector vault key could not be read or created; tracker items are read again after each restart');
+        if (!warned) app.log.warn({ err }, 'The connector vault key could not be read or created; tracker items are read again before a change');
+        warned = true;
       }
-      accountHashKey ??= crypto.randomBytes(32);
     }
-    return crypto.createHmac('sha256', accountHashKey).update(value).digest('hex').slice(0, 32);
+    return crypto.createHmac('sha256', accountHashKey ?? standInKey).update(value).digest('hex').slice(0, 32);
   };
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);

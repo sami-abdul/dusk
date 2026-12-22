@@ -165,10 +165,12 @@ export class EncryptedTokenStore {
   /**
    * A key for hashing values this install stores outside the vault, such as which tracker account
    * read an item. It is derived from the master key, which never leaves its file and is created
-   * there if this install has none yet, so the key holds across restarts. A corrupt key file throws.
+   * there if this install has none yet, so the key holds across restarts. While a vault exists
+   * without its key, none is made, so the vault keeps reporting its missing key; this returns null.
+   * A corrupt key file throws.
    */
   derivedHashKey(label: string): Buffer | null {
-    const master = this.resolveMasterKey(true);
+    const master = this.resolveMasterKey(!this.vaultPath || !fs.existsSync(this.vaultPath));
     return master ? Buffer.from(crypto.hkdfSync('sha256', master, Buffer.alloc(0), label, KEY_BYTES)) : null;
   }
 

@@ -1031,7 +1031,7 @@ describe('the stored read account reveals nothing about the key', () => {
     try {
       const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
       expect(change.statusCode).toBe(409);
-      expect(change.json().error).toMatch(/has not read this item/);
+      expect(change.json().error).toMatch(/needs to read this item again/);
     } finally {
       await running.app.close();
     }
@@ -1071,7 +1071,7 @@ describe('the stored read account reveals nothing about the key', () => {
       linear.keys.length = 0;
       const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
       expect(change.statusCode).toBe(409);
-      expect(change.json().error).toMatch(/has not read this item/);
+      expect(change.json().error).toMatch(/needs to read this item again/);
     } finally {
       await running.app.close();
     }
@@ -1090,6 +1090,17 @@ describe('the stamp key holds across restarts', () => {
     expect(again?.equals(first!)).toBe(true);
   });
 
+  it('makes no key while a vault exists without one, so the vault keeps reporting its missing key', () => {
+    const { root } = testConfig();
+    const vaultDir = path.join(root, 'vault');
+    fs.mkdirSync(vaultDir);
+    const tokens = new EncryptedTokenStore({ vaultDir });
+    tokens.setToken({ connectorId: 'linear', accessToken: 'linked-token' } as Parameters<typeof tokens.setToken>[0]);
+    fs.rmSync(path.join(vaultDir, 'connectors.key'));
+    expect(new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2')).toBeNull();
+    expect(fs.existsSync(path.join(vaultDir, 'connectors.key'))).toBe(false);
+  });
+
   it('a row kept from a malformed answer takes the account of the read that listed it', () => {
     const { root } = testConfig();
     const store = new Store(path.join(root, 'inbox.sqlite'));
@@ -1101,6 +1112,9 @@ describe('the stamp key holds across restarts', () => {
     store.replaceTrackerItems('linear', [item]);
     expect(store.getTrackerItemReadAccount('linear:lin-1')).toBeNull();
     store.replaceTrackerItems('linear', [], ['linear:lin-1'], today, 'v2:abcd1234:file:0:stamp');
+    expect(store.getTrackerItemReadAccount('linear:lin-1')).toBe('v2:abcd1234:file:0:stamp');
+    // A row another account read keeps that account.
+    store.replaceTrackerItems('linear', [], ['linear:lin-1'], today, 'v2:abcd1234:file:0:other');
     expect(store.getTrackerItemReadAccount('linear:lin-1')).toBe('v2:abcd1234:file:0:stamp');
     store.db.close();
   });
