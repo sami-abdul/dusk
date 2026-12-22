@@ -318,6 +318,58 @@ describe('the setup flow', () => {
     expect(step(flow)).toBe(4);
   });
 
+  it('after a slow scan, Enter 20 or 60 ms after the plan renders is refused, and a press a second later imports', async () => {
+    for (const at of [20, 60]) {
+      vi.useFakeTimers();
+      const view = page(860);
+      view.at.top = 400;
+      let release!: (res: Response) => void;
+      route({
+        'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+        'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
+        'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+      });
+      const flow = await mountRun();
+      await toImport(flow);
+      await act(async () => vi.advanceTimersByTime(2000));
+      release(reply({ ok: true, preview: scanResult() }));
+      await settle();
+      await act(async () => vi.advanceTimersByTime(at));
+      expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+      expect(step(flow)).toBe(3);
+      await act(async () => vi.advanceTimersByTime(1000));
+      await press(win, 'keydown', { key: 'Enter', target: target('none') });
+      expect(step(flow)).toBe(4);
+      await flow.unmount();
+      http.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a plan changed on step 3 must be on screen for the full wait before Enter agrees to it', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    await look();
+    const other = scanResult().maintenance.candidates.find((c) => c.providerInstanceId !== scanResult().maintenance.smartDefault!.providerInstanceId)!;
+    await call(byType(flow.view(), ImportPreviewStep).onPrefsChange, {
+      maintenanceModel: { providerInstanceId: other.providerInstanceId, model: other.recommendedModel, effort: other.recommendedEffort },
+    });
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect((commit as { preferences: { maintenanceConsent: { plan: { providerInstanceId: string } } } }).preferences.maintenanceConsent.plan.providerInstanceId)
+      .toBe(other.providerInstanceId);
+  });
+
   it('a click right after a reveal is not held back', async () => {
     vi.useFakeTimers();
     const view = page(600);

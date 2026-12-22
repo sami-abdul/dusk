@@ -141,6 +141,12 @@ export function planOnScreen(
   return { candidate, consent: { plan: choice, profile: result.maintenance.profile } };
 }
 
+/** The plan Enter would agree to on step 3, keyed exactly as its consent is, or null with none on offer. */
+export function planKey(scan: ScanState, choice: MaintenanceModelConfig | null): string | null {
+  const consent = planOnScreen(scan, choice)?.consent;
+  return consent ? JSON.stringify(consent) : null;
+}
+
 type Box = { top: number; bottom: number; left: number; right: number; height: number; width: number };
 type Measured = { getBoundingClientRect(): Box; parentElement: Measured | null };
 

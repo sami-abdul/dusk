@@ -47,3 +47,4 @@
 - [x] 7.5 Failing tests first, captures at 1280 by 860 and phone width with 3 and 30 projects, then the gate
 - [x] 7.6 Enter on the import step imports only while the sentence and Import are fully on screen; otherwise it reveals the foot and focuses Import (browser check: pnpm test:import-enter)
 - [x] 7.7 Setup ignores held Enter (repeats), on the page and on a focused button; after a reveal, Enter on step 3 waits 600 ms, while a click does not
+- [x] 7.8 Enter on step 3 passes only with a record that this exact plan has been fully on screen for 600 ms on a monotonic clock, checked in the key handler; no record or another plan's record refuses and starts the clock

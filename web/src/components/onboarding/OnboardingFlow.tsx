@@ -11,6 +11,7 @@ import { ConnectT3Step, type ConnectSignInHandler, type DirectPairRequest } from
 import type { MapSelection } from './environments';
 import {
   clampStep,
+  enterOnPlan,
   errorMessage,
   flowKeyIntent,
   flowReducer,
@@ -18,11 +19,13 @@ import {
   newerChoices,
   preferencesPatch,
   rebasePatch,
+  PLAN_SEEN_MS,
   startStep,
   withTimeZone,
+  type SeenPlan,
 } from './flow-state';
 import { ImportPreviewStep } from './ImportPreviewStep';
-import { importFootInView, planOnScreen } from './import-plan';
+import { importFootInView, planKey, planOnScreen } from './import-plan';
 import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
 import {
   browserTimeZone,
@@ -51,8 +54,8 @@ export type { OnboardingFinish } from './onboarding-types';
 
 /** Draft choices save this long after the last change, so a burst of clicks is one request. */
 export const SAVE_DELAY_MS = 450;
-/** After step 3 brings the plan into view, Enter waits this long, so the plan is seen before it is agreed to. */
-export const REVEAL_HOLD_MS = 600;
+/** After the plan comes into view on step 3, Enter waits this long, so it is seen before it is agreed to. */
+export const REVEAL_HOLD_MS = PLAN_SEEN_MS;
 /** How soon setup reads T3 again while a paired machine is still sending its threads. */
 export const CONNECTING_RESCAN_MS = 1_000;
 /**
@@ -251,12 +254,29 @@ export function OnboardingFlow({
   // can never show the sentence and Import together, as at a high zoom, the press after a reveal that
   // could not fit them goes through, so the step never traps the person.
   const footWontFit = useRef(false);
-  // When the plan last came into view on step 3: a reveal, arriving on the step, or a scan that
-  // finished there. Enter on step 3 is held back for REVEAL_HOLD_MS after it; a click is not.
-  const revealedAt = useRef<number | null>(null);
-  const planShownKey = flow.step === 3 ? JSON.stringify(planOnScreen(flow.scan, flow.prefs.maintenanceModel)?.consent ?? null) : null;
+  // The plan Enter would agree to on step 3 and since when it has been on screen, on a clock that
+  // cannot be set back. The key handler checks it against the current state, so a press that comes
+  // before this render's effect finds no record and is refused, which starts the clock.
+  const seenPlan = useRef<SeenPlan>(null);
+  const planShownKey = flow.step === 3 ? planKey(flow.scan, flow.prefs.maintenanceModel) : null;
+  // The clock starts once the foot is fully on screen, which can be a few frames after the render
+  // while the step animates in. Each frame checks again until it is, or the plan changes.
   useEffect(() => {
-    if (planShownKey && planShownKey !== 'null') revealedAt.current = Date.now();
+    if (planShownKey === null) return;
+    let frame = 0;
+    const check = () => {
+      if (seenPlan.current?.key === planShownKey) return;
+      const foot = importFootInView();
+      if (!foot || foot.inView) {
+        seenPlan.current = { key: planShownKey, since: performance.now() };
+        return;
+      }
+      if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(check);
+    };
+    check();
+    return () => {
+      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+    };
   }, [planShownKey]);
   const leaveImport = useCallback(() => {
     const { scan, prefs } = flowRef.current;
@@ -265,12 +285,12 @@ export function OnboardingFlow({
       const foot = importFootInView();
       if (foot && !foot.inView && !footWontFit.current) {
         footWontFit.current = !foot.reveal();
-        revealedAt.current = Date.now();
+        seenPlan.current = { key: JSON.stringify(consent), since: performance.now() };
         return;
       }
     }
     footWontFit.current = false;
-    revealedAt.current = null;
+    seenPlan.current = null;
     // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
     if (JSON.stringify(consent) !== JSON.stringify(prefs.maintenanceConsent)) updatePrefs({ maintenanceConsent: consent });
     go(4);
@@ -486,13 +506,24 @@ export function OnboardingFlow({
     // most. Just after step 3 brought the plan into view, Enter waits until it has been seen.
     const onEnterGuard = (event: KeyboardEvent) => {
       if (event.key !== 'Enter') return;
-      const revealed = revealedAt.current;
-      // A clock set back since the reveal makes the gap negative: treat that as past the wait.
-      const since = revealed === null ? null : Date.now() - revealed;
-      const tooSoon = flowRef.current.step === 3 && since !== null && since >= 0 && since < REVEAL_HOLD_MS;
-      if (!event.repeat && !tooSoon) return;
-      event.preventDefault();
-      event.stopPropagation?.();
+      const refuse = () => {
+        event.preventDefault();
+        event.stopPropagation?.();
+      };
+      if (event.repeat) return refuse();
+      if (flowRef.current.step !== 3 || done.current || finishing.current) return;
+      const key = planKey(flowRef.current.scan, flowRef.current.prefs.maintenanceModel);
+      if (key === null) return;
+      // Off screen: this press only brings the plan into view, and the clock starts there.
+      const foot = importFootInView();
+      if (foot && !foot.inView && !footWontFit.current) {
+        footWontFit.current = !foot.reveal();
+        seenPlan.current = { key, since: performance.now() };
+        return refuse();
+      }
+      const verdict = enterOnPlan(seenPlan.current, key, performance.now());
+      seenPlan.current = verdict.seen;
+      if (!verdict.pass) refuse();
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (flowRef.current.step === 1) demoRef.current.handleKey(event, 'up');
