@@ -23,7 +23,10 @@ import {
   isNoOpAsk,
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
+  readT3ChangeMark,
   resolveStoredCardsFromThreadEval,
+  T3KeptReads,
+  withT3KeptReads,
   type T3CollectionResult,
   type ThreadAskEvalResult,
 } from './collectors/t3.js';
@@ -127,6 +130,13 @@ export class SyncEngine {
   private closing = false;
   private queuedResync = false;
   private queuedNotifyPush = false;
+  /** Whether every sync queued behind the running one came from the 30-second timer. */
+  private queuedCached = true;
+  /**
+   * T3 history answers kept against the fingerprint of what asks depend on. The fast watch skips a
+   * tick and the 30-second sync reuses them while it holds, for five minutes at most.
+   */
+  private readonly t3Kept = new T3KeptReads();
   private trackerFailureSince = new Map<string, number>();
   /** When each tracker's reads began coming back incomplete, cleared by the first complete read. */
   private trackerIncompleteSince = new Map<'linear' | 'plane', { since: number; lastSeen: number; account: string | null }>();
@@ -1073,7 +1083,12 @@ export class SyncEngine {
     await Promise.allSettled(pending);
   }
 
-  async syncT3Fast(opts?: { force?: boolean }): Promise<T3FastWatchResult> {
+  /**
+   * Reads T3 again when its database changed. A tick whose fingerprint shows nothing an ask depends
+   * on changed reads nothing more, while the answers kept from the last read are under five minutes
+   * old. `force` reads even when the database did not change; `fresh` reads everything again.
+   */
+  async syncT3Fast(opts?: { force?: boolean; fresh?: boolean }): Promise<T3FastWatchResult> {
     if (this.closing || (this.inFlight && !this.readingAccounts) || this.fastInFlight) {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
@@ -1092,7 +1107,43 @@ export class SyncEngine {
 
     // Taken when the read starts: a full pass that may alert was waiting on account reads then.
     const alertWhenDone = this.alertDuringAccountReads;
+    const fresh = Boolean(opts?.force || opts?.fresh);
     const pass = (async (): Promise<T3FastWatchResult> => {
+      const mark = await readT3ChangeMark(this.config);
+      if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
+      if (!fresh && this.t3Kept.holds(mark)) {
+        // T3 wrote only what asks do not depend on, such as a step of a running thread. An open
+        // thread view still hears that T3 changed, so its timeline refreshes.
+        if (currentSig !== null) this.lastT3DbSignature = currentSig;
+        if (dbChanged) {
+          this.emitTimelineUpdated({ threadIds: [], dbChanged: true, updatedAt: new Date().toISOString() });
+        }
+        return { ran: false, changed: dbChanged, dbChanged, changedThreadIds: [] };
+      }
+      this.t3Kept.start(mark);
+      try {
+        return await withT3KeptReads(this.t3Kept, () => this.runFastT3Pass(currentSig, dbChanged, alertWhenDone));
+      } catch (err) {
+        // A pass that threw filed nothing, so the next tick must not skip on what it kept.
+        this.t3Kept.reset();
+        throw err;
+      }
+    })().finally(() => {
+      if (this.fastInFlight === pass) {
+        this.fastInFlight = null;
+      }
+    });
+
+    this.fastInFlight = pass;
+    return pass;
+  }
+
+  private async runFastT3Pass(
+    currentSig: string | null,
+    dbChanged: boolean,
+    alertWhenDone: boolean
+  ): Promise<T3FastWatchResult> {
+    {
       this.settledDuringSync.clear();
       const nowIso = new Date().toISOString();
       const prevActiveRuns = new Map(this.activeRunsByThread);
@@ -1129,6 +1180,8 @@ export class SyncEngine {
       if (!t3Res.t3Error && currentSig !== null) {
         this.lastT3DbSignature = currentSig;
       }
+      // A read that failed keeps nothing, so the next tick reads everything.
+      if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
 
       if (!runtime.error) {
         await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
@@ -1271,14 +1324,7 @@ export class SyncEngine {
         changedThreadIds,
         snapshot,
       };
-    })().finally(() => {
-      if (this.fastInFlight === pass) {
-        this.fastInFlight = null;
-      }
-    });
-
-    this.fastInFlight = pass;
-    return pass;
+    }
   }
 
   settleThread(threadId: string): DashboardSnapshot {
@@ -1292,13 +1338,19 @@ export class SyncEngine {
     return this.emitSnapshot();
   }
 
-  async syncNow(notifyPush = true): Promise<DashboardSnapshot> {
+  /**
+   * Runs a full pass. Only the 30-second timer passes `cached`: its T3 reads reuse the answers kept
+   * against an unchanged fingerprint. A sync a person or an event asks for reads T3 again.
+   */
+  async syncNow(notifyPush = true, opts?: { cached?: boolean }): Promise<DashboardSnapshot> {
+    const cached = Boolean(opts?.cached);
     if (this.closing) {
       if (this.inFlight) return this.inFlight;
       return this.buildSnapshot();
     }
     if (this.inFlight) {
       if (!this.closing) {
+        this.queuedCached = this.queuedResync ? this.queuedCached && cached : cached;
         this.queuedResync = true;
         this.queuedNotifyPush = this.queuedNotifyPush || notifyPush;
       }
@@ -1313,16 +1365,18 @@ export class SyncEngine {
       return this.buildSnapshot();
     }
 
-    const startPass = (allowPush: boolean): Promise<DashboardSnapshot> => {
-      const passPromise = this.runSyncPass(allowPush).finally(() => {
+    const startPass = (allowPush: boolean, keep: boolean): Promise<DashboardSnapshot> => {
+      const passPromise = this.runSyncPass(allowPush, keep).finally(() => {
         if (this.inFlight === passPromise) {
           this.inFlight = null;
         }
         if (this.queuedResync && !this.closing) {
           const nextPush = this.queuedNotifyPush;
+          const nextCached = this.queuedCached;
           this.queuedResync = false;
           this.queuedNotifyPush = false;
-          const next = startPass(nextPush);
+          this.queuedCached = true;
+          const next = startPass(nextPush, nextCached);
           // Attach error listener so a background queued pass can never crash Node via unhandledRejection
           next.catch((err) => console.warn('[sync] queued sync failed:', err));
         }
@@ -1331,7 +1385,7 @@ export class SyncEngine {
       return passPromise;
     };
 
-    return startPass(notifyPush);
+    return startPass(notifyPush, cached);
   }
 
   /**
@@ -1497,7 +1551,7 @@ export class SyncEngine {
     return { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse };
   }
 
-  private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
+  private async runSyncPass(notifyPush: boolean, cached: boolean): Promise<DashboardSnapshot> {
     // Only account I/O can overlap the fast watcher. Join it before taking any T3
     // snapshot, so the full pass cannot overwrite a newer ask with an older read.
     this.readingAccounts = true;
@@ -1514,10 +1568,13 @@ export class SyncEngine {
     const early = (async () => {
       // Account reads that answer quickly leave T3 to the pass, so it is read once, not twice.
       await Promise.race([accountsSettled, new Promise((resolve) => setTimeout(resolve, EARLY_T3_DELAY_MS).unref?.())]);
+      // A sync a person asked for reads T3 again on its first read; the reads after it follow the fingerprint.
+      let fresh = !cached;
       while (!accountsDone && !this.closing) {
         try {
           // The read alerts its own new asks, see alertDuringAccountReads.
-          await (this.fastInFlight ?? this.syncT3Fast());
+          await (this.fastInFlight ?? this.syncT3Fast({ fresh }));
+          fresh = false;
         } catch (err) {
           console.warn('[sync] T3 read during account reads failed:', err);
         }
@@ -1527,7 +1584,7 @@ export class SyncEngine {
         await Promise.race([accountsSettled, new Promise((resolve) => setTimeout(resolve, EARLY_T3_READ_MS).unref?.())]);
       }
     })();
-    let { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse } = await accounts;
+    const accountReads = await accounts;
     await early;
     if (this.fastInFlight) {
       try {
@@ -1537,6 +1594,33 @@ export class SyncEngine {
       }
     }
     if (this.closing) return this.buildSnapshot();
+    // The fingerprint is read before anything else, so a change made during the reads shows next time.
+    const mark = await readT3ChangeMark(this.config);
+    if (this.closing) return this.buildSnapshot();
+    if (!cached || !this.t3Kept.holds(mark)) this.t3Kept.start(mark);
+    try {
+      return await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, accountReads));
+    } catch (err) {
+      // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
+      this.t3Kept.reset();
+      throw err;
+    }
+  }
+
+  /**
+   * Drops the T3 history answers kept against the fingerprint, so the next watch tick or sync reads
+   * everything again, even when a pass running now refuses a new read.
+   */
+  forgetKeptT3Reads(): void {
+    this.t3Kept.reset();
+  }
+
+  /** The rest of a full pass, with its T3 reads answered from what is kept where that holds. */
+  private async runSyncPassReads(
+    notifyPush: boolean,
+    accountReads: Awaited<ReturnType<SyncEngine['readAccounts']>>
+  ): Promise<DashboardSnapshot> {
+    let { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse } = accountReads;
     const todayPkt = getTodayPkt();
     this.store.remapRetiredWorkspaces(this.config, todayPkt);
     this.settledDuringSync.clear();
@@ -1573,6 +1657,8 @@ export class SyncEngine {
     if (!t3Res.t3Error && preReadDbSig !== null) {
       this.lastT3DbSignature = preReadDbSig;
     }
+    // A read that failed keeps nothing, so the next pass reads everything.
+    if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
     if (t3Res.t3Error) {
       // Without the reader nothing here reads T3 history, so there is no partial coverage to report.
       if (t3HistoryAvailable(this.config)) this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
