@@ -417,6 +417,28 @@ describe('the setup flow', () => {
     expect(step(flow)).toBe(3);
   });
 
+  it('Enter while the plan is not on the page yet records nothing, so the wait starts once it is', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const shown = document.querySelector;
+    // Step 2 still animating out: the import foot is not on the page.
+    vi.stubGlobal('document', { querySelector: () => null });
+    const flow = await mountRun();
+    await toImport(flow);
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await act(async () => vi.advanceTimersByTime(REVEAL_HOLD_MS + 10));
+    // The foot arrives in view: the press right then does not count the time it was missing.
+    vi.stubGlobal('document', { querySelector: shown });
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
+    await look();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
   it('a click right after a reveal is not held back', async () => {
     vi.useFakeTimers();
     const view = page(600);

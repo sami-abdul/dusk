@@ -308,6 +308,8 @@ export function OnboardingFlow({
     const consent = planOnScreen(scan, prefs.maintenanceModel)?.consent ?? null;
     if (consent) {
       const foot = importFootInView();
+      // Not on the page yet: nothing has been seen, so nothing is recorded and the step stays.
+      if (foot && !foot.mounted) return;
       if (foot && !foot.inView && !footWontFit.current) {
         footWontFit.current = !foot.reveal();
         seenPlan.current = { key: JSON.stringify(consent), since: performance.now() };
@@ -543,10 +545,16 @@ export function OnboardingFlow({
       // there. Enter in a field, on another control, with a modifier or mid-composition belongs to
       // that control; Enter on Import itself reveals through its click.
       const foot = importFootInView();
-      if (foot && !foot.inView && !footWontFit.current) {
+      if (foot && (!foot.mounted || (!foot.inView && !footWontFit.current))) {
         const { typing, onControl } = describeTarget(event.target);
         const modifier = event.metaKey || event.ctrlKey || event.altKey;
         if (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next') return;
+        // Not on the page yet, as while the last step animates out: refuse and record nothing, so the
+        // clock starts only once the plan is really on screen. Any press after that starts it too.
+        if (!foot.mounted) {
+          seenPlan.current = null;
+          return refuse();
+        }
         footWontFit.current = !foot.reveal();
         seenPlan.current = { key, since: performance.now() };
         return refuse();
