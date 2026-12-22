@@ -727,6 +727,68 @@ describe('a malformed Linear issue', () => {
     expect(health()?.state).toBe('ok');
   });
 
+  function incompleteFixture() {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const issue = (id: string) => ({
+      id, identifier: id.toUpperCase(), title: 'Issue ' + id, dueDate: today, priority: 2,
+      url: `https://linear.example.test/${id}`, updatedAt: '2026-12-01T00:00:00.000Z',
+      state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+      team: { id: 't1', key: 'APP', name: 'Platform' }, project: null,
+    });
+    const state = { nodes: [issue('a-1'), issue('b-1')] as unknown[] };
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: state.nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    const ids = () => fx.store.listTrackerItems().map((t) => t.id).sort();
+    const health = () => fx.store.listHealthChecks().find((h) => h.id === 'connector:linear');
+    return { fx, issue, state, ids, health };
+  }
+
+  it('a null issue makes the read incomplete rather than failing it', async () => {
+    const { fx, issue, state, ids, health } = incompleteFixture();
+    await fx.engine.syncNow(false);
+    state.nodes = [null, issue('a-1')];
+    await fx.engine.syncNow(false);
+    expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
+    expect(health()?.state).toBe('degraded');
+    expect(health()?.summary).toContain('keep their last good rows');
+  });
+
+  it('an incomplete read keeps no row read with an account swapped out since', async () => {
+    const { fx, issue, state, ids } = incompleteFixture();
+    await fx.engine.syncNow(false);
+    fs.writeFileSync(fx.config.linearEnvFile, 'LINEAR_API_KEY=another-linear-key\n');
+    state.nodes = [issue('a-1'), { ...issue('c-1'), id: undefined }];
+    await fx.engine.syncNow(false);
+    expect(ids()).toEqual(['linear:a-1']);
+  });
+
+  it('rows settle once Linear answers stay incomplete past the failure window', async () => {
+    const { fx, issue, state, ids, health } = incompleteFixture();
+    await fx.engine.syncNow(false);
+    state.nodes = [issue('a-1'), { ...issue('b-1'), id: undefined }];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await fx.engine.syncNow(false);
+      expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
+      // B closes while the answers stay incomplete. Past the window, the rows settle anyway.
+      state.nodes = [issue('a-1'), null];
+      vi.setSystemTime(Date.now() + 16 * 60_000);
+      await fx.engine.syncNow(false);
+      expect(ids()).toEqual(['linear:a-1']);
+      expect(health()?.state).toBe('degraded');
+      expect(health()?.summary).toContain('were left out');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a kept row moves from due today to overdue with the day', () => {
     const { root } = testConfig();
     const store = new Store(path.join(root, 'inbox.sqlite'));
