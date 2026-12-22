@@ -89,6 +89,8 @@ export interface TrackerReadResult {
   items: OwnedTrackerItem[];
   error: string | null;
   disconnected?: boolean;
+  /** Items the service listed but sent malformed this time. Their stored rows stay as they were. */
+  keepIds?: string[];
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
 }
@@ -374,11 +376,14 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     }
     const nodes = Array.from(mergedMap.values());
     const items: OwnedTrackerItem[] = [];
+    const keepIds: string[] = [];
     for (const n of nodes) {
       // An issue missing a field the store needs is skipped, so one odd answer never stops the sync.
+      // One read before keeps its row: it is still open, only this answer was odd.
       if (typeof n.id !== 'string' || typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
           typeof n.state?.name !== 'string' || typeof n.state?.type !== 'string' || typeof n.updatedAt !== 'string' ||
           (n.dueDate != null && typeof n.dueDate !== 'string')) {
+        if (typeof n.id === 'string') keepIds.push(`linear:${n.id}`);
         continue;
       }
       // The same groups and rule as the Workstreams view decide which workspace files the issue.
@@ -423,7 +428,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
       });
     }
     guard.check();
-    return { items, error: null, account };
+    return { items, error: null, keepIds, account };
   } catch (err) {
     if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     return { items: [], error: `Linear fetch error: ${(err as Error).message}` };

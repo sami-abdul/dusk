@@ -183,7 +183,7 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 
 #### Scenario: Malformed tracker issue
 - **WHEN** Linear returns an issue without a field the inbox stores, such as its last update time
-- **THEN** that issue is skipped and the sync keeps the others
+- **THEN** that issue is skipped and the sync keeps the others, and an issue stored from an earlier read keeps its row and its card
 
 #### Scenario: Linked tracker key refused
 - **WHEN** Linear or Plane refuses a key linked in Settings, Connectors
