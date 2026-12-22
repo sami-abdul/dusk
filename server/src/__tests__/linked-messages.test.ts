@@ -602,6 +602,93 @@ describe('Slack catch-up', () => {
     return fx;
   };
 
+  it('tries rate-limited histories first and reaches every DM with one success per window', async () => {
+    const channels = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6'];
+    const { sync, read, store } = await slack(q => ({
+      messages: q.get('channel') === 'D2' ? [msg(2)] : [],
+    }), undefined, channels);
+    const base = read.getMockImplementation()!;
+    const completed: string[] = [];
+    let used = false;
+    read.mockImplementation(url => {
+      if (url.includes('conversations.history')) {
+        if (used) return { status: 429, retryAfterMs: 60000, body: { ok: false, error: 'ratelimited' } };
+        used = true;
+        completed.push(new URL(url).searchParams.get('channel')!);
+      }
+      return base(url);
+    });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      for (let i = 0; i < 12; i++) {
+        used = false;
+        await sync.syncNow(false);
+        now += 61000;
+      }
+      expect(completed).toEqual([...channels, ...channels]);
+      expect(open()).toEqual([msg(2).ts]);
+      expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('retries a limited history ahead of untouched DMs without repeating other successes', async () => {
+    const { sync, read } = await slack(() => ({ messages: [] }), undefined, ['D1','D2','D3','D4']);
+    const base = read.getMockImplementation()!;
+    const attempts: string[] = [];
+    read.mockImplementation(url => {
+      if (url.includes('conversations.history')) {
+        const id = new URL(url).searchParams.get('channel')!;
+        attempts.push(id);
+        if (attempts.length === 2) return { status: 429, retryAfterMs: 60000, body: {} };
+      }
+      return base(url);
+    });
+    await sync.syncNow(false);
+    expect(attempts).toEqual(['D1', 'D2', 'D3']);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+    try {
+      await sync.syncNow(false);
+      expect(attempts.slice(3)).toEqual(['D2', 'D4']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('finds a reply-only mention under an unrelated public post without search', async () => {
+    const root = { ...msg(0, 'U3', 'Meeting notes'), reply_count: 1, latest_reply: msg(1).ts };
+    const reply = { ...msg(1), thread_ts: root.ts };
+    const { sync, store, read } = await slack(() => ({ messages: [root] }), () => ({ messages: [root, reply] }));
+    for (let i = 0; i < 3; i++) await sync.syncNow(false);
+    expect(open()).toEqual([reply.ts]);
+    expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toHaveLength(1);
+    expect(store.listComms()[0].linkedReply?.slackThreadTs).toBe(root.ts);
+    expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies'))).toHaveLength(1);
+    expect(read.mock.calls.some(([url]) => url.includes('search.'))).toBe(false);
+  });
+
+  it('gives a public thread a turn among busy asks and checks it again after a new reply', async () => {
+    const root = msg(0, 'U3', 'Notes');
+    let mentioned = false;
+    const { sync, read } = await slack(() => ({ messages: [
+      ...Array.from({ length: 5 }, (_, i) => ({ ...msg(i+5), reply_count: 1 })),
+      { ...root, reply_count: mentioned ? 2 : 1, latest_reply: msg(mentioned ? 2 : 1).ts },
+    ] }), q => ({ messages: q.get('ts') === root.ts
+      ? [{ ...msg(1, 'U3', 'Notes'), thread_ts: root.ts }, ...(mentioned ? [{ ...msg(2), thread_ts: root.ts }] : [])]
+      : [{ ...msg(25, 'U1', 'Done'), thread_ts: q.get('ts')! }] }));
+    for (let i = 0; i < 6; i++) {
+      read.mockClear();
+      mentioned = i >= 3;
+      await sync.syncNow(false);
+      const calls = read.mock.calls.filter(([url]) => url.includes('conversations.replies'));
+      expect(calls.length).toBeLessThanOrEqual(4);
+      if (i === 2 || i === 5) expect(calls.some(([url]) => url.includes('ts=' + root.ts))).toBe(true);
+    }
+    expect(open()).toEqual([msg(2).ts]);
+  });
+
   it('publishes finished histories, visits channel eleven and retries a slow channel', async () => {
     const slow = Promise.withResolvers<object>();
     const started = Promise.withResolvers<void>();

@@ -75,6 +75,7 @@
 - [x] 8.15 Read T3 while account reads are out so asks and alerts never wait for them, close an older version's Linear or Plane alert once the linked sign-in card stands for it, keep a card closed on one site after reading another, keep GitLab path case, and skip a malformed Linear issue
 - [x] 8.16 Keep completed Slack reads, catch up on history and thread mentions, and settle edited or answered asks
 - [x] 8.17 Keep a stored Linear row when its issue comes back malformed, and alert a T3 ask from any T3 read made while a full pass waits on account reads
+- [x] 8.18 Retry rate-limited Slack histories fairly and find mentions in replies to public posts within the existing call budget
 
 ## 9. Joining the phases
 

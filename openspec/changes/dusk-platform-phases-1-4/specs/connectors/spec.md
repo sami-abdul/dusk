@@ -87,6 +87,16 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 - **AND** a thread answer stays effective for earlier asks while later mentions in that thread remain open
 - **AND** an edit that removes a mention clears its card
 
+#### Scenario: Slack allows one history per window
+- **WHEN** Slack rate limits some concurrent history requests
+- **THEN** Dusk retries those conversations after the delay before starting untouched ones
+- **AND** completed conversations wait until the next lap
+
+#### Scenario: A public thread mentions the operator only in a reply
+- **WHEN** a post in a joined public channel has replies but the post does not mention the operator
+- **THEN** Dusk checks the thread within its existing reply budget and shows unanswered mentions
+- **AND** it uses the existing history permissions without searching the workspace
+
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture
 - **THEN** Slack posts a thread reply, Missive sends an email reply or Outlook saves a draft without sending it
