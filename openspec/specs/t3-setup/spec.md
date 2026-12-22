@@ -16,7 +16,7 @@ Without `T3_CLI_BIN` or a `t3CliBin` setting, the server SHALL look for the `t3`
 - **WHEN** `~/.t3/runtime/launchers` lists an executable path and no earlier folder has `t3`
 - **THEN** the server uses that path
 
-#### Scenario: Running server's binary on Linux
+#### Scenario: Running server's binary
 - **WHEN** no shim exists and `server-runtime.json` names a `serverVersion` whose `runtime/versions/<serverVersion>/t3` is executable
 - **THEN** the server uses that binary
 
@@ -70,7 +70,7 @@ Step 2 SHALL keep the title `Connect your T3` and SHALL say `Dusk pairs with the
 - **THEN** the list says `Not paired yet` and `Press Scan T3 to pair this machine`
 
 ### Requirement: No T3 Connect Sign-In Note
-Setup and the add-machine dialog SHALL NOT say that T3 Connect sign-in is off on this server. When sign-in is not set up they SHALL offer pairing with a link or code and no sign-in action. Dusk SHALL NOT ship T3's own client ID. This supersedes `portable-setup`'s "Guidance Without T3 Connect".
+Setup and the add-machine dialog SHALL NOT say that T3 Connect sign-in is off on this server. When sign-in is not set up they SHALL offer pairing with a link or code and no sign-in action. Dusk SHALL NOT ship T3's own client ID. It replaces the sign-in-off note that `portable-setup` once required.
 
 #### Scenario: Server without a client ID
 - **WHEN** the connect screen or the add-machine dialog opens on a server without a T3 Connect client ID

@@ -23,3 +23,10 @@ The MacBook check (read-only, relayed by HQ on 22 Dec) found:
 
 - A future T3 may move the shim. The lookup keeps every older path, and the not-found message says to open T3 once, which rewrites the shim.
 - The launchd and systemd files pin the `node` path at install time; the script says to run install again after changing Node.
+
+## Corrected at archive, 2026-12-22
+
+Later pull requests changed the code after this change merged. Its spec delta was corrected to match main at 816461b before archiving:
+
+- `t3-setup`: the `runtime/versions` lookup runs on every platform, not only Linux as task 2.1 says, and macOS install detection lists the top of the Applications folders.
+- `t3-setup`: `Not paired yet` shows only while no machine is live, touch screens say `Tap Scan T3 to pair this machine`, and the text says list rather than card since one-machine-list.

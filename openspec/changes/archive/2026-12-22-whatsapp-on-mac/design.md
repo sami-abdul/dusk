@@ -59,3 +59,9 @@ The OAuth catalog lists services signed into over OAuth. WhatsApp on the Mac has
 - A WhatsApp update can rename columns at any time. The same check catches it.
 - Full Disk Access is broad. Dusk asks for it only after Connect, says why, and reads only the chosen chats.
 - Contacts' names come from the chat name WhatsApp shows; group members without a saved name show as their push name or number.
+
+## Corrected at archive, 2026-12-22
+
+Later pull requests changed the code after this change merged. Its spec delta was corrected to match main at 816461b before archiving:
+
+- `whatsapp-mac`: the Full Disk Access steps end with Try again, a group's sender without the member table is `Group member`, a sticker neither waits nor counts as a reply, and the read-again rule applies to the sync.

@@ -35,7 +35,7 @@ The operator SHALL be able to connect an environment by signing in through T3 Co
 
 #### Scenario: Build without T3 Connect
 - **WHEN** the installation has no T3 Connect client ID
-- **THEN** the interface says that sign-in is not available here and offers direct pairing
+- **THEN** the interface shows no sign-in button and no note that sign-in is off, and offers direct pairing
 
 #### Scenario: Credential expires
 - **WHEN** an environment rejects its stored credential

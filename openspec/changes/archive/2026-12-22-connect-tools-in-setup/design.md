@@ -54,3 +54,9 @@ The catalog order is kept, Gmail and the WhatsApp bridge are left out of setup, 
 - `tools.agentMcpServers` is T3's own interface, read from its bundle and not documented. A refusal or a changed answer gives a "could not read" line and the rest of the check still runs.
 - `~/.claude.json` can be large; the 16 MiB cap and a parse of only two keys keep the cost down.
 - An API key has the access the user gave it, which may be more than the catalog's scope list. Each key form says what to pick, and the user chooses.
+
+## Corrected at archive, 2026-12-22
+
+Later pull requests changed the code after this change merged. Its spec delta was corrected to match main at 816461b before archiving:
+
+- `onboarding`: the tools screen gained a WhatsApp row that opens the Settings panel, from whatsapp-on-mac.

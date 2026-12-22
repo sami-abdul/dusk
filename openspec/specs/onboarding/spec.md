@@ -1,7 +1,7 @@
 # onboarding Specification
 
 ## Purpose
-What the first-run setup asks, shows and saves on each step, from connecting T3 to quiet hours and the phone.
+What first-run setup's tools screen offers and saves, and the plain words and subscription logos on setup's first and third screens.
 
 ## Requirements
 

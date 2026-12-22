@@ -19,3 +19,9 @@ So linked machines still need their own pairing, but `pairClient` lets Dusk pair
 - The tailnet scan asks each online peer at `https://<magic DNS name>` and `https://<magic DNS name>:3773`, with a short timeout and at most eight at once. It runs only when the user presses the button. Rejected: probing plain http on the tailnet, because Dusk pairs only over https off this device unless `allowInsecureLan` is set; with it set, `http://<tailnet IP>:3773` is asked too.
 - The LAN scan is left for a follow-up: HQ ranked it last against the 02:45 PKT deadline.
 - The snapshot keeps the history reader for this device and adds each other enabled paired machine's live list as its own workspace, so a machine's threads are never counted twice.
+
+## Corrected at archive, 2026-12-22
+
+Later pull requests changed the code after this change merged. Its spec delta was corrected to match main at 816461b before archiving:
+
+- `t3-setup-map`: the tailnet scan also tries plain http on a peer's tailnet address when insecure LAN is allowed.

@@ -95,3 +95,11 @@ These four cases were known limits while the server tried to cope with a second 
 - A switch from A to an empty B, then A deleted. Nothing registers B, A's card keeps A's link and takes no action, and Connections, setup and Health keep naming A.
 
 Kept after review round 1 of PR #15: the branch of `ownCard()` in `server/src/t3-host/aggregator.ts` that shows a store card filed under another paired machine's ID as that machine's. On a bound install every new card is filed under the bound ID, so the refusal never reaches it, but an install of `main` that switched profiles and paired both still holds cards filed under the profile it left, and without the branch they would show a second time as this device's. Its check for a card that names no T3 stays too, with `openHolders()` in `server/src/t3-host/asks.ts`.
+
+## Corrected at archive, 2026-12-22
+
+Later pull requests changed the code after this change merged. Its spec delta was corrected to match main at 816461b before archiving:
+
+- `portable-setup`, Finding T3 Without Searching: the data folder order and the `t3` lookup list were brought in line with `server/src/config.ts` after t3-setup-discovery.
+- `portable-setup`, Clean Start: the README now installs pnpm under the user's home without `sudo`, so the delta no longer says the step names `sudo`. Task 8.8 and the design above describe the step as this change shipped it.
+- `portable-setup`, Guidance Without T3 Connect: replaced by Address Examples The Server Accepts, because t3-setup-discovery removed the sign-in-off note.
