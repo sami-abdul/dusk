@@ -13,8 +13,10 @@ import {
   linkedTrackerKeyInUse,
   mutateLinearIssue,
   mutatePlaneIssue,
+  trackerAccountStamp,
 } from '../collectors/trackers.js';
 import { Store } from '../db.js';
+import { EncryptedTokenStore } from '../connectors/token-store.js';
 import { createLinkedAccountsProvider } from '../linked-accounts/index.js';
 import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
@@ -1114,5 +1116,148 @@ describe('a card change goes out only for the account its item was read with', (
     const res = await mutateLinearIssue(noFile, 'linear:lin-1', { close: true }, { authorization: 'Bearer account-b', generation: 2 }, read.account);
     expect(res).toMatchObject({ ok: false, changed: true });
     expect(linear.keys).toEqual([]);
+  });
+});
+
+describe('the stored read account reveals nothing about the key', () => {
+  const plainHash = (key: string) => crypto.createHash('sha256').update(JSON.stringify([key])).digest('hex').slice(0, 16);
+  const keyed = (secret: string) => (value: string) => crypto.createHmac('sha256', secret).update(value).digest('hex');
+
+  it('is keyed by the install secret and never holds the plain key hash', () => {
+    const one = trackerAccountStamp({ trackerAccountHash: keyed('install-one') }, 'linear', 'file-linear-key', null);
+    const two = trackerAccountStamp({ trackerAccountHash: keyed('install-two') }, 'linear', 'file-linear-key', null);
+    const bare = trackerAccountStamp({}, 'linear', 'file-linear-key', null);
+    for (const stamp of [one, two, bare]) {
+      expect(stamp).toMatch(/^v2:/);
+      expect(stamp).not.toContain(plainHash('file-linear-key'));
+    }
+    expect(one).not.toBe(two);
+    expect(trackerAccountStamp({ trackerAccountHash: keyed('install-one') }, 'linear', 'file-linear-key', null)).toBe(one);
+  });
+
+  it('a stamp survives a restart with the same vault key, and one from another key reads as not read since', async () => {
+    const { config, root } = testConfig();
+    const linear = fakeLinear();
+    const dbPath = path.join(root, 'inbox.sqlite');
+    const start = (masterKey: Buffer) => createApp({
+      dbPath, disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: {
+        t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
+        wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+        linearEnvFile: config.linearEnvFile, planeEnvFile: config.planeEnvFile, linearEnvVar: 'LINEAR_API_KEY',
+        planeBaseUrl: config.planeBaseUrl, planeWorkspaceSlug: config.planeWorkspaceSlug,
+        operatorNames: config.operatorNames, workspaces: config.workspaces,
+      },
+      connectors: { vaultDir: null, masterKey },
+    });
+    const masterKey = crypto.randomBytes(32);
+    let running = await start(masterKey);
+    try {
+      await running.sync.syncNow(false);
+    } finally {
+      await running.app.close();
+    }
+    linear.fetchMock.mockImplementation(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      if (body.includes('issueUpdate')) return Response.json({ data: { issueUpdate: { success: true } } });
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 's-done', type: 'completed' }] } } } } });
+    });
+    running = await start(masterKey);
+    try {
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { dueDate: '2026-12-30' } });
+      expect(change.statusCode).not.toBe(409);
+    } finally {
+      await running.app.close();
+    }
+    running = await start(crypto.randomBytes(32));
+    try {
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(change.statusCode).toBe(409);
+      expect(change.json().error).toMatch(/needs to read this item again/);
+    } finally {
+      await running.app.close();
+    }
+  });
+
+  it('a running app stores keyed stamps, clears old ones on open, and refuses a change to such a row once', async () => {
+    const { config, root } = testConfig();
+    const linear = fakeLinear();
+    const dbPath = path.join(root, 'inbox.sqlite');
+    const options = (masterKey: Buffer) => ({
+      dbPath, disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: {
+        t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
+        wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+        linearEnvFile: config.linearEnvFile, planeEnvFile: config.planeEnvFile, linearEnvVar: 'LINEAR_API_KEY',
+        planeBaseUrl: config.planeBaseUrl, planeWorkspaceSlug: config.planeWorkspaceSlug,
+        operatorNames: config.operatorNames, workspaces: config.workspaces,
+      },
+      connectors: { vaultDir: null, masterKey },
+    });
+    const masterKey = crypto.randomBytes(32);
+    let running = await createApp(options(masterKey));
+    try {
+      await running.sync.syncNow(false);
+      const stored = running.store.getTrackerItemReadAccount('linear:lin-1');
+      expect(stored).toMatch(/^v2:/);
+      expect(stored).not.toContain(plainHash('file-linear-key'));
+      // A stamp the previous build wrote: the plain hash.
+      running.store.db.prepare('UPDATE tracker_items SET read_account = ?').run('file:0:' + plainHash('file-linear-key'));
+    } finally {
+      await running.app.close();
+    }
+    running = await createApp(options(masterKey));
+    try {
+      expect(running.store.getTrackerItemReadAccount('linear:lin-1')).toBeNull();
+      running.store.db.prepare('UPDATE tracker_items SET read_account = ?').run('file:0:' + plainHash('file-linear-key'));
+      linear.keys.length = 0;
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(change.statusCode).toBe(409);
+      expect(change.json().error).toMatch(/needs to read this item again/);
+    } finally {
+      await running.app.close();
+    }
+  });
+});
+
+describe('the stamp key holds across restarts', () => {
+  it('is created in the vault folder when the install has none, and read back after a restart', () => {
+    const { root } = testConfig();
+    const vaultDir = path.join(root, 'vault');
+    fs.mkdirSync(vaultDir);
+    const first = new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2');
+    expect(first).toHaveLength(32);
+    expect(fs.existsSync(path.join(vaultDir, 'connectors.key'))).toBe(true);
+    const again = new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2');
+    expect(again?.equals(first!)).toBe(true);
+  });
+
+  it('makes no key while a vault exists without one, so the vault keeps reporting its missing key', () => {
+    const { root } = testConfig();
+    const vaultDir = path.join(root, 'vault');
+    fs.mkdirSync(vaultDir);
+    const tokens = new EncryptedTokenStore({ vaultDir });
+    tokens.setToken({ connectorId: 'linear', accessToken: 'linked-token' } as Parameters<typeof tokens.setToken>[0]);
+    fs.rmSync(path.join(vaultDir, 'connectors.key'));
+    expect(new EncryptedTokenStore({ vaultDir }).derivedHashKey('tracker-account-stamp:v2')).toBeNull();
+    expect(fs.existsSync(path.join(vaultDir, 'connectors.key'))).toBe(false);
+  });
+
+  it('a row kept from a malformed answer takes the account of the read that listed it', () => {
+    const { root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const item = {
+      id: 'linear:lin-1', source: 'linear' as const, workspace: 'tools', issueKey: 'APP-1', title: 'Ship the fix', stateName: 'Todo',
+      stateGroup: 'unstarted', priority: 'normal' as const, assigneeName: null, ownerBucket: 'me' as const, dueDate: null,
+      isOverdue: false, isDueToday: false, url: null, projectName: null, updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    store.replaceTrackerItems('linear', [item]);
+    expect(store.getTrackerItemReadAccount('linear:lin-1')).toBeNull();
+    store.replaceTrackerItems('linear', [], ['linear:lin-1'], today, 'v2:abcd1234:file:0:stamp');
+    expect(store.getTrackerItemReadAccount('linear:lin-1')).toBe('v2:abcd1234:file:0:stamp');
+    // A row another account read keeps that account.
+    store.replaceTrackerItems('linear', [], ['linear:lin-1'], today, 'v2:abcd1234:file:0:other');
+    expect(store.getTrackerItemReadAccount('linear:lin-1')).toBe('v2:abcd1234:file:0:stamp');
+    store.db.close();
   });
 });
