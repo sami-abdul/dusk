@@ -40,3 +40,29 @@ When the lookup by ID of requests missing from the list of open requests fails, 
 #### Scenario: Lookup locked
 - **WHEN** the lookup by ID fails because the database is locked
 - **THEN** the next tick runs the lookup again
+
+### Requirement: IDs Are Looked Up, Not Judged By Shape
+The server SHALL quote any T3 ID for a lookup and SHALL NOT refuse one for its characters or length. An ID it cannot hand to the reader SHALL count as unreadable, never as stale or gone. The fingerprint's lists of watched IDs SHALL stay under the reader's argument limit; IDs left out for size wait for the five-minute read.
+
+#### Scenario: Approval request with a long ID
+- **WHEN** an approval request's ID holds `%3A` and runs to hundreds of characters
+- **THEN** its alert is pushed
+
+#### Scenario: Good draft in an old thread
+- **WHEN** a current draft with such an ID sits in a thread older than the scan window
+- **THEN** the first confirmation and the first revision send
+
+### Requirement: Only Real Signals Retire A Draft
+A later message SHALL retire a draft when it is the operator's and holds a word of stopping or changing, or is not housekeeping or a general follow-up question. The inbox's own confirm and revision messages SHALL NOT retire another draft. A later draft for the same person and channel SHALL replace it when it says so, says it is a revised or new version, or closes with the same ask. Messages of a rolled-back run SHALL count as gone. A long tail of rows SHALL be read on, not taken as proof.
+
+#### Scenario: Two channels for one person
+- **WHEN** the WhatsApp draft for a person is confirmed and the Email draft for the same person is confirmed next
+- **THEN** both send
+
+#### Scenario: Hold off
+- **WHEN** the operator writes "hold off" after a draft
+- **THEN** the draft is refused on every try
+
+#### Scenario: Many pings
+- **WHEN** 201 status pings follow a good draft
+- **THEN** it still sends

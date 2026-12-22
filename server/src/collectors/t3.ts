@@ -2855,12 +2855,36 @@ export interface T3WatchedRows {
 /** The most rows of each kind the fingerprint reads by key. The rest wait for the five-minute read. */
 export const T3_WATCHED_ROWS_MAX = 250;
 
-const WATCHABLE_ID = /^[A-Za-z0-9:_.-]{1,200}$/;
+/**
+ * An ID as an SQL string literal. T3 IDs take many shapes, with `%` and up to hundreds of characters,
+ * so none is refused for its shape: only one the reader cannot be handed, empty or with a NUL, is null.
+ */
+export function sqlId(id: string): string | null {
+  if (id.length === 0 || id.includes('\u0000')) return null;
+  return `'${id.replace(/'/g, "''")}'`;
+}
 
-/** The first `T3_WATCHED_ROWS_MAX` IDs in the caller's order, sorted only so the query text is stable. */
+/**
+ * The most characters of quoted IDs one watched list adds to the fingerprint query. The reader takes
+ * the query as one argument, and Linux caps one argument at 128 KiB, so the two lists and the rest of
+ * the query, about 3 KiB, stay under it: 61 IDs of 700 characters fit in one list. IDs past the
+ * budget wait for the five-minute read, as IDs past the count do.
+ */
+export const T3_WATCHED_IDS_MAX_CHARS = 58_000;
+
+/** The first IDs in the caller's order within the count and size budgets, sorted only so the query text is stable. */
 function watchedIdList(ids: readonly string[]): string {
-  const kept = [...new Set(ids.filter((id) => WATCHABLE_ID.test(id)))].slice(0, T3_WATCHED_ROWS_MAX).sort();
-  return kept.map((id) => `'${id}'`).join(',');
+  const kept: string[] = [];
+  let size = 0;
+  for (const id of new Set(ids)) {
+    if (kept.length >= T3_WATCHED_ROWS_MAX) break;
+    const quoted = sqlId(id);
+    if (!quoted) continue;
+    if (size + quoted.length + 1 > T3_WATCHED_IDS_MAX_CHARS) continue;
+    kept.push(quoted);
+    size += quoted.length + 1;
+  }
+  return kept.sort().join(',');
 }
 
 /**
@@ -2933,37 +2957,9 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
 }
 
-/**
- * Whether a draft's source message is gone from its thread, or a person's reply or a newer draft came
- * after it, the two things that retire a draft when its thread is scanned. Read by ID for a thread the
- * last pass did not scan. Status and closing messages after a draft leave it standing. Null when it
- * cannot be read.
- */
-export async function t3DraftSourceSuperseded(
-  config: RuntimeConfig,
-  threadId: string,
-  messageId: string
-): Promise<boolean | null> {
-  if (!isValidThreadId(threadId) || !WATCHABLE_ID.test(messageId)) return null;
-  const thread = threadId.replace(/'/g, "''");
-  const { rows, error } = await runT3Sql<{ present: number; newer: number }>(
-    config,
-    `SELECT
-      (SELECT COUNT(*) FROM orchestration_v2_projection_messages
-        WHERE message_id = '${messageId}' AND thread_id = '${thread}') AS present,
-      (SELECT COUNT(*) FROM orchestration_v2_projection_messages m,
-        (SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
-          WHERE message_id = '${messageId}') s
-        WHERE m.thread_id = '${thread}'
-        AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
-        AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*')) AS newer`,
-    1
-  );
-  if (error || rows.length !== 1) return null;
-  return Number(rows[0].present) === 0 || Number(rows[0].newer) > 0;
-}
-
-const LATER_ROWS_MAX = 200;
+/** Later rows read per statement. A thread is read on in pages, up to `LATER_PAGES_MAX` of them. */
+const LATER_PAGE_ROWS = 100;
+const LATER_PAGES_MAX = 50;
 const sameContact = (a: string, b: string) =>
   a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
 const sameChannel = (a: string, b: string) =>
@@ -2972,6 +2968,16 @@ const sameChannel = (a: string, b: string) =>
 /** A draft message that says it replaces an earlier draft for the same person and channel. */
 const DRAFT_REPLACE_RE =
   /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i;
+
+/** A later draft for the same person and channel that says it is a new version of the earlier one. */
+const DRAFT_REVISED_RE = /\b(?:revised|updated|corrected|reworded|rewritten|new version|latest version)\b/i;
+
+/**
+ * A word of stopping or changing in a person's message. Such a message retires a draft before any
+ * test for housekeeping or a follow-up question: when in doubt, the draft is refused.
+ */
+const STOP_OR_CHANGE_RE =
+  /\b(?:do\s+not|don['\u2019]?t|stop|hold|wait|cancel|discard|scrap|drop|skip|delete|forget\s+it|never\s*mind|no\s+need|instead|not\s+send|leave\s+it)\b/i;
 
 /** The ask a draft message closes with, as the collector keys drafts by it. Empty without one. */
 function draftAskKey(text: string, createdAt?: string): string {
@@ -2991,68 +2997,82 @@ function asCollectedText(text: string): string {
 }
 
 /**
- * Whether a later user message retires a draft. Only the operator's own turns count. Status pings,
- * lane switches, general follow-up questions, and the inbox's own confirm and revision messages for
- * someone else leave it standing, as they do when the collector reads the thread.
+ * Whether a later user message retires a draft. Only the operator's own turns count. The inbox's own
+ * confirm and revision messages name a person but no channel, so they cannot say which draft they are
+ * about: the draft a confirm is about is no longer pending, and the one a revision is about is
+ * replaced by the revised draft. A word of stopping or changing retires it. Status pings, lane
+ * switches and general follow-up questions leave it standing, as they do when the collector reads the
+ * thread.
  */
-function userRowRetiresDraft(text: string, createdBy: string | null | undefined, contact: string): boolean {
+export function userRowRetiresDraft(text: string, createdBy: string | null | undefined): boolean {
   if (createdBy !== null && createdBy !== undefined && createdBy !== 'user') return false;
   const t = normalizeSpaces(text);
-  const named = /^Sent message to (.+)\.$/i.exec(t) ?? /^Revise the draft for ([^:]+):/i.exec(t);
-  if (named) return sameContact(named[1], contact);
+  if (/^Sent message to .+\.$/i.test(t) || /^Revise the draft for [^:]+:/i.test(t)) return false;
+  if (STOP_OR_CHANGE_RE.test(t)) return true;
   if (/^Go with your default:/i.test(t) || /^Confirmed sent\.$/i.test(t)) return true;
   return !isHousekeepingText(t) && !isGeneralFollowUp(t);
 }
 
-/** Whether a message row is still part of the thread: not deleted, cancelled or rolled back. */
+/**
+ * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or
+ * by its run. A rollback in T3 marks the run `rolled_back` and keeps its messages.
+ */
 const liveMessageSql = (m: string) => `(COALESCE(json_extract(${m}.payload_json, '$.deletedAt'), '') = ''
   AND COALESCE(json_extract(${m}.payload_json, '$.cancelledAt'), '') = ''
   AND COALESCE(json_extract(${m}.payload_json, '$.canceledAt'), '') = ''
-  AND lower(trim(COALESCE(json_extract(${m}.payload_json, '$.status'), ''))) NOT IN ('deleted', 'rolled_back', 'cancelled', 'canceled'))`;
+  AND lower(trim(COALESCE(json_extract(${m}.payload_json, '$.status'), ''))) NOT IN ('deleted', 'rolled_back', 'cancelled', 'canceled')
+  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+    WHERE r.run_id = ${m}.run_id AND r.status = 'rolled_back'))`;
 
 /**
- * Whether a draft is still the one to send, read by ID in one statement right before the send: its
- * source message is there in a thread that is not archived or deleted and still holds it, no later
- * draft for the same person and channel replaces
- * it, and the operator wrote nothing after it in the thread that retires it. Anything T3 cannot answer
- * is 'unreadable'. Nothing is kept, so a retry reads again.
+ * Whether a draft is still the one to send, read by ID right before the send: its source message is
+ * there, live, in a thread that is not archived or deleted, and still holds it; no later draft for the
+ * same person and channel replaces it; no later DONE closes it; and the operator wrote nothing after it
+ * that retires it. The source and the first page of later rows come from one statement; a long thread
+ * is read on in pages. Anything T3 cannot answer is 'unreadable', never 'stale'. Nothing is kept, so a
+ * retry reads again.
  */
 export async function t3DraftCurrent(
   config: RuntimeConfig,
   draft: { threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string | null }
 ): Promise<'current' | 'stale' | 'unreadable'> {
   const { threadId, sourceMessageId } = draft;
-  if (!isValidThreadId(threadId) || !sourceMessageId || !WATCHABLE_ID.test(sourceMessageId)) return 'stale';
+  if (!sourceMessageId) return 'stale';
+  const message = sqlId(sourceMessageId);
+  if (!isValidThreadId(threadId) || !message) return 'unreadable';
   const thread = threadId.replace(/'/g, "''");
+  type Row = {
+    kind: string; text: string | null; at: string | null; row: number | null; created_by: string | null;
+    live: number | string | null;
+  };
+  const laterRows = (after: string) => `SELECT * FROM (SELECT m.role AS kind, json_extract(m.payload_json, '$.text') AS text,
+      m.created_at AS at, m.rowid AS row, json_extract(m.payload_json, '$.createdBy') AS created_by,
+      ${liveMessageSql('m')} AS live
+    FROM orchestration_v2_projection_messages m, (${after}) s
+    WHERE m.thread_id = '${thread}'
+    AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
+    AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*' OR m.payload_json GLOB '*DONE*')
+    ORDER BY m.created_at, m.rowid
+    LIMIT ${LATER_PAGE_ROWS})`;
   // The first row always comes back, so an empty answer is a failed read, not a missing source.
-  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
-    kind: string; text: string | null; at: string | null; created_by: string | null; live: number | string | null;
-  }>(
+  const first = await withT3KeptReads(null, () => runT3Sql<Row>(
     config,
-    `WITH s AS (SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
-        WHERE message_id = '${sourceMessageId}' AND thread_id = '${thread}')
-      SELECT CASE WHEN EXISTS (SELECT 1 FROM s) THEN 'source' ELSE 'missing' END AS kind,
-        src.text, src.at, src.created_by, src.live
+    `SELECT CASE WHEN src.at IS NULL THEN 'missing' ELSE 'source' END AS kind,
+        src.text, src.at, src.row, src.created_by, src.live
       FROM (SELECT 1) LEFT JOIN (SELECT json_extract(m.payload_json, '$.text') AS text, m.created_at AS at,
-          json_extract(m.payload_json, '$.createdBy') AS created_by, (${liveMessageSql('m')}
+          m.rowid AS row, json_extract(m.payload_json, '$.createdBy') AS created_by, (${liveMessageSql('m')}
             AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = m.thread_id
               AND t.archived_at IS NULL AND t.deleted_at IS NULL)) AS live
         FROM orchestration_v2_projection_messages m
-        WHERE m.message_id = '${sourceMessageId}' AND m.thread_id = '${thread}') src ON 1
+        WHERE m.message_id = ${message} AND m.thread_id = '${thread}') src ON 1
       UNION ALL
-      SELECT * FROM (SELECT m.role AS kind, json_extract(m.payload_json, '$.text') AS text, m.created_at AS at,
-          json_extract(m.payload_json, '$.createdBy') AS created_by, ${liveMessageSql('m')} AS live
-        FROM orchestration_v2_projection_messages m, s
-        WHERE m.thread_id = '${thread}'
-        AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
-        AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*' OR m.payload_json GLOB '*DONE*')
-        ORDER BY m.created_at, m.rowid
-        LIMIT ${LATER_ROWS_MAX + 1})`,
-    LATER_ROWS_MAX + 2
+      ${laterRows(`SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
+        WHERE message_id = ${message} AND thread_id = '${thread}'`)}`,
+    LATER_PAGE_ROWS + 1
   ));
-  if (error || rows.length === 0) return 'unreadable';
-  const [source, ...later] = rows;
-  if (source.kind !== 'source' || Number(source.live) !== 1 || later.length > LATER_ROWS_MAX) return 'stale';
+  if (first.error || first.rows.length === 0) return 'unreadable';
+  const [source, ...page] = first.rows;
+  if (source.kind !== 'source' || Number(source.live) !== 1) return 'stale';
   // The source must still hold this draft word for word: T3 can edit a message in place. The inbox
   // filed it from the text as the collector reads it, which shortens a very long message.
   const forThem = (d: { contact: string; channel: string }) =>
@@ -3064,25 +3084,41 @@ export async function t3DraftCurrent(
   const sourceAsk = draftAskKey(asCollectedText(sourceText), source.at ?? undefined);
   // A DONE that answers a scoped reply to another card leaves the draft standing in the collector.
   let scopedReply = false;
-  for (const row of later) {
-    if (Number(row.live) !== 1) continue;
-    const text = asCollectedText(String(row.text ?? ''));
-    if (row.kind === 'user') {
-      if (userRowRetiresDraft(text, row.created_by, draft.contact)) return 'stale';
-      scopedReply = /^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\]/i.test(text);
-      continue;
+  let rows = page;
+  for (let pages = 1; ; pages += 1) {
+    for (const row of rows) {
+      if (Number(row.live) !== 1) continue;
+      const text = asCollectedText(String(row.text ?? ''));
+      if (row.kind === 'user') {
+        if (userRowRetiresDraft(text, row.created_by)) return 'stale';
+        scopedReply = /^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\]/i.test(text);
+        continue;
+      }
+      // As in the collector: a later DONE closes the thread's earlier drafts.
+      if (row.kind === 'assistant' && !scopedReply && parseClosingBlock(text, row.at ?? undefined)?.state === 'DONE') {
+        return 'stale';
+      }
+      if (!extractDraftBlocks(text).some(forThem)) continue;
+      // A later draft for the same person and channel replaces this one when it says so, says it is a
+      // revised or new version, or closes with the same ask. Two separate drafts both stand.
+      const laterAsk = draftAskKey(text, row.at ?? undefined);
+      if (DRAFT_REPLACE_RE.test(text) || DRAFT_REVISED_RE.test(text) || (laterAsk !== '' && laterAsk === sourceAsk)) {
+        return 'stale';
+      }
     }
-    // As in the collector: a later DONE closes the thread's earlier drafts.
-    if (row.kind === 'assistant' && !scopedReply && parseClosingBlock(text, row.at ?? undefined)?.state === 'DONE') {
-      return 'stale';
-    }
-    if (!extractDraftBlocks(text).some(forThem)) continue;
-    // As in the collector: a later draft for the same person and channel replaces this one when it
-    // says so, or when it closes with the same ask.
-    const laterAsk = draftAskKey(text, row.at ?? undefined);
-    if (DRAFT_REPLACE_RE.test(text) || (laterAsk !== '' && laterAsk === sourceAsk)) return 'stale';
+    // A full page means there may be more. Many rows prove nothing: the thread is read on.
+    if (rows.length < LATER_PAGE_ROWS) return 'current';
+    if (pages >= LATER_PAGES_MAX) return 'unreadable';
+    const last = rows[rows.length - 1];
+    if (last.at === null || last.row === null) return 'unreadable';
+    const next = await withT3KeptReads(null, () => runT3Sql<Row>(
+      config,
+      laterRows(`SELECT ${sqlId(last.at!)} AS at, ${Math.trunc(Number(last.row))} AS row`),
+      LATER_PAGE_ROWS
+    ));
+    if (next.error) return 'unreadable';
+    rows = next.rows;
   }
-  return 'current';
 }
 
 /**
@@ -3096,12 +3132,12 @@ export async function t3AlertStillDue(
   config: RuntimeConfig,
   card: { threadId: string; requestId: string | null }
 ): Promise<'due' | 'gone' | 'unreadable'> {
-  if (!isValidThreadId(card.threadId)) return 'gone';
-  if (card.requestId !== null && !WATCHABLE_ID.test(card.requestId)) return 'gone';
+  const requestId = card.requestId === null ? null : sqlId(card.requestId);
+  if (!isValidThreadId(card.threadId) || (card.requestId !== null && !requestId)) return 'unreadable';
   const thread = card.threadId.replace(/'/g, "''");
-  const request = card.requestId
+  const request = requestId
     ? `(SELECT status FROM orchestration_v2_projection_turn_items
-        WHERE turn_item_id = '${card.requestId}' AND thread_id = '${thread}')`
+        WHERE turn_item_id = ${requestId} AND thread_id = '${thread}')`
     : 'NULL';
   // The first row always comes back, with nulls for a thread that is gone.
   const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{

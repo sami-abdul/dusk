@@ -4,9 +4,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
+import { T3_CHANGE_MARK_TAG, t3ChangeMarkSql, userRowRetiresDraft } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
+import { shaped, t3Id } from './t3-id-shapes.js';
 import type { RuntimeConfig } from '../types.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -197,7 +198,7 @@ function seedMessage(
        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
        VALUES (?, ?, ?, ?, 0, ?, ?, ?)`
     )
-    .run(id, threadId, runId, role, createdAt, createdAt, JSON.stringify({ createdBy: role === 'user' ? 'user' : 'agent', text, runId }));
+    .run(shaped(id), threadId, runId, role, createdAt, createdAt, JSON.stringify({ createdBy: role === 'user' ? 'user' : 'agent', text, runId }));
 }
 
 function seedTurnItem(
@@ -215,7 +216,7 @@ function seedTurnItem(
        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
        VALUES (?, ?, ?, 1, ?, ?, ?, ?)`
     )
-    .run(turnItemId, threadId, runId, type, status, updatedAt, JSON.stringify(payload));
+    .run(shaped(turnItemId), threadId, runId, type, status, updatedAt, JSON.stringify(shapedPayload(payload)));
 }
 
 function seedRun(runId: string, threadId: string, status: string, requestedAt: string, completedAt: string | null) {
@@ -230,7 +231,14 @@ function seedRun(runId: string, threadId: string, status: string, requestedAt: s
 
 function setStatus(table: 'turn_items' | 'runs', id: string, status: string) {
   const key = table === 'runs' ? 'run_id' : 'turn_item_id';
-  projection.prepare(`UPDATE orchestration_v2_projection_${table} SET status = ? WHERE ${key} = ?`).run(status, id);
+  projection.prepare(`UPDATE orchestration_v2_projection_${table} SET status = ? WHERE ${key} = ?`).run(status, table === 'runs' ? id : shaped(id));
+}
+
+/** A turn item's payload with the IDs it names in their real shapes. */
+function shapedPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...payload };
+  for (const key of ['requestId', 'messageId']) if (typeof out[key] === 'string') out[key] = shaped(out[key] as string);
+  return out;
 }
 
 function bumpDbMtime(offsetMs = 2000) {
@@ -400,8 +408,8 @@ async function expectRefusedTwice(id: string) {
 describe('a draft sends only while T3 still shows it as current', { timeout: 60_000 }, () => {
   it('refuses a draft whose source message was deleted, also on a retry', async () => {
     const draft = await draftServer();
-    projection.prepare(`DELETE FROM orchestration_v2_projection_messages WHERE message_id = 'm-d1'`).run();
-    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'ti-m-d1'`).run();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?`).run(shaped('m-d1'));
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('ti-m-d1'));
     bumpDbMtime(9000);
     await server!.sync.syncT3Fast();
     await expectRefusedTwice(draft.id);
@@ -428,16 +436,16 @@ describe('a draft sends only while T3 still shows it as current', { timeout: 60_
   it('refuses a draft replaced while the read before the send was out', async () => {
     const draft = await draftServer();
     busyThreadWrite();
-    // The replacement lands after the read fetched messages and before it read the thread metadata.
+    // The replacement lands while the confirm's earlier reads are out: here its exclusion lookup.
     fs.writeFileSync(
       file('inject.json'),
       JSON.stringify({
-        match: 'SELECT turn_item_id, thread_id, type, status',
+        match: 'SELECT title FROM orchestration_v2_projection_threads WHERE thread_id',
         stmts: [
           [
             `INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-             VALUES ('m-d2', 'th-run', 'run-1', 'assistant', 0, ?, ?, ?)`,
-            [t2, t2, JSON.stringify({ createdBy: 'agent', text: DRAFT_TWO, runId: 'run-1' })],
+             VALUES (?, 'th-run', 'run-1', 'assistant', 0, ?, ?, ?)`,
+            [shaped('m-d2'), t2, t2, JSON.stringify({ createdBy: 'agent', text: DRAFT_TWO, runId: 'run-1' })],
           ],
         ],
       })
@@ -452,7 +460,7 @@ describe('a draft sends only while T3 still shows it as current', { timeout: 60_
   function ageDraftThread(ids: string[]) {
     const old = (ms: number) => new Date(Date.now() - 16 * 24 * 3600 * 1000 + ms).toISOString();
     ['m-run-user', ...ids].forEach((id, i) => {
-      projection.prepare(`UPDATE orchestration_v2_projection_messages SET created_at = ?, updated_at = ? WHERE message_id = ?`).run(old(i * 1000), old(i * 1000), id);
+      projection.prepare(`UPDATE orchestration_v2_projection_messages SET created_at = ?, updated_at = ? WHERE message_id = ?`).run(old(i * 1000), old(i * 1000), shaped(id));
     });
     projection.prepare(`UPDATE orchestration_v2_projection_turn_items SET updated_at = ? WHERE thread_id = 'th-run'`).run(old(5000));
     projection.prepare(`UPDATE orchestration_v2_projection_runs SET requested_at = ? WHERE run_id = 'run-1'`).run(old(0));
@@ -492,8 +500,8 @@ describe('a draft sends only while T3 still shows it as current', { timeout: 60_
     await freezeFingerprint();
     ageDraftThread(['m-d1']);
     projection
-      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = 'm-d1'`)
-      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE.replace('first version', 'edited version'), runId: 'run-1' }));
+      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?`)
+      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE.replace('first version', 'edited version'), runId: 'run-1' }), shaped('m-d1'));
     bumpDbMtime(9000);
     await expectRefusedTwice(draft.id);
   });
@@ -527,8 +535,8 @@ describe('a draft sends only while T3 still shows it as current', { timeout: 60_
   it('refuses a draft whose source message T3 marked deleted, also on a retry', async () => {
     const draft = await draftServer();
     projection
-      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = 'm-d1'`)
-      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE, runId: 'run-1', deletedAt: new Date().toISOString() }));
+      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?`)
+      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE, runId: 'run-1', deletedAt: new Date().toISOString() }), shaped('m-d1'));
     bumpDbMtime(9000);
     await expectRefusedTwice(draft.id);
   });
@@ -614,7 +622,7 @@ describe('an alert pushes only after a clean check of its thread', { timeout: 60
     for (const card of server.store.listCards('open')) {
       if (card.threadId !== 'th-question') pushed.fingerprints.add(card.fingerprint);
     }
-    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-question'`).run();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('req-question'));
     bumpDbMtime(9000);
     await server.sync.syncNow(true);
     await settle();
@@ -624,7 +632,7 @@ describe('an alert pushes only after a clean check of its thread', { timeout: 60
   it('looks up a removed request again on the next tick after the lookup failed, with no database change', async () => {
     seedOpenAsks();
     await startServer();
-    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'req-question'`).run();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('req-question'));
     bumpDbMtime(9000);
     fs.writeFileSync(file('fail-resolve'), '');
     expect((await server!.sync.syncT3Fast()).ran).toBe(true);
@@ -634,3 +642,186 @@ describe('an alert pushes only after a clean check of its thread', { timeout: 60
     expect(reads.some(isLookup)).toBe(true);
   });
 });
+
+describe('IDs in the shapes T3 really writes', { timeout: 60_000 }, () => {
+  it('pushes an approval whose request ID has the real shape', async () => {
+    seedOpenAsks();
+    server = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config, uploadsDir: dir });
+    await server.sync.syncNow(false);
+    await server.sync.syncNow(false);
+    for (const card of server.store.listCards('open')) {
+      if (card.threadId !== 'th-approve') pushed.fingerprints.add(card.fingerprint);
+    }
+    await server.sync.syncNow(true);
+    await vi.waitFor(() => expect(pushed.threads).toContain('th-approve'), { timeout: 10_000 });
+  });
+
+  it('sees an open ask rewritten in place through its real message ID', async () => {
+    seedOpenAsks();
+    await startServer();
+    busyThreadWrite();
+    await server!.sync.syncT3Fast();
+    projection
+      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?`)
+      .run(JSON.stringify({ createdBy: 'agent', text: ASK.replace('cache backend', 'queue backend') }), shaped('m-ask'));
+    bumpDbMtime(9000);
+    const reads = await readsDuring(() => server!.sync.syncT3Fast());
+    expect(reads.filter((q) => !q.includes(T3_CHANGE_MARK_TAG)).length).toBeGreaterThan(0);
+  });
+
+  it('keeps the fingerprint under the reader argument limit with long IDs', () => {
+    const ids = (n: number, len: number) => Array.from({ length: n }, (_, i) => t3Id(`row${i}`, len));
+    const sixtyOne = t3ChangeMarkSql({ turnItemIds: ids(61, 700), messageIds: ids(61, 700) });
+    for (const id of ids(61, 700)) expect(sixtyOne).toContain(id);
+    const most = t3ChangeMarkSql({ turnItemIds: ids(250, 700), messageIds: ids(250, 700) });
+    expect(Buffer.byteLength(most)).toBeLessThan(128 * 1024);
+  });
+
+  /** Moves the draft thread 16 days back, past the window the full read scans. */
+  function ageThread(ids: string[]) {
+    const old = (ms: number) => new Date(Date.now() - 16 * 24 * 3600 * 1000 + ms).toISOString();
+    ['m-run-user', ...ids].forEach((id, i) => {
+      projection.prepare(`UPDATE orchestration_v2_projection_messages SET created_at = ?, updated_at = ? WHERE message_id = ?`).run(old(i * 1000), old(i * 1000), shaped(id));
+    });
+    projection.prepare(`UPDATE orchestration_v2_projection_turn_items SET updated_at = ? WHERE thread_id = 'th-run'`).run(old(5000));
+    projection.prepare(`UPDATE orchestration_v2_projection_runs SET requested_at = ? WHERE run_id = 'run-1'`).run(old(0));
+    seedThread('th-run', 'Alpha Running', old(5000));
+    bumpDbMtime(9000);
+  }
+
+  it('confirms a good draft in a 16-day-old thread on the first try', async () => {
+    const draft = await draftServer();
+    ageThread(['m-d1']);
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('sends a good draft in a 16-day-old thread back for revision on the first try', async () => {
+    const draft = await draftServer();
+    ageThread(['m-d1']);
+    const res = await post(`/api/comms/${encodeURIComponent(draft.id)}/action`, {
+      action: 'request_revision',
+      revisionNote: 'Shorter, please.',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('refuses a replaced draft in a 16-day-old thread on every try', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    publish('m-d2', DRAFT_TWO, t2);
+    ageThread(['m-d1', 'm-d2']);
+    const tries = [await confirm(draft.id), await confirm(draft.id), await confirm(draft.id)];
+    expect(tries.map((r) => r.statusCode)).toEqual([409, 409, 409]);
+    expect(sends()).toEqual([]);
+  });
+});
+
+describe('what retires a draft and what does not', { timeout: 60_000 }, () => {
+  const draftFor = (contact: string, channel: string, body: string, ask: string) =>
+    `**Draft for ${contact}, ${channel}**\n\n${body}\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: Hold it`;
+
+  it('confirms the Email draft after the WhatsApp draft for the same person was confirmed', async () => {
+    seedOpenAsks();
+    publish('m-wa', draftFor('Alex', 'WhatsApp', 'Hello Alex, a short note by message.', 'Approve the message'), t1);
+    publish('m-em', draftFor('Alex', 'Email', 'Hello Alex, the longer note by mail.', 'Approve the mail'), t2);
+    await startServer();
+    const drafts = pendingDrafts();
+    const wa = drafts.find((d) => /whatsapp/i.test(d.channel))!;
+    const em = drafts.find((d) => /email/i.test(d.channel))!;
+    expect((await confirm(wa.id)).statusCode).toBe(200);
+    seedMessage('m-sent-alex', 'th-run', 'user', 'Sent message to Alex.', new Date().toISOString(), 'run-1');
+    bumpDbMtime(9000);
+    expect((await confirm(em.id)).statusCode).toBe(200);
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('confirms a good draft after 201 status pings', async () => {
+    const draft = await draftServer();
+    for (let i = 0; i < 201; i += 1) {
+      seedMessage(`m-ping-${i}`, 'th-run', 'user', 'status?', new Date(Date.now() - 50_000 + i).toISOString(), 'run-1');
+    }
+    bumpDbMtime(9000);
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('refuses a draft whose run was rolled back while its messages stay', async () => {
+    const draft = await draftServer();
+    setStatus('runs', 'run-1', 'rolled_back');
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('confirms a good draft after a cancellation that was itself rolled back', async () => {
+    const draft = await draftServer();
+    seedRun('run-2', 'th-run', 'rolled_back', t2, t2);
+    seedMessage('m-cancel', 'th-run', 'user', 'Cancel that draft.', new Date().toISOString(), 'run-2');
+    bumpDbMtime(9000);
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+  });
+
+  it('refuses a draft after "hold off"', async () => {
+    const draft = await draftServer();
+    seedMessage('m-hold', 'th-run', 'user', 'hold off', new Date().toISOString(), 'run-1');
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('refuses a draft a later revised version replaces, even with a reworded ask', async () => {
+    const draft = await draftServer();
+    publish('m-d2', `Here is the revised version of the same note.\n\n${draftFor('Alex', 'Email', 'Hello Alex, the note again, tighter.', 'Approve the tighter note')}`, t2);
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('keeps two separate drafts for one person and channel both valid', async () => {
+    seedOpenAsks();
+    publish('m-d1', DRAFT_ONE, t1);
+    publish('m-venue', draftFor('Alex', 'Email', 'Hello Alex, a separate note about the venue.', 'Approve the venue note'), t2);
+    await startServer();
+    const drafts = pendingDrafts();
+    expect(drafts).toHaveLength(2);
+    const first = drafts.find((d) => d.preview.includes('first version'))!;
+    expect((await confirm(first.id)).statusCode).toBe(200);
+  });
+
+  const stopping = [
+    'Do not send it yet.', "Don't send that.", 'Stop.', 'hold off', 'Wait a moment.', 'Cancel it.',
+    'Can you discard that draft?', 'Scrap that one.', 'Drop it.', 'Skip the note.', 'Delete that.',
+    'Forget it.', 'Never mind.', 'No need for it.', 'Use the other one instead.', 'Better not send yet.',
+    'Leave it for now.', 'Did you check the address? Don\'t send that.',
+  ];
+  it.each(stopping)('a later "%s" retires a draft', (text) => {
+    expect(userRowRetiresDraft(text, 'user')).toBe(true);
+  });
+
+  it.each(['status?', 'max lane', 'Sent message to Alex.', 'Revise the draft for Alex: shorter'])(
+    'a later "%s" leaves a draft standing', (text) => {
+      expect(userRowRetiresDraft(text, 'user')).toBe(false);
+    }
+  );
+});
+
+describe('a request lookup that keeps failing', { timeout: 60_000 }, () => {
+  it('is tried once more, then waits for the normal schedule while other rows change', async () => {
+    seedOpenAsks();
+    await startServer();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('req-question'));
+    bumpDbMtime(9000);
+    fs.writeFileSync(file('fail-resolve'), '');
+    await server!.sync.syncT3Fast(); // fails
+    busyThreadWrite();
+    await server!.sync.syncT3Fast(); // the one retry, fails again
+    const later = await readsDuring(async () => {
+      for (let i = 0; i < 3; i += 1) {
+        busyThreadWrite();
+        await server!.sync.syncT3Fast();
+      }
+    });
+    expect(later.filter((q) => !q.includes(T3_CHANGE_MARK_TAG))).toEqual([]);
+  });
+});
+
