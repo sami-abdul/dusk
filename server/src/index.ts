@@ -4400,7 +4400,14 @@ export async function createApp(opts?: {
   // makes one, and items read before a restart are read again before a change. The key is taken once.
   let accountHashKey: Buffer | undefined;
   config.trackerAccountHash = (value) => {
-    accountHashKey ??= connectorRuntime.tokenStore.derivedHashKey('dusk-tracker-account') ?? crypto.randomBytes(32);
+    if (!accountHashKey) {
+      try {
+        accountHashKey = connectorRuntime.tokenStore.derivedHashKey('tracker-account-stamp:v2') ?? undefined;
+      } catch (err) {
+        app.log.warn({ err }, 'The connector vault key could not be read; tracker items are read again after each restart');
+      }
+      accountHashKey ??= crypto.randomBytes(32);
+    }
     return crypto.createHmac('sha256', accountHashKey).update(value).digest('hex').slice(0, 32);
   };
   oauthCallbackCorrelated = (connectorId, state, cookie) =>

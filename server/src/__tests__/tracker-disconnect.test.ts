@@ -992,6 +992,50 @@ describe('the stored read account reveals nothing about the key', () => {
     expect(trackerAccountStamp({ trackerAccountHash: keyed('install-one') }, 'linear', 'file-linear-key', null)).toBe(one);
   });
 
+  it('a stamp survives a restart with the same vault key, and one from another key reads as not read since', async () => {
+    const { config, root } = testConfig();
+    const linear = fakeLinear();
+    const dbPath = path.join(root, 'inbox.sqlite');
+    const start = (masterKey: Buffer) => createApp({
+      dbPath, disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: {
+        t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
+        wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+        linearEnvFile: config.linearEnvFile, planeEnvFile: config.planeEnvFile, linearEnvVar: 'LINEAR_API_KEY',
+        planeBaseUrl: config.planeBaseUrl, planeWorkspaceSlug: config.planeWorkspaceSlug,
+        operatorNames: config.operatorNames, workspaces: config.workspaces,
+      },
+      connectors: { vaultDir: null, masterKey },
+    });
+    const masterKey = crypto.randomBytes(32);
+    let running = await start(masterKey);
+    try {
+      await running.sync.syncNow(false);
+    } finally {
+      await running.app.close();
+    }
+    linear.fetchMock.mockImplementation(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      if (body.includes('issueUpdate')) return Response.json({ data: { issueUpdate: { success: true } } });
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 's-done', type: 'completed' }] } } } } });
+    });
+    running = await start(masterKey);
+    try {
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { dueDate: '2026-12-30' } });
+      expect(change.statusCode).not.toBe(409);
+    } finally {
+      await running.app.close();
+    }
+    running = await start(crypto.randomBytes(32));
+    try {
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(change.statusCode).toBe(409);
+      expect(change.json().error).toMatch(/has not read this item/);
+    } finally {
+      await running.app.close();
+    }
+  });
+
   it('a running app stores keyed stamps, clears old ones on open, and refuses a change to such a row once', async () => {
     const { config, root } = testConfig();
     const linear = fakeLinear();

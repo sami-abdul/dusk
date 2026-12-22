@@ -116,9 +116,23 @@ export function trackerAccountStamp(
     const text = JSON.stringify([tracker, value]);
     return config.trackerAccountHash?.(text) ?? createHmac('sha256', processHashKey).update(text).digest('hex').slice(0, 32);
   };
-  if (fileKey) return `${STAMP_VERSION}file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
-  if (linked?.generation !== undefined) return `${STAMP_VERSION}linked:${linked.generation}:${hash(where)}`;
-  return `${STAMP_VERSION}linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
+  // Names the secret without giving it away, so a stamp made with another one, as before a restart
+  // with no vault key, reads as an item not read since, not as another account.
+  const prefix = `${STAMP_VERSION}${hash('key-id').slice(0, 8)}:`;
+  return prefix + accountPart(config, tracker, fileKey, linked, where, hash);
+}
+
+function accountPart(
+  config: Pick<RuntimeConfig, 'trackerDisconnects'>,
+  tracker: 'linear' | 'plane',
+  fileKey: string | null,
+  linked: LinkedTrackerAccess | null | undefined,
+  where: readonly string[],
+  hash: (value: unknown) => string
+): string {
+  if (fileKey) return `file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
+  if (linked?.generation !== undefined) return `linked:${linked.generation}:${hash(where)}`;
+  return `linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
 }
 
 /** A change for an item read with another account, or before reads named their account, is refused. */
@@ -132,7 +146,7 @@ function readWithOtherAccount(
   return {
     ok: false,
     changed: true,
-    detail: readWith === null || !readWith.startsWith(STAMP_VERSION)
+    detail: readWith === null || !readWith.startsWith(now.slice(0, now.indexOf(':', STAMP_VERSION.length) + 1))
       ? `${BRAND.name} has not read this item since it was updated. It is reading ${name} again; try once the list updates.`
       : `This item was read with a different ${name} account. ${BRAND.name} is reading ${name} again; try once the list updates.`,
   };
