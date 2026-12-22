@@ -185,7 +185,7 @@ export function demoKeyActions(state: SampleInboxState, key: DemoKey): SampleInb
 export const SAMPLE_COPY: Record<SampleView, { title: string; copy: string }> = {
   list: {
     title: 'Try a sample inbox',
-    copy: `${BRAND.name} reads your T3 threads and pulls out every ask that needs you, such as a decision, an approval or a failed run. Each one waits here until you answer. 12 agent threads are running. Only 3 need you.`,
+    copy: `${BRAND.name} reads your T3 threads and pulls out every ask that needs you, such as a decision, an approval or a failed run. Each one waits here until you answer.`,
   },
   approve: {
     title: 'You make the call',
