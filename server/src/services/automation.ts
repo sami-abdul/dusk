@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
-import { t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
+import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
 import { classifyStoredCommsItem, countsAsUserAnswer } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
@@ -375,7 +375,7 @@ export class AutomationService {
   ) {
     this.store.upsertCard({
       id, fingerprint: id, source: 'health', sourceRef,
-      workspace: this.config.workspaces[1]?.id ?? this.config.workspaces[0]?.id ?? 'workspace-b',
+      workspace: fallbackWorkspaceId(this.config),
       kind: 'connector_alert', priority: 'high', basePriority: 'high', score: 90,
       title, summary, body,
       status: 'open', askCreatedAt: new Date().toISOString(), threadId: null, threadLink: null, threadTitle: null,
@@ -781,7 +781,7 @@ function healthCard(
     observedAt && Number.isFinite(Date.parse(observedAt)) ? observedAt : new Date().toISOString();
   return {
     id, fingerprint: id, source: 'health', sourceRef: 'health:' + key,
-    workspace: config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b',
+    workspace: fallbackWorkspaceId(config),
     kind, priority: 'urgent', basePriority: 'urgent', score: kind === 'auth_grant' ? 116 : 118,
     title, summary, body: summary + '\n\n' + title + ' and check Health again.',
     status: 'open', askCreatedAt, threadId: null, threadLink: null, threadTitle: null,

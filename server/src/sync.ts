@@ -39,7 +39,7 @@ import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse } from './collectors/trackers.js';
 import type { LinkedAccountsProvider } from './linked-accounts/index.js';
 import { connectorName, dropChangedAccounts, linkedHealthCheck, refusedSummary, signInAlertCard } from './linked-accounts/index.js';
-import { classifyWorkspace, t3ProfileMismatch, t3ProfileState } from './config.js';
+import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
@@ -1604,8 +1604,7 @@ export class SyncEngine {
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
     const nowIso = new Date().toISOString();
     const nowTickMs = Date.now();
-    const defaultAlertWs =
-      this.config.workspaces[1]?.id ?? this.config.workspaces[0]?.id ?? 'workspace-b';
+    const defaultAlertWs = fallbackWorkspaceId(this.config);
 
     const makeConnectorAlert = (
       id: string,

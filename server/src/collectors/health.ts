@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { fallbackWorkspaceId } from '../config.js';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import { fingerprintAsk } from './t3.js';
@@ -476,7 +477,7 @@ function makeBrokenAlertCard(
   return {
     fingerprint: fingerprintAsk('health', kind, opts.id),
     kind,
-    workspace: config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b',
+    workspace: fallbackWorkspaceId(config),
     priority: 'urgent',
     basePriority: 'urgent',
     score: opts.score ?? 112,
