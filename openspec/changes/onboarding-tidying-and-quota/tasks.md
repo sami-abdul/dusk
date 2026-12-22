@@ -46,3 +46,4 @@
 - [x] 7.4 The card names the Settings tab by the name the tab shows, from one shared constant
 - [x] 7.5 Failing tests first, captures at 1280 by 860 and phone width with 3 and 30 projects, then the gate
 - [x] 7.6 Enter on the import step imports only while the sentence and Import are fully on screen; otherwise it reveals the foot and focuses Import (browser check: pnpm test:import-enter)
+- [x] 7.7 Setup ignores held Enter (repeats), on the page and on a focused button; after a reveal, Enter on step 3 waits 600 ms, while a click does not

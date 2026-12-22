@@ -252,6 +252,64 @@ describe('the setup flow', () => {
     expect(step(flow)).toBe(4);
   });
 
+  async function toImport(flow: Mounted) {
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+  }
+  const mountRun = () => mount(() => OnboardingFlow({
+    mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+    thisDevice: { name: 'build-host', status: 'online' },
+  }));
+
+  it('ignores Enter held down, on the page and on a focused button, so one press moves one step at most', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toImport(flow);
+    expect(await press(win, 'keydown', { key: 'Enter', repeat: true, target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    // On a focused Import button a repeat would click it: it is cancelled too.
+    expect(await press(win, 'keydown', { key: 'Enter', repeat: true, target: target('button') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    // A fresh press still moves one step.
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+    expect(await press(win, 'keydown', { key: 'Enter', repeat: true, target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('after a reveal, Enter on step 3 waits 600 ms, so the plan is on screen before it can be agreed to', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mountRun();
+    await toImport(flow);
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
+    view.at.top = 400;
+    // A second press 55 ms later, on the Import button that now has focus, does nothing.
+    await act(async () => vi.advanceTimersByTime(55));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('button') })).toEqual({ prevented: true });
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
+    expect(step(flow)).toBe(3);
+    await act(async () => vi.advanceTimersByTime(200));
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(step(flow)).toBe(4);
+  });
+
+  it('a click right after a reveal is not held back', async () => {
+    vi.useFakeTimers();
+    const view = page(600);
+    const flow = await mountRun();
+    await toImport(flow);
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    view.at.top = 400;
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+  });
+
   it('with no plan on offer, Enter moves on at once and records nothing', async () => {
     vi.useFakeTimers();
     const view = page(600);
