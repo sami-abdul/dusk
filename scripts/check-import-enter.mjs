@@ -16,11 +16,12 @@ const VIEWPORTS = [
 ];
 
 /** Gives the scan `n` projects and marks it live, in the page, before the app loads. */
-const stubScan = (n) => `(() => {
+const stubScan = (n, delayMs = 0) => `(() => {
   const real = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const res = await real(input, init);
     if (!String(input).includes('/api/onboarding/scan-preview')) return res;
+    await new Promise((resolve) => setTimeout(resolve, ${delayMs}));
     const body = await res.json();
     const p = body.preview;
     if (p) {
@@ -155,6 +156,67 @@ try {
       console.log(`ok  ${label}: ${shown ? 'on screen' : 'off screen'}; single, held and double presses behave`);
     }
   }
+  // A slow scan at 1280 by 860: the plan renders on step 3 with the foot already on screen, and Enter
+  // comes 0, 20 or 60 ms later, before or just after React's effects run. Pressed from inside the page,
+  // timed from the moment the plan appears.
+  const wide = VIEWPORTS.find((v) => v.width === 1280);
+  for (const n of [3, 30]) {
+    for (const at of [0, 20, 60]) {
+      const label = `slow scan, 1280x860 with ${n} projects, Enter ${at} ms after the plan renders`;
+      if (script) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
+      script = (await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: stubScan(n, 4000) })).identifier;
+      await cdp.setViewport(wide);
+      await browser.navigate(synthetic.baseUrl + '/?onboarding=1');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-onb-title]'))`, 'setup open');
+      for (let i = 0; i < 4 && !(await js(`Boolean(document.querySelector('[data-onb-import]'))`)); i++) {
+        await js(`document.querySelector('[data-onb-continue]')?.click()`);
+        await sleep(400);
+      }
+      assert.equal(await js(`Boolean(document.querySelector('[data-onb-foot-plan]'))`), false, `${label}: the scan is still reading`);
+      await js(`(() => {
+        document.activeElement?.blur?.();
+        const fire = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        const seen = new MutationObserver(() => {
+          if (!document.querySelector('[data-onb-foot-plan]')) return;
+          seen.disconnect();
+          if (${at} === 0) fire(); else setTimeout(fire, ${at});
+        });
+        seen.observe(document.body, { childList: true, subtree: true });
+        return true;
+      })()`);
+      await cdp.waitFor(`Boolean(document.querySelector('[data-onb-foot-plan]'))`, `${label}: the plan renders`, 20000);
+      await sleep(300);
+      assert.equal((await state()).step, 3, `${label}: the early Enter does not import`);
+      await sleep(1000);
+      await keyDown();
+      await keyUp();
+      await sleep(500);
+      assert.equal((await state()).step, 4, `${label}: a normal press a second later imports`);
+      checks += 3;
+      console.log(`ok  ${label}`);
+    }
+  }
+
+  // A plan changed on step 3 has to be on screen for the full wait before Enter agrees to it.
+  {
+    const label = '1280x860 with 3 projects, plan changed on step 3';
+    await arrive(3, wide, label);
+    const changed = await js(`(() => { const other = document.querySelector('[data-onb-model][aria-checked="false"]'); other?.click(); return Boolean(other); })()`);
+    assert.ok(changed, `${label}: another plan to pick`);
+    await js(`(document.activeElement?.blur?.(), true)`);
+    await keyDown();
+    await keyUp();
+    await sleep(300);
+    assert.equal((await state()).step, 3, `${label}: Enter right after the change does not import`);
+    await sleep(700);
+    await keyDown();
+    await keyUp();
+    await sleep(500);
+    assert.equal((await state()).step, 4, `${label}: Enter once the new plan has been seen imports`);
+    checks += 3;
+    console.log(`ok  ${label}`);
+  }
+
   // The scenario this check exists for: the 700-wide window with 30 projects scrolls the whole page.
   assert.ok(revealed.includes('700x600 with 30 projects'), 'the 700x600 window with 30 projects starts with the foot off screen');
   assert.deepEqual(browser.pageErrors, [], 'no uncaught page errors');

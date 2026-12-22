@@ -105,3 +105,11 @@ The import step SHALL show the chosen plan's name and the sentence on what tidyi
 #### Scenario: Second press right after the reveal
 - **WHEN** the person presses Enter again within 600 ms of step 3 bringing the plan into view
 - **THEN** nothing is recorded and the step stays, while a click on Import in that time imports
+
+#### Scenario: Enter just after a slow scan shows the plan
+- **WHEN** the scan finishes on step 3 and Enter comes 0, 20 or 60 ms after the plan renders
+- **THEN** nothing is recorded and the step stays, and a press a second later imports
+
+#### Scenario: Plan changed on step 3
+- **WHEN** the person picks another plan on step 3 and presses Enter at once
+- **THEN** nothing is recorded until the new plan has been on screen for 600 ms

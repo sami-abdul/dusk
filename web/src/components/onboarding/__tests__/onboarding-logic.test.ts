@@ -12,12 +12,14 @@ import {
 } from '../environments';
 import {
   clampStep,
+  enterOnPlan,
   flowKeyIntent,
   flowReducer,
   initialFlowState,
   newerChoices,
   preferencesPatch,
   rebasePatch,
+  PLAN_SEEN_MS,
   startStep,
   withTimeZone,
 } from '../flow-state';
@@ -348,5 +350,32 @@ describe('when onboarding opens', () => {
     expect(isOnboardingState({ ...stateDto(), shouldAutoStart: 'yes' })).toBe(false);
     expect(isOnboardingState(null)).toBe(false);
     expect(isOnboardingState([])).toBe(false);
+  });
+});
+
+describe('Enter on a plan that may not have been seen yet', () => {
+  const a = JSON.stringify({ plan: { providerInstanceId: 'a', model: 'm', effort: null }, profile: 'P' });
+  const b = JSON.stringify({ plan: { providerInstanceId: 'b', model: 'm', effort: null }, profile: 'P' });
+
+  it('refuses with no record, at 0, 20 and 60 ms after the plan rendered, and starts the clock', () => {
+    for (const at of [0, 20, 60]) {
+      const first = enterOnPlan(null, a, 1000 + at);
+      expect(first).toEqual({ pass: false, seen: { key: a, since: 1000 + at } });
+      // The record the render made is only 0 to 60 ms old: still refused.
+      expect(enterOnPlan({ key: a, since: 1000 }, a, 1000 + at).pass).toBe(false);
+    }
+  });
+
+  it('passes once this exact plan has been on screen for the full wait', () => {
+    expect(enterOnPlan({ key: a, since: 1000 }, a, 1000 + PLAN_SEEN_MS - 1).pass).toBe(false);
+    expect(enterOnPlan({ key: a, since: 1000 }, a, 1000 + PLAN_SEEN_MS).pass).toBe(true);
+  });
+
+  it('a record for another plan counts for nothing, and restarts the clock for this one', () => {
+    expect(enterOnPlan({ key: a, since: 0 }, b, 5000)).toEqual({ pass: false, seen: { key: b, since: 5000 } });
+  });
+
+  it('with no plan on offer, Enter passes as before', () => {
+    expect(enterOnPlan(null, null, 0)).toEqual({ pass: true, seen: null });
   });
 });
