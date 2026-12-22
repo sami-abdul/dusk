@@ -68,4 +68,5 @@ export const workstreamsUpdatedEventSchema = z.object({
   changed: z.array(z.object({ id: z.string(), contextId: z.string(), contextLabel: z.string() })),
   syncedAt: z.string().nullable(),
   reload: z.boolean().optional(),
+  disconnected: z.array(z.enum(['plane', 'linear'])).optional(),
 }) satisfies z.ZodType<WorkstreamsUpdatedEvent>;
