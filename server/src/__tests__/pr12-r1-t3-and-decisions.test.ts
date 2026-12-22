@@ -4,7 +4,6 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
-import * as history from '../adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   classifyDefaultAction,
@@ -27,6 +26,7 @@ import {
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
+import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 import { cardResolutions } from '../services/card-dedup.js';
 import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
@@ -80,6 +80,10 @@ if (args[0] === 'sql') {
 }
 `;
 
+// The fake T3 command answers each history read in this process, so a sync does not start dozens of
+// node processes one after another.
+beforeEach(() => readFixturesInProcess());
+
 function minsAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
 }
@@ -112,6 +116,8 @@ function createHarness() {
   };
 
   const projection = new DatabaseSync(file('statev2.sqlite'));
+  // A stand-in T3 database, thrown away after the test: no fsync for each seeded row.
+  projection.exec('PRAGMA synchronous = OFF');
   projection.exec(`
     CREATE TABLE orchestration_v2_projection_threads (
       thread_id TEXT PRIMARY KEY,
@@ -5065,6 +5071,8 @@ if (args[0] === 'sql') {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-source-closure-'));
       const file = (name: string) => path.join(tmpDir, name);
       const projDb = new DatabaseSync(file('statev2.sqlite'));
+      // A stand-in T3 database, thrown away after the test: no fsync for each seeded row.
+      projDb.exec('PRAGMA synchronous = OFF');
       projDb.exec(`
         CREATE TABLE orchestration_v2_projection_threads (
           thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, provider_instance_id TEXT,
@@ -5150,19 +5158,6 @@ if (args[0] === 'sql') {
       const sendSpy = vi
         .spyOn(dispatch, 'dispatchToT3Thread')
         .mockResolvedValue({ ok: true, stdout: JSON.stringify({ messageId: 'ok-1' }), stderr: '' });
-      // The fake reader's answer, given in this process: started as a process per read, its 45 reads
-      // took 3 seconds on an idle host and passed the test's 5 second bound on a busy one.
-      const readSpy = vi.spyOn(history, 'runReader').mockImplementation(async (_config, args) => {
-        const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
-        try {
-          const rows = db.prepare(String(args.at(-1))).all();
-          return { code: rows.length === 0 ? 1 : 0, stdout: JSON.stringify(rows), stderr: '', failure: null };
-        } catch (error) {
-          return { code: 1, stdout: '', stderr: String(error), failure: null };
-        } finally {
-          db.close();
-        }
-      });
       const server = await createApp({
         configOverride: config,
         dbPath: file('inbox.db'),
@@ -5289,7 +5284,6 @@ if (args[0] === 'sql') {
         expect(liveReplyRes.statusCode).toBe(409);
       } finally {
         sendSpy.mockRestore();
-        readSpy.mockRestore();
         await server.app.close();
         projDb.close();
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -5584,6 +5578,8 @@ if (args[0] === 'sql') {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-r7-live-check-'));
       const dbPath = path.join(tmp, 't3.sqlite');
       const db = new DatabaseSync(dbPath);
+      // A stand-in T3 database, thrown away after the test: no fsync for each seeded row.
+      db.exec('PRAGMA synchronous = OFF');
       db.exec(`
         CREATE TABLE orchestration_v2_projection_threads (
           thread_id TEXT PRIMARY KEY,

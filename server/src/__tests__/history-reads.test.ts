@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
+import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 import { shaped } from './t3-id-shapes.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -284,6 +285,7 @@ async function pushesSettled() {
 }
 
 beforeEach(() => {
+  readFixturesInProcess();
   vi.clearAllMocks();
   pushed.threads.length = 0;
   pushed.fingerprints.clear();
@@ -310,6 +312,8 @@ beforeEach(() => {
   };
 
   projection = new DatabaseSync(file('statev2.sqlite'));
+  // A stand-in T3 database, thrown away after the test: no fsync for each seeded row.
+  projection.exec('PRAGMA synchronous = OFF');
   projection.exec(`
     CREATE TABLE orchestration_v2_projection_threads (
       thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, provider_instance_id TEXT, default_provider TEXT,
@@ -463,6 +467,8 @@ describe('reads of T3 history while threads run', () => {
     fs.copyFileSync(file('statev2.sqlite'), file('statev2.copy'));
     fs.renameSync(file('statev2.copy'), file('statev2.sqlite'));
     projection = new DatabaseSync(file('statev2.sqlite'));
+    // A stand-in T3 database, thrown away after the test: no fsync for each seeded row.
+    projection.exec('PRAGMA synchronous = OFF');
     bumpDbMtime(3000);
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
