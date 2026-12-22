@@ -4,4 +4,4 @@
 - [x] 1.2 Both default sets in `config.ts`, and the recorded choice applied after the database opens
 - [x] 1.3 `fallbackWorkspaceId` used everywhere the fallback was written out, with Work marked
 - [x] 1.4 README, and tests that named the old defaults
-- [ ] 1.5 Before and after screenshots, review loop at high, gate in the merge lock
+- [x] 1.5 Before and after screenshots, review loop at high, gate in the merge lock

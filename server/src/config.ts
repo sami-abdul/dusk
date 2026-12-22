@@ -82,10 +82,12 @@ export function applyStartingWorkspaces(
   meta: { getMeta(key: string): string | null; setMeta(key: string, value: string): void },
   databaseExisted: boolean,
 ): void {
-  let chosen = meta.getMeta(STARTING_WORKSPACES_KEY);
+  const stored = meta.getMeta(STARTING_WORKSPACES_KEY);
+  let chosen = stored;
   if (chosen !== 'original' && chosen !== 'work-personal') {
     chosen = databaseExisted ? 'original' : 'work-personal';
-    meta.setMeta(STARTING_WORKSPACES_KEY, chosen);
+    // A value this build does not know, such as one a later build wrote, is left for that build to read.
+    if (stored === null) meta.setMeta(STARTING_WORKSPACES_KEY, chosen);
   }
   if (config.workspaces !== STARTING_WORKSPACES) return;
   if (chosen === 'original') config.workspaces = ORIGINAL_WORKSPACES;
