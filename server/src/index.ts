@@ -70,10 +70,10 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { applyStartingWorkspaces, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
+import { applyStartingWorkspaces, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
-import { normalizeCommsChannel, Store } from './db.js';
+import { databaseHeldTables, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { MaintenancePlanner } from './services/maintenance-plans.js';
 import {
@@ -605,7 +605,7 @@ export async function createApp(opts?: {
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
   const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
-  const databaseExisted = dbPath !== ':memory:' && fs.existsSync(dbPath);
+  const databaseExisted = databaseHeldTables(dbPath, STARTING_WORKSPACES_KEY, 'work-personal');
   const store = new Store(dbPath);
   // Before anything reads the workspaces: an inbox made before Work and Personal keeps its own.
   applyStartingWorkspaces(config, store, databaseExisted);

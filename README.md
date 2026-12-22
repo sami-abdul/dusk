@@ -250,6 +250,8 @@ A context is an area of work, such as one client or one product. Settings lists 
 }
 ```
 
+Threads, conversations and host alerts that no workspace's patterns name go to the workspace with `"fallback": true`, or to the second workspace when none has it.
+
 `venture` is the older name of this setting. It still works, and `context` wins when a workspace has both.
 
 Hiding a context takes its cards, conversations, workstreams, tracker items, activity and counts out of the app, and its cards send no push alerts. Nothing else changes: sync, automation and storage treat it like any other, so it is up to date the moment you show it again. Alerts about the host, such as a broken connector, show whatever is hidden. `GET /api/snapshot?includeHidden=1` returns hidden rows too.

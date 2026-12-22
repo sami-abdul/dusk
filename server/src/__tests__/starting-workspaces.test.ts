@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { classifyWorkspace } from '../config.js';
+import { databaseHeldTables } from '../db.js';
 import { createApp } from '../index.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // The workspaces every earlier build started with, written out here so a change to the code's own copy
 // cannot pass unnoticed.
@@ -26,7 +29,7 @@ const ORIGINAL = [
 
 // Databases made by the builds at 29dae3b and 8dcd6a4 with `fixtures/inbox-databases/make-old-db.mjs`: one
 // started and left alone, one with setup stopped on step 3. Each holds one card in each workspace.
-const FIXTURES = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'inbox-databases');
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'inbox-databases');
 
 let root: string;
 const file = (...parts: string[]) => path.join(root, ...parts);
@@ -75,6 +78,24 @@ describe('the workspaces an inbox starts with', () => {
     await server.app.close();
   });
 
+  it('a first start that stopped part way is still a new install on the next start', async () => {
+    // Killed after the file was opened, before anything was written.
+    const empty = file('empty.sqlite');
+    fs.writeFileSync(empty, '');
+    let server = await start(empty);
+    expect(await listed(server)).toEqual([['work', 'Work'], ['personal', 'Personal']]);
+    await server.app.close();
+    // Killed during the migrations: the mark went in first, then some tables.
+    const partial = file('partial.sqlite');
+    expect(databaseHeldTables(partial, 'starting_workspaces', 'work-personal')).toBe(false);
+    const db = new DatabaseSync(partial);
+    db.exec('CREATE TABLE half_made (id TEXT PRIMARY KEY)');
+    db.close();
+    server = await start(partial);
+    expect(await listed(server)).toEqual([['work', 'Work'], ['personal', 'Personal']]);
+    await server.app.close();
+  });
+
   for (const name of ['29dae3b-untouched', '29dae3b-mid-setup', '8dcd6a4-untouched', '8dcd6a4-mid-setup']) {
     it(`an inbox made by ${name.replace('-', ' as ')} keeps its three workspaces, their rules and its cards`, async () => {
       const db = file(`${name}.sqlite`);
@@ -100,8 +121,13 @@ describe('the workspaces an inbox starts with', () => {
       workspaces: [{ id: 'mine', label: 'Mine', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [] }],
     }));
     vi.stubEnv('COMMAND_INBOX_CONFIG', file('workspaces.json'));
-    const server = await start(file('new.sqlite'));
+    let server = await start(file('new.sqlite'));
     expect(await listed(server)).toEqual([['mine', 'Mine']]);
+    await server.app.close();
+    // Dropping workspaces.json later gives this new inbox Work and Personal, not the original three.
+    vi.stubEnv('COMMAND_INBOX_CONFIG', file('missing.json'));
+    server = await start(file('new.sqlite'));
+    expect(await listed(server)).toEqual([['work', 'Work'], ['personal', 'Personal']]);
     await server.app.close();
   });
 });

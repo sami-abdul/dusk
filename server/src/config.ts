@@ -68,25 +68,26 @@ export const STARTING_WORKSPACES: WorkspaceDefinition[] = [
   },
 ];
 
-const STARTING_WORKSPACES_KEY = 'starting_workspaces';
+export const STARTING_WORKSPACES_KEY = 'starting_workspaces';
 
 /**
- * Picks the built-in workspaces for this inbox, once, when workspaces.json names none. A database that
+ * Picks the built-in workspaces for this inbox, used when workspaces.json names none. A database that
  * existed before this build first ran belongs to an inbox made with the original workspaces, during
  * setup or after it, so it keeps them. A database created now starts with Work and Personal. The
- * choice is stored, so every later start reads the same one.
+ * choice is stored at the first start even while workspaces.json names workspaces, so an inbox made
+ * now that later drops them gets Work and Personal, and every later start reads the same choice.
  */
 export function applyStartingWorkspaces(
   config: Pick<RuntimeConfig, 'workspaces'>,
   meta: { getMeta(key: string): string | null; setMeta(key: string, value: string): void },
   databaseExisted: boolean,
 ): void {
-  if (config.workspaces !== STARTING_WORKSPACES) return;
   let chosen = meta.getMeta(STARTING_WORKSPACES_KEY);
   if (chosen !== 'original' && chosen !== 'work-personal') {
     chosen = databaseExisted ? 'original' : 'work-personal';
     meta.setMeta(STARTING_WORKSPACES_KEY, chosen);
   }
+  if (config.workspaces !== STARTING_WORKSPACES) return;
   if (chosen === 'original') config.workspaces = ORIGINAL_WORKSPACES;
 }
 

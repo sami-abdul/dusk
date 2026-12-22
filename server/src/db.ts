@@ -123,6 +123,34 @@ export interface CardStateSnapshot {
   expectedResolutionNote?: string | null;
 }
 
+/**
+ * Whether `dbPath` already held an inbox's tables before this start. A database with none gets
+ * `key` = `value` in kv_meta in one transaction before any other table exists, so a first start
+ * that stops part way through its migrations is still known as new on the next start.
+ */
+export function databaseHeldTables(dbPath: string, key: string, value: string): boolean {
+  if (dbPath === ':memory:') return false;
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('PRAGMA busy_timeout = 1000;');
+    const held = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'").get() as { n: number };
+    if (Number(held.n) > 0) return true;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+      db.prepare('INSERT OR IGNORE INTO kv_meta (key, value) VALUES (?, ?)').run(key, value);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
 export class Store {
   readonly db: DatabaseSync;
   private txDepth = 0;
