@@ -263,7 +263,7 @@ async function returnToPrevious(p, given) {
   // A return that was cut off after the switch has just been ended. Doing it again would delete the version in use.
   if (previous && previous.version === to) {
     writeState(p, { previous: null });
-    return say('The version before the last update is already back in place.');
+    return say('The version before the last update is already back in place.', RELOAD);
   }
   if (!previous || !buildOf(folderOf(p, previous.version))) throw new Stop(`There is no version to go back to. ${APP} keeps the one before the last update.`);
   if (!fs.existsSync(path.join(p.backups, previous.copy))) {

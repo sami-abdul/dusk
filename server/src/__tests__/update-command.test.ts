@@ -188,6 +188,7 @@ describe('Updating under a login service', () => {
 
     const updated = await product.run(folder, 'update', '--yes');
     expect(updated.out).toContain('What is new:\n  Version 2\n');
+    expect(updated.out).toContain(` runs at http://127.0.0.1:${product.port}\nIf its page is open in your browser, reload it.`);
     expect(updated.code).toBe(0);
     expect(product.used(folder)).toEqual([1, 2]);
     expect(await product.answers()).toBe(true);
