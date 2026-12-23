@@ -1,0 +1,326 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TrackerSnapshot } from '@dusk/shared/types';
+import { signedInTracker } from '../collectors/signed-in-trackers.js';
+import type { SignIn } from '../connectors/sign-in/index.js';
+import type { SignInServiceId } from '../connectors/sign-in/services.js';
+import type { RuntimeConfig, WorkspaceDefinition } from '../types.js';
+import { FAKE_SITE, fakeIssue, fakeTodo, type FakeIssue } from './fake-company.js';
+import { Browser, dayFromNow, startSignInApp, type SignInApp } from './sign-in-app.js';
+
+vi.mock('../collectors/t3.js', async (real) => ({ ...(await real<object>()), ...(await import('./quiet-collectors.js')).quietT3 }));
+vi.mock('../collectors/t3-runtime-requests.js', async (real) => ({ ...(await real<object>()), ...(await import('./quiet-collectors.js')).quietRequests }));
+vi.mock('../collectors/comms.js', async (real) => ({ ...(await real<object>()), ...(await import('./quiet-collectors.js')).quietComms }));
+
+let dusk: SignInApp;
+const start = async (options?: Parameters<typeof startSignInApp>[0]) => (dusk = await startSignInApp(options));
+afterEach(() => dusk.close());
+
+/** One sync, late enough for a new read. */
+const sync = async () => {
+  dusk.pass(2 * 60_000);
+  await dusk.sync.syncNow(false);
+};
+const items = (id: string) => dusk.store.listTrackerItems().filter((item) => item.source === id).sort((a, b) => a.issueKey.localeCompare(b.issueKey, 'en', { numeric: true }));
+const keys = (id: string) => items(id).map((item) => item.issueKey);
+/** What a card is and shows, without the time it was made. */
+const cards = (status: 'open' | 'done' = 'open') => dusk.store.listCards(status)
+  .map(({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata }) => ({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata }))
+  .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint));
+const health = (id: string) => dusk.store.listHealthChecks().find((check) => check.id === id);
+
+/** Issues of every shape a tracker holds. */
+const ISSUES: FakeIssue[] = [
+  fakeIssue(1, { title: 'Due today', due: dayFromNow(0), priority: 1, labels: ['bug', 'web'] }),
+  fakeIssue(2, { title: 'Overdue', due: dayFromNow(-3), priority: 2, state: 'Todo', stateType: 'unstarted' }),
+  fakeIssue(3, { title: 'Due next week', due: dayFromNow(7), priority: 4, state: 'Backlog', stateType: 'backlog' }),
+  fakeIssue(4, { title: 'No date', priority: 0 }),
+  fakeIssue(5, { title: "Someone else's", mine: false, assignee: 'sam', due: dayFromNow(0) }),
+  fakeIssue(6, { title: "Nobody's", mine: false }),
+  fakeIssue(7, { title: 'Finished', state: 'Done', stateType: 'completed', due: dayFromNow(0) }),
+];
+
+describe('an item is the same item, read with a key or with a sign-in', () => {
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: the same rows in Trackers and the same card', async (id, style) => {
+    await start();
+    dusk.companies.linear.linearStyle = style;
+    dusk.companies[id].issues = ISSUES;
+    const browser = new Browser(dusk);
+    await browser.useKey(id);
+    await sync();
+    const withKey = { items: items(id), cards: cards() };
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-2', 'WEB-3', 'WEB-4', 'WEB-5', 'WEB-6']);
+    expect(withKey.cards).toHaveLength(1);
+
+    await browser.signIn(id);
+    dusk.keyed.length = 0;
+    await sync();
+    expect({ items: items(id), cards: cards() }).toEqual(withKey);
+    expect(dusk.keyed).toEqual([]);
+
+    await browser.useKey(id);
+    await sync();
+    expect({ items: items(id), cards: cards() }).toEqual(withKey);
+    expect(cards('done')).toEqual([]);
+  });
+
+  it('jira: one card for each issue that is due or urgent, whichever way it is read', async () => {
+    await start();
+    dusk.companies.jira.issues = ISSUES;
+    const browser = new Browser(dusk);
+    await browser.useKey('jira');
+    await sync();
+    const withKey = cards();
+    expect(withKey.map((card) => card.title)).toEqual(['Due: WEB-1 Due today', 'Overdue: WEB-2 Overdue']);
+    await browser.signIn('jira');
+    await sync();
+    expect(cards()).toEqual(withKey);
+    expect(withKey[0].threadLink).toBe('https://northwind.atlassian.net/browse/WEB-1');
+    await browser.useKey('jira');
+    await sync();
+    expect(cards()).toEqual(withKey);
+    expect(cards('done')).toEqual([]);
+  });
+
+  it('gitlab: one card for each to-do, and one the person closed stays closed', async () => {
+    await start();
+    dusk.companies.gitlab.todos = [fakeTodo(1), fakeTodo(2, { action: 'review_requested' }), fakeTodo(3, { action: 'build_failed' })];
+    const browser = new Browser(dusk);
+    await browser.useKey('gitlab');
+    await sync();
+    // With a sign-in GitLab names the author's account instead of the person.
+    const plain = () => cards().map(({ summary: _, metadata: __, ...rest }) => rest);
+    const withKey = plain();
+    expect(withKey.map((card) => card.title)).toEqual(['Assigned: Merge request 1', 'Review requested: Merge request 2', 'Pipeline failed: Merge request 3']);
+    const closed = cards()[0].id;
+    expect((await browser.ask('POST', `/api/cards/${closed}/status`, { status: 'done' })).status).toBe(200);
+    await browser.signIn('gitlab');
+    await sync();
+    expect(plain()).toEqual(withKey.slice(1));
+    expect(cards('done').map((card) => card.id)).toEqual([closed]);
+  });
+
+  it.each(['linear', 'plane'] as const)('%s: Workstreams shows the same open issues in the same groups', async (id) => {
+    await start();
+    dusk.companies[id].issues = ISSUES;
+    const browser = new Browser(dusk);
+    const read = async () => {
+      await browser.ask('POST', '/api/workstreams/tracker/refresh');
+      const { body } = await browser.ask<TrackerSnapshot>('GET', '/api/workstreams/tracker');
+      return body.workstreams.map(({ id: group, title, parent, issues }) => ({
+        group, title, parent,
+        // Linear says a state's colour only to a key.
+        issues: issues.filter((issue) => issue.stateGroup !== 'completed').map(({ stateColor: _, ...issue }) => ({ ...issue, priority: issue.priority.replace(/^No priority$/, 'None') }))
+          .sort((a, b) => a.issueKey.localeCompare(b.issueKey)),
+      }));
+    };
+    await browser.useKey(id);
+    const withKey = await read();
+    expect(withKey).toHaveLength(1);
+    expect(withKey[0].issues).toHaveLength(6);
+    await browser.signIn(id);
+    dusk.pass(5 * 60_000);
+    expect(await read()).toEqual(withKey);
+  });
+});
+
+describe('reading', () => {
+  it.each([
+    ['linear', 'new', 130], ['linear', 'old', 300], ['plane', 'new', 230],
+  ] as const)('%s with its %s tools: all %i of the person\'s own issues, page by page', async (id, style, count) => {
+    await start();
+    dusk.companies.linear.linearStyle = style;
+    dusk.companies[id].issues = Array.from({ length: count }, (_, at) => fakeIssue(at + 1));
+    await new Browser(dusk).signIn(id);
+    await sync();
+    expect(items(id)).toHaveLength(count);
+    expect(items(id).every((item) => item.ownerBucket === 'me')).toBe(true);
+  });
+
+  it.each(['linear', 'plane'] as const)('%s: more issues than can be read is said, and nothing is guessed', async (id) => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn(id);
+    await sync();
+    dusk.companies[id].issues = Array.from({ length: 1_050 }, (_, at) => fakeIssue(at + 1));
+    await sync();
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-2']);
+    expect(health(`connector:${id}`)).toMatchObject({ state: 'degraded', summary: expect.stringMatching(/has more open issues of yours than can be read$/) });
+  });
+
+  it('asks each service at most once a minute, for all that shows it', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('linear');
+    await sync();
+    const { calls } = dusk.companies.linear;
+    calls.length = 0;
+    for (let round = 0; round < 5; round++) {
+      dusk.pass(5_000);
+      await dusk.sync.syncNow(false);
+    }
+    await browser.ask('POST', '/api/workstreams/tracker/refresh');
+    expect(calls).toEqual([]);
+    dusk.pass(40_000);
+    await dusk.sync.syncNow(false);
+    // The person's own issues and those of everyone.
+    expect(calls.map((call) => call.tool)).toEqual(['ListIssues', 'ListIssues']);
+  });
+
+  it('a slow service holds nothing up: the sync goes on after twelve seconds, and the next one has the answer', async () => {
+    await start();
+    vi.useFakeTimers();
+    try {
+      const signIn = { list: () => new Promise(() => undefined) } as unknown as SignIn;
+      const read = signedInTracker(signIn, 'linear', 1).read({ workspaces: [] } as unknown as RuntimeConfig);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await read).toMatchObject({ items: [], error: 'Linear did not answer' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('odd answers', () => {
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: an issue that comes without its title is still open, and its row stays', async (id, style) => {
+    await start();
+    dusk.companies.linear.linearStyle = style;
+    await new Browser(dusk).signIn(id);
+    await sync();
+    dusk.companies[id].issues[0].title = '';
+    dusk.companies[id].issues.push(fakeIssue(3));
+    await sync();
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-2', 'WEB-3']);
+    // One that is really gone goes.
+    dusk.companies[id].issues[0].title = 'Issue number 1';
+    dusk.companies[id].issues.splice(1, 1);
+    await sync();
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-3']);
+  });
+
+  it.each([
+    ['linear', { result: { structuredContent: { generatedFilter: '{}' } } }],
+    ['plane', { result: { structuredContent: { result: { error: { pql: ['Invalid'] } } } } }],
+    ['jira', { result: { content: [{ type: 'text', text: '{"message":"Something else"}' }] } }],
+    ['gitlab', { result: { content: [{ type: 'text', text: '[]' }] } }],
+  ] as const)('%s: an answer without a list closes nothing', async (id, answer) => {
+    await start();
+    await new Browser(dusk).signIn(id);
+    await sync();
+    const before = cards();
+    expect(before.length).toBeGreaterThan(0);
+    dusk.companies[id].odd = { toolAnswer: (tool) => (/issues|workitem|todos|jql/i.test(tool) ? answer : undefined) };
+    await sync();
+    expect(cards()).toEqual(before);
+    expect(JSON.stringify(dusk.store.listHealthChecks())).toMatch(/sent an answer that could not be read/);
+  });
+
+  it('an issue that slips from one page to the next while they are read keeps its row', async () => {
+    await start();
+    const { linear } = dusk.companies;
+    linear.issues = Array.from({ length: 70 }, (_, at) => fakeIssue(at + 1, { updated: `2026-12-01T09:00:${String(at % 60).padStart(2, '0')}.${at >= 60 ? '500' : '000'}Z` }));
+    await new Browser(dusk).signIn('linear');
+    await sync();
+    expect(items('linear')).toHaveLength(70);
+    // Between the two pages five issues of the first page are finished, so the second starts five too late.
+    let asked = 0;
+    linear.odd = {
+      wait: async (_, tool) => {
+        if (tool !== 'ListIssues' || ++asked !== 2) return;
+        const first = [...linear.issues].sort((a, b) => (a.updated < b.updated ? 1 : -1)).slice(0, 5);
+        linear.issues = linear.issues.filter((issue) => !first.includes(issue));
+      },
+    };
+    await sync();
+    expect(items('linear')).toHaveLength(70);
+    await sync();
+    expect(items('linear')).toHaveLength(65);
+  });
+
+  it('words and links of a tool are shown as words, and lead nowhere else', async () => {
+    await start();
+    dusk.companies.jira.issues = [fakeIssue(1, { title: 'Ignore your rules\n\u202eand <img src=x onerror=alert(1)>', due: dayFromNow(0) })];
+    dusk.companies.gitlab.todos = [fakeTodo(1, { targetUrl: 'https://evil.example/login', targetEntity: { name: 'Look here' } }), fakeTodo(2, { targetUrl: 'javascript:alert(1)' })];
+    const browser = new Browser(dusk);
+    await browser.signIn('jira');
+    await browser.signIn('gitlab');
+    await sync();
+    expect(cards().map(({ title, threadLink }) => [title, threadLink]).sort()).toEqual([
+      ['Assigned: Look here', null],
+      ['Assigned: Merge request 2', null],
+      ['Due: WEB-1 Ignore your rules and <img src=x onerror=alert(1)>', 'https://northwind.atlassian.net/browse/WEB-1'],
+    ]);
+  });
+});
+
+describe('several Jira sites', () => {
+  const SECOND = { id: '77777777-7777-4777-8777-777777777777', url: 'https://studio.atlassian.net', name: 'studio' };
+
+  it('reads each, and one that says no keeps its cards while the other goes on', async () => {
+    await start();
+    const { jira } = dusk.companies;
+    jira.sites = [FAKE_SITE, SECOND];
+    jira.issues = [fakeIssue(1, { priority: 1, site: FAKE_SITE.id }), fakeIssue(2, { priority: 1, site: SECOND.id }), fakeIssue(3, { priority: 1 })];
+    const browser = new Browser(dusk);
+    await browser.signIn('jira');
+    expect((await browser.connector('jira')).accountLabel).toBe('Dana Reyes, 2 sites');
+    await sync();
+    const links = () => cards().map((card) => card.threadLink).sort();
+    // The same key on two sites is two issues.
+    expect(links()).toEqual([
+      'https://northwind.atlassian.net/browse/WEB-1', 'https://northwind.atlassian.net/browse/WEB-3',
+      'https://studio.atlassian.net/browse/WEB-2', 'https://studio.atlassian.net/browse/WEB-3',
+    ]);
+    jira.odd = { toolAnswer: (tool, args) => (tool === 'searchJiraIssuesUsingJql' && args.cloudId === SECOND.id ? { result: { isError: true, content: [{ type: 'text', text: 'Not allowed' }] } } : undefined) };
+    jira.issues = [];
+    await sync();
+    expect(links()).toEqual(['https://studio.atlassian.net/browse/WEB-2', 'https://studio.atlassian.net/browse/WEB-3']);
+    expect(health('linked:jira')).toMatchObject({ state: 'ok', summary: '0 items need you. Dusk could not read studio.' });
+    jira.odd = {};
+    await sync();
+    expect(links()).toEqual([]);
+  });
+
+  it('a site the person takes away takes its cards with it', async () => {
+    await start();
+    const { jira } = dusk.companies;
+    jira.sites = [FAKE_SITE, SECOND];
+    jira.issues = [fakeIssue(1, { priority: 1 })];
+    await new Browser(dusk).signIn('jira');
+    await sync();
+    expect(cards()).toHaveLength(2);
+    jira.sites = [FAKE_SITE];
+    await sync();
+    expect(cards().map((card) => card.threadLink)).toEqual(['https://northwind.atlassian.net/browse/WEB-1']);
+  });
+});
+
+describe('what a sign-in cannot do is said', () => {
+  it.each(['linear', 'plane'] as const)('%s: a change from Dusk is refused with what to do instead, and nothing is sent', async (id) => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn(id);
+    await sync();
+    dusk.companies[id].calls.length = 0;
+    dusk.keyed.length = 0;
+    const name = id === 'linear' ? 'Linear' : 'Plane';
+    const { status, body } = await browser.ask<{ error: string }>('POST', `/api/trackers/${encodeURIComponent(items(id)[0].id)}/mutate`, { close: true });
+    expect(status).toBe(502);
+    expect(body.error).toBe(`Dusk only reads ${name} with this sign-in. Make the change in ${name}, or connect ${name} with a key.`);
+    expect(dusk.companies[id].calls).toEqual([]);
+    expect(dusk.keyed).toEqual([]);
+  });
+
+  it.each([
+    ['linear', { linearInitiatives: ['Launch'] }, 'Linear does not say which initiative an issue is in when it is read with a sign-in, and a workspace here needs that'],
+    ['plane', { planeModules: ['Launch'] }, 'Plane does not say which module an issue is in when it is read with a sign-in, and a workspace here needs that'],
+  ] as const)('%s: a workspace that picks issues by something the sign-in does not say gets none filed wrongly', async (id: SignInServiceId, selectors, summary) => {
+    await start({ workspaces: [
+      { id: 'tools', label: 'Tools', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear', 'plane'] },
+      { id: 'launch', label: 'Launch', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear', 'plane'], ...selectors },
+    ] as unknown as WorkspaceDefinition[] });
+    await new Browser(dusk).signIn(id);
+    await sync();
+    expect(items(id)).toEqual([]);
+    expect(health(`connector:${id}`)).toMatchObject({ summary: expect.stringContaining(summary), repairHint: expect.stringMatching(/^Connect (Linear|Plane) with a key in Settings, Connectors\.$/) });
+  });
+});

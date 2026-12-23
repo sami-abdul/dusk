@@ -69,6 +69,8 @@ export async function startSignInApp(options: SignInAppOptions = {}): Promise<Si
     return { status: 200, ok: true, body: JSON.stringify({ data: { viewer: { name: 'Dana Reyes' } }, username: 'dana.reyes', displayName: 'Dana Reyes', results: [] }) };
   };
   const start = () => createApp({
+    // With a key Plane is asked about once a second. Nothing here has to be spared.
+    trackerDeps: { plane: { paceMs: 0 } },
     dbPath: options.keep ? path.join(dir, 'inbox.sqlite') : ':memory:', disableTimer: true, webDistDir: path.join(dir, 'no-web-build'),
     configOverride: {
       port: PORT, host: '127.0.0.1', tailscaleUrl: REMOTE, apiToken: options.apiToken,

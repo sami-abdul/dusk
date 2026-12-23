@@ -144,8 +144,8 @@ describe('setup tools list and machine check', () => {
     expect(body.lastCheck.settingsFileServices).toEqual(['plane']);
     const byId = Object.fromEntries(body.services.map((s: { id: string }) => [s.id, s]));
     expect(byId.github.methods).toEqual(['gh_cli', 'api_key']);
-    // A key that is already here needs no trip to the browser. Without one, signing in comes first.
-    expect(byId.plane.methods).toEqual(['settings_file', 'sign_in', 'api_key']);
+    // Signing in comes first, also where a key was found.
+    expect(byId.plane.methods).toEqual(['sign_in', 'settings_file', 'api_key']);
     for (const id of ['linear', 'gitlab', 'jira']) expect(byId[id].methods).toEqual(['sign_in', 'api_key']);
     expect(byId.slack.methods).not.toContain('sign_in');
     expect(byId.linear.usedBy).toEqual(['Codex']);

@@ -335,6 +335,8 @@ export async function readPlane(config: TrackerConfig, key: string | Record<stri
   const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   const groups = new Groups('plane', config.workspaces);
   const root = config.planeBaseUrl.replace(/\/+$/, '');
+  // Plane's cloud shows its pages at another address than the one a key is sent to.
+  const shownAt = root.replace('//api.plane.so', '//app.plane.so');
   const slug = encodeURIComponent(config.planeWorkspaceSlug);
   const base = root + '/api/v1/workspaces/' + slug + '/';
   const byId = (row: { id?: unknown }) => (typeof row.id === 'string' ? row.id : null);
@@ -495,7 +497,7 @@ export async function readPlane(config: TrackerConfig, key: string | Record<stri
       }
       groups.add({
         id: row.id, issueKey: project.identifier + '-' + row.sequence_id, title: row.name,
-        url: root + '/' + slug + '/' + prefix + '/issues/' + encodeURIComponent(row.id),
+        url: shownAt + '/' + slug + '/' + prefix + '/issues/' + encodeURIComponent(row.id),
         stateName: state.name, stateGroup: category(state.group), stateColor: state.color ?? null,
         priority: row.priority || 'none', assigneeName: names?.join(', ') || null,
         labels: (row.labels ?? []).flatMap(l => typeof l === 'string' ? labels.get(l)?.name ?? [] : l.name),
