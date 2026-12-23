@@ -1,0 +1,85 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  forgetTyped,
+  markReplyOpened,
+  readDraftText,
+  readReply,
+  rememberTyped,
+  replyOpenedWith,
+  typedForOlderDraft,
+  writeDraftText,
+  writeReply,
+} from '@/lib/comms-typed';
+import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { draft, snapshotOf } from './comms-builders';
+
+function storage(): Storage {
+  const entries = new Map<string, string>();
+  return {
+    get length() {
+      return entries.size;
+    },
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => void entries.set(key, value),
+    removeItem: (key: string) => void entries.delete(key),
+    clear: () => entries.clear(),
+  };
+}
+
+describe('what was typed and not sent', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', { sessionStorage: storage(), localStorage: storage() });
+    vi.stubGlobal('sessionStorage', window.sessionStorage);
+    vi.stubGlobal('localStorage', window.localStorage);
+  });
+
+  // An agent that changes a draft files it under a new ID, in the same thread
+  let thread = 0;
+  let [first, second] = [draft({ id: 'x', contact: 'x' }), draft({ id: 'y', contact: 'y' })];
+  beforeEach(() => {
+    const threadId = `thread-${(thread += 1)}`;
+    first = draft({ id: `first-${thread}`, contact: 'Dana Reyes', threadId, text: 'Thursday works.' });
+    second = draft({ id: `second-${thread}`, contact: 'Dana Reyes', threadId, text: 'Thursday works for us.' });
+  });
+
+  it('stays with its draft, and says when the agent changed the words under it', () => {
+    writeDraftText(first, 'Thursday works, thank you.');
+    expect(readDraftText(first)).toEqual({ text: 'Thursday works, thank you.', sourceChanged: false });
+    expect(readDraftText({ ...first, fullText: 'Friday works.' })).toEqual({ text: 'Thursday works, thank you.', sourceChanged: true });
+    expect(readDraftText(second)).toEqual({ text: 'Thursday works for us.', sourceChanged: false });
+  });
+
+  it('is offered to the draft that takes the place of the one before', () => {
+    expect(typedForOlderDraft(second)).toBeNull();
+    writeDraftText(first, 'Thursday works, thank you.');
+    rememberTyped(first, { note: 'Mention the badges.' });
+    expect(typedForOlderDraft(first)).toBeNull();
+    expect(typedForOlderDraft(second)).toEqual({ itemId: first.id, text: 'Thursday works, thank you.', note: 'Mention the badges.' });
+    // Another person's draft in the same thread gets nothing
+    expect(typedForOlderDraft({ ...second, contact: 'Tom Becker' })).toBeNull();
+    forgetTyped(second);
+    expect(typedForOlderDraft(second)).toBeNull();
+    expect(readDraftText(first).text).toBe('Thursday works.');
+  });
+
+  it('is not offered when the agent took it over word for word', () => {
+    writeDraftText(first, second.fullText);
+    expect(typedForOlderDraft(second)).toBeNull();
+  });
+
+  it('goes along when its workspace gets another name', () => {
+    writeReply(first, 'My own answer');
+    markReplyOpened(first, new Set(['m1']));
+    writeDraftText(first, 'Thursday works, thank you.');
+    const moved = { ...first, workspace: 'northwind' };
+    preserveRetiredWorkspaceDrafts(
+      snapshotOf([first], { workspaces: [{ id: 'studio', label: 'Studio' }] }),
+      snapshotOf([moved], { workspaces: [{ id: 'northwind', label: 'Northwind' }] })
+    );
+    expect(readReply(moved)).toBe('My own answer');
+    expect([...replyOpenedWith(moved)!]).toEqual(['m1']);
+    expect(readDraftText(moved).text).toBe('Thursday works, thank you.');
+    expect(typedForOlderDraft({ ...second, workspace: 'northwind' })?.text).toBe('Thursday works, thank you.');
+  });
+});

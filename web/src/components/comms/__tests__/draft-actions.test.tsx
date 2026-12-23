@@ -1,0 +1,202 @@
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { sentNote, useDraftActions } from '@/components/comms/useDraftActions';
+import { CHECK_WAIT_MS, copyAfter, CopyHeld, copyDecision } from '@/components/comms/useLaterCheck';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { api, ApiError } from '@/lib/api';
+import { commsApi, type LaterCheck } from '@/lib/comms-api';
+import { sha256Hex } from '@/lib/draft-store';
+import { draft, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { installBrowser, mount } from './harness';
+
+const later: LaterCheck = { state: 'later', activity: { reason: 'user', messageId: 'later-1', excerpt: 'Wait, not Thursday.', at: null } };
+let count = 0;
+/** Each test gets a draft of its own, so nothing kept for one reaches the next. */
+const newDraft = () => draft({ id: `draft-${(count += 1)}`, contact: 'Dana Reyes', threadId: `thread-${count}`, text: 'Hi Dana, Thursday works for us. We keep Friday free.' });
+
+describe('a draft in the composer', () => {
+  let writeText: Mock<(text: string) => Promise<void>>;
+  let check: Mock<typeof commsApi.laterActivity>;
+  let confirm: Mock<typeof api.confirmComms>;
+
+  beforeEach(() => {
+    installBrowser();
+    writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    vi.spyOn(toast, 'success').mockReturnValue('ok');
+    vi.spyOn(toast, 'error').mockReturnValue('error');
+    vi.spyOn(toast, 'warning').mockReturnValue('warning');
+    check = vi.spyOn(commsApi, 'laterActivity').mockResolvedValue({ state: 'clear' }) as unknown as typeof check;
+    confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) }) as unknown as typeof confirm;
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  const open = async (item = newDraft()) => {
+    const [onSnapshot, onConfirmed] = [vi.fn(), vi.fn()];
+    const hook = await mount(() => useDraftActions({ item, stamp: '1', onSnapshot, onConfirmed }));
+    return { item, onSnapshot, onConfirmed, ...hook };
+  };
+  const confirmation = (item: ReturnType<typeof newDraft>, more = {}) => expect.objectContaining({
+    expectedBodyHash: sha256Hex(item.fullText), expectedContact: 'Dana Reyes', expectedChannel: 'WhatsApp', ...more,
+  });
+
+  it('copies the text on the screen once nothing came after it', async () => {
+    const { now } = await open();
+    await act(async () => now().setText('Hi Dana, Friday works.'));
+    await act(() => now().copy());
+    expect(writeText).toHaveBeenCalledWith('Hi Dana, Friday works.');
+    expect(now().copied).toBe(true);
+    expect(toast.success).toHaveBeenCalledWith('Draft copied', { description: 'Paste it into WhatsApp and send it yourself.' });
+  });
+
+  it('asks before it copies a draft that something came after, and remembers the answer', async () => {
+    check.mockResolvedValue(later);
+    const { now, item } = await open();
+    await act(() => now().copy());
+    expect(writeText).not.toHaveBeenCalled();
+    expect(now().laterAsk).toEqual({ mode: 'copy', check: later });
+
+    await act(async () => now().answerNo());
+    expect(now().laterAsk).toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
+
+    await act(() => now().copy());
+    await act(async () => now().answerYes());
+    expect(writeText).toHaveBeenCalledWith(item.fullText);
+    // The same later message is not asked about again, neither by Copy nor by the server
+    await act(() => now().copy());
+    expect(writeText).toHaveBeenCalledTimes(2);
+    await act(() => now().confirm());
+    expect(confirm).toHaveBeenCalledWith(item.id, 'approved_sent', undefined, confirmation(item, { sendAnyway: 'later-1' }));
+  });
+
+  it('asks again when another message came after the one that was answered', async () => {
+    check.mockResolvedValue(later);
+    const { now, item, again } = await open();
+    await act(() => now().copy());
+    await act(async () => now().answerYes());
+    check.mockResolvedValue({ state: 'later', activity: { ...later.activity, messageId: 'later-2' } });
+    await again(() => useDraftActions({ item, stamp: '2', onSnapshot: vi.fn(), onConfirmed: vi.fn() }));
+    await act(() => now().copy());
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(now().laterAsk).toMatchObject({ mode: 'copy', check: { activity: { messageId: 'later-2' } } });
+  });
+
+  it('asks before it copies a draft that is gone from T3, or that the agent knows as sent', async () => {
+    for (const state of ['gone', 'sent'] as const) {
+      check.mockResolvedValue({ state });
+      const { now } = await open();
+      await act(() => now().copy());
+      expect(now().laterAsk, state).toEqual({ mode: 'copy', check: { state } });
+    }
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it('copies and says so when T3 cannot be read', async () => {
+    check.mockRejectedValue(new ApiError('T3 is not running', 503));
+    const { now } = await open();
+    await act(() => now().copy());
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith('Draft copied', { description: expect.stringContaining('T3 could not be read') });
+  });
+
+  it('claims nothing with a server that has no such check', async () => {
+    check.mockRejectedValue(new ApiError('Not found', 404));
+    const { now } = await open();
+    await act(() => now().copy());
+    expect(toast.success).toHaveBeenCalledWith('Draft copied', { description: 'Paste it into WhatsApp and send it yourself.' });
+  });
+
+  it('waits three seconds for the answer and no longer', async () => {
+    vi.useFakeTimers();
+    check.mockReturnValue(new Promise(() => {}));
+    const { now } = await open();
+    let copied: Promise<void> | undefined;
+    await act(async () => void (copied = now().copy()));
+    await act(() => vi.advanceTimersByTimeAsync(CHECK_WAIT_MS - 50));
+    expect(writeText).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    await act(async () => copied);
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it('says after a confirmation which draft it was', async () => {
+    const { now, item, onConfirmed } = await open();
+    await act(() => now().confirm());
+    expect(toast.success).toHaveBeenCalledWith('Marked sent for Dana Reyes', { description: 'The agent knows: “Hi Dana, Thursday works for us. We keep Friday free.”' });
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledWith(item.id, 'approved_sent', undefined, confirmation(item));
+    expect(sentNote(item, 'Sent message to Dana: “Hi Dana, Thursday”')).toBe('The agent got: Sent message to Dana: “Hi Dana, Thursday”');
+    expect(sentNote({ ...item, threadId: null, fullText: `${'word '.repeat(40)}end` }, null)).toMatch(/^“word .*…”$/);
+  });
+
+  it('tells the agent once, however often it is asked to at the same time', async () => {
+    let answer!: (value: Awaited<ReturnType<typeof api.confirmComms>>) => void;
+    confirm.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { now, onConfirmed } = await open();
+    await act(async () => {
+      void now().confirm();
+      void now().confirm();
+    });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(onConfirmed).not.toHaveBeenCalled();
+    await act(async () => answer({ ok: true, snapshot: snapshotOf([]) }));
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it('repeats an unsure confirmation under the same request ID, and moves on to nobody meanwhile', async () => {
+    confirm.mockRejectedValueOnce(new ApiError('No answer', 504, true, false, true));
+    const { now, item, onConfirmed } = await open();
+    await act(async () => void (await now().confirm().catch(() => undefined)));
+    expect(now().uncertainConfirm).toBe(true);
+    expect(onConfirmed).not.toHaveBeenCalled();
+    await act(() => now().retryConfirm());
+    const [first, second] = confirm.mock.calls.map((call) => call[3]!);
+    expect(second.clientRequestId).toBe(first!.clientRequestId);
+    expect(second).toMatchObject({ confirmNotDelivered: true, expectedBodyHash: sha256Hex(item.fullText) });
+    expect(now().uncertainConfirm).toBe(false);
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the question of the server in place of a send, and sends after a yes', async () => {
+    const asks = new ApiError('Something came later', 409);
+    asks.laterActivity = later.activity;
+    confirm.mockRejectedValueOnce(asks);
+    const { now, item, onConfirmed } = await open();
+    await act(async () => void (await now().confirm().catch(() => undefined)));
+    expect(now().laterAsk).toMatchObject({ mode: 'send', activity: { messageId: 'later-1' } });
+    expect(onConfirmed).not.toHaveBeenCalled();
+    await act(async () => now().answerYes());
+    expect(confirm).toHaveBeenLastCalledWith(item.id, 'approved_sent', undefined, confirmation(item, { sendAnyway: 'later-1' }));
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('what Copy does with an answer', () => {
+  it('copies, copies unchecked, or asks', () => {
+    expect([null, { state: 'clear' } as const, { state: 'unknown' } as const, later, { state: 'gone' } as const, { state: 'sent' } as const].map(copyDecision))
+      .toEqual(['copy', 'copy', 'copy_unchecked', 'ask', 'ask', 'ask']);
+  });
+
+  it('puts nothing on the clipboard when it has to ask, also in a browser that takes a promise', async () => {
+    vi.stubGlobal('ClipboardItem', class {
+      constructor(readonly parts: Record<string, Promise<Blob>>) {}
+    });
+    const texts: string[] = [];
+    const clipboard = {
+      writeText: vi.fn(async () => {}),
+      write: vi.fn(async (items: { parts: Record<string, Promise<Blob>> }[]) => {
+        texts.push(await (await items[0]!.parts['text/plain']!).text());
+      }) as unknown as Clipboard['write'],
+    };
+    await expect(copyAfter('Hello', Promise.resolve(later), clipboard)).rejects.toBeInstanceOf(CopyHeld);
+    expect([texts, clipboard.writeText.mock.calls]).toEqual([[], []]);
+    expect(await copyAfter('Hello', Promise.resolve({ state: 'clear' }), clipboard)).toBe('copy');
+    expect(texts).toEqual(['Hello']);
+    vi.unstubAllGlobals();
+  });
+});

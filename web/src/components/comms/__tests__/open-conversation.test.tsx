@@ -1,0 +1,242 @@
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useArchive } from '@/components/comms/useArchive';
+import { useAskedConversation, type AskedOptions } from '@/components/comms/useAskedConversation';
+import { useNextUp } from '@/components/comms/useNextUp';
+import { useOpenConversation } from '@/components/comms/useOpenConversation';
+import type { AskedAnswer } from '@/components/comms/useWholePeople';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { api } from '@/lib/api';
+import { listPeople, type PeopleTab } from '@/lib/comms-people';
+import { sha256Hex } from '@/lib/draft-store';
+import type { CommsItem } from '@/lib/types';
+import { ago, chat, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { installBrowser, mount } from './harness';
+
+const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Thursday?']] });
+const mira = chat({ id: 'mira', contact: 'Mira Holt', lines: [[HOUR, 'them', 'Can you look?']] });
+const tom = chat({ id: 'tom', contact: 'Tom Becker', lines: [[2 * HOUR, 'them', 'Which port?']] });
+const closed = (item: CommsItem): CommsItem => ({ ...item, state: 'archived', updatedAt: ago(0) });
+
+beforeEach(() => {
+  installBrowser();
+  for (const kind of ['success', 'error', 'warning'] as const) vi.spyOn(toast, kind).mockReturnValue(kind);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('the conversation that is open', () => {
+  /** The hook over changing data, as the screen uses it. */
+  async function opened(comms: CommsItem[], { tab = 'waiting_on_you' as PeopleTab, selectedId = null as string | null, openFirst = true } = {}) {
+    const onSelectId = vi.fn();
+    const using = (items: CommsItem[], shown = tab) => () => {
+      const directory = directoryOf(items);
+      const hits = listPeople(directory, { tab: shown, channel: 'all', query: '', sort: 'newest' });
+      return { hits, open: useOpenConversation({ directory, items: directory.items, hits, tab: shown, selectedId, onSelectId, openFirst }) };
+    };
+    const hook = await mount(using(comms));
+    const name = () => hook.now().open.view?.person.name ?? null;
+    return { ...hook, onSelectId, name, change: (items: CommsItem[], shown?: PeopleTab) => hook.again(using(items, shown)) };
+  }
+
+  it('is the first person where there is room, and the choice of nobody until the operator touches it', async () => {
+    const view = await opened([dana, mira]);
+    expect(view.name()).toBe('Dana Reyes');
+    expect(view.onSelectId).not.toHaveBeenCalled();
+    await act(async () => view.now().open.pin());
+    expect(view.onSelectId).toHaveBeenCalledWith('dana');
+    expect((await opened([dana, mira], { openFirst: false })).name()).toBeNull();
+  });
+
+  it('stays when somebody else writes and takes the first place', async () => {
+    const view = await opened([dana, mira]);
+    await view.change([dana, chat({ id: 'mira', contact: 'Mira Holt', lines: [[1, 'them', 'Are you there?']] })]);
+    expect(view.now().hits[0]!.person.name).toBe('Mira Holt');
+    expect(view.name()).toBe('Dana Reyes');
+  });
+
+  it('stays on the screen when it closes, and says so', async () => {
+    const view = await opened([dana, mira]);
+    await view.change([closed(dana), mira]);
+    expect(view.name()).toBe('Dana Reyes');
+    expect(view.now().open.view!.status).toBe('archived');
+    expect(view.now().open.place).toBe(-1);
+    // Nothing of it is known any more: it stands as it last looked
+    await view.change([mira]);
+    expect(view.name()).toBe('Dana Reyes');
+    expect(view.now().open.view!.status).toBe('gone');
+  });
+
+  it('comes back to life when they write again', async () => {
+    const view = await opened([dana, mira]);
+    await view.change([closed(dana), mira]);
+    await view.change([chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Thursday?'], [0, 'them', 'Or Friday?']] }), mira]);
+    expect(view.now().open.view).toMatchObject({ status: 'open', person: { name: 'Dana Reyes', next: 'you' } });
+  });
+
+  it('walks on from where an answered person stood', async () => {
+    const view = await opened([dana, mira, tom]);
+    await act(async () => view.now().open.step(1));
+    expect(view.name()).toBe('Mira Holt');
+    await view.change([dana, closed(mira), tom]);
+    expect(view.now().open.canStep).toEqual({ prev: true, next: true });
+    await act(async () => view.now().open.step(1));
+    expect(view.name()).toBe('Tom Becker');
+    await act(async () => view.now().open.step(1));
+    expect(view.name()).toBe('Tom Becker');
+  });
+
+  it('keeps the person over a change of the tab, and turns to what puts them there', async () => {
+    const mail = draft({ id: 'mail', contact: 'Dana Reyes', channel: 'Outlook' });
+    const view = await opened([dana, mail, mira]);
+    expect(view.now().open.itemId).toBe('dana');
+    await view.change([dana, mail, mira], 'drafts');
+    await act(async () => view.now().open.settleIn(view.now().hits, 'drafts'));
+    expect([view.name(), view.now().open.itemId]).toEqual(['Dana Reyes', 'mail']);
+  });
+
+  it('is the one the app remembers, also when it is not on the open tab', async () => {
+    const answered = chat({ id: 'mira', contact: 'Mira Holt', lines: [[HOUR, 'me', 'Done']] });
+    const view = await opened([dana, answered], { selectedId: 'mira' });
+    expect(view.name()).toBe('Mira Holt');
+  });
+});
+
+describe('a conversation that a card or a link names', () => {
+  async function asking(options: Partial<AskedOptions>) {
+    const calls = { onFound: vi.fn(), onPointLost: vi.fn(), onJumpHandled: vi.fn() };
+    const full = (more: Partial<AskedOptions>): AskedOptions => ({
+      jumpRequest: null, directory: directoryOf([dana]), ask: async () => 'gone', ...calls, ...options, ...more,
+    });
+    const hook = await mount(() => useAskedConversation(full({})));
+    return { ...hook, ...calls, change: (more: Partial<AskedOptions>) => hook.again(() => useAskedConversation(full(more))) };
+  }
+  const jumpTo = (commsId: string, nonce = 1) => ({ commsId, nonce });
+
+  it('opens once per request, whatever arrives after', async () => {
+    const view = await asking({ jumpRequest: jumpTo('dana') });
+    expect(view.onFound).toHaveBeenCalledTimes(1);
+    expect(view.onFound).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'dana', from: 'link' }));
+    expect(view.onJumpHandled).toHaveBeenCalledTimes(1);
+    await view.change({ jumpRequest: jumpTo('dana'), directory: directoryOf([dana, mira]) });
+    expect(view.onFound).toHaveBeenCalledTimes(1);
+    await view.change({ jumpRequest: jumpTo('dana', 2) });
+    expect(view.onFound).toHaveBeenCalledTimes(2);
+  });
+
+  it('says that it is closed, and opens nothing in its place', async () => {
+    const view = await asking({ jumpRequest: jumpTo('dana'), directory: directoryOf([closed(dana), mira]) });
+    expect(view.onFound).not.toHaveBeenCalled();
+    expect(view.now().lost).toMatchObject({ itemId: 'dana', why: 'archived', person: null });
+    await act(async () => view.now().clear());
+    expect(view.now().lost).toBeNull();
+  });
+
+  it('asks the server before it says that something is gone', async () => {
+    let answer!: (value: AskedAnswer) => void;
+    const ask = vi.fn(() => new Promise<AskedAnswer>((resolve) => (answer = resolve)));
+    const view = await asking({ jumpRequest: jumpTo('older'), ask });
+    expect(view.now().lost).toMatchObject({ why: 'asking' });
+    await act(async () => answer('gone'));
+    expect(view.now().lost).toMatchObject({ itemId: 'older', why: 'gone' });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(view.onFound).not.toHaveBeenCalled();
+  });
+
+  it('can be tried again when the server did not answer', async () => {
+    const ask = vi.fn(async (): Promise<AskedAnswer> => 'failed');
+    const view = await asking({ jumpRequest: jumpTo('older'), ask });
+    expect(view.now().lost).toMatchObject({ why: 'unread' });
+    ask.mockResolvedValue({ item: closed(tom), person: directoryOf([tom]).people[0]! });
+    await act(async () => view.now().tryAgain());
+    expect(view.now().lost).toMatchObject({ why: 'archived', person: { name: 'Tom Becker' } });
+  });
+
+  it('leaves the open conversation alone when a point about the person leads nowhere', async () => {
+    const view = await asking({});
+    await act(async () => view.now().askFor('nowhere', 'm1'));
+    expect(view.onPointLost).toHaveBeenCalledTimes(1);
+    expect(view.now().lost).toBeNull();
+    await act(async () => view.now().askFor('dana', 'dana-m1'));
+    expect(view.onFound).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'dana', messageId: 'dana-m1', from: 'panel' }));
+  });
+});
+
+describe('send, then the next person', () => {
+  const hits = listPeople(directoryOf([dana, mira, tom]), { tab: 'all', channel: 'all', query: '', sort: 'newest' });
+  const using = (openPersonId: string, onOpen: () => void) => () =>
+    useNextUp({ hits, openPersonId, lastPlace: 0, inNeedsYou: new Set(), onOpen });
+
+  it('opens them after the send, and only when that was chosen', async () => {
+    vi.useFakeTimers();
+    const onOpen = vi.fn();
+    const view = await mount(using('person_dana', onOpen));
+    expect(view.now().next?.name).toBe('Mira Holt');
+    await act(async () => view.now().goOn());
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(onOpen).not.toHaveBeenCalled();
+
+    await act(async () => view.now().setThenNext(true));
+    await act(async () => view.now().goOn());
+    expect(onOpen).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ name: 'Mira Holt' }));
+  });
+
+  it('leaves someone alone who went on by themselves', async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem('ci.comms.thenNext', '1');
+    const onOpen = vi.fn();
+    const view = await mount(using('person_dana', onOpen));
+    await act(async () => view.now().goOn());
+    await view.again(using('person_tom', onOpen));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe('Archive', () => {
+  const answer = draft({ id: 'answer', contact: 'Dana Reyes' });
+  async function archiving(items: CommsItem[]) {
+    const [onSnapshot, onArchived] = [vi.fn(), vi.fn()];
+    const directory = directoryOf(items);
+    const hits = listPeople(directory, { tab: 'all', channel: 'all', query: '', sort: 'newest' });
+    const hook = await mount(() => {
+      const { view } = useOpenConversation({ directory, items: directory.items, hits, tab: 'all', selectedId: null, onSelectId: () => {}, openFirst: true });
+      return useArchive({ view, onSnapshot, onArchived });
+    });
+    return { ...hook, onArchived };
+  }
+
+  it('names what stood on the screen, for the messages and for the draft', async () => {
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    const view = await archiving([dana, answer]);
+    await act(async () => view.now()!.onAll());
+    expect(confirm.mock.calls.map(([id, action, , opts]) => [id, action, opts])).toEqual([
+      ['dana', 'archive', { expectedBodyHash: sha256Hex(dana.fullText), expectedEventId: 'dana-m1', expectedLastInboundAt: ago(30) }],
+      ['answer', 'archive', { expectedBodyHash: sha256Hex(answer.fullText), expectedEventId: null, expectedLastInboundAt: ago(10) }],
+    ]);
+    expect(view.onArchived).toHaveBeenCalledTimes(1);
+  });
+
+  it('can put away only the draft, when there is something else beside it', async () => {
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    const both = await archiving([dana, answer]);
+    await act(async () => both.now()!.onDrafts!());
+    expect(confirm.mock.calls.map(([id]) => id)).toEqual(['answer']);
+    expect((await archiving([answer])).now()!.onDrafts).toBeNull();
+    expect((await archiving([mira])).now()!.onDrafts).toBeNull();
+  });
+
+  it('stops at the first refusal and moves on to nobody', async () => {
+    const confirm = vi.spyOn(api, 'confirmComms').mockRejectedValue(new Error('A new message came in.'));
+    const view = await archiving([dana, answer]);
+    await act(async () => view.now()!.onAll());
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith('Not archived', { description: 'A new message came in.' });
+    expect(view.onArchived).not.toHaveBeenCalled();
+  });
+});
