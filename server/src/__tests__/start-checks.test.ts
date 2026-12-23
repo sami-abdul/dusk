@@ -5,6 +5,7 @@ import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
 import { t3StartLine } from '../adapters/t3-install.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
@@ -50,10 +51,17 @@ describe('what stands in the way of a start', () => {
     expect(await startProblem(at(free), dataDir)).toBeNull();
   });
 
+  it.each([80, 65_535])('names a port anyone can use when port %i is taken', async (port) => {
+    const taken = Object.assign(new Error('taken'), { code: 'EADDRINUSE', syscall: 'listen' });
+    const free = Number(/env COMMAND_INBOX_PORT=(\d+) pnpm start$/.exec((await explainStartError(taken, at(port), dataDir))!)?.[1]);
+    expect(free).toBeGreaterThan(1023);
+    expect(free).toBeLessThan(65_536);
+  });
+
   it('says it is Dusk itself when Dusk holds the port', async () => {
     const port = await listening(health(HEALTHY));
     expect(await startProblem(at(port), dataDir)).toBe(
-      `Dusk is already running, from another folder. Open http://127.0.0.1:${port}, or stop that copy first.`,
+      `Another copy of ${BRAND.name} already uses port ${port}. Open http://127.0.0.1:${port}, or stop that copy first.`,
     );
   });
 
@@ -62,8 +70,11 @@ describe('what stands in the way of a start', () => {
     fs.mkdirSync(dataDir);
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
     closers.push(() => other.kill());
-    noteRunning(dataDir, { pid: other.pid!, url: `http://127.0.0.1:${port}`, build: 'b1' });
-    expect(await startProblem(at(0), dataDir)).toBe(`Dusk is already running. Open http://127.0.0.1:${port} in your browser.`);
+    await noteRunning(dataDir, { pid: other.pid!, url: `http://127.0.0.1:${port}`, build: 'b1' });
+    expect(await startProblem(at(0), dataDir)).toBe(`${BRAND.name} is already running. Open http://127.0.0.1:${port} in your browser.`);
+    // One that a developer starts next to it leaves its note alone.
+    await noteRunning(dataDir, { pid: process.pid, url: 'http://127.0.0.1:8480', build: null });
+    expect(readRunning(dataDir)?.pid).toBe(other.pid);
 
     // The note of a copy that crashed names a process that is gone.
     const gone = new Promise((resolve) => other.once('exit', resolve));
@@ -104,23 +115,25 @@ describe('what stands in the way of a start', () => {
     expect(refusal).toBeInstanceOf(StartProblem);
     expect(await explainStartError(refusal, at(0), dataDir)).toMatch(/^Refusing to listen on 0\.0\.0\.0 without an access token\. /);
     expect(await explainStartError(new Error('something else'), at(0), dataDir)).toBeNull();
+    const elsewhere = Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'open', path: '/etc/shadow' });
+    expect(await explainStartError(elsewhere, at(0), dataDir)).toBeNull();
   });
 });
 
 describe('the note of where the server runs', () => {
-  it('is there while it runs, for its owner only, and gone after a clean stop', () => {
+  it('is there while it runs, for its owner only, and gone after a clean stop', async () => {
     fs.mkdirSync(dataDir);
     const mine = { pid: process.pid, url: localUrl(at(8480)), build: null };
-    noteRunning(dataDir, mine);
+    await noteRunning(dataDir, mine);
     expect(readRunning(dataDir)).toEqual(mine);
     expect(fs.statSync(path.join(dataDir, 'running.json')).mode & 0o777).toBe(0o600);
     forgetRunning(dataDir);
     expect(fs.readdirSync(dataDir)).toEqual([]);
   });
 
-  it('is left alone when another copy wrote it', () => {
+  it('is left alone when another copy wrote it', async () => {
     fs.mkdirSync(dataDir);
-    noteRunning(dataDir, { pid: process.ppid, url: localUrl(at(8480)), build: null });
+    await noteRunning(dataDir, { pid: process.ppid, url: localUrl(at(8480)), build: null });
     forgetRunning(dataDir);
     expect(readRunning(dataDir)?.pid).toBe(process.ppid);
   });

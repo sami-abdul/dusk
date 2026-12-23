@@ -4632,10 +4632,13 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
     } finally {
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
+      process.off('SIGHUP', shutdown);
     }
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  // A terminal that closes sends this to the server too, not only to the parent that `pnpm start` runs.
+  process.on('SIGHUP', shutdown);
 }
 
 /** Starts the server with the settings from this machine, as `pnpm start` does. */
@@ -4646,7 +4649,7 @@ export async function startServer(config: RuntimeConfig = loadConfig()): Promise
   await app.listen({ port: config.port, host: config.host });
   const { port } = app.server.address() as AddressInfo;
   const url = localUrl({ host: config.host, port });
-  noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
+  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
   console.log(`${BRAND.name} is running. Open ${url} in your browser.`);
   const t3 = t3InstallState(config);
   if (t3 !== 'ready') console.log(t3StartLine(t3));

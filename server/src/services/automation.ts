@@ -29,6 +29,8 @@ const PICKS_KEY = 'automation_plan_picks';
 const profileOnDisk = t3ProfileOnDisk;
 
 type Plan = Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>;
+/** The pick a run starts from, and the T3 profile it was read under. */
+type Basis = Plan & { profile: string };
 const NO_PLAN: Readonly<Plan> = { provider: '', model: '', effort: null };
 const STOPPED_CHANGED = 'The plan changed during this run, so tidying stopped. The next run uses the new plan.';
 const STOPPED_GONE = 'Something in this batch changed or was removed during the run, so it was not sent.';
@@ -305,16 +307,19 @@ export class AutomationService {
 
   /**
    * Whether a model call may go out now for a run that took `plan`, based on the pick `basis` it
-   * started from: nothing interrupted it, the T3 folder is still this inbox's profile, and the
-   * person's current pick is still that basis. The plan itself is that pick or a move from it.
+   * started from: nothing interrupted it, the T3 folder is still this inbox's profile and the one the
+   * run started under, and the person's current pick is still that basis. Two profiles may hold the
+   * same pick, so the plan alone does not show a switch. The plan itself is that pick or a move from it.
    */
-  private permit(basis: Plan | null, signal: AbortSignal): string | null {
+  private permit(basis: Basis | null, signal: AbortSignal): string | null {
     if (signal.aborted || this.stopping) return 'Tidying was interrupted.';
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
     const pick = this.currentPick();
     if (!pick) return 'No plan is picked for this T3 profile, so only the fixed rules ran.';
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
+    // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
+    if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
     return null;
   }
 
@@ -455,7 +460,7 @@ export class AutomationService {
     const runs: AutomationRunRecord[] = [];
     let plan: Plan | undefined;
     // The pick this run starts from. A model call goes out only while it is still the person's pick.
-    let basis: Plan | null = null;
+    let basis: Basis | null = null;
     for (const task of this.state.tasks) {
       if (this.stopping || (scheduled && (!this.state.enabled || !this.state.intervalMinutes))) break;
       if (taskId ? task.id !== taskId : !task.enabled) continue;
@@ -463,8 +468,9 @@ export class AutomationService {
       if (!plan) {
         const chosen = await this.choosePlan().catch(() => null);
         // Read after the wait, as choosePlan reads it: a pick made while T3 answered is this run's basis.
-        basis = this.currentPick();
-        plan = chosen ?? basis ?? NO_PLAN;
+        const pick = this.currentPick();
+        basis = pick && { ...pick, profile: profileOnDisk(this.config) };
+        plan = chosen ?? pick ?? NO_PLAN;
       }
       runs.push(await this.runOne(task, trigger, plan, basis));
     }
@@ -480,7 +486,7 @@ export class AutomationService {
     task: AutomationTaskConfig,
     trigger: AutomationRunRecord['trigger'],
     plan?: Plan,
-    basis: Plan | null = null
+    basis: Basis | null = null
   ) {
     const start = Date.now();
     const settings = { ...this.settings, ...plan };

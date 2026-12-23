@@ -43,7 +43,10 @@ export interface Running {
 
 const runningFile = (dataDir: string) => path.join(dataDir, 'running.json');
 
-export function noteRunning(dataDir: string, running: Running): void {
+/** Writes the note, unless it names another copy that still runs, such as a service next to `pnpm dev`. */
+export async function noteRunning(dataDir: string, running: Running): Promise<void> {
+  const other = readRunning(dataDir);
+  if (other && other.url !== running.url && (await isUp(other))) return;
   const file = runningFile(dataDir);
   try {
     // Written aside and renamed, so a reader never sees half of it.
@@ -102,7 +105,7 @@ export async function startProblem(config: Address, dataDir = DATA_DIR): Promise
 /** One line for an error a start ran into, or null when it is not a known one. */
 export async function explainStartError(err: unknown, config: Address, dataDir = DATA_DIR): Promise<string | null> {
   if (err instanceof StartProblem) return err.message;
-  const { code, errcode, syscall } = (err ?? {}) as { code?: unknown; errcode?: unknown; syscall?: unknown };
+  const { code, errcode, syscall, path: file } = (err ?? {}) as Record<'code' | 'errcode' | 'syscall' | 'path', unknown>;
   if (code === 'EADDRINUSE') return portInUse(config);
   if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND') {
     return `This computer has no address ${config.host}. Fix COMMAND_INBOX_HOST, or "host" in workspaces.json, or remove it to use 127.0.0.1.`;
@@ -113,7 +116,8 @@ export async function explainStartError(err: unknown, config: Address, dataDir =
   // SQLite's own codes, without their details: 8 read-only, 11 corrupt, 13 full, 14 cannot open, 26 not a database.
   const sqlite = code === 'ERR_SQLITE_ERROR' && typeof errcode === 'number' ? errcode & 0xff : null;
   if (code === 'ENOSPC' || sqlite === 13) return `The disk is full. Make room, then start ${BRAND.name} again.`;
-  if (['EACCES', 'EPERM', 'EROFS'].includes(String(code)) || sqlite === 8 || sqlite === 14) {
+  const refused = ['EACCES', 'EPERM', 'EROFS'].includes(String(code)) && String(file).startsWith(dataDir);
+  if (refused || sqlite === 8 || sqlite === 14) {
     return `${BRAND.name} cannot write to its data folder. If another user owns it, run: sudo chown -R "$(id -un)" "${dataDir}"`;
   }
   if (sqlite === 11 || sqlite === 26) {
@@ -132,10 +136,12 @@ async function isUp({ url }: Running): Promise<boolean> {
 
 async function portInUse(config: Address): Promise<string> {
   if (await answersAt(localUrl(config))) {
-    return `${BRAND.name} is already running, from another folder. Open ${localUrl(config)}, or stop that copy first.`;
+    return `Another copy of ${BRAND.name} already uses port ${config.port}. Open ${localUrl(config)}, or stop that copy first.`;
   }
-  let free = config.port + 1;
-  while (free < config.port + 20 && (await listenError({ ...config, port: free }))) free++;
+  // Never one that needs administrator rights, and never one past the last port.
+  const first = config.port < 1023 || config.port > 65_515 ? 8470 : config.port + 1;
+  let free = first;
+  while (free < first + 20 && (await listenError({ ...config, port: free }))) free++;
   return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} pnpm start`;
 }
 
