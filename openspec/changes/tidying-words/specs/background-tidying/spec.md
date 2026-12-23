@@ -1,0 +1,20 @@
+## ADDED Requirements
+
+### Requirement: Tidying Speaks Of Plans Only
+What a person reads about tidying in Settings, in Needs You and in the list of runs SHALL NOT mention the rules that run without a plan. While no plan is picked, it SHALL say that tidying waits for the pick and that nothing is sent to a model until then. While no plan can serve, it SHALL say so with the reason for each plan. A note saved by an earlier version that mentions those rules SHALL NOT be shown.
+
+#### Scenario: No plan picked
+- **WHEN** no plan is picked and one could tidy
+- **THEN** Settings and the Needs You card both say "Tidying waits for you to pick a plan. Nothing is sent to a model until you do."
+
+#### Scenario: No plan can serve
+- **WHEN** one plan is out of room and the other is signed out in T3
+- **THEN** Settings says that none of the plans can tidy right now, and the Needs You card names both plans with their reasons
+
+#### Scenario: A plan can serve again
+- **WHEN** one of those plans has room again
+- **THEN** the card closes and the note goes away
+
+#### Scenario: Update from an earlier version
+- **WHEN** the earlier version saved a note with the words "only the fixed rules run"
+- **THEN** Settings does not show it after the update, and the next pass writes a note of today

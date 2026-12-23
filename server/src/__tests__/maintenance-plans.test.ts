@@ -6,7 +6,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { OnboardingStore } from '../onboarding/store.js';
-import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
+import { AutomationService, NONE_NOTE, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
 import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
@@ -108,7 +108,7 @@ describe('tidying plan at run time', () => {
     automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
     expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
     const card = store.getCardById(PLAN_CARD_ID);
-    expect(card).toMatchObject({ status: 'open', title: 'Give tidying a subscription' });
+    expect(card).toMatchObject({ status: 'open', title: 'Give tidying a plan' });
     expect(card?.summary).toMatch(/Codex is signed out in T3; Claude is out of room/);
     await automation.choosePlan();
     expect(store.listCards('open').filter((c) => c.id === PLAN_CARD_ID)).toHaveLength(1);
@@ -118,6 +118,55 @@ describe('tidying plan at run time', () => {
     state = [limits('claude-main', 40), limits('codex-main', 10)];
     await automation.choosePlan();
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
+  });
+
+  it('speaks of plans only, never of the rules that run without one', async () => {
+    let state = [limits('claude-main', 70), limits('codex-main', 20)];
+    const { automation, store } = setup(() => state);
+    const card = (id: string) => {
+      const { title, summary, body } = store.getCardById(id)!;
+      return { title, summary, body };
+    };
+    await automation.choosePlan();
+    const waiting = card(PICK_CARD_ID);
+    expect(automation.settings.providerNote).toBe('Tidying waits for you to pick a plan. Nothing is sent to a model until you do.');
+    expect(waiting.summary).toBe(automation.settings.providerNote);
+
+    state = [limits('claude-main', 100), limits('codex-main', 10, { auth: 'unauthenticated' })];
+    await automation.choosePlan();
+    const none = card(PLAN_CARD_ID);
+    expect(automation.settings.providerNote).toBe(`None of your plans can tidy right now. ${BRAND.name} shows a card in Needs You until one can.`);
+    expect(none.summary).toBe('None of your plans can tidy right now: Codex is signed out in T3; Claude is out of room.');
+
+    // What a run says that finds no picked plan when it is about to ask.
+    const run = automation as unknown as { permit(basis: null, signal: AbortSignal): string | null };
+    const refused = run.permit(null, new AbortController().signal);
+    expect(refused).toMatch(/^No plan is picked/);
+
+    for (const text of [...Object.values(waiting), ...Object.values(none), automation.settings.providerNote, refused]) {
+      expect(text).not.toMatch(/\brules? (?:still |only )?r[ua]n|fixed rules|subscription/i);
+    }
+
+    // With room again the card closes and the note goes, also for a plan that was picked before.
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    await automation.choosePlan();
+    expect(automation.settings.providerNote).toBe(NONE_NOTE);
+    state = [limits('claude-main', 40)];
+    await automation.choosePlan();
+    expect(automation.settings.providerNote).toBeNull();
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('done');
+  });
+
+  it('drops a note in the words of an earlier version, and keeps any other', () => {
+    const store = new Store(':memory:');
+    const note = (providerNote: string) => {
+      store.setMeta('automation_settings', JSON.stringify({ providerNote }));
+      return new AutomationService(store, config(), () => ({}) as never).settings.providerNote;
+    };
+    expect(note('Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.')).toBeNull();
+    expect(note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`)).toBeNull();
+    const moved = 'Claude is out of room, so tidying used Codex this time. It goes back once the saved plan can serve.';
+    expect(note(moved)).toBe(moved);
   });
 
   it('keeps a plan the operator picks while T3 is still answering', async () => {

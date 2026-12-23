@@ -41,8 +41,12 @@ const STOPPED_GONE = 'Something in this batch changed or was removed during the 
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
 /** The Needs You card that asks the person to pick a plan while none is saved. */
 export const PICK_CARD_ID = 'auto-health:pick-tidying-plan';
-/** Settings' note while tidying waits for the person's pick. */
-export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.';
+/** Settings' note while tidying waits for the person's pick. The Needs You card says it too. */
+export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Nothing is sent to a model until you do.';
+/** Settings' note while no plan can serve. */
+export const NONE_NOTE = `None of your plans can tidy right now. ${BRAND.name} shows a card in Needs You until one can.`;
+/** What an earlier version said in its notes. The next pass writes today's words. */
+const OLD_NOTE = /\bfixed rules\b/;
 const PAUSED = 'Tidying is paused. ';
 
 /** Whether a settings change sets the plan: its provider, model or effort, or clears it. */
@@ -152,6 +156,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   const autoPicked = Boolean(options.provider || options.model) &&
     (chosen.provider !== options.provider || chosen.model !== options.model);
   if (autoPicked) Object.assign(options, NO_PLAN);
+  const note = typeof saved.providerNote === 'string' && !OLD_NOTE.test(saved.providerNote) ? saved.providerNote.slice(0, 400) : null;
   const plan: Plan = { provider: options.provider ?? '', model: options.model ?? '', effort: options.effort || null };
   const picks: Picks = { byProfile: storedPicks(store), newest: null };
   if (typeof chosen.profile === 'string') {
@@ -169,7 +174,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
     recentRuns: Array.isArray(saved.recentRuns) ? saved.recentRuns.slice(0, 20) : [],
     updatedAt: saved.updatedAt ?? null,
-    providerNote: autoPicked ? WAITING_NOTE : typeof saved.providerNote === 'string' ? saved.providerNote.slice(0, 400) : null,
+    providerNote: autoPicked ? WAITING_NOTE : note,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
     // Filled in from the folder each time the settings are read.
     profile: '',
@@ -331,7 +336,7 @@ export class AutomationService {
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
     const pick = this.currentPick();
-    if (!pick) return 'No plan is picked for this T3 profile, so only the fixed rules ran.';
+    if (!pick) return 'No plan is picked for this T3 profile, so no model was asked.';
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
     // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
     if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
@@ -397,7 +402,7 @@ export class AutomationService {
         this.suggest(null);
         this.closeCard(PICK_CARD_ID);
         this.raisePlanCard(ranked);
-        this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
+        this.note(NONE_NOTE);
       } else {
         // No plan in sight: an offer made earlier may be out of date, so none is shown.
         this.suggest(null);
@@ -417,13 +422,13 @@ export class AutomationService {
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
       this.raisePlanCard(ranked);
-      this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
+      this.note(NONE_NOTE);
       return rulesOnly;
     }
     this.closeCard(PLAN_CARD_ID);
     if (current?.quota.healthy) {
       // Back on the saved plan: a note about moving to another one is out of date.
-      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith('No T3 subscription')) this.note(null);
+      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote === NONE_NOTE) this.note(null);
       return saved;
     }
     const why = current ? planProblem(current) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
@@ -434,7 +439,7 @@ export class AutomationService {
 
   private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {
     const title = 'Pick a plan for tidying';
-    const summary = 'Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.';
+    const summary = WAITING_NOTE;
     // How much is left is said only as T3 says it now: this card stays open for days.
     const room = !live || best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
@@ -447,11 +452,9 @@ export class AutomationService {
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
     const reasons = ranked.slice(0, 4).map((c) => `${c.displayName} ${planProblem(c)}`);
-    const summary = ranked.length
-      ? `No T3 subscription can run background tidying: ${reasons.join('; ')}. The fixed rules still run.`
-      : 'No T3 subscription on this machine can run background tidying. The fixed rules still run.';
-    this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a subscription', summary,
-      summary + `\n\nSign in to a subscription in T3 or wait for its room to come back. Settings shows the plan ${BRAND.name} uses.`);
+    const summary = `None of your plans can tidy right now: ${reasons.join('; ')}.`;
+    this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
+      summary + `\n\nSign in to one of them in T3, or wait until one has room again. Settings shows the plan ${BRAND.name} uses.`);
   }
 
   private upsertHealthCard(
