@@ -660,6 +660,7 @@
 .onb-live-dot[data-state="connected"] { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .onb-live-dot[data-state="connecting"] { background: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .onb-live-dot[data-state="read_only"],
+.onb-live-dot[data-state="history"],
 .onb-live-dot[data-state="refused"] { background: var(--u-high); box-shadow: 0 0 0 3px var(--u-high-soft); }
 
 .onb-segment {

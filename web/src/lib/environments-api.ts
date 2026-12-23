@@ -1,7 +1,7 @@
 import {
   BRAND, routeLabel,
-  type EnvironmentList, type EnvironmentPatch, type EnvironmentSource, type EnvironmentView, type PairRequest,
-  type RouteKind, type SetupMap,
+  type EnvironmentDisconnected, type EnvironmentList, type EnvironmentPaired, type EnvironmentPatch, type EnvironmentSource,
+  type EnvironmentView, type PairRequest, type RouteKind, type SetupMap,
 } from '@dusk/shared';
 import { ApiError, apiFetch } from './api';
 import type { ThreadMessageItem } from './types';
@@ -27,6 +27,9 @@ export function openThread(link: string, source: unknown) {
   return 'https://app.t3.codes/threads/' + encode(parts[1]) + '/' + encode(parts[2]);
 }
 
+/** The ID of the ask a card shows, for a reply to it. A card keeps its own ID when another ask takes it over. */
+export const askKey = (source: Source) => `@${source.environmentId}/${source.threadId}/${source.askId}`;
+
 const base = '/api/environments';
 /** How long the server may take to say how the machines stand, before it counts as not answering. */
 const ANSWER_MS = 15_000;
@@ -35,7 +38,7 @@ const post = <T>(url: string, body: unknown = {}, signal?: AbortSignal) =>
   apiFetch<T>(base + url, { method: 'POST', body: JSON.stringify(body), signal });
 export const environmentsApi = {
   list: () => apiFetch<MachineList>(base),
-  pair: (input: PairRequest) => post<{ environment: Machine }>('/pair', input),
+  pair: (input: PairRequest) => post<EnvironmentPaired>('/pair', input),
   /** Every machine this app can see, this device first, each with how it stands. */
   setupMap: () => apiFetch<SetupMap>(base + '/setup-map', { signal: AbortSignal.timeout(ANSWER_MS) }),
   scanTailnet: () => post<SetupMap>('/scan-tailnet'),
@@ -44,7 +47,7 @@ export const environmentsApi = {
   patch: (id: string, patch: Patch) => apiFetch<{ environment: Machine }>(base + path(id), {
     method: 'PATCH', body: JSON.stringify(patch),
   }),
-  disconnect: (id: string) => apiFetch(base + path(id), { method: 'DELETE', body: '{}' }),
+  disconnect: (id: string) => apiFetch<EnvironmentDisconnected>(base + path(id), { method: 'DELETE', body: '{}' }),
   probe: (id: string) => post(path(id) + '/probe'),
   probeAll: () => post<MachineList>('/probe-all'),
   test: (id: string) => post<{ canDispatch: boolean }>(path(id) + '/test-dispatch'),

@@ -9,6 +9,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./badges": {
+      "types": "./dist/badges.d.ts",
+      "default": "./dist/badges.js"
+    },
     "./brand": {
       "types": "./dist/brand.d.ts",
       "default": "./dist/brand.js"
@@ -52,6 +56,10 @@
     "./later-activity": {
       "types": "./dist/later-activity.d.ts",
       "default": "./dist/later-activity.js"
+    },
+    "./about": {
+      "types": "./dist/about.d.ts",
+      "default": "./dist/about.js"
     }
   },
   "scripts": {

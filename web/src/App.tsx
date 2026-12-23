@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BRAND, brandPageTitle } from '@dusk/shared';
+import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -51,6 +51,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useRenewedAlerts } from '@/hooks/usePushNotifications';
+import { useOffline } from '@/hooks/useServerReach';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -81,6 +82,7 @@ import {
 import { areAllContextsHidden } from '@/lib/contexts-api';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
+import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
@@ -242,40 +244,11 @@ export function App() {
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
   const hasSnapshotRef = useRef(false);
   hasSnapshotRef.current = snapshot !== null;
-  const retiredBootIdsRef = useRef<Set<string>>(new Set());
-  const setSnapshot = useCallback((next: DashboardSnapshot) => {
-    if (!isValidDashboardSnapshot(next)) return;
-    setSnapshotRaw((prev) => {
-      if (!prev) return next;
-      const prevBoot = prev.serverBootId;
-      const nextBoot = next.serverBootId;
-      if (prevBoot && nextBoot) {
-        if (nextBoot === prevBoot) {
-          if (
-            typeof prev.snapshotSeq === 'number' &&
-            typeof next.snapshotSeq === 'number' &&
-            next.snapshotSeq < prev.snapshotSeq
-          ) {
-            return prev;
-          }
-          return next;
-        }
-        // Reject late responses belonging to an earlier server boot that has already been superseded.
-        if (retiredBootIdsRef.current.has(nextBoot)) {
-          return prev;
-        }
-        const prevTime = Date.parse(prev.syncedAt);
-        const nextTime = Date.parse(next.syncedAt);
-        if (Number.isFinite(prevTime) && Number.isFinite(nextTime) && nextTime < prevTime) {
-          retiredBootIdsRef.current.add(nextBoot);
-          return prev;
-        }
-        retiredBootIdsRef.current.add(prevBoot);
-        return next;
-      }
-      return next;
-    });
+  const endedStartsRef = useRef<Set<string>>(new Set());
+  const takeSnapshot = useCallback((next: DashboardSnapshot, isLive: boolean) => {
+    if (isValidDashboardSnapshot(next)) setSnapshotRaw((shown) => laterSnapshot(shown, next, endedStartsRef.current, isLive));
   }, []);
+  const setSnapshot = useCallback((next: DashboardSnapshot) => takeSnapshot(next, false), [takeSnapshot]);
   const [error, setError] = useState<string | null>(null);
   const [bootStalled, setBootStalled] = useState(false);
   const lastBadSseNoticeMsRef = useRef(0);
@@ -349,6 +322,7 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  const offline = useOffline(sseDisconnected);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -654,7 +628,7 @@ export function App() {
           const firstSse = !receivedSse;
           receivedSse = true;
           markSnapshotDelivered();
-          setSnapshot(next);
+          takeSnapshot(next, true);
           notifyLiveSnapshot(next);
           setAuthRequired(false);
           setError(null);
@@ -718,7 +692,7 @@ export function App() {
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
       stopSse();
     };
-  }, [authNonce, authRequired, setSnapshot, refreshProviderCatalog]);
+  }, [authNonce, authRequired, setSnapshot, takeSnapshot, refreshProviderCatalog]);
 
   // Listen for service-worker notification click deep-links
   useEffect(() => {
@@ -853,10 +827,9 @@ export function App() {
   const handleJumpToComms = useCallback(
     (commsId: string) => {
       if (snapshot) {
-        const item = snapshot.comms.find((c) => c.id === commsId);
-        if (item && workspaceFilter !== 'all' && item.workspace !== workspaceFilter) {
-          setWorkspaceFilter('all');
-        }
+        const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
+          ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
+        if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, nonce: Date.now() });
@@ -1318,6 +1291,14 @@ export function App() {
                     onSelectId={setSelectedCommsId}
                     onSnapshot={setSnapshot}
                     onBusyChange={setCommsBusy}
+                    nowMs={clockMs}
+                    offline={offline}
+                    syncing={syncing}
+                    onSync={() => void handleSync()}
+                    onWorkspaceFilter={setWorkspaceFilter}
+                    onOpenConnectors={openConnectors}
+                    onLeave={() => setView('inbox')}
+                    onCover={setBarsCovered}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

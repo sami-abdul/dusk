@@ -1,5 +1,5 @@
 import type { SetupMapMachine } from '@dusk/shared';
-import { isConnected, isConnecting } from '@/lib/machines';
+import { isConnecting, isRead } from '@/lib/machines';
 
 /*
  * What step 2's buttons do. Nothing here goes on without a machine unless its button says so.
@@ -21,12 +21,12 @@ export type MainPress =
   | { kind: 'wait'; label: string }
   /** Goes to the next step, with every machine connected. */
   | { kind: 'continue'; label: string }
-  /** Goes to the next step without the machines it names, because nothing here can connect them. */
+  /** Goes to the next step without what it names, because no press can put that right. */
   | { kind: 'without'; label: string };
 
 export interface ConnectPlan {
   main: MainPress;
-  /** The other button, which goes on without the machines it names. Null when nothing would be left out. */
+  /** The other button, which goes on without the machines or the replies it names. Null when nothing would be left out. */
   without: string | null;
 }
 
@@ -35,18 +35,29 @@ export const REPLAY_PLAN: ConnectPlan = { main: { kind: 'continue', label: 'Cont
 
 /**
  * Whether setup waits for a machine: this device, one that was connected before, and one this
- * device's T3 links to, for as long as something here can still connect it. A machine that only
- * another machine or a scan knows is offered and not waited for.
+ * device's T3 links to, for as long as something here can still connect it. One that can be read and
+ * not answered is not done either. A machine that only another machine or a scan knows is offered and
+ * not waited for.
  */
 function holds({ source, paired, via, connection: { state, fix } }: SetupMapMachine): boolean {
-  if (state === 'connected' || state === 'read_only' || state === 'off') return false;
+  if (state === 'connected' || state === 'off') return false;
   return source === 'this_device' || state === 'connecting' || (fix !== null && (paired || (source === 'linked' && !via)));
 }
+
+const isReadOnly = ({ connection }: SetupMapMachine) => connection.state === 'read_only';
 
 /** A machine as a button names it. */
 const named = (machine: SetupMapMachine) => (machine.source === 'this_device' ? 'this device' : machine.label);
 
 const several = (machines: readonly SetupMapMachine[]) => (machines.length === 1 ? named(machines[0]) : `${machines.length} machines`);
+
+/** The words that go on without these: without the machine, or, when its threads show already, without its replies alone. */
+function goOnWithout(left: readonly SetupMapMachine[], machines: readonly SetupMapMachine[]): string {
+  const read = left.filter(isRead).length;
+  if (read === left.length) return `Go on without replies to ${several(left)}`;
+  if (read) return 'Go on as they are';
+  return `Go on without ${machines.some(isRead) ? several(left) : 'connecting'}`;
+}
 
 export function connectPlan({ machines, looking, lost }: {
   /** Null until the server has answered. */
@@ -61,12 +72,15 @@ export function connectPlan({ machines, looking, lost }: {
     };
   }
   const left = machines.filter(holds);
-  const without = !left.length ? null : `Go on without ${machines.some(isConnected) ? several(left) : 'connecting'}`;
+  const without = left.length ? goOnWithout(left, machines) : null;
   if (left.some(isConnecting)) return { main: { kind: 'wait', label: 'Connecting…' }, without };
   const press = left.filter((m) => m.connection.fix === 'press');
-  const ready = press.filter((m) => m.connection.state === 'ready');
+  const next = press.filter((m) => m.connection.state === 'ready' || isReadOnly(m));
   const ids = (list: readonly SetupMapMachine[]) => list.map((m) => m.environmentId);
-  if (ready.length) return { main: { kind: 'connect', ids: ids(ready), label: `Connect ${several(ready)}` }, without };
+  if (next.length) {
+    const label = `${next.every(isReadOnly) ? 'Allow replies on' : 'Connect'} ${several(next)}`;
+    return { main: { kind: 'connect', ids: ids(next), label }, without };
+  }
   if (press.length) return { main: { kind: 'connect', ids: ids(press), label: 'Try again' }, without };
   if (without) return { main: { kind: 'without', label: without }, without: null };
   // More machines may come, and going on now would leave them out without a word.

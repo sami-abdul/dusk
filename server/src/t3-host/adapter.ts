@@ -131,7 +131,7 @@ const holdsMessage = ({ messages, runs }: Projection, id: string) =>
 export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId' | 'runStartedAt'> };
 
 /** Why a reply to a machine that an earlier version paired for reading alone does not go out. */
-const READ_ONLY = 'This machine can be read, but not answered. Open Settings, Connections and press Allow replies.';
+const READ_ONLY = 'This machine can be read, but not answered. Open Settings, Connections to allow replies.';
 
 /** Who gave an address of a machine: this device's T3 in its link, or the machine's own T3. */
 export type AddressSource = 'link' | 'machine' | 'connect';
@@ -227,7 +227,7 @@ export class T3HostAdapter {
     this.linksAt = Date.now();
     const done: Promise<void> = client.peerLinks(() => this.peerLinks).then((links) => {
       if (client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks) return;
-      this.links = links.slice(0, 50).flatMap((link) => readLinked(link, this.config.allowInsecureLan) ?? []);
+      this.links = links.flatMap((link) => readLinked(link, this.config.allowInsecureLan) ?? []);
       // Names alone say nothing about where the machines are, unless there are none.
       this.linksDetailed = !links.length || links.some((link) => link.status !== 'unknown');
       this.linksRead = true;
@@ -271,17 +271,22 @@ export class T3HostAdapter {
     return !scopes || scopes.includes('orchestration:operate');
   }
 
+  /** Every session of this machine that T3 may still take, once each. The one in use comes first. */
+  sessions(): AuthSession[] {
+    const all = this.host.routes.filter((r) => r.mode === 'rpc' && r.health !== 'unauthorized')
+      .sort((a, b) => Number(b === this.active) - Number(a === this.active))
+      .flatMap((route) => {
+        try { return this.store.session(this.host, route.kind); } catch { return []; }
+      });
+    return all.filter((session, i) => session.expiresAt > Date.now() && all.findIndex(({ token }) => token === session.token) === i);
+  }
+
   /**
    * The session the machine's routes share: the one in use, else one T3 has not refused. All of a
    * machine's addresses reach the same T3, which takes the session on each.
    */
   session(): AuthSession | null {
-    const routes = this.host.routes.filter((r) => r.mode === 'rpc' && r.health !== 'unauthorized')
-      .sort((a, b) => Number(b === this.active) - Number(a === this.active));
-    for (const route of routes) {
-      try { return this.store.session(this.host, route.kind); } catch { /* The next route's may be readable. */ }
-    }
-    return null;
+    return this.sessions()[0] ?? null;
   }
 
   /** Every address T3 gave for this machine, once each, https before plain http. */

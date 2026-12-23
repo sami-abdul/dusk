@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BRAND } from '../../../packages/shared/src/brand.ts';
+import { PUSH_HOST, openAlert, subscription } from './alerts.mjs';
 import { T3Client } from './t3.mjs';
 
 const exec = promisify(execFile);
@@ -128,7 +129,7 @@ export function programs(setting = process.env.T3_RIG_PROGRAM) {
  * The rig's own copies, on this host only. T3 updates itself and deletes a version, also while a rig
  * runs on it, and a machine whose program is gone can start nothing any more.
  */
-const KEPT = path.join(STATE, 'programs');
+export const KEPT = path.join(STATE, 'programs');
 
 function keep({ version, file }) {
   const own = path.join(KEPT, version, 't3');
@@ -153,6 +154,12 @@ function forgetPrograms() {
   }
 }
 
+/** What a rig can run on here: the programs the setting names and the rig's own copies, newest first of each. */
+export function allPrograms(setting = process.env.T3_RIG_PROGRAM) {
+  const named = programs(setting);
+  return [...named, ...programs(KEPT).filter((own) => !named.some((one) => one.version === own.version))];
+}
+
 /** The program a person asked for: a path, or the start of a version such as `0.1.17`. */
 export function program(wanted, setting = process.env.T3_RIG_PROGRAM) {
   if (wanted && wanted.includes('/')) {
@@ -160,15 +167,15 @@ export function program(wanted, setting = process.env.T3_RIG_PROGRAM) {
     if (!one) throw new RigError(`No T3 program at ${wanted}.`);
     return one;
   }
-  const known = programs(setting);
-  if (!known.length) {
-    throw new RigError('No T3 program. Set T3_RIG_PROGRAM to T3\'s program file for Linux, or to a folder of versions such as ~/.t3/runtime/versions.');
-  }
-  const all = [...known, ...programs(KEPT).filter((own) => !known.some((one) => one.version === own.version))];
-  const match = wanted ? all.find((one) => one.version === wanted) ?? all.find((one) => one.version.startsWith(wanted)) : known[0];
+  // The rig's own copies do not stand in for a setting with a mistake in it.
+  if (setting && !programs(setting).length) throw new RigError(`T3_RIG_PROGRAM names no T3 program: ${setting}`);
+  const all = allPrograms(setting);
+  if (!all.length) throw new RigError(`No T3 program. ${NO_PROGRAM}`);
+  const match = wanted ? all.find((one) => one.version === wanted) ?? all.find((one) => one.version.startsWith(wanted)) : all[0];
   if (!match) throw new RigError(`No T3 ${wanted}. This host has ${all.map((one) => one.version).join(' and ')}.`);
   return match;
 }
+export const NO_PROGRAM = 'Set T3_RIG_PROGRAM to T3\'s program file for Linux, or to a folder of versions such as ~/.t3/runtime/versions, or download one with: node scripts/t3-rig/rig.mjs fetch';
 
 /* ---------- One rig ---------- */
 
@@ -301,10 +308,12 @@ export class Rig {
   }
 
   /**
-   * `t3` names T3's version for each machine, `machines` says how many there are, and `idle` after
-   * how many minutes without use the rig goes down by itself, 0 for never.
+   * `t3` names T3's version for each machine, `machines` says how many there are, `routes` what the
+   * links carry, and `idle` after how many minutes without use the rig goes down by itself, 0 for
+   * never. `reader` is false for no history reader, and `own` for the rig's small one instead of
+   * this host's.
    */
-  async up({ t3 = {}, machines, dusk, reader = true, insecureLan = false, idle = 20, say = () => undefined } = {}) {
+  async up({ t3 = {}, machines, routes, dusk, reader = true, insecureLan = false, idle = 20, say = () => undefined } = {}) {
     const count = machines ?? (fs.existsSync(this.file) ? this.machines.length : 2);
     if (!(count >= 2 && count <= MACHINES.length)) throw new RigError(`A rig has 2 to ${MACHINES.length} machines.`);
     if (!(idle === 0 || idle >= 1)) throw new RigError('Say after how many minutes without use the rig goes down, at least 1, or 0 for never.');
@@ -319,7 +328,7 @@ export class Rig {
     await this.#inTurn(say, async () => {
       // A person can build their folder again during the wait, so it is looked at once more.
       const now = build && !build.commit ? await duskBuild(build.folder) : build;
-      await this.#raise({ names, wanted, image, dusk: now, reader, insecureLan, idle, say });
+      await this.#raise({ names, wanted, image, routes, dusk: now, reader, insecureLan, idle, say });
     });
   }
 
@@ -338,10 +347,10 @@ export class Rig {
     throw new RigError('This host has no room for another rig. Stop one with: down --rig <name>');
   }
 
-  async #raise({ names, wanted, image, dusk, reader, insecureLan, idle, say }) {
+  async #raise({ names, wanted, image, routes, dusk, reader, insecureLan, idle, say }) {
     if (!fs.existsSync(this.file)) await this.#place();
     this.save({
-      image, machines: names, t3: wanted, reader: reader ? historyReader() : null, insecureLan, idle,
+      image, machines: names, t3: wanted, reader: reader === 'own' ? reader : reader ? historyReader() : null, insecureLan, idle,
       cut: Object.fromEntries(names.map((machine) => [machine, []])),
     });
     this.use({ fresh: true });
@@ -362,7 +371,7 @@ export class Rig {
     await this.#createDoor();
     await Promise.all(names.map((machine) => this.startT3(machine)));
     for (const machine of names) await this.#name(machine);
-    for (const machine of names.slice(1)) await this.link(machine, say);
+    for (const machine of names.slice(1)) await this.link(machine, say, routes);
     if (dusk) await this.startDusk();
   }
 
@@ -402,8 +411,9 @@ export class Rig {
       const reader = `${HOME}/.local/bin/t3-history`;
       fs.rmSync(path.join(home, '.local', 'bin', 't3-history'), { force: true });
       if (this.info.reader) {
-        fs.writeFileSync(path.join(home, '.local', 'bin', 't3-history'),
-          `#!/bin/sh\nPYTHONPATH=/opt/t3-history exec /usr/bin/python3 -m wattson_rulebook.t3history "$@"\n`, { mode: 0o755 });
+        const start = this.info.reader === 'own' ? 'exec node --disable-warning=ExperimentalWarning /rig/t3-history.mjs'
+          : 'PYTHONPATH=/opt/t3-history exec /usr/bin/python3 -m wattson_rulebook.t3history';
+        fs.writeFileSync(path.join(home, '.local', 'bin', 't3-history'), `#!/bin/sh\n${start} "$@"\n`, { mode: 0o755 });
       }
       // Dusk's own settings file names the reader. The rest of the file is the person's to change.
       const current = fs.existsSync(config) ? JSON.parse(fs.readFileSync(config, 'utf8')) : {};
@@ -419,12 +429,17 @@ export class Rig {
   /** An authority of the rig's own, and one certificate for each machine's https names. */
   async #certificates() {
     const dir = path.join(this.dir, 'tls');
-    const missing = this.machines.filter((machine) => !fs.existsSync(path.join(dir, machine, 'cert.pem')));
+    const names = (machine) => `subjectAltName=${[
+      this.address(machine, 'tailscale').host, this.address(machine, 'connect').host, `${machine}.local`, machine, ...(machine === 'laptop' ? [PUSH_HOST] : []),
+    ].map((name) => `DNS:${name}`).join(',')}\n`;
+    const named = (machine) => path.join(dir, `${machine}.cnf`);
+    const missing = this.machines.filter((machine) => !fs.existsSync(path.join(dir, machine, 'cert.pem')) || fs.readFileSync(named(machine), 'utf8') !== names(machine));
     if (!missing.length) return;
     for (const machine of missing) {
       fs.mkdirSync(path.join(dir, machine), { recursive: true });
-      const names = [this.address(machine, 'tailscale').host, this.address(machine, 'connect').host, `${machine}.local`, machine];
-      fs.writeFileSync(path.join(dir, `${machine}.cnf`), `subjectAltName=${names.map((name) => `DNS:${name}`).join(',')}\n`);
+      // An old one goes first, so it is not taken for the new one when making that fails.
+      fs.rmSync(path.join(dir, machine, 'cert.pem'), { force: true });
+      fs.writeFileSync(named(machine), names(machine));
     }
     await docker(['run', '--rm', ...userArgs(await rootless()), '--network', 'none', '-v', `${dir}:/tls`, this.info.image, 'sh', '-ec', `
       cd /tls
@@ -444,6 +459,8 @@ export class Rig {
       ...['tailscale', 'connect'].map((route) => `${this.address(m, route).host}:${this.address(m, route).ip}`),
       `${m}.local:${this.address(m, 'lan').ip}`,
     ]);
+    // The alerts Dusk sends end on its own machine.
+    if (machine === 'laptop') hosts.push(`${PUSH_HOST}:127.0.0.1`);
     const mounts = [
       `${this.home(machine)}:${HOME}`,
       `${t3[machine].file}:${HOME}/.t3/runtime/versions/${t3[machine].version}/t3:ro`,
@@ -451,7 +468,7 @@ export class Rig {
       `${path.join(this.dir, 'tls', machine)}:/rig-tls:ro`,
       `${this.agentDir(machine)}:/rig-agent`,
       `${path.join(this.dir, 'used')}:/rig-used:ro`,
-      ...(machine === 'laptop' && reader ? reader.map((file) => `${file}:/opt/t3-history/wattson_rulebook/${path.basename(file)}:ro`) : []),
+      ...(machine === 'laptop' && Array.isArray(reader) ? reader.map((file) => `${file}:/opt/t3-history/wattson_rulebook/${path.basename(file)}:ro`) : []),
     ];
     const onTailnet = (one) => ({ name: one, dns: this.address(one, 'tailscale').host, ip: this.address(one, 'tailscale').ip });
     const front = { t3Port: T3_PORT, doorAddress: this.door(machine), duskPort: machine === 'laptop' ? ports.dusk : null };
@@ -599,8 +616,8 @@ export class Rig {
     const { environmentId } = await this.identity(machine);
     if ((await this.links()).some((link) => link.environmentId === environmentId)) return;
     const { credential } = await this.code(machine, { label: 'Laptop' });
-    // T3 refuses a plain http address here, so a link carries https ones.
-    const urls = routes.map((route) => this.address(machine, route).url);
+    // T3 refuses a plain http address here, so a link carries https ones, on the home network too.
+    const urls = routes.map((route) => (route === 'lan' ? `https://${machine}.local` : this.address(machine, route).url));
     say(await this.t3('laptop', ['environment', 'link', urls[0], ...urls.slice(1).flatMap((url) => ['--url', url]), '--pairing-code', credential, '--access', 'full-access']));
   }
 
@@ -708,6 +725,28 @@ export class Rig {
       if (error.status !== 404) throw error;
       await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
     }
+  }
+
+  /**
+   * Turns Dusk's alerts on, as its page does in a browser. The page says it again each time it opens,
+   * and after some updates Dusk sends that browser nothing until it did.
+   */
+  async wantAlerts() {
+    const wanted = this.info.alerts ?? subscription();
+    await this.dusk('/api/push/subscribe', { method: 'POST', body: wanted.body });
+    this.save({ alerts: wanted });
+    const { pushStatus } = await this.dusk('/api/snapshot');
+    if (!pushStatus.subscriptionCount) throw new RigError(`${BRAND.name} has no browser that it sends alerts to.`);
+  }
+
+  /** The alerts Dusk sent, oldest first, with the title and the words a person sees. */
+  alerts() {
+    const dir = path.join(this.agentDir('laptop'), 'alerts');
+    const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.json')).sort() : [];
+    return files.map((name) => {
+      const { at, body } = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      return { at, ...openAlert(Buffer.from(body, 'base64'), this.info.alerts) };
+    });
   }
 
   /* ---------- Faults ---------- */
@@ -930,7 +969,7 @@ const rootless = async () => (rootlessDocker ??= (await docker(['info', '--forma
 const userArgs = (isRootless) => (isRootless ? [] : ['--user', `${process.getuid()}:${process.getgid()}`]);
 
 /** The image, named by what goes into it, built the first time it is needed. */
-async function ensureImage(say) {
+export async function ensureImage(say = () => undefined) {
   const hash = createHash('sha256');
   for (const file of ['Dockerfile', 'machine/node-pty/index.js', 'machine/node-pty/package.json']) hash.update(fs.readFileSync(path.join(HERE, file)));
   const base = process.env.T3_RIG_BASE ?? '';
@@ -971,8 +1010,22 @@ export async function duskBuild(source, say = () => undefined) {
     return { folder, label: `folder at ${commit}` };
   }
   const repo = process.env.T3_RIG_REPO ?? process.cwd();
-  const commit = await exec('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${source}^{commit}`]).then((r) => r.stdout.trim(), () => null);
-  if (!commit) throw new RigError(`${source} is neither a folder nor a commit of the repository in ${repo}.`);
+  const find = () => exec('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${source}^{commit}`]).then((r) => r.stdout.trim(), () => null);
+  let commit = await find();
+  let why = '';
+  // The checkout of one of GitHub's machines has a single commit. Another one comes by its full name,
+  // one at a time, as git refuses a second such fetch while the first one runs.
+  if (!commit && /^[0-9a-f]{40}$/.test(source)) {
+    commit = await locked('fetch', async () => {
+      // In a full checkout a fetch of one commit alone would cut off the history behind it for good.
+      const shallow = (await exec('git', ['-C', repo, 'rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true';
+      await exec('git', ['-C', repo, 'fetch', '-q', ...(shallow ? ['--depth', '1'] : []), 'origin', source]);
+    }).then(find, (error) => {
+      why = ` Fetching it failed: ${(error.stderr || error.message).trim().slice(-500)}`;
+      return null;
+    });
+  }
+  if (!commit) throw new RigError(`${source} is neither a folder nor a commit of the repository in ${repo}.${why}`);
   const folder = path.join(STATE, 'builds', commit);
   await locked(`build-${commit.slice(0, 12)}`, async () => {
     if (fs.existsSync(path.join(folder, '.built'))) return;

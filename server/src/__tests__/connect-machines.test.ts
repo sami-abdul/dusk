@@ -4,16 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared/types';
 import * as t3Links from '../adapters/t3-links.js';
 import * as tailscale from '../adapters/tailscale.js';
 import { createApp } from '../index.js';
-import { Connector, PRESS_BOUNDS } from '../t3-host/connector.js';
+import { PRESS_BOUNDS } from '../t3-host/connector.js';
+import { LinkAsker } from '../t3-host/pair-client.js';
 import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { AuthSession, Environment, Route, RouteKind } from '../t3-host/types.js';
 import type { InboxCard } from '../types.js';
-import { date, installCommand, networks, row, standInT3, type Link, type StandIn } from './stand-in-t3.js';
+import { date, installCommand, networks, row, standInT3, WORKING_READER, type Link, type StandIn } from './stand-in-t3.js';
 
 /*
  * One press connects a machine this device's T3 links to, over whichever route works. The stand-ins
@@ -42,6 +44,15 @@ const TAILSCALE = 'https://studio.example.ts.net';
 const CONNECT = 'https://prod-51d10a51d10a51d1.t3coderelay.com';
 const LAN = 'https://studio.local:3773';
 const PATIENT = { timeout: 8000, interval: 40 };
+/** What a disconnect says when only the person can end this app's access in T3. */
+const revokeOn = (where: string) =>
+  `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}.`;
+/** A promise that a test settles. */
+const held = () => {
+  let settle!: () => void;
+  const until = new Promise<void>((resolve) => { settle = resolve; });
+  return { until, settle };
+};
 /** A card as the feed of paired machines carries it. */
 type MachineCard = InboxCard & { environmentId?: string };
 
@@ -57,6 +68,7 @@ async function desk() {
   const runs = (port = laptop.port) => writeFileSync(path.join(dir, 'server-runtime.json'), JSON.stringify({ port }));
   runs();
   const cli = path.join(root, 't3'), args = path.join(root, 'cli-args'), dbPath = path.join(root, 'inbox.sqlite');
+  const reader = path.join(root, 't3-history');
   installCommand(laptop, cli, args);
   const net = networks(cleanup);
   const onTailscale = vi.spyOn(tailscale, 'tailscaleAddresses').mockReturnValue(new Set(['100.64.0.1']));
@@ -72,7 +84,7 @@ async function desk() {
 
   const open = async () => {
     const { app, store, environments } = await createApp({ dbPath, disableTimer: true, uploadsDir: path.join(root, 'uploads'),
-      configOverride: { t3DataDir: dir, t3CliBin: cli, t3HistoryBin: path.join(root, 'no-reader'), t3EnvironmentId: laptop.id, apiToken: null } });
+      configOverride: { t3DataDir: dir, t3CliBin: cli, t3HistoryBin: reader, t3EnvironmentId: laptop.id, apiToken: null } });
     let closed = false;
     const close = async () => { if (!closed) { closed = true; await app.close(); } };
     cleanup.push(close);
@@ -106,7 +118,12 @@ async function desk() {
     try { said = readFileSync(args, 'utf8').split('\n').join(' '); } catch { /* It never ran. */ }
     return said.split(what).length - 1;
   };
-  return { laptop, root, dir, dbPath, args, net, link, open, ran, runs, onTailscale };
+  /** Installs a history reader that reads, and leaves T3's database in its folder, so history shows while T3 is closed. */
+  const readable = () => {
+    writeFileSync(reader, WORKING_READER, { mode: 0o755 });
+    writeFileSync(path.join(dir, 'statev2.sqlite'), '');
+  };
+  return { laptop, root, dir, dbPath, cli, args, net, link, open, ran, runs, readable, onTailscale };
 }
 
 describe('One press connects a machine', () => {
@@ -229,16 +246,32 @@ describe('One press connects a machine', () => {
     expect(d.ran('auth')).toBe(0);
   });
 
-  it('takes this device and as many linked machines as it lists in one press', async () => {
+  it('lists every machine T3 links to, however many, and one press asks for them all, ten at a time', async () => {
     const d = await desk();
-    d.laptop.state.links = Array.from({ length: 50 }, (_, i) => (
-      { environmentId: 'box-' + i, label: 'Box ' + i, status: 'expired' as const, access: 'full-access', urls: [] }));
+    d.laptop.state.links = Array.from({ length: 120 }, (_, i) => (
+      { environmentId: 'box-' + i, label: 'Box ' + i, status: 'reachable', access: 'full-access', urls: ['https://box-' + i + '.example.ts.net'] }));
     const dusk = await d.open();
-    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(51), PATIENT);
-    // Stands for the main button, which names every machine that is ready.
-    vi.spyOn(Connector.prototype, 'connect').mockResolvedValue();
-    expect((await dusk.press(...(await dusk.map()).machines.map((m) => m.environmentId))).status).toBe(200);
-  });
+    // T3's command lists them before this device is connected, and its interface after that.
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(121), PATIENT);
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    await vi.waitFor(() => expect(d.laptop.state.calls).toContain('peerLinks.list'), PATIENT);
+    const machines = (await dusk.map()).machines;
+    expect(machines).toHaveLength(121);
+
+    const code = LinkAsker.prototype.code;
+    let asking = 0, most = 0;
+    vi.spyOn(LinkAsker.prototype, 'code').mockImplementation(function (this: LinkAsker, ...args) {
+      most = Math.max(most, ++asking);
+      return code.apply(this, args).finally(() => { asking--; });
+    });
+    const { status, body } = await dusk.press(...machines.map((m) => m.environmentId));
+    expect(status).toBe(200);
+    expect(new Set((body as SetupMap).machines.map((m) => m.connection.state))).toEqual(new Set(['connected', 'connecting']));
+    await vi.waitFor(async () => expect((await dusk.map()).machines.filter((m) => m.connection.state === 'asleep')).toHaveLength(120), PATIENT);
+    expect(new Set(d.laptop.state.pairClientAsked).size).toBe(120);
+    expect(most).toBe(10);
+  }, 15_000);
 });
 
 describe('Where a code goes', () => {
@@ -429,6 +462,44 @@ describe('A machine that cannot be connected says why', () => {
   });
 });
 
+describe('This device, while only its history can be read', () => {
+  const history = { state: 'history', route: null, reason: 'Its threads show, but cannot be answered yet. Open T3, then try again.', fix: 'press' };
+
+  it('is not connected: a press leaves it waiting until T3 is open, and it waits again when T3 closes', async () => {
+    const d = await desk();
+    d.readable();
+    d.runs(1024);
+    const dusk = await d.open();
+    expect(await dusk.stands('laptop')).toMatchObject({ state: 'asleep', fix: 'press' });
+    for (let press = 0; press < 2; press++) {
+      await dusk.press('laptop');
+      await dusk.until('laptop', 'history');
+      expect(await dusk.stands('laptop')).toEqual(history);
+    }
+    expect((await dusk.environment('laptop'))?.status).toBe('compatibility');
+
+    d.runs();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    await d.laptop.close();
+    await dusk.until('laptop', 'history');
+    expect(await dusk.stands('laptop')).toEqual(history);
+  });
+
+  it('says what else keeps it from T3, such as a command that is gone', async () => {
+    const d = await desk();
+    d.readable();
+    rmSync(d.cli);
+    d.runs(1024);
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'history');
+    const { reason, fix } = (await dusk.stands('laptop'))!;
+    expect(reason).not.toBe(history.reason);
+    expect([reason, fix]).toEqual([expect.stringMatching(/command/i), 'press']);
+  });
+});
+
 /** A machine an earlier build stored: its routes, on one session unless a route has its own. */
 function stored(dbPath: string, studio: StandIn, scopes: string[], kinds: Partial<Record<RouteKind, string>> = { tailscale: TAILSCALE },
   own: Partial<Record<RouteKind, AuthSession>> = {}) {
@@ -452,7 +523,7 @@ describe('A machine that was paired before', () => {
     await dusk.until('studio', 'read_only');
     expect(await dusk.stands('studio')).toEqual({ state: 'read_only', route: 'tailscale', reason: 'It can be read, but not answered.', fix: 'press' });
     expect(await dusk.reply('studio')).toEqual({ status: 403,
-      body: { error: 'This machine can be read, but not answered. Open Settings, Connections and press Allow replies.' } });
+      body: { error: 'This machine can be read, but not answered. Open Settings, Connections to allow replies.' } });
     expect(studio.state.sent).toEqual([]);
 
     await dusk.press('studio');
@@ -461,6 +532,27 @@ describe('A machine that was paired before', () => {
     expect(await dusk.environment('studio')).toMatchObject({ name: 'My studio', linkedEnvironments: [] });
     expect((await dusk.reply('studio')).status).toBe(200);
     expect(studio.state.sent).toHaveLength(1);
+  });
+
+  it('says where the person allows replies when T3 gives a press reading alone, and a link made there puts it right', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    studio.state.codesAllow = ['orchestration:read'];
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await dusk.press('studio');
+    await dusk.until('studio', 'read_only');
+    const stuck = { state: 'read_only', route: 'tailscale', fix: 'link',
+      reason: 'It can be read, but not answered. In its T3, create a pairing link with Standard permissions.' };
+    expect(await dusk.stands('studio')).toEqual(stuck);
+    const pair = () => dusk.call('POST', '/pair', { mode: 'direct', link: TAILSCALE + '/pair#token=' + studio.code });
+    // A link with T3's "Read only" permissions changes nothing, and the answer says so.
+    expect(await pair()).toMatchObject({ status: 200, body: { canReply: false } });
+    await vi.waitFor(async () => expect(await dusk.stands('studio')).toMatchObject({ state: 'read_only' }), PATIENT);
+    studio.state.codesAllow = null;
+    expect(await pair()).toMatchObject({ status: 200, body: { canReply: true } });
+    await dusk.until('studio', 'connected');
+    expect((await dusk.reply('studio')).status).toBe(200);
   });
 
   it('says when T3 ended its session, and one press connects it again', async () => {
@@ -568,44 +660,24 @@ describe('A machine that was paired before', () => {
     stored(d.dbPath, studio, ['orchestration:read']);
     const dusk = await d.open();
     await dusk.until('studio', 'read_only');
-    expect(await dusk.stands('studio')).toMatchObject({ fix: 'link' });
+    expect(await dusk.stands('studio')).toMatchObject({ fix: 'link',
+      reason: 'It can be read, but not answered. In its T3, create a pairing link with Standard permissions.' });
     expect((await dusk.call('POST', '/pair', { mode: 'direct', link: TAILSCALE + '/pair#token=' + studio.code })).status).toBe(200);
     await dusk.until('studio', 'connected');
     expect((await dusk.reply('studio')).status).toBe(200);
   });
 
-  it('stays disconnected when the person disconnects it while a press runs', async () => {
-    const d = await desk();
-    const studio = await d.link('studio', [TAILSCALE]);
-    stored(d.dbPath, studio, ['orchestration:read']);
-    const dusk = await d.open();
-    await dusk.until('studio', 'read_only');
-    let answer!: () => void;
-    d.laptop.state.linksGate = new Promise<void>((resolve) => { answer = resolve; });
-    await dusk.press('studio');
-    await vi.waitFor(() => expect(d.laptop.state.calls).toContain('peerLinks.pairClient'), PATIENT);
-    expect((await dusk.call('DELETE', '/studio')).status).toBe(200);
-    answer();
-    await dusk.environments.pressesEnded();
-    await vi.waitFor(() => expect(d.laptop.openSessions()).toEqual([]), PATIENT);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(await dusk.environment('studio')).toBeUndefined();
-    // It can be connected again at any time.
-    await dusk.press('studio');
-    await dusk.until('studio', 'connected');
-  });
-
-  it('leaves this device disconnected too, when the person disconnects it while a press on it runs', async () => {
+  it("gives this device's T3 back the session that a new one replaces", async () => {
     const d = await desk();
     stored(d.dbPath, d.laptop, ['orchestration:read'], { local: 'http://127.0.0.1:' + d.laptop.port });
+    const before = d.laptop.auth;
     const dusk = await d.open();
     await dusk.until('laptop', 'read_only');
-    d.laptop.state.sessionDelayMs = 400;
     await dusk.press('laptop');
-    await vi.waitFor(() => expect(d.laptop.state.codesTried).toHaveLength(1), PATIENT);
-    expect((await dusk.call('DELETE', '/laptop')).status).toBe(200);
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    expect(await dusk.environment('laptop')).toBeUndefined();
+    await dusk.until('laptop', 'connected');
+    await dusk.environments.pressesEnded();
+    expect([d.laptop.knows(before), d.laptop.knows(d.laptop.auth)]).toEqual([false, true]);
+    expect((await dusk.reply('laptop')).status).toBe(200);
   });
 
   it('forgets that a press found it asleep once it answers again', async () => {
@@ -621,7 +693,7 @@ describe('A machine that was paired before', () => {
     d.net.open(TAILSCALE);
     await dusk.call('POST', '/studio/probe');
     await dusk.until('studio', 'read_only');
-    expect(await dusk.stands('studio')).toMatchObject({ reason: 'It can be read, but not answered.', fix: 'link' });
+    expect(await dusk.stands('studio')).toMatchObject({ reason: expect.stringMatching(/^It can be read, but not answered\./), fix: 'link' });
   }, 15_000);
 
   it('says that a press got no answer from a machine that can be read all the same, and does not call it asleep', async () => {
@@ -646,6 +718,170 @@ describe('A machine that was paired before', () => {
     expect(d.laptop.openSessions()).toHaveLength(1);
     await dusk.close();
     expect(d.laptop.openSessions()).toEqual([]);
+  });
+});
+
+describe('A machine that the person disconnects', () => {
+  /** Long enough for a pairing that was not cut off to finish. */
+  const settle = () => new Promise((resolve) => { setTimeout(resolve, 300); });
+
+  it.each(['open', 'closed'])('is let go by T3 on this device too, while that T3 is %s', async (now) => {
+    const d = await desk();
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    const given = d.laptop.auth;
+    expect(d.laptop.knows(given)).toBe(true);
+    if (now === 'closed') {
+      await d.laptop.close();
+      await dusk.until('laptop', 'asleep');
+    }
+    expect(await dusk.call('DELETE', '/laptop')).toEqual({ status: 200, body: { disconnected: true, note: null } });
+    expect(d.laptop.knows(given)).toBe(false);
+  });
+
+  it('says where to end the access when T3 on this device could not be told', async () => {
+    const d = await desk();
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    writeFileSync(d.cli, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    expect((await dusk.call('DELETE', '/laptop')).body).toEqual({ disconnected: true, note: revokeOn('this device') });
+    expect(await dusk.environment('laptop')).toBeUndefined();
+  });
+
+  it('says where to end the access on another machine, awake or not, and nothing once its T3 ended it', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    const mini = await d.link('mini', ['https://mini.example.ts.net']);
+    const server = await d.link('server', ['https://server.example.ts.net']);
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(4), PATIENT);
+    await dusk.press('studio', 'mini', 'server');
+    for (const id of ['studio', 'mini', 'server']) await dusk.until(id, 'connected');
+    await mini.close();
+    await dusk.until('mini', 'asleep');
+    server.endSessions();
+    await dusk.call('POST', '/server/probe');
+    await dusk.until('server', 'refused');
+    expect((await dusk.call('DELETE', '/studio')).body).toEqual({ disconnected: true, note: revokeOn('Studio') });
+    expect((await dusk.call('DELETE', '/mini')).body).toEqual({ disconnected: true, note: revokeOn('Mini') });
+    expect((await dusk.call('DELETE', '/server')).body).toEqual({ disconnected: true, note: null });
+    // Its T3 was asked nothing it would refuse.
+    expect(studio.state.paths.filter((asked) => asked.startsWith('/api/auth/clients'))).toEqual([]);
+  }, 15_000);
+
+  it('gets no code when a press on it was still asking for one', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'read_only');
+    const { until, settle: answer } = held();
+    d.laptop.state.linksGate = until;
+    await dusk.press('studio');
+    await vi.waitFor(() => expect(d.laptop.state.calls).toContain('peerLinks.pairClient'), PATIENT);
+    expect((await dusk.call('DELETE', '/studio')).status).toBe(200);
+    answer();
+    await dusk.environments.pressesEnded();
+    await settle();
+    expect(studio.state.codesTried).toEqual([]);
+    expect(await dusk.environment('studio')).toBeUndefined();
+    // The session the press asked with is gone too, and the machine can be connected again at any time.
+    expect(d.laptop.openSessions()).toEqual([]);
+    await dusk.press('studio');
+    await dusk.until('studio', 'connected');
+  });
+
+  it('stays disconnected when a press had handed in its code, and is told where that access ends', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'connected');
+    studio.endSessions();
+    await dusk.call('POST', '/studio/probe');
+    await dusk.until('studio', 'refused');
+    const { until, settle: answer } = held();
+    studio.state.tradeGate = until;
+    await dusk.press('studio');
+    await vi.waitFor(() => expect(studio.state.codesTried).toHaveLength(1), PATIENT);
+    // The session it had is over. The one its T3 is making is not.
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('My studio'));
+    answer();
+    await settle();
+    expect(await dusk.environment('studio')).toBeUndefined();
+  });
+
+  it.each(['T3 makes the session', 'the session is checked'])('leaves no session on this device when a press on it runs, while %s', async (when) => {
+    const d = await desk();
+    stored(d.dbPath, d.laptop, ['orchestration:read'], { local: 'http://127.0.0.1:' + d.laptop.port });
+    const before = d.laptop.auth;
+    const dusk = await d.open();
+    await dusk.until('laptop', 'read_only');
+    const { until, settle: answer } = held();
+    if (when === 'T3 makes the session') d.laptop.state.tradeGate = until;
+    else d.laptop.state.sessionDelayMs = 400;
+    await dusk.press('laptop');
+    await vi.waitFor(() => expect(d.laptop.auth).not.toBe(before), PATIENT);
+    expect((await dusk.call('DELETE', '/laptop')).body).toEqual({ disconnected: true, note: null });
+    answer();
+    await vi.waitFor(() => expect(d.laptop.knows(d.laptop.auth)).toBe(false), PATIENT);
+    expect(d.laptop.knows(before)).toBe(false);
+    expect(await dusk.environment('laptop')).toBeUndefined();
+  });
+
+  it('is not paired again when a press was still looking at it', async () => {
+    const d = await desk();
+    stored(d.dbPath, d.laptop, ['orchestration:read'], { local: 'http://127.0.0.1:' + d.laptop.port });
+    d.laptop.state.sessionDelayMs = 300;
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    expect((await dusk.call('DELETE', '/laptop')).status).toBe(200);
+    await new Promise((resolve) => { setTimeout(resolve, 900); });
+    expect([await dusk.environment('laptop'), d.laptop.state.codesTried, d.ran('auth pairing create')]).toEqual([undefined, [], 0]);
+  });
+
+  it("leaves no session on this device when the server's own check runs", async () => {
+    const d = await desk();
+    stored(d.dbPath, d.laptop, ['orchestration:read'], { local: 'http://127.0.0.1:' + d.laptop.port });
+    // An install that synced before renews its own connection at the start.
+    const db = new DatabaseSync(d.dbPath);
+    db.exec("CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv_meta VALUES ('last_synced_at', '" + date + "')");
+    db.close();
+    d.laptop.endSessions();
+    const before = d.laptop.auth;
+    const { until, settle: answer } = held();
+    d.laptop.state.tradeGate = until;
+    const dusk = await d.open();
+    await vi.waitFor(() => expect(d.laptop.auth).not.toBe(before), PATIENT);
+    expect((await dusk.call('DELETE', '/laptop')).status).toBe(200);
+    answer();
+    await vi.waitFor(() => expect(d.laptop.knows(d.laptop.auth)).toBe(false), PATIENT);
+    expect(await dusk.environment('laptop')).toBeUndefined();
+  });
+
+  it.each(['before its code is handed in', 'after it'])('stays disconnected when a pairing link was on its way to it, %s', async (when) => {
+    const d = await desk();
+    const studio = await standInT3('studio', cleanup);
+    studio.state.label = 'Studio';
+    await d.net.lead(TAILSCALE, studio);
+    stored(d.dbPath, studio, ['orchestration:read']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'read_only');
+    const { until, settle: answer } = held();
+    const early = when === 'before its code is handed in';
+    if (early) d.net.shut(TAILSCALE);
+    else studio.state.tradeGate = until;
+    const tried = d.net.tried(TAILSCALE);
+    const pairing = dusk.call('POST', '/pair', { mode: 'direct', link: TAILSCALE + '/pair#token=' + studio.code });
+    await vi.waitFor(() => (early ? expect(d.net.tried(TAILSCALE)).toBeGreaterThan(tried) : expect(studio.state.codesTried).toHaveLength(1)), PATIENT);
+    expect((await dusk.call('DELETE', '/studio')).status).toBe(200);
+    if (early) d.net.open(TAILSCALE);
+    answer();
+    expect(await pairing).toEqual({ status: 409, body: { error: 'That machine was disconnected.' + (early ? '' : ' ' + revokeOn('Studio')) } });
+    expect(studio.state.codesTried).toHaveLength(early ? 0 : 1);
+    expect(await dusk.environment('studio')).toBeUndefined();
   });
 });
 

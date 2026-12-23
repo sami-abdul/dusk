@@ -102,7 +102,7 @@ interface Asking {
 /** Asks for codes on one session at a time, and ends it when the last press that uses it has its answer. */
 export class LinkAsker {
   private asking?: Asking;
-  private ending = new Set<Promise<void>>();
+  private ending = new Set<Promise<unknown>>();
   /** Questions not answered yet. Each leaves its session only once it is, or was cut off. */
   private asked = new Set<Promise<void>>();
 

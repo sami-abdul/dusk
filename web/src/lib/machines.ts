@@ -7,7 +7,8 @@ import { ROUTE_LABELS, type MachineState, type SetupMapMachine } from '@dusk/sha
 
 const STATE_TEXT: Record<MachineState, string> = {
   ready: 'Not connected yet', connecting: 'Connecting…', connected: 'Connected',
-  read_only: 'It can be read, but not answered.', asleep: 'Asleep or offline.', refused: 'Not connected.', off: 'Turned off.',
+  read_only: 'It can be read, but not answered.', history: 'Its threads show, but cannot be answered yet.',
+  asleep: 'Asleep or offline.', refused: 'Not connected.', off: 'Turned off.',
 };
 
 /** The line under a machine's name: what keeps it from being connected, the route in use, or who knows it. */
@@ -28,9 +29,12 @@ export function machineButton({ paired, connection: { state, fix } }: Pick<Setup
   return paired && state === 'refused' ? 'Connect again' : 'Try again';
 }
 
-/** Whether its threads are read. */
-export const isConnected = ({ connection }: Pick<SetupMapMachine, 'connection'>) =>
-  connection.state === 'connected' || connection.state === 'read_only';
+/** Whether its threads are read and can be answered. */
+export const isConnected = ({ connection }: Pick<SetupMapMachine, 'connection'>) => connection.state === 'connected';
+
+/** Whether its threads are read, answered or not. */
+export const isRead = ({ connection }: Pick<SetupMapMachine, 'connection'>) =>
+  ['connected', 'read_only', 'history'].includes(connection.state);
 
 export const isConnecting = ({ connection }: Pick<SetupMapMachine, 'connection'>) => connection.state === 'connecting';
 
@@ -41,7 +45,7 @@ export function connectedCount(machines: readonly Pick<SetupMapMachine, 'connect
 
 /** Where the person makes a pairing link or code, on the machine itself, and what to do with it. */
 export const pairingSteps = (kind: 'link' | 'code', label = 'that machine') =>
-  `In T3 on ${label}, open Settings, Sharing & access, and create a pairing ${kind}. ` +
+  `In T3 on ${label}, open Settings, Sharing & access, and create a pairing ${kind} with Standard permissions. ` +
   (kind === 'link' ? 'Paste it here.' : "Enter it here with the machine's address.");
 
 /** The machines a search finds, by their own name or the name of the machine that links to them. */

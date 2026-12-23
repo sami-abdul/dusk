@@ -15,7 +15,10 @@ import type { ShellThread } from '../t3-host/types.js';
  * - A session may do what was asked for as far as the code allows. What the code lacks is left out
  *   without a word, and T3 still answers 200.
  * - A code T3 makes for a linked machine allows at most what the asking session may do.
- * - The `t3` command makes codes and sessions in T3's own data, so the server knows them at once.
+ * - A session's token says in plain sight which session it is. No session may end itself over T3's
+ *   interface, and T3 has no way to end one on a linked machine.
+ * - The `t3` command makes codes and sessions in T3's own data, so the server knows them at once. It
+ *   ends any session of its own T3, also while that T3 is closed.
  */
 
 export const date = '2026-01-01T00:00:00.000Z';
@@ -25,8 +28,11 @@ export const row: ShellThread = { id: 'same-thread', title: 'Build a layout', st
 export const catalog = { instanceId: 'provider', driver: 'test', enabled: true, status: 'ready', models: [{ slug: 'model-1', name: 'First' }] };
 
 export interface Session { token: string; scopes: string[]; expiresAt: number; sessionId: string }
-export const session = (scopes = ['orchestration:read', 'orchestration:operate']): Session =>
-  ({ token: randomUUID(), scopes, expiresAt: Date.now() + 60_000, sessionId: randomUUID() });
+export const session = (scopes = ['orchestration:read', 'orchestration:operate']): Session => {
+  const sessionId = randomUUID(), expiresAt = Date.now() + 60_000;
+  const claims = { v: 1, kind: 'session', sid: sessionId, sub: 'one-time-token', scopes, method: 'bearer-access-token', iat: Date.now(), exp: expiresAt };
+  return { token: Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + randomUUID(), scopes, expiresAt, sessionId };
+};
 
 /** What a pairing code made in T3 allows. */
 export const T3_SCOPES = ['orchestration:read', 'orchestration:operate', 'terminal:operate', 'relay:read', 'access:read', 'access:write', 'relay:write'];
@@ -91,8 +97,12 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     unreachableMs: 20,
     /** Permissions this T3 hands out to nobody, whatever the code allows. */
     withheld: [] as string[],
+    /** The most a code of this T3 allows, when a test sets it. T3's "Read only" codes allow reading alone. */
+    codesAllow: null as string[] | null,
     /** How long a session it gives lasts, in seconds. */
     sessionSeconds: 60,
+    /** Holds its answer to a pairing code, with the session made, until it settles, when a test sets it. */
+    tradeGate: null as Promise<void> | null,
     /** How long it takes to say whether a session is good. */
     sessionDelayMs: 0,
     /** What this T3 says about its own T3 Connect address, when it has T3 Connect. */
@@ -112,7 +122,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   };
   const makeCode = (scopes = T3_SCOPES) => {
     const code = 'code-' + randomUUID();
-    codes.set(code, scopes);
+    codes.set(code, scopes.filter((scope) => !state.codesAllow || state.codesAllow.includes(scope)));
     secrets.push(code);
     return code;
   };
@@ -122,9 +132,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     codes.delete(code);
     if (data && fromCommand('code', code)) rmSync(path.join(data, code), { force: true });
   };
+  /** The sessions that work: those it gave that neither it nor its command ended. */
+  const live = () => sessions.filter((s) => !data || !existsSync(path.join(data, 'ended-' + s.sessionId)));
   const sessionOf = (authorization: string | undefined): Session | undefined => {
     const token = authorization?.replace(/^Bearer /, '');
-    const own = sessions.find((s) => s.token === token);
+    const own = live().find((s) => s.token === token);
     const scopes = own ? null : fromCommand('session', token);
     return own ?? (token && scopes?.length ? { token, scopes, expiresAt: Date.now() + 60_000, sessionId: token.replace('token-', '') } : undefined);
   };
@@ -156,6 +168,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const given = { ...session(granted), expiresAt: Date.now() + state.sessionSeconds * 1000 };
       sessions.push(given);
       secrets.push(given.token);
+      await state.tradeGate;
       return respond({ access_token: given.token, issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
         token_type: 'Bearer', expires_in: state.sessionSeconds, scope: granted.join(' ') });
     }
@@ -322,6 +335,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       mkdirSync(folder, { recursive: true });
       saveLinks();
     },
+    /** Whether a session still works. */
+    knows: (given: Pick<Session, 'token'>) => live().some((s) => s.token === given.token),
     /** The permissions of each session the command made that nobody ended. */
     openSessions: () => (data && existsSync(data) ? readdirSync(data) : []).filter((name) => name.startsWith('session-'))
       .map((name) => readFileSync(path.join(data!, name), 'utf8').trim().split(' ').filter(Boolean)).filter((scopes) => scopes.length),
@@ -351,12 +366,26 @@ case "$did" in
     printf '%s' "$scopes" > '${data}'/session-$$
     printf '{"sessionId":"cli-%s","token":"cli-token-%s","method":"bearer-access-token","scopes":[%s],' $$ $$ "\${json#,}"
     printf '"subject":"cli-issued-session","client":{"label":"Dusk","deviceType":"bot"},"expiresAt":"2099-01-01T00:00:00.000Z"}' ;;
-  'auth session revoke') : > '${data}'/session-"\${ended#cli-}" ;;
+  'auth session revoke')
+    case "$ended" in cli-*) : > '${data}'/session-"\${ended#cli-}" ;; *) : > '${data}'/ended-"$ended" ;; esac
+    printf 'Revoked session %s.\n' "$ended" ;;
   'environment list --json') IFS= read -r links < '${data}'/links; printf '%s' "$links" ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
 }
+
+/**
+ * A history reader that reads T3's tables and finds no rows: it answers the server's check with the
+ * check's row, and any other query as the real reader answers an empty one.
+ */
+export const WORKING_READER = `#!/bin/sh
+for last; do :; done
+case "$last" in
+  *"'ok' AS reader"*) printf '[{"reader":"ok","threads":0,"messages":0,"runs":0,"json":1}]' ;;
+  *) printf '[]'; exit 1 ;;
+esac
+`;
 
 /**
  * The networks between machines: each address leads to a stand-in, in place of DNS, Tailscale and

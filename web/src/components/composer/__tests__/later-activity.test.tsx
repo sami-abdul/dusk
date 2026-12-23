@@ -10,7 +10,7 @@ import {
   laterRevisionRequest,
   writeUncertainCommsRevision,
   clearUncertainCommsRevision,
-} from '@/components/CommsView';
+} from '@/lib/comms-revision';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
 import { sha256Hex } from '@/lib/draft-store';
