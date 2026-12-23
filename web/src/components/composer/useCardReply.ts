@@ -380,15 +380,16 @@ const unconfirmedMemory = new Map<string, UnconfirmedSend>();
 const inFlightCardSends = new Set<string>();
 const unconfirmedListeners = new Set<(cardId: string, value: UnconfirmedSend | null) => void>();
 /**
- * A reply kept by Go back whose record was dropped, at a change of ask or question, a card switch
- * or a page load. It is stored apart until its text is back in the composer or the thread shows
- * that its first attempt landed, so an unmount or a reload in between loses nothing.
+ * An unconfirmed reply whose record was dropped, at a change of ask or question, a card switch or
+ * a page load. Its request ID no longer guards it, so it is stored apart until the thread has been
+ * read: then a reply kept by Go back goes back into an empty composer, and a reply whose text is
+ * still in the composer leaves it there only if its first attempt did not land. An unmount or a
+ * reload in between loses nothing.
  */
 const KEPT_REPLY_KEY = (cardId: string) => `ci.keptReply.${cardId}`;
-const keptReplyReads = new Set<string>();
 
 function noteDroppedReply(cardId: string, record: UnconfirmedSend): void {
-  if (!record.wentBack || !record.note.trim()) return;
+  if (!record.note.trim()) return;
   try {
     window.sessionStorage.setItem(KEPT_REPLY_KEY(cardId), JSON.stringify(record));
   } catch {
@@ -414,8 +415,14 @@ function clearKeptReply(cardId: string): void {
   }
 }
 
-/** Takes a sent reply's text out of the card's stored draft, for a send the open composer did not clear. */
+const sentNoteListeners = new Set<(cardId: string, sent: string) => void>();
+
+/**
+ * Takes a sent reply's text out of the card's stored draft, for a send the open composer did not
+ * clear, and out of the composer of any newer copy of the card that is open now.
+ */
 function clearSentNoteFromStoredDraft(cardId: string, sent: string): void {
+  for (const fn of sentNoteListeners) fn(cardId, sent);
   try {
     const raw = readCardDraft(draftStorageKey(cardId));
     if (!raw) return;
@@ -745,35 +752,54 @@ export function useCardReply({
    * landed late is not put back. A failed read, a composer with text in it, or a card closed during
    * the read leaves it stored for the next time.
    */
+  const keptReplyRead = useRef(false);
+  /** Set where the card opens or its ask or question changes, the moments a kept reply is looked at. */
+  const keptReplyDue = useRef(true);
   const restoreKeptReply = () => {
     const cardId = card.id;
     const threadId = card.threadId;
+    const askNow = card.askMessageId ?? null;
     const kept = readKeptReply(cardId);
-    if (!kept || keptReplyReads.has(cardId) || noteRef.current.trim()) return;
-    keptReplyReads.add(cardId);
+    if (!kept || keptReplyRead.current) return;
+    const same = (note: string) => note.trim() === kept.note.trim();
+    // Newer text in the composer is left alone; the reply waits for the next open.
+    if (noteRef.current.trim() && !same(noteRef.current)) return;
+    keptReplyRead.current = true;
     void (async () => {
       try {
+        let landed = false;
         if (threadId) {
-          let landed: boolean;
           try {
             const res = await api.getThreadMessages(threadId, 30);
             landed = res.messages.some((message) => matchesDelivery(message, cardId, kept));
           } catch {
             return;
           }
-          if (landed) {
-            clearKeptReply(cardId);
-            return;
-          }
         }
-        if (!mounted.current || boundAskRef.current.cardId !== cardId || noteRef.current.trim()) return;
+        if (!mounted.current || boundAskRef.current.cardId !== cardId) return;
         clearKeptReply(cardId);
-        decision.setNote(kept.note, { askChanged: true });
+        if (landed) {
+          // It reached the thread: the same text in the composer would send it twice.
+          if (same(noteRef.current)) decision.setNote('');
+          return;
+        }
+        if (!noteRef.current.trim() && kept.wentBack) {
+          decision.setNote(kept.note, { askChanged: (kept.expectedAskMessageId ?? null) !== askNow });
+        }
       } finally {
-        keptReplyReads.delete(cardId);
+        keptReplyRead.current = false;
       }
     })();
   };
+  useEffect(() => {
+    const onSent = (cardId: string, sent: string) => {
+      if (cardId === card.id && sent.trim() && noteRef.current.trim() === sent.trim()) decision.setNote('');
+    };
+    sentNoteListeners.add(onSent);
+    return () => {
+      sentNoteListeners.delete(onSent);
+    };
+  });
   useEffect(() => {
     const nextAsk = card.askMessageId ?? null;
     // Always prune stale ask-A timed-out/failed bubbles on mount, card switch, or ask/question change
@@ -788,6 +814,7 @@ export function useCardReply({
       clearDraftAfterEnqueue();
       // A reply kept by Go back is cleared with the old ask like any other; its text goes back below.
       if (unconfirmedRef.current) noteDroppedReply(card.id, unconfirmedRef.current);
+      keptReplyDue.current = true;
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('This card updated with a newer ask', {
@@ -809,6 +836,7 @@ export function useCardReply({
         questionsHash: currentQuestionsHash,
       };
       if (unconfirmedRef.current) noteDroppedReply(card.id, unconfirmedRef.current);
+      keptReplyDue.current = true;
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('The pending T3 question changed', {
@@ -825,12 +853,16 @@ export function useCardReply({
         questionsHash: currentQuestionsHash,
       };
       setUnconfirmedState(readUnconfirmed(card.id, nextAsk, true));
+      keptReplyDue.current = true;
       setHistory(getScopedSentHistory(historyScopeKey));
     } else {
       boundAskRef.current.questionsHash = currentQuestionsHash;
     }
-    // A reply kept by Go back and dropped here or while the card was closed.
-    restoreKeptReply();
+    // An unconfirmed reply dropped here or while the card was closed.
+    if (keptReplyDue.current) {
+      keptReplyDue.current = false;
+      restoreKeptReply();
+    }
   }, [
     card.id,
     card.askMessageId,

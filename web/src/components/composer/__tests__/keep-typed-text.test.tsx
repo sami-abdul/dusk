@@ -218,6 +218,96 @@ describe('typed text survives a newer ask', () => {
     await page.close();
   });
 
+  const landedCopy = {
+    id: t3Id('landed'),
+    role: 'user',
+    createdBy: 'user',
+    text: 'Make the summary shorter.',
+    createdAt: '2026-12-20T02:06:00.000Z',
+    dispatchedCardId: 'card-1',
+    dispatchedRequestId: keptReply.clientRequestId,
+  };
+  const timedOut = { ...keptReply, wentBack: undefined, checked: 'not_yet' };
+
+  it('takes a timed-out reply out of the composer at a newer ask when the thread shows it landed', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(timedOut));
+    entries.set('ci.draft.card-1', JSON.stringify({ askMessageId: askA, rows: {}, reopened: [], note: 'Make the summary shorter.' }));
+    const page = await loadPage();
+    vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({ messages: [landedCopy] } as never);
+    await page.show(cardA());
+    expect(page.seen.reply!.unconfirmed?.clientRequestId).toBe(keptReply.clientRequestId);
+    await page.show(cardB());
+    expect(page.seen.reply!.unconfirmed).toBeNull();
+    expect(page.seen.reply!.note).toBe('');
+    await page.close();
+  });
+
+  it('keeps a timed-out reply in the composer at a newer ask when the thread shows it did not land', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(timedOut));
+    entries.set('ci.draft.card-1', JSON.stringify({ askMessageId: askA, rows: {}, reopened: [], note: 'Make the summary shorter.' }));
+    const page = await loadPage();
+    vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({ messages: [] } as never);
+    await page.show(cardA());
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    expect(page.seen.reply!.textFromEarlierAsk).toBe(true);
+    await page.close();
+  });
+
+  it('clears a sent reply from a copy of the card opened while it was in flight', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    let land!: (value: unknown) => void;
+    vi.spyOn(page.api, 'replyCard').mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('First reply.'));
+    let sent!: Promise<boolean>;
+    await act(page, () => {
+      sent = page.seen.reply!.submit();
+    });
+    await page.show(other());
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('First reply.');
+    await act(page, async () => {
+      land({ snapshot: { cards: [] }, keptOpen: false });
+      await sent;
+    });
+    expect(page.seen.reply!.note).toBe('');
+    await page.close();
+  });
+
+  it('looks at a kept reply when the card opens, not on every update', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
+    entries.set('ci.draft.card-1', JSON.stringify({ askMessageId: askB, rows: {}, reopened: [], note: 'Typed under the newer ask.' }));
+    const page = await loadPage();
+    const read = vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({ messages: [] } as never);
+    await page.show(cardB());
+    await act(page, () => page.seen.reply!.setNote(''));
+    await page.show({ ...cardB(), summary: 'The same ask, a newer snapshot.' });
+    expect(page.seen.reply!.note).toBe('');
+    expect(read).not.toHaveBeenCalled();
+    await page.show(other());
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    await page.close();
+  });
+
+  it('puts a kept reply back when the card opens again while an earlier read is still out', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
+    const page = await loadPage();
+    const read = vi.spyOn(page.api, 'getThreadMessages').mockReturnValueOnce(new Promise(() => {}) as never);
+    await page.show(cardB());
+    await page.show(other());
+    read.mockResolvedValue({ messages: [] } as never);
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    await page.close();
+  });
+
   it('clears a reply that went through after the ask moved, and keeps what was typed after it', async () => {
     installSessionStorage();
     const page = await loadPage();
