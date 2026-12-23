@@ -12,6 +12,7 @@ on:
       - .github/workflows/commands.yml
       - package.json
       - scripts/**
+      - server/src/build-info.ts
       - server/src/restart.ts
       - server/src/start*.ts
 

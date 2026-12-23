@@ -121,7 +121,7 @@ describe('Automation API and schedule', () => {
     server = await start(true, file('data.db'));
     expect(await settings()).toMatchObject({ enabled: true, provider: '', model: '', effort: null,
       intervalMinutes: 15, updatedAt: null, recentRuns: [],
-      tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
+      tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health', 'summarize_comms'].map((id) => ({
         id, enabled: true, lastRunAt: null, lastStatus: 'idle', lastDurationMs: null,
       })) });
     const result = await patch({ intervalMinutes: 0, tasks: { reconcile_comms: false }, effort: '' });
@@ -130,7 +130,7 @@ describe('Automation API and schedule', () => {
     server.sync.subscribe(emit);
     const all = await run();
     expect(all.ok).toBe(true);
-    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health']);
+    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health', 'summarize_comms']);
     expect(all.run.trigger).toBe('run_all');
     expect(emit).toHaveBeenCalled();
     expect(all.snapshot.snapshotSeq).toEqual(expect.any(Number));
@@ -166,7 +166,7 @@ describe('Automation API and schedule', () => {
       return this.buildSnapshot();
     });
     server = await start(false);
-    await patch({ intervalMinutes: 1, tasks: { reconcile_cards: false, reconcile_comms: false } });
+    await patch({ intervalMinutes: 1, tasks: { reconcile_cards: false, reconcile_comms: false, summarize_comms: false } });
     await vi.advanceTimersByTimeAsync(60_000);
     expect((await settings()).recentRuns).toMatchObject([{ taskId: 'triage_degraded_health', trigger: 'scheduled' }]);
     await patch({ intervalMinutes: 0 });
