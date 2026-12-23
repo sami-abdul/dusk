@@ -454,7 +454,7 @@ describe('Guarding writes from stale tabs', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('rejects replayed request IDs while a clarification keeps the ask open and closes an explicit answer', async () => {
+  it('sends a replayed request ID once while a clarification keeps the ask open and closes an explicit answer', async () => {
     stubEmptyHistory();
     const send = mockSend();
     seed('open', 'Choose a colour', { items: [{
@@ -465,7 +465,8 @@ describe('Guarding writes from stale tabs', () => {
     const responses = await Promise.all([post(url, message), post(url, message)]);
     expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 409]);
     expect(responses.find((r) => r.statusCode === 200)?.json().keptOpen).toBe(true);
-    expect((await post(url, message)).statusCode).toBe(409);
+    const again = await post(url, message);
+    expect([again.statusCode, again.json().keptOpen]).toEqual([200, true]);
     expect(send).toHaveBeenCalledOnce();
     expect((await post(url, { message: 'Use green', markDone: true })).json().keptOpen).toBe(false);
     expect((await post(url, { message: 'Use green' })).statusCode).toBe(409);
@@ -993,7 +994,7 @@ describe('Final QA hardening regressions', () => {
     expect((await patch({ effort: '--dangerously-skip' })).statusCode).toBe(400);
 
     // 2. Native T3 runtime request stays open across ordinary /reply and /decide
-    vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '', timedOut: false });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '', timedOut: false });
     const nativeCard = seed('native-1', 'Sign in required', {
       kind: 'auth_grant',
       metadata: { t3RuntimeRequest: { turnItemId: 'ti-1', type: 'secret_request', label: 'Sign in', status: 'waiting' } },
@@ -1020,7 +1021,8 @@ describe('Final QA hardening regressions', () => {
       decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'Keep east' }],
       clientRequestId: 'same-decide-id',
     });
-    expect(d2.statusCode).toBe(409);
+    expect([d2.statusCode, d2.json().allResolved]).toEqual([200, false]);
+    expect(send).toHaveBeenCalledTimes(2);
 
     // 4. runtimeCardForStorage strips embedded device code and URL from label
     const storedRuntime = runtimeCollector.runtimeCardForStorage({

@@ -67,7 +67,7 @@ describe('tidying waits for the person to pick a plan', () => {
   function setup() {
     const store = new Store(':memory:');
     const planner = new MaintenancePlanner({
-      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')],
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
       t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
       listSubscriptions: () => [],
       canRun: () => true,
@@ -140,7 +140,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     profile('profile-b');
     const store = new Store(':memory:');
     const planner = new MaintenancePlanner({
-      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku')],
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => [limits('claude-main', 10)],
       listSubscriptions: () => [],
       canRun: (id) => Boolean(resolveProviderHomePath(cfg, id)?.binaryPath),
@@ -149,7 +149,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     });
     // The planner's own guard, even when canRun would still say yes.
     const guarded = new MaintenancePlanner({
-      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku')],
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => [limits('claude-main', 10)],
       listSubscriptions: () => [],
       canRun: () => true,

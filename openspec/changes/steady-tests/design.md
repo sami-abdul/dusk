@@ -41,6 +41,16 @@ Each one counts what its fault did too often: reads, comparisons, or steps betwe
 
 For a long thread that is the characters Dusk's patterns go through, set against the length of the thread. `textRead()` counts them where every pattern passes, in `RegExp.prototype.exec`. The result is the same on every computer, and it does not grow with the thread. Node runs patterns slower for the rest of a process after that, so these tests have a file of their own.
 
+An open page waits as long as the work between two turns of the event loop takes. `textReadInTurns()` gives the most characters gone through between two turns, and a test sets that against the number of all. Dusk also lets other work in after 8 ms by the clock. So such a test sets the clock: eight milliseconds further at each look, or standing still when the turn between two threads is what counts.
+
+For a sync of many threads it is the queries Dusk sends T3 and the rows it gets back.
+
+### A test sets its own date
+
+A test whose data carries a date, for code that compares it with today, sets the clock to that day. One such test had replies of 16 December, and the store looks 14 days back: it would have failed for everybody from 30 December.
+
+The whole suite ran on GitHub's machines with their clock and time zone changed, to find these tests: at each hour of the day, around midnight in UTC and in Pakistan, at the turn of the year, at both changes of summer time, on 29 February and in 17 time zones.
+
 ### Order of work
 
 One pull request per file or two, merged at once, because others add tests to the same files. The files with the most seconds come first.
