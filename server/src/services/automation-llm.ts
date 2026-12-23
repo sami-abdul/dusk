@@ -41,6 +41,17 @@ const CODEX_ANSWER_ONLY = [
 ];
 /** What a program says when it does not know an option it was started with. */
 const UNKNOWN_OPTION = /^error(?: loading config\.toml)?: (?:unknown option|unexpected argument|unknown configuration field)/im;
+/** What Claude Code says when a company sets its tools on this computer. They then load on every start. */
+const MANAGED_TOOLS = /^You cannot use --strict-mcp-config/m;
+
+/** What to tell the person about a program that did not answer. Its own words stay out of it. */
+function whyItStopped(stderr: string, name: string): string {
+  if (UNKNOWN_OPTION.test(stderr)) return `Tidying needs a newer ${name}. Update it, then try again.`;
+  if (MANAGED_TOOLS.test(stderr)) {
+    return `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another subscription.`;
+  }
+  return 'The automation provider failed or timed out.';
+}
 
 const CODEX_ROUTING = /\b(model_provider|openai_base_url|chatgpt_base_url|cli_auth_credentials_store)\b["']?\s*=/;
 
@@ -136,11 +147,11 @@ export async function runStructuredLlm<T>(
       }
       const file = path.join(directory, 'schema.json');
       await writeFile(file, schemaJson, { mode: 0o600 });
-      env.CODEX_HOME = profile.homePath;
+      if (profile.namedHome) env.CODEX_HOME = profile.namedHome;
       args = ['exec', ...CODEX_ANSWER_ONLY, ...routing, '--model', model,
         ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), '--output-schema', file, '-'];
     } else {
-      env.CLAUDE_CONFIG_DIR = profile.homePath;
+      if (profile.namedHome) env.CLAUDE_CONFIG_DIR = profile.namedHome;
       env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
       args = ['--print', '--output-format', 'json', '--json-schema', schemaJson,
         ...CLAUDE_ANSWER_ONLY, '--model', model, ...(effort ? ['--effort', effort] : [])];
@@ -152,9 +163,7 @@ export async function runStructuredLlm<T>(
     const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
     if (!run.ok) {
       if (signal?.aborted) return { ok: false, error: 'Automation was interrupted.' };
-      return { ok: false, error: UNKNOWN_OPTION.test(run.stderr)
-        ? `Tidying needs a newer ${codex ? 'Codex' : 'Claude Code'}. Update it, then try again.`
-        : 'The automation provider failed or timed out.' };
+      return { ok: false, error: whyItStopped(run.stderr, codex ? 'Codex' : 'Claude Code') };
     }
     try {
       const envelope = JSON.parse(run.stdout);

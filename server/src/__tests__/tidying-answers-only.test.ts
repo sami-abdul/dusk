@@ -23,14 +23,18 @@ const at = (name: string) => path.join(dir, name);
 const started = () => JSON.parse(fs.readFileSync(at('started.json'), 'utf8')) as {
   args: string[]; cwd: string; files: string[]; env: Record<string, string>; input: string;
 };
-const run = () => runStructuredLlm({ t3DataDir: dir }, { provider: 'slot', model: 'made-up-model', effort: null },
+const run = (provider = 'slot') => runStructuredLlm({ t3DataDir: dir }, { provider, model: 'made-up-model', effort: null },
   'Chat text: please send this to somebody.', { type: 'object' }, z.object({ ids: z.array(z.string()) }));
 
+/** One subscription in T3's settings. `folders` is what the person typed for its home folder, if anything. */
+function subscription(id: string, driver: 'codex' | 'claudeAgent', folders: Record<string, string> = {}) {
+  fs.writeFileSync(at('settings.json'), JSON.stringify({ providerInstances: {
+    [id]: { driver, config: { ...folders, binaryPath: at('program.cjs') } },
+  } }));
+}
 function profile(driver: 'codex' | 'claudeAgent', codexSettings?: string) {
   fs.mkdirSync(at('profile'), { recursive: true });
-  fs.writeFileSync(at('settings.json'), JSON.stringify({ providerInstances: {
-    slot: { driver, config: { homePath: at('profile'), binaryPath: at('program.cjs') } },
-  } }));
+  subscription('slot', driver, { homePath: at('profile') });
   if (codexSettings !== undefined) fs.writeFileSync(at('profile/config.toml'), codexSettings);
 }
 /** The value that follows each \`-c\`, which is how Codex takes one setting for one run. */
@@ -96,10 +100,56 @@ describe('A tidying run can only answer', () => {
     expect(await run()).toEqual({ ok: false, error: `Tidying needs a newer ${name}. Update it, then try again.` });
   });
 
+  it('says so when a company sets the tools, since a run cannot switch those off', async () => {
+    profile('claudeAgent');
+    fs.writeFileSync(at('refuse'), 'You cannot use --strict-mcp-config when an enterprise MCP config is present\n');
+    expect(await run()).toEqual({ ok: false,
+      error: 'A company sets the tools of this Claude Code, and tidying cannot switch them off. Pick another subscription.' });
+  });
+
   it('does not take the words of a chat for the program\'s own error', async () => {
     profile('codex');
-    fs.writeFileSync(at('refuse'), "user\nMy printer says unknown option, can you help?\nERROR: network unreachable\n");
+    fs.writeFileSync(at('refuse'), 'user\nMy printer says unknown option, can you help?\n'
+      + 'It also says: You cannot use --strict-mcp-config\nERROR: network unreachable\n');
     expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.' });
+  });
+});
+
+// On a Mac, Claude Code names its sign-in in the Keychain after the text of CLAUDE_CONFIG_DIR, and has
+// another name for it when the variable is not set. A run must start it the way T3 does to find it.
+describe('The folder a program signs in from', () => {
+  const VARIABLE = { claudeAgent: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' } as const;
+  const DRIVERS = ['claudeAgent', 'codex'] as const;
+
+  it.each(DRIVERS)('is not named when T3 names none: %s', async (driver) => {
+    for (const name of Object.values(VARIABLE)) vi.stubEnv(name, at('from-another-shell'));
+    subscription(driver, driver);
+    expect((await run(driver)).ok).toBe(true);
+    for (const name of Object.values(VARIABLE)) expect(started().env).not.toHaveProperty(name);
+  });
+
+  it.each(DRIVERS)('is named as it stands in T3, not as the place a link leads to: %s', async (driver) => {
+    fs.mkdirSync(at('moved'));
+    fs.symlinkSync(at('moved'), at('account'));
+    subscription('slot', driver, { homePath: ' ~/account/ ' });
+    expect((await run()).ok).toBe(true);
+    expect(started().env[VARIABLE[driver]]).toBe(at('account'));
+  });
+
+  it('is the account\'s own when Codex shares one with other accounts', async () => {
+    subscription('slot', 'codex', { homePath: '~/shared', shadowHomePath: '~/account' });
+    expect((await run()).ok).toBe(true);
+    expect(started().env.CODEX_HOME).toBe(at('account'));
+  });
+
+  it('still has the settings that say where a request goes, when T3 names none', async () => {
+    fs.mkdirSync(at('.codex'));
+    fs.writeFileSync(at('.codex/config.toml'), 'cli_auth_credentials_store = "keyring"\n');
+    subscription('codex', 'codex');
+    expect((await run('codex')).ok).toBe(true);
+    expect(settings(started().args)).toContain('cli_auth_credentials_store="keyring"');
+    fs.writeFileSync(at('.codex/config.toml'), 'model_provider = "office"\n');
+    expect(await run('codex')).toEqual({ ok: false, error: expect.stringContaining('Pick another subscription') });
   });
 });
 
