@@ -58,7 +58,7 @@ describe('what stands in the way of a start', () => {
     expect(free).toBeLessThan(65_536);
   });
 
-  it('says it is Dusk itself when Dusk holds the port', async () => {
+  it('says it is another copy of itself when that copy holds the port', async () => {
     const port = await listening(health(HEALTHY));
     expect(await startProblem(at(port), dataDir)).toBe(
       `Another copy of ${BRAND.name} already uses port ${port}. Open http://127.0.0.1:${port}, or stop that copy first.`,
@@ -83,6 +83,21 @@ describe('what stands in the way of a start', () => {
     expect(await startProblem(at(0), dataDir)).toBeNull();
   });
 
+  it('takes a note left by a crash for what it is when other programs have its process number and port', async () => {
+    const port = await listening(health({ ok: true }));
+    fs.mkdirSync(dataDir);
+    await noteRunning(dataDir, { pid: process.ppid, url: `http://127.0.0.1:${port}`, build: null });
+    expect(await startProblem(at(0), dataDir)).toBeNull();
+    expect(await startProblem(at(port), dataDir)).toMatch(/^Another program already uses port /);
+  });
+
+  it('still counts a noted copy that is too busy to answer', async () => {
+    const port = await listening(net.createServer());
+    fs.mkdirSync(dataDir);
+    await noteRunning(dataDir, { pid: process.ppid, url: `http://127.0.0.1:${port}`, build: null });
+    expect(await startProblem(at(0), dataDir)).toMatch(/ is already running\. /);
+  });
+
   it('says so when the address or the port cannot be used', async () => {
     expect(await startProblem({ host: '203.0.113.9', port: 0 }, dataDir)).toMatch(/^This computer has no address 203\.0\.113\.9\. /);
     expect(await startProblem(at(Number.NaN), dataDir)).toMatch(/^The port is not a number/);
@@ -93,6 +108,16 @@ describe('what stands in the way of a start', () => {
   it.skipIf(process.getuid?.() === 0)('gives the command that makes the data folder writable again', async () => {
     fs.mkdirSync(dataDir, { mode: 0o500 });
     expect(await startProblem(at(0), dataDir)).toContain(`sudo chown -R "$(id -un)" "${dataDir}"`);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('names the folder around it when there is no data folder to make writable', async () => {
+    const around = path.dirname(dataDir);
+    fs.chmodSync(around, 0o500);
+    try {
+      expect(await startProblem(at(0), dataDir)).toContain(`sudo chown -R "$(id -un)" "${around}"`);
+    } finally {
+      fs.chmodSync(around, 0o700);
+    }
   });
 
   it('says that a damaged inbox can be moved aside', async () => {

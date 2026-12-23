@@ -107,7 +107,7 @@ export async function explainStartError(err: unknown, config: Address, dataDir =
   if (err instanceof StartProblem) return err.message;
   const { code, errcode, syscall, path: file } = (err ?? {}) as Record<'code' | 'errcode' | 'syscall' | 'path', unknown>;
   if (code === 'EADDRINUSE') return portInUse(config);
-  if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND') {
+  if (['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'ENOTFOUND', 'EAI_AGAIN'].includes(String(code))) {
     return `This computer has no address ${config.host}. Fix COMMAND_INBOX_HOST, or "host" in workspaces.json, or remove it to use 127.0.0.1.`;
   }
   if (code === 'EACCES' && syscall === 'listen') {
@@ -118,7 +118,9 @@ export async function explainStartError(err: unknown, config: Address, dataDir =
   if (code === 'ENOSPC' || sqlite === 13) return `The disk is full. Make room, then start ${BRAND.name} again.`;
   const refused = ['EACCES', 'EPERM', 'EROFS'].includes(String(code)) && String(file).startsWith(dataDir);
   if (refused || sqlite === 8 || sqlite === 14) {
-    return `${BRAND.name} cannot write to its data folder. If another user owns it, run: sudo chown -R "$(id -un)" "${dataDir}"`;
+    // Before the first start there is no data folder yet, and the folder it goes in is what refuses.
+    const folder = fs.existsSync(dataDir) ? dataDir : path.dirname(dataDir);
+    return `${BRAND.name} cannot write to its data folder. If another user owns it, run: sudo chown -R "$(id -un)" "${folder}"`;
   }
   if (sqlite === 11 || sqlite === 26) {
     return `The inbox in ${dataDir} is damaged and cannot be opened. Move that folder aside, and ${BRAND.name} starts with an empty one.`;
@@ -129,13 +131,17 @@ export async function explainStartError(err: unknown, config: Address, dataDir =
   return null;
 }
 
-/** Whether the noted copy still holds its address, also while it is too busy to answer. */
+/**
+ * Whether the noted copy still holds its address, also while it is too busy to answer. After a crash
+ * its process number can belong to another program, and so can its port, so another answer is a no.
+ */
 async function isUp({ url }: Running): Promise<boolean> {
-  return (await listenError(addressOf(url)))?.code === 'EADDRINUSE' || answersAt(url);
+  const answer = await whoAnswers(url);
+  return answer === 'self' || (answer === null && (await listenError(addressOf(url)))?.code === 'EADDRINUSE');
 }
 
 async function portInUse(config: Address): Promise<string> {
-  if (await answersAt(localUrl(config))) {
+  if ((await whoAnswers(localUrl(config))) === 'self') {
     return `Another copy of ${BRAND.name} already uses port ${config.port}. Open ${localUrl(config)}, or stop that copy first.`;
   }
   // Never one that needs administrator rights, and never one past the last port.
@@ -154,8 +160,11 @@ function listenError({ host, port }: Address): Promise<NodeJS.ErrnoException | n
   });
 }
 
-/** Whether this product answers at an address: its health answer has a shape no other program sends. */
-function answersAt(url: string): Promise<boolean> {
+/**
+ * Who answers at an address: this product, whose health answer has a shape no other program sends,
+ * another program, or null when nothing gave a whole answer.
+ */
+function whoAnswers(url: string): Promise<'self' | 'other' | null> {
   return new Promise((resolve) => {
     const { host, port } = addressOf(url);
     const request = http.get(
@@ -168,18 +177,22 @@ function answersAt(url: string): Promise<boolean> {
         let body = '';
         response.setEncoding('utf8').on('data', (part: string) => {
           body += part;
-          if (body.length > 10_000) request.destroy();
+          if (body.length > 10_000) {
+            resolve('other');
+            request.destroy();
+          }
         });
-        response.on('error', () => resolve(false)).on('end', () => {
+        response.on('error', () => resolve(null)).on('end', () => {
           try {
             const health = JSON.parse(body) as { ok?: unknown; syncedAt?: unknown; authRequired?: unknown } | null;
-            resolve(health?.ok === true && typeof health.syncedAt === 'string' && typeof health.authRequired === 'boolean');
+            const self = health?.ok === true && typeof health.syncedAt === 'string' && typeof health.authRequired === 'boolean';
+            resolve(self ? 'self' : 'other');
           } catch {
-            resolve(false);
+            resolve('other');
           }
         });
       },
     );
-    request.on('error', () => resolve(false));
+    request.on('error', () => resolve(null));
   });
 }

@@ -211,4 +211,19 @@ describe('two T3 profiles on one computer each keep their own plan', () => {
     profile('B');
     expect(plan(store)).toEqual({ provider: 'second', model: 'm2', effort: null });
   });
+
+  it.each([
+    ['changed', { provider: 'third', model: 'm3', effort: null }],
+    ['cleared', none],
+  ])('a pick from before T3 named its profile does not come back over one an earlier build %s', (_, later) => {
+    const store = new Store(':memory:');
+    const folder = config().t3DataDir;
+    fs.rmSync(path.join(folder, 'environment-id'), { force: true });
+    service(store).update({ provider: 'first', model: 'm' }, { profile: 'local' });
+    // The earlier build moves that pick to the profile T3 names, and the person changes it there.
+    profile('A');
+    store.setMeta('automation_settings', JSON.stringify(later));
+    store.setMeta('automation_plan_chosen', JSON.stringify({ provider: later.provider || 'first', model: later.model || 'm', profile: 'A' }));
+    expect(plan(store)).toEqual(later);
+  });
 });

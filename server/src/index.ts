@@ -4644,8 +4644,13 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
 /** Starts the server with the settings from this machine, as `pnpm start` does. */
 export async function startServer(config: RuntimeConfig = loadConfig()): Promise<void> {
   const { app } = await createApp({ config });
-  installShutdownHandlers(app);
-  app.addHook('onClose', async () => forgetRunning(DATA_DIR));
+  // The note goes last. A hook added here would run before the one that closes the inbox.
+  installShutdownHandlers({
+    close: async () => {
+      await app.close();
+      forgetRunning(DATA_DIR);
+    },
+  });
   await app.listen({ port: config.port, host: config.host });
   const { port } = app.server.address() as AddressInfo;
   const url = localUrl({ host: config.host, port });

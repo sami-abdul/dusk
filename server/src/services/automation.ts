@@ -152,7 +152,9 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   const plan: Plan = { provider: options.provider ?? '', model: options.model ?? '', effort: options.effort || null };
   const picks: Picks = { byProfile: storedPicks(store), newest: null };
   if (typeof chosen.profile === 'string') {
-    // An earlier build knows the newest pick only, and may have changed or cleared it since.
+    // An earlier build knows the newest pick only, and may have changed or cleared it since. It also
+    // moves a pick made before T3 named its profile, so the copy here must not come back over that one.
+    if (chosen.profile !== 'local') picks.byProfile.delete('local');
     if (plan.provider && plan.model) {
       picks.byProfile.set(chosen.profile, plan);
       picks.newest = chosen.profile;
@@ -211,10 +213,13 @@ export class AutomationService {
     const { byProfile, newest } = this.picks;
     const plan = newest === null ? undefined : byProfile.get(newest);
     Object.assign(this.state, plan ?? NO_PLAN);
-    this.store.setMeta(PICKS_KEY, JSON.stringify(Object.fromEntries(byProfile)));
-    if (plan) this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: plan.provider, model: plan.model, profile: newest }));
-    else this.store.deleteMeta(CHOSEN_KEY);
-    this.save();
+    // Together, because a record that does not match the settings loads as no pick.
+    this.store.transaction(() => {
+      this.store.setMeta(PICKS_KEY, JSON.stringify(Object.fromEntries(byProfile)));
+      if (plan) this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: plan.provider, model: plan.model, profile: newest }));
+      else this.store.deleteMeta(CHOSEN_KEY);
+      this.save();
+    });
   }
 
   get settings(): AutomationSettingsState {
