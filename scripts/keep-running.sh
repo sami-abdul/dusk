@@ -6,9 +6,12 @@
 #   scripts/keep-running.sh uninstall [--name <name>] stop the service and remove its file
 #   scripts/keep-running.sh status [--name <name>]    say whether it is installed and running
 #
-# Run `pnpm build` first. The service runs `server/dist/start.js` from this checkout with the `node`
-# found now, and keeps the PATH of this shell so the app finds the same tools. After changing Node.js
-# or moving the checkout, run install again. It never touches a service file it did not write.
+# `scripts/install.sh` builds the app and then runs this. The service runs `server/dist/start.js` from
+# this folder with the `node` found now, and keeps the PATH of this shell so the app finds the same
+# tools. After changing Node.js, run install again. It never touches a service file it did not write.
+
+# Started with `sh`, like the other scripts, which is not bash on every system.
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
 
 NAME="command-inbox"
@@ -45,13 +48,8 @@ MARK="Written by scripts/keep-running.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ENTRY="$ROOT/server/dist/start.js"
 
-# The product name, from the built brand file, so a rename reaches this script too.
-BRAND_FILE="$ROOT/packages/shared/dist/brand.js"
-APP=""
-if [ -f "$BRAND_FILE" ]; then
-  APP="$(node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.stdout.write(m.BRAND.name))' \
-    "$BRAND_FILE" 2>/dev/null || true)"
-fi
+# The product name, from the brand file, so a rename reaches this script too.
+APP="$(sed -n "s/^  name: '\(.*\)',\$/\1/p" "$ROOT/packages/shared/src/brand.ts" 2>/dev/null || true)"
 [ -n "$APP" ] || APP="The app"
 
 usage() {
@@ -169,7 +167,7 @@ find_node() {
 
 need_build() {
   if [ ! -f "$ENTRY" ]; then
-    echo "$APP is not built yet. Run pnpm install and pnpm build in $ROOT, then run this again." >&2
+    echo "$APP is not built yet. Run: sh scripts/install.sh" >&2
     exit 1
   fi
 }
@@ -333,7 +331,7 @@ case "$OS" in
   Darwin) PLATFORM=mac ;;
   Linux) PLATFORM=linux ;;
   *)
-    echo "This script supports macOS and Linux. On $OS, start $APP with pnpm start under your own service manager." >&2
+    echo "This script supports macOS and Linux. On $OS, run node server/dist/start.js under your own service manager." >&2
     exit 1
     ;;
 esac

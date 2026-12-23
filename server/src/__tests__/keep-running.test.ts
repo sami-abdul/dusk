@@ -3,9 +3,10 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BRAND } from '@dusk/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/keep-running.sh');
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -20,8 +21,10 @@ function scratch(built = true, waitSeconds = 30) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'keep-running-'));
   cleanup.push(dir);
   const checkout = path.join(dir, 'check out');
-  mkdirSync(path.join(checkout, 'scripts'), { recursive: true });
-  copyFileSync(SCRIPT, path.join(checkout, 'scripts', 'keep-running.sh'));
+  for (const file of ['scripts/keep-running.sh', 'packages/shared/src/brand.ts']) {
+    mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
+    copyFileSync(path.join(REPO, file), path.join(checkout, file));
+  }
   if (built) {
     mkdirSync(path.join(checkout, 'server', 'dist'), { recursive: true });
     writeFileSync(path.join(checkout, 'server', 'dist', 'start.js'), '');
@@ -70,7 +73,7 @@ function scratch(built = true, waitSeconds = 30) {
   const run = (os: 'Linux' | 'Darwin', ...args: string[]) => runIn(home, os, ...args);
   const runIn = (homeDir: string, os: 'Linux' | 'Darwin', ...args: string[]) => {
     try {
-      const out = execFileSync('bash', [path.join(checkout, 'scripts', 'keep-running.sh'), ...args], {
+      const out = execFileSync('sh', [path.join(checkout, 'scripts', 'keep-running.sh'), ...args], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
@@ -109,8 +112,7 @@ describe('Keeping Dusk running', () => {
       'systemctl --user enable command-inbox.service',
       'systemctl --user restart command-inbox.service',
     ]);
-    // Without the built brand file the script names the app plainly.
-    expect(installed.out).toContain('The app now runs as the systemd user service command-inbox');
+    expect(installed.out).toContain(`${BRAND.name} now runs as the systemd user service command-inbox`);
     expect(installed.out).toContain('loginctl enable-linger');
 
     s.run('Linux', 'status');
@@ -265,11 +267,10 @@ describe('Keeping Dusk running', () => {
     expect(s.calls().filter((c) => c.startsWith('launchctl bootout'))).toEqual([]);
   });
 
-  it('names the app from the built brand file, and keeps systemd from expanding $ and % in paths', () => {
+  it('names the app from the brand file, and keeps systemd from expanding $ and % in paths', () => {
     const s = scratch();
-    const brand = path.join(s.checkout, 'packages', 'shared', 'dist', 'brand.js');
-    mkdirSync(path.dirname(brand), { recursive: true });
-    writeFileSync(brand, "export const BRAND = { name: 'Lantern' };\n");
+    const brand = path.join(s.checkout, 'packages', 'shared', 'src', 'brand.ts');
+    writeFileSync(brand, readFileSync(brand, 'utf8').replace(`name: '${BRAND.name}'`, "name: 'Lantern'"));
     const installed = s.run('Linux', 'install');
     expect(installed.out).toContain('Lantern now runs as the systemd user service');
     const body = readFileSync(path.join(s.home, '.config', 'systemd', 'user', 'command-inbox.service'), 'utf8');
@@ -295,7 +296,7 @@ describe('Keeping Dusk running', () => {
     const s = scratch(false);
     const result = s.run('Linux', 'install');
     expect(result.code).toBe(1);
-    expect(result.out).toContain('Run pnpm install and pnpm build');
+    expect(result.out).toBe(`${BRAND.name} is not built yet. Run: sh scripts/install.sh\n`);
     expect(s.run('Linux', 'install', '--name', '../evil').code).toBe(2);
     expect(s.run('Linux', 'install', '--name', '-evil').code).toBe(2);
     expect(s.calls()).toEqual([]);
