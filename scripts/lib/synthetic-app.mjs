@@ -8,13 +8,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { tempFolder } from './temp-folder.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -296,55 +296,58 @@ export class CdpClient {
   }
 }
 
-export async function launchChrome(chromeBin, userDataDir, url) {
-  const proc = spawn(
+/** Starts Chrome with a profile of its own. Both are gone after `close()`, and whenever this script ends. */
+async function launchChrome(chromeBin, url) {
+  const chrome = tempFolder('ci-e2e-chrome-', (userDataDir) => [
     chromeBin,
-    [
-      '--headless',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--disable-dev-shm-usage',
-      '--no-first-run',
-      '--disable-extensions',
-      '--no-proxy-server',
-      '--password-store=basic',
-      '--use-mock-keychain',
-      '--hide-scrollbars',
-      '--remote-debugging-port=0',
-      '--remote-allow-origins=*',
-      `--user-data-dir=${userDataDir}`,
-      '--window-size=1440,900',
-      url,
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
-  );
+    '--headless',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    '--no-first-run',
+    '--disable-extensions',
+    // It would download new parts of itself into temp folders that nobody deletes
+    '--disable-component-update',
+    '--no-proxy-server',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    '--hide-scrollbars',
+    '--remote-debugging-port=0',
+    '--remote-allow-origins=*',
+    `--user-data-dir=${userDataDir}`,
+    '--window-size=1440,900',
+    url,
+  ]);
 
-  let stderrBuf = '';
-  const port = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Chrome startup timed out: ${stderrBuf}`)), 15000);
-    proc.stderr.on('data', (chunk) => {
-      stderrBuf += String(chunk);
-      const m = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
-      if (m) {
+  try {
+    let stderrBuf = '';
+    const port = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Chrome startup timed out: ${stderrBuf}`)), 15000);
+      chrome.errors.on('data', (chunk) => {
+        stderrBuf += String(chunk);
+        const m = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (m) {
+          clearTimeout(timer);
+          resolve(Number(m[1]));
+        }
+      });
+      chrome.errors.once('close', () => {
         clearTimeout(timer);
-        resolve(Number(m[1]));
-      }
+        reject(new Error(`Chrome exited prematurely: ${stderrBuf}`));
+      });
     });
-    proc.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited prematurely (${code}): ${stderrBuf}`));
-    });
-  });
 
-  let target = null;
-  for (let i = 0; i < 40; i++) {
-    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-    if (target) break;
-    await sleep(100);
+    for (let i = 0; i < 40; i++) {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      const target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (target) return { wsUrl: target.webSocketDebuggerUrl, close: chrome.remove };
+      await sleep(100);
+    }
+    throw new Error('Could not find Chrome page DevTools target');
+  } catch (error) {
+    await chrome.remove();
+    throw error;
   }
-  if (!target) throw new Error('Could not find Chrome page DevTools target');
-  return { proc, wsUrl: target.webSocketDebuggerUrl };
 }
 
 /**
@@ -352,9 +355,7 @@ export async function launchChrome(chromeBin, userDataDir, url) {
  * during boot is recorded too.
  */
 export async function openBrowser() {
-  const chromeBin = findChromeBin();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-e2e-chrome-'));
-  const launched = await launchChrome(chromeBin, userDataDir, 'about:blank');
+  const launched = await launchChrome(findChromeBin(), 'about:blank');
   const cdp = new CdpClient(launched.wsUrl);
   const consoleErrors = [];
   const pageErrors = [];
@@ -403,28 +404,7 @@ export async function openBrowser() {
 
   const close = async () => {
     cdp.close();
-    let killTimer = null;
-    launched.proc.once('exit', () => {
-      if (killTimer) clearTimeout(killTimer);
-    });
-    try {
-      launched.proc.kill('SIGTERM');
-    } catch {
-      // ignore
-    }
-    killTimer = setTimeout(() => {
-      try {
-        launched.proc.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
-    }, 2000);
-    killTimer.unref?.();
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+    await launched.close();
   };
 
   return { cdp, consoleErrors, pageErrors, requests, navigate, close };
@@ -1416,7 +1396,8 @@ function seedEverythingElse(store, nowMs) {
 }
 
 /**
- * Boots the built server against synthetic data and returns handles to it. Call `stop()` when done.
+ * Boots the built server against synthetic data and returns handles to it. Call `stop()` when done. It
+ * runs inside this script, so a script that is killed takes it along, and its folder goes too.
  */
 /** `options.createApp` adds settings to the server, such as a WhatsApp fixture for screenshots. */
 export async function bootSyntheticApp(options = {}) {
@@ -1426,7 +1407,7 @@ export async function bootSyntheticApp(options = {}) {
   assert.ok(fs.existsSync(distIndex), 'Build the server first: run `pnpm build`');
   assert.ok(fs.existsSync(webIndex), 'Build the web app first: run `pnpm build`');
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-e2e-'));
+  const { dir: tmpRoot, remove } = tempFolder('ci-e2e-');
   const dirs = {
     vault: path.join(tmpRoot, 'vault'),
     meetings: path.join(tmpRoot, 'vault', 'meetings'),
@@ -1536,11 +1517,7 @@ export async function bootSyntheticApp(options = {}) {
     async stop() {
       await app.close();
       await waitForStandIns(tmpRoot);
-      try {
-        fs.rmSync(tmpRoot, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
+      await remove();
     },
   };
 }
@@ -1563,7 +1540,7 @@ async function waitForStandIns(root, timeoutMs = 3000) {
     return entries.some((entry) => {
       if (!/^\d+$/.test(entry) || Number(entry) === process.pid) return false;
       try {
-        return fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').includes(root);
+        return fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').includes(`${root}/`);
       } catch {
         return false; // it ended between the listing and the read
       }

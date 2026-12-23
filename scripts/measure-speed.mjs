@@ -24,7 +24,6 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -32,6 +31,7 @@ import {
   LARGE, MACHINE_ID, historyWriter, makeThreads, pairing, startStandInT3, writeHistoryDatabase, writeMonthOfUse, writeVault,
 } from './lib/large-inbox.mjs';
 import { findFreePort, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
+import { tempFolder } from './lib/temp-folder.mjs';
 
 const { values: options } = parseArgs({
   options: {
@@ -143,7 +143,7 @@ function listen(baseUrl, { stall = false } = {}) {
 }
 
 async function main() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-speed-'));
+  const { dir, remove } = tempFolder('inbox-speed-');
   const cleanups = [];
   // Ctrl+C and a stop from outside end what was started too, and keep the numbers so far.
   let signal = null;
@@ -154,7 +154,7 @@ async function main() {
     await Promise.race([run(dir, cleanups, () => signal), stopped]);
   } finally {
     for (const clean of cleanups.reverse()) await clean().catch((err) => console.error('Could not clean up:', err));
-    fs.rmSync(dir, { recursive: true, force: true });
+    await remove();
     if (options.out) fs.writeFileSync(options.out, JSON.stringify(results, null, 2));
   }
   // What was being measured may still wait for something that is gone now.
