@@ -28,6 +28,8 @@ type Thread = {
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
   runStarts: Map<string, string>;
+  /** What T3 last said of how each of those runs goes, or how it ended. */
+  runStates: Map<string, string>;
   /**
    * T3's number of the last message in which the thread itself spoke of its latest run, and of its
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
@@ -38,18 +40,26 @@ type Thread = {
 const RUN_LIMIT = 100;
 
 /**
- * Notes when runs started. T3 may list runs newest first or oldest first, so the ones dropped past
- * the limit are those that started earliest, never the order they came in, and never the run the
- * thread list names as its latest or active one.
+ * Notes when runs started, and how they go unless the news is `late`. T3 may list runs newest first or
+ * oldest first, so the ones dropped past the limit are those that started earliest, never the order they
+ * came in, and never the run the thread list names as its latest or active one.
  */
-function noteRuns(state: Pick<Thread, 'runStarts' | 'row'>, runs: readonly { id?: string | null; startedAt?: string | null }[]) {
-  for (const run of runs) if (run.id && run.startedAt) state.runStarts.set(run.id, run.startedAt);
+function noteRuns(state: Pick<Thread, 'runStarts' | 'runStates' | 'row'>,
+  runs: readonly { id?: string | null; startedAt?: string | null; status?: string }[], late = false) {
+  for (const run of runs) {
+    if (!run.id || !run.startedAt) continue;
+    state.runStarts.set(run.id, run.startedAt);
+    if (run.status && !late) state.runStates.set(run.id, run.status);
+  }
   const extra = state.runStarts.size - RUN_LIMIT;
   if (extra <= 0) return;
   const kept = new Set([state.row.latestRunId, state.row.activeRunId].filter(Boolean));
   const earliest = [...state.runStarts].filter(([id]) => !kept.has(id))
     .sort(([, a], [, b]) => (time(a) === time(b) ? 0 : time(a) < time(b) ? -1 : 1));
-  for (const [id] of earliest.slice(0, extra)) state.runStarts.delete(id);
+  for (const [id] of earliest.slice(0, extra)) {
+    state.runStarts.delete(id);
+    state.runStates.delete(id);
+  }
 }
 
 const runList = (state: Thread): RunStart[] => [...state.runStarts].map(([id, startedAt]) => ({ id, startedAt }));
@@ -134,9 +144,10 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(), said,
+    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
+    runStates: existing?.runStates ?? new Map(), said,
   };
-  noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt }]);
+  noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
   return state;
 }
 
@@ -196,7 +207,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       }
     }
     // When a run started does not change, so even a late read says it.
-    noteRuns(state, projection.runs);
+    noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
     noteWindow(state.evidence, projection.messages);
     const latest = projection.messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
@@ -236,13 +247,27 @@ function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'req
     activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut };
 }
 
+/** The run that wrote a message, as far as T3 says. */
+const runOfMark = (state: Thread, mark: MessageMark): RunRef => {
+  if (mark.runId) return resolveRun({ id: mark.runId, startedAt: null }, runList(state));
+  const latest = latestRun(state);
+  return onRun(mark, latest) ? latest : { id: null, startedAt: null };
+};
+
 /**
  * Whether a report that says FAILED is left to its run. An agent can write one on a run that T3 says ended
- * well, and then it asks like any other closing block. While the run goes on, T3 may still call it failed,
- * and once it does, the report is that failure's.
+ * well, and then it asks like any other closing block. While its run goes on, T3 may still call it failed.
+ * Once T3 does, the report is that failure's, and it is over with it when a later run ends well.
  */
-const leftToRun = (row: ShellThread, report: MessageMark, run: RunRef) =>
-  row.status === 'failed' || (active.has(row.status) && onRun(report, run));
+function leftToRun(state: Thread, report: MessageMark): boolean {
+  const { row } = state;
+  const latest = latestRun(state);
+  if (row.status === 'failed') return true;
+  if (onRun(report, latest)) return active.has(row.status);
+  const status = state.runStates.get(report.runId ?? '') ?? '';
+  // T3's list can still name the run before the one that goes on.
+  return status === 'failed' || (active.has(status) && time(runOfMark(state, report).startedAt) > time(latest.startedAt));
+}
 
 /** The asks a thread waits on now, from what T3 has sent. */
 function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
@@ -265,11 +290,14 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     buriedTurns: state.evidence.marks.slice(state.evidence.marks.indexOf(mark) + 1).filter((m) => m.agent && !m.streaming).length });
   const run = latestRun(state);
   const saysFailed = closing?.closing?.state === 'FAILED';
-  if (closing?.closing && !(saysFailed && leftToRun(row, closing, run))) {
+  if (closing?.closing && !(saysFailed && leftToRun(state, closing))) {
+    // Its run tells two failures in the same words apart.
+    const itsRun = saysFailed ? runOfMark(state, closing) : null;
     const summary = closing.closing.items[0]?.ask ?? 'Reply requested';
     asks.push(make('closing', closing.id, closing.updatedAt, {
       cardKind: saysFailed ? 'failed_run' : 'decision', summary, body: closing.text || summary, items: closing.closing.items,
       priority: 'high', ...wrote(closing),
+      ...(itsRun ? { runId: itsRun.id, runStartedAt: itsRun.startedAt } : {}),
       // The run ended with this ask and failed. One card says both.
       ...(row.status === 'failed' && onRun(closing, run) ? { runFailed: true, runId: run.id, runStartedAt: run.startedAt } : {}),
     }));
@@ -472,7 +500,7 @@ export class EnvironmentAggregator {
       const latest = latestRun(state);
       const found = liveAsks(host.adapter, state).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
-        if (ask.kind === 'closing' && this.asks.get(ask.id)?.kind === 'failed') return [];
+        if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
         if (!isPlaceholder(ask)) {
           // A read that no longer holds that newest report, and still holds an older one or one of

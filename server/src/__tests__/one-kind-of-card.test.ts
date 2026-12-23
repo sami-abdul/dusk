@@ -484,24 +484,124 @@ describe('A report that says FAILED on a run that ended well', () => {
     await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
   });
 
-  it('is no new ask when T3 called its run failed and a later run went well, also after a restart', async () => {
+  /** A run of the thread, as T3 lists it. */
+  const run = (number: number, status: string, minute: number) =>
+    ({ id: `run:pages:${number}`, status, startedAt: at(minute), completedAt: at(minute + 1) });
+  /** What T3's list says of the thread's latest run. */
+  const latest = ({ id, status, startedAt, completedAt }: ReturnType<typeof run>) =>
+    ({ latestRunId: id, status, latestRunStartedAt: startedAt, latestRunCompletedAt: completedAt, updatedAt: completedAt });
+  /** The thread once T3 called its first run failed, and once a second run ended well and said nothing. */
+  const recovers = (t3: Machine, names = true) => {
+    const [row, [start, report]] = pages();
+    const messages = [start, names ? { ...report, runId: 'run:pages:1' } : report];
+    const hold = (...runs: ReturnType<typeof run>[]) => {
+      t3.state.runs.set('pages', runs);
+      t3.hold({ ...row, ...latest(runs.at(-1)!) }, messages);
+    };
+    return { fails: () => hold(run(1, 'failed', 0)), goesOn: () => hold(run(1, 'failed', 0), run(2, 'completed', 3)) };
+  };
+
+  it.each([
+    ['the agent\'s report was read', true, false],
+    ['the report names no run', false, false],
+    ['only the failed run itself was known', true, true],
+  ])('is no new ask once T3 called its run failed and a later run went well, when %s', async (_when, names, bare) => {
     const t3 = await anotherMachine();
-    const [row, messages] = pages();
-    t3.hold({ ...row, status: 'failed' }, messages);
+    const { fails, goesOn } = recovers(t3, names);
+    fails();
+    if (bare) t3.state.failReads = Infinity;
     const d = await dusk(t3);
-    await have(d, TITLE);
+    await vi.waitFor(async () => expect((await d.board())[TITLE]).toMatchObject({ status: 'open', askMessageId: bare ? null : 'pages-ask' }), { timeout: 5000 });
     const { id } = (await d.board())[TITLE];
-    t3.hold({ ...row, latestRunId: 'run:pages:2', latestRunStartedAt: at(3), latestRunCompletedAt: at(4), updatedAt: at(4) }, messages);
+    goesOn();
     t3.drop();
     const over = { id, status: 'done', resolutionNote: 'run_recovered' };
     await vi.waitFor(async () => expect((await d.board())[TITLE]).toMatchObject(over), { timeout: 5000 });
     await d.close();
+    t3.state.failReads = 0;
+    t3.state.reads.length = 0;
     const next = await dusk(t3, d.dbPath);
+    await vi.waitFor(() => expect(t3.state.reads).toContain('pages'), { timeout: 5000 });
     await next.shows(TITLE);
-    await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(2));
     await later();
     expect((await next.board())[TITLE]).toMatchObject(over);
+    expect(stored(next)).toHaveLength(1);
     expect([...d.alerts, ...next.alerts]).toEqual([id]);
+  });
+
+  it('is no ask when its run had failed and a later one had gone well before Dusk first saw the thread', async () => {
+    const t3 = await anotherMachine();
+    recovers(t3).goesOn();
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.reads).toContain('pages'), { timeout: 5000 });
+    await later();
+    expect(stored(d)).toEqual([]);
+  });
+
+  it('is left to its run when the thread itself names that run before T3\'s list does', async () => {
+    const t3 = await anotherMachine();
+    const [row, [start, report]] = pages();
+    const second = { ...report, runId: 'run:pages:2', createdAt: at(4), updatedAt: at(4) };
+    t3.state.runs.set('pages', [run(1, 'completed', 0), { ...run(2, 'running', 3), completedAt: at(3) }]);
+    t3.hold({ ...row, ...latest(run(1, 'completed', 0)) }, [start, second]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.reads).toContain('pages'), { timeout: 5000 });
+    await d.shows(TITLE);
+    await later();
+    expect(stored(d)).toEqual([]);
+    t3.state.runs.set('pages', [run(1, 'completed', 0), run(2, 'failed', 3)]);
+    t3.hold({ ...row, ...latest(run(2, 'failed', 3)) }, [start, second]);
+    t3.send(t3.updated(t3.rows.get('pages')!));
+    await have(d, TITLE);
+    t3.hold({ ...row, ...latest(run(3, 'completed', 6)) }, [start, second]);
+    t3.send(t3.updated(t3.rows.get('pages')!));
+    await vi.waitFor(async () => expect((await d.board())[TITLE]).toMatchObject({ status: 'done', resolutionNote: 'run_recovered' }), { timeout: 5000 });
+  });
+
+  it('follows its run when T3 tries it again and it fails, and its message when the agent changes it to a question', async () => {
+    const t3 = await anotherMachine();
+    const [row, [start, report]] = pages();
+    const known = { ...report, runId: 'run:pages:1' };
+    const hold = (status: string, message: Said) => {
+      t3.state.runs.set('pages', [run(1, status, 0)]);
+      t3.hold({ ...row, ...latest(run(1, status, 0)) }, [start, message]);
+    };
+    hold('completed', known);
+    const d = await dusk(t3);
+    await have(d, TITLE);
+    const { id } = (await d.board())[TITLE];
+    hold('failed', known);
+    t3.drop();
+    await vi.waitFor(() => expect(d.store.db.prepare('SELECT kind, status FROM environment_asks').all()).toEqual([{ kind: 'failed', status: 'open' }]), { timeout: 5000 });
+    expect((await d.board())[TITLE]).toMatchObject({ id, status: 'open', kind: 'failed_run' });
+    // T3 has the same message with other words.
+    const question = { ...known, text: NEEDS('Choose who may read the pages'), updatedAt: at(3) };
+    hold('failed', question);
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.board())[TITLE]).toMatchObject({ id, status: 'open', kind: 'decision' }), { timeout: 5000 });
+    hold('completed', question);
+    t3.drop();
+    await vi.waitFor(() => expect(d.store.getCardById(id)!.metadata.runFailed).toBeUndefined(), { timeout: 5000 });
+    expect((await d.board())[TITLE]).toMatchObject({ id, status: 'open', summary: 'Choose who may read the pages' });
+    expect(d.alerts).toHaveLength(1);
+  });
+
+  it('alerts again when a newer run stops in the same words, on the same card', async () => {
+    const t3 = await anotherMachine();
+    const [row, [start, report]] = pages();
+    const first = { ...report, runId: 'run:pages:1' };
+    const second = { ...first, id: 'pages-again', runId: 'run:pages:2', createdAt: at(4), updatedAt: at(4) };
+    t3.state.runs.set('pages', [run(1, 'completed', 0)]);
+    t3.hold(row, [start, first]);
+    const d = await dusk(t3);
+    await have(d, TITLE);
+    const { id } = (await d.board())[TITLE];
+    t3.state.runs.set('pages', [run(1, 'completed', 0), run(2, 'completed', 3)]);
+    t3.hold({ ...row, ...latest(run(2, 'completed', 3)) }, [start, first, second]);
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.board())[TITLE]).toMatchObject({ id, status: 'open', askMessageId: 'pages-again', askCreatedAt: at(4) }), { timeout: 5000 });
+    expect(stored(d)).toHaveLength(1);
+    await vi.waitFor(() => expect(d.alerts).toEqual([id, id]));
   });
 
   it('is shown after an update from a version that left it out, and only a newer one alerts', async () => {

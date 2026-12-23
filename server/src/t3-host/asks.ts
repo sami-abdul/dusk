@@ -275,14 +275,15 @@ export class EnvironmentAskStore {
     if (existing.status === 'done') {
       if (!UNTIL_NAMED.has(existing.resolutionNote ?? '') && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
       this.db.prepare(
-        `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, closure_json = NULL,
+        `UPDATE environment_asks SET status = 'open', kind = ?, resolved_at = NULL, resolution_note = NULL, closure_json = NULL,
            ask_at = ?, content_json = ?, updated_at = ? WHERE id = ? AND status = 'done'`
-      ).run(existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content, now, ask.id);
+      ).run(ask.kind, existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content, now, ask.id);
       return 'reopened';
     }
-    if (JSON.stringify(existing.content) === content) return 'unchanged';
-    this.db.prepare('UPDATE environment_asks SET content_json = ?, updated_at = ? WHERE id = ? AND status = ?')
-      .run(content, now, ask.id, 'open');
+    // One message can be both kinds in turn: T3 calls the run of a finished report failed, or the message is changed.
+    if (existing.kind === ask.kind && JSON.stringify(existing.content) === content) return 'unchanged';
+    this.db.prepare('UPDATE environment_asks SET kind = ?, content_json = ?, updated_at = ? WHERE id = ? AND status = ?')
+      .run(ask.kind, content, now, ask.id, 'open');
     return 'updated';
   }
 

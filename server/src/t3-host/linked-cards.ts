@@ -307,7 +307,7 @@ export class LinkedCards {
 
   /** Whether an ask says that another run failed than the one an open card tells of. One that fails in the same words is news too. */
   private failedAnew(ask: StoredAsk, card: InboxCard): boolean {
-    if (ask.kind !== 'failed' && !ask.content.runFailed) return false;
+    if (!tellsOfFailure(ask) && !ask.content.runFailed) return false;
     const before = this.asks.get(scoped(ask.environmentId, ask.nativeThreadId) + '/' + (linkedSource(card)?.askId ?? card.askMessageId));
     return !before || !onOneRun(before, ask, this.runs(ask));
   }
