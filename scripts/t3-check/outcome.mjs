@@ -9,8 +9,10 @@ import { APP } from '../lib/product.mjs';
 import { mark, page, publish, readResults } from '../mac-check/lib/results.mjs';
 import { JOBS, STATUS, lines, setups, verdict } from './lib/jobs.mjs';
 
-const { COMMIT, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY, GH_TOKEN, RUN_URL } = process.env;
-const outcome = readResults(process.argv[2], JOBS.map(({ name }) => name));
+const { CHECKS, COMMIT, GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, GITHUB_STEP_SUMMARY, GH_TOKEN, RUN_URL } = process.env;
+// Jobs that are started again leave the others' results as they are. But when a job was cancelled, what
+// an earlier attempt of the run left is no answer to this one.
+const outcome = readResults(process.argv[2], JOBS.map(({ name }) => name), CHECKS === 'cancelled' ? GITHUB_RUN_ATTEMPT : undefined);
 const { results } = outcome;
 outcome.line = verdict(results);
 const row = (cells) => `| ${cells.join(' | ')} |`;

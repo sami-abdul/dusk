@@ -156,6 +156,8 @@ describe('a run at GitHub', () => {
       expect(verdict(run({ [name]: 'failed' }))).toBe('1 of 1 points failed');
     }
     expect(verdict(run(Object.fromEntries([...here, ...there].map((name) => [name, 'skipped']))))).toBe('0 points are ok, 1 could not be tried');
+    // One setup's answer does not stand for the other's.
+    expect(verdict(run(Object.fromEntries(there.map((name: string) => [name, 'skipped']))))).toBe('0 points are ok, 1 could not be tried');
   });
 
   it('counts a job that left nothing, or broke off, as failed', () => {
@@ -170,6 +172,15 @@ describe('a run at GitHub', () => {
     const plan = (COMMIT: string) => spawnSync(process.execPath, [path.join(scripts, 't3-check/plan.mjs')], { encoding: 'utf8', env: { COMMIT } });
     expect(plan('main; rm -rf .')).toMatchObject({ status: 2, stderr: expect.stringContaining('full 40 characters') });
     expect(plan('a'.repeat(40))).toMatchObject({ status: 0, stdout: expect.stringContaining(`${JOBS.length} jobs`) });
+  });
+});
+
+describe('the check on a computer', () => {
+  const check = (...args: string[]) => spawnSync(process.execPath, [path.join(scripts, 't3-check/check.mjs'), ...args, '--laptop', 'none', '--studio', 'none'], { encoding: 'utf8' });
+
+  it('refuses what would make a point say more than was checked', () => {
+    expect(check('stay', '--minutes', '4m')).toMatchObject({ status: 2, stderr: expect.stringContaining('--minutes takes a number') });
+    expect(check('connect,update')).toMatchObject({ status: 2, stderr: expect.stringContaining('has to come first') });
   });
 });
 

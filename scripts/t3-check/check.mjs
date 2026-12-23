@@ -32,12 +32,21 @@ if (!names.length || names.some((one) => !known.includes(one))) {
   console.error(`The parts: ${known.join(', ')}. Name one or more, separated by commas.`);
   process.exit(2);
 }
+const minutes = Number(opt.minutes);
+if (!(minutes > 0)) {
+  console.error('--minutes takes a number, such as 4.');
+  process.exit(2);
+}
 const [newest, second = newest] = allPrograms();
 if (!newest && !(opt.laptop && opt.studio)) {
   console.log(`Skipped: this computer has no T3 program. ${NO_PROGRAM}`);
   process.exit(0);
 }
 const parts = await Promise.all(names.map((one) => import(`./parts/${one}.mjs`)));
+if (parts.slice(1).some((part) => part.before)) {
+  console.error('The part `update` begins with an older version, so it has to come first.');
+  process.exit(2);
+}
 const out = path.resolve(opt.out ?? fs.mkdtempSync(path.join(os.tmpdir(), 't3-check-')));
 const report = new Report(parts.map((part) => part.title).join('. '), out);
 const rig = new Rig(`check-${process.pid}`);
@@ -59,7 +68,7 @@ await report.point(ready, async () => {
     t3(opt.laptop, newest), t3(opt.studio, second), ensureImage(say), duskBuild(opt.dusk, say), before && duskBuild(before, say),
   ]);
   const got = seconds(from);
-  await rig.up({ t3: versions, routes: ROUTES, reader: opt.reader ? 'own' : false, idle: 0, say });
+  await rig.up({ t3: versions, routes: ROUTES, reader: opt.reader ? 'own' : false, say });
   await scene.meet();
   await scene.fill();
   await rig.installDusk(first ?? dusk);
@@ -71,7 +80,7 @@ try {
     for (const part of parts) {
       console.log(`\n${part.title}\n`);
       try {
-        await part.run({ report, rig, scene, dusk, out, minutes: Number(opt.minutes) });
+        await part.run({ report, rig, scene, dusk, out, minutes });
       } catch (error) {
         // What a part begins with did not work, or the check itself broke. The next part still runs.
         await report.point(`"${part.title}" ran to its end`, () => { throw error; });

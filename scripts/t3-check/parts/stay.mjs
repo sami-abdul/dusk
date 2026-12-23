@@ -17,8 +17,9 @@ export async function run({ report, rig, scene, minutes, out }) {
   if (!(await begin({ report, scene }))) return;
   await rig.wantAlerts();
   const from = Date.now();
-  const watch = await new Watch(scene).start();
+  // The browser first: without one the part ends here, and no watch is left behind.
   const page = await Page.open(rig.duskUrl, out);
+  const watch = new Watch(scene);
 
   /** Every message a person sent with these words, in all threads of both machines. */
   const arrivals = async (words) => {
@@ -35,6 +36,7 @@ export async function run({ report, rig, scene, minutes, out }) {
   };
 
   try {
+    await watch.start();
     for (const machine of BOTH) {
       const name = machine === 'laptop' ? 'Name the new shop' : 'Name the new boat';
       await report.point(`An answer on a card of ${WHERE[machine]} reaches its thread exactly once`, async () => {
@@ -108,8 +110,8 @@ export async function run({ report, rig, scene, minutes, out }) {
 
     await report.point(`Threads and cards of both machines stay for ${minutes} minutes`, async () => {
       while (seconds(from) < minutes * 60) await sleep(1000);
-      const saw = await watch.end();
-      watch.nothingWentAway();
+      // What went away is told first, also when the watch has a fault of its own.
+      const saw = await watch.end().finally(() => watch.nothingWentAway());
       return `${scene.count()} at the end, ${saw}`;
     });
     await report.point('Every snoozed card stayed away', async () => {

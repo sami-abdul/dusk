@@ -66,6 +66,7 @@ export async function run({ report, scene }) {
   });
   await report.point('Every ask alerted once through all of this', async () => {
     await scene.alerted();
+    watch.nothingWentAway();
     return `${asks.length} new asks, ${scene.rig.alerts().length} alerts`;
   });
   await watch.end();

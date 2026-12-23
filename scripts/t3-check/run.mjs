@@ -35,6 +35,7 @@ const must = (command, args, problem) => {
   return stdout.trim();
 };
 
+if (!(Number(opt.minutes) > 0)) stop('--minutes takes a number, such as 4.');
 if (run('gh', ['auth', 'status']).status !== 0) stop('This needs the GitHub CLI, signed in: gh auth login');
 const repository = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This is no folder of the repository.');
 const here = wanted === 'HEAD' ? must('git', ['rev-parse', 'HEAD'], 'This is no folder of the repository.') : wanted;
@@ -65,6 +66,8 @@ for (let heard = Date.now(); ;) {
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-check-'));
 for (let tries = 3; run('gh', ['run', 'download', id, '--dir', folder, '--pattern', 't3-*']).status !== 0;) {
   if (--tries === 0) stop(`The results did not reach this computer. They are at the end of ${url}`);
+  // GitHub's command refuses to write over what the last try left.
+  fs.rmSync(folder, { recursive: true, force: true });
 }
 
 const { results, failed } = readResults(folder, JOBS.map(({ name }) => name));

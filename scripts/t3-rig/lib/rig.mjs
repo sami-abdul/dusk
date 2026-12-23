@@ -435,6 +435,8 @@ export class Rig {
     if (!missing.length) return;
     for (const machine of missing) {
       fs.mkdirSync(path.join(dir, machine), { recursive: true });
+      // An old one goes first, so it is not taken for the new one when making that fails.
+      fs.rmSync(path.join(dir, machine, 'cert.pem'), { force: true });
       fs.writeFileSync(named(machine), names(machine));
     }
     await docker(['run', '--rm', ...userArgs(await rootless()), '--network', 'none', '-v', `${dir}:/tls`, this.info.image, 'sh', '-ec', `
@@ -1003,8 +1005,11 @@ export async function duskBuild(source, say = () => undefined) {
   const repo = process.env.T3_RIG_REPO ?? process.cwd();
   const find = () => exec('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${source}^{commit}`]).then((r) => r.stdout.trim(), () => null);
   let commit = await find();
-  // The checkout of one of GitHub's machines has a single commit. Another one comes by its full name.
-  if (!commit && /^[0-9a-f]{40}$/.test(source)) commit = await exec('git', ['-C', repo, 'fetch', '-q', '--depth', '1', 'origin', source]).then(find, () => null);
+  // The checkout of one of GitHub's machines has a single commit. Another one comes by its full name,
+  // one at a time, as git refuses a second such fetch while the first one runs.
+  if (!commit && /^[0-9a-f]{40}$/.test(source)) {
+    commit = await locked('fetch', () => exec('git', ['-C', repo, 'fetch', '-q', '--depth', '1', 'origin', source])).then(find, () => null);
+  }
   if (!commit) throw new RigError(`${source} is neither a folder nor a commit of the repository in ${repo}.`);
   const folder = path.join(STATE, 'builds', commit);
   await locked(`build-${commit.slice(0, 12)}`, async () => {

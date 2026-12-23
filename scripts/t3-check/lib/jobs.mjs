@@ -36,11 +36,11 @@ export function lines(results) {
   return points;
 }
 
-/** How many of those points hold, in one line. */
+/** How many of those points hold, in one line. One that a setup could not try is not ok. */
 export function verdict(results) {
   const states = [...lines(results).values()].map((one) => Object.values(one));
   const failed = states.filter((one) => one.includes('failed')).length;
-  const ok = states.filter((one) => one.includes('ok')).length;
+  const ok = states.filter((one) => one.every((state) => state === 'ok')).length;
   if (failed) return `${failed} of ${states.length} points failed`;
   return ok < states.length ? `${ok} points are ok, ${states.length - ok} could not be tried` : `All ${ok} points are ok`;
 }

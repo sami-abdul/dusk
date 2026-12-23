@@ -44,9 +44,10 @@ export T3_RIG_PROGRAM=~/.t3/runtime/versions     # or: node scripts/t3-rig/rig.m
 pnpm build && pnpm test:real-t3
 ```
 
-It needs what [the rig](../t3-rig/README.md) needs. Without a T3 program it says so in one line and
-passes. `node scripts/t3-check/check.mjs restarts --keep` does one part and leaves the rig up, so you can
-look at it.
+It needs what [the rig](../t3-rig/README.md) needs, and Chrome or Chromium for `stay`. Without a T3
+program it says so in one line and passes. `node scripts/t3-check/check.mjs restarts --keep` does one part
+and leaves the rig up, so you can look at it. It goes down when nobody used it for 20 minutes. The part
+`update` has to be the first one named, as it begins with an older version.
 
 ## Everything is public
 
