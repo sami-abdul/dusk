@@ -35,11 +35,11 @@ export interface OpenView {
 const heldOf = (person: CommsPerson, thread: CommsThread, itemId: string): Held =>
   ({ itemId, personId: person.id, threadKey: thread.key });
 
-/** Finds the held conversation in new data. It never settles for another person. */
-function resolve(held: Held, everyone: readonly CommsPerson[], items: ReadonlyMap<string, CommsItem>): OpenView | null {
+/** Finds the held conversation in new data. It never settles for another person. `last` is how it stood until now. */
+function resolve(held: Held, everyone: readonly CommsPerson[], items: ReadonlyMap<string, CommsItem>, last: OpenView | null): OpenView | null {
   const person = findCommsPerson(everyone, held.itemId)?.person ?? everyone.find(({ id }) => id === held.personId);
   if (!person) return null;
-  const threads = buildThreads(person, items);
+  const threads = buildThreads(person, items, last?.person.id === person.id && last.thread.key === held.threadKey ? last.thread : null);
   const thread = threads.find(({ key }) => key === held.threadKey) ?? threadWith(threads, held.itemId) ?? threadToOpen(threads, 'all');
   if (!thread) return null;
   const conversations = [...thread.entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])];
@@ -69,6 +69,7 @@ export function useOpenConversation({
   directory, items, hits, tab, channel, selectedId, onSelectId, openFirst,
 }: OpenConversationOptions) {
   const { everyone } = directory;
+  const lastView = useRef<OpenView | null>(null);
 
   const heldFromHit = useCallback(
     (hit: PersonHit, from: PeopleTab = tab, on: ChannelFilter = channel): Held | null => {
@@ -84,7 +85,8 @@ export function useOpenConversation({
     (itemId: string): Held | null => {
       const found = findCommsPerson(everyone, itemId);
       if (!found) return null;
-      const threads = buildThreads(found.person, items);
+      const open = lastView.current;
+      const threads = buildThreads(found.person, items, open?.person.id === found.person.id ? open.thread : null);
       const thread = threadWith(threads, itemId) ?? threadToOpen(threads, 'all');
       return thread ? heldOf(found.person, thread, itemId) : null;
     },
@@ -116,12 +118,11 @@ export function useOpenConversation({
     [onSelectId]
   );
 
-  const lastView = useRef<OpenView | null>(null);
   const view = useMemo<OpenView | null>(() => {
     if (!held) return null;
-    const found = resolve(held, everyone, items);
-    if (found) return found;
     const last = lastView.current;
+    const found = resolve(held, everyone, items, last);
+    if (found) return found;
     return last && last.person.id === held.personId ? { ...last, status: 'gone' } : null;
   }, [held, everyone, items]);
   lastView.current = view;

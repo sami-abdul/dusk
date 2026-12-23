@@ -6,7 +6,7 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { leftReply } from '@/lib/comms-begun-replies';
 import { readReplyLock } from '@/lib/comms-reply-lock';
 import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
-import { readReply } from '@/lib/comms-typed';
+import { readDraftText, readReply } from '@/lib/comms-typed';
 import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame } from './ComposerFrame';
@@ -167,6 +167,8 @@ export function Composer({
       <WhatsAppComposer key={`${choice.item.workspace}:${choice.item.id}`} item={choice.item} to={person.name} menu={menu} onUnsaved={onUnsaved} />
     );
   } else {
+    // The words of a draft that closed while it was open, with what the operator changed in it
+    const closedDraft = status === 'gone' ? thread.drafts[0]?.item : null;
     composer = (
       <ComposerFrame
         data-comms-next
@@ -175,7 +177,13 @@ export function Composer({
         to={`${person.name} · ${thread.channel}`}
         hint={readOnlyLine({ person, thread, status, name, answered: answeredAt !== null })}
         className="border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none"
-      />
+      >
+        {closedDraft && (
+          <p data-closed-draft className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
+            {readDraftText(closedDraft).text}
+          </p>
+        )}
+      </ComposerFrame>
     );
   }
   return (
@@ -194,13 +202,17 @@ export function readOnlyLine({ person, thread, status, name, answered = false }:
   name: string;
   answered?: boolean;
 }): string {
-  if (status === 'gone') return 'This conversation is not stored here any more.';
+  if (status === 'gone') {
+    return thread.entries.length === 0 && thread.drafts.length > 0
+      ? 'This draft is closed. The agent went on in its thread, or it was put away. Nothing was sent from here.'
+      : 'This conversation is not stored here any more.';
+  }
   if (status === 'archived' || answered) {
     const back = person.kind === 'group' ? 'It comes back with the next message.' : `It comes back when ${name} writes again.`;
     return answered ? `Your answer is out. ${back}` : back;
   }
   if (thread.channelGroup === 'Calls') return `These are the records of your calls with ${name}.`;
-  const saved = thread.entries.some(({ item }) => item?.linkedReply?.draftSaved);
+  const saved = thread.entries.at(-1)?.item?.linkedReply?.draftSaved;
   if (saved) return 'Your answer is a draft in Outlook. Open Outlook and send it there.';
   const where = onChannel(thread.channel);
   if (thread.next === 'you') return `Answer ${name} ${where}. This clears once your answer shows up there.`;

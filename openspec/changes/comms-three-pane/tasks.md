@@ -21,4 +21,4 @@
 
 - [x] 4.1 Skeleton, shortcut guide, README, DESIGN, smoke test and capture script
 - [x] 4.2 Looked at in a browser at three sizes, light and dark, by keyboard and by touch
-- [ ] 4.3 Draft confirm and revision against a real T3
+- [x] 4.3 Draft confirm and revision against a real T3

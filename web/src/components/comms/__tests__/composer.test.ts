@@ -58,6 +58,7 @@ describe('the way to answer that is open', () => {
     expect(line({ ...mail, state: 'waiting', direction: 'waiting_external' })).toBe('You can read this here. Write to Mira by email.');
     expect(line(mail, { answered: true })).toBe('Your answer is out. It comes back when Mira writes again.');
     expect(line(mail, { status: 'gone' })).toBe('This conversation is not stored here any more.');
+    expect(line(draft({ id: 'answer', contact: 'Mira Holt' }), { status: 'gone' })).toMatch(/^This draft is closed\. .* Nothing was sent from here\.$/);
     expect(line(mail, { status: 'archived', person: { kind: 'group' } })).toBe('It comes back with the next message.');
     expect(line({ ...mail, linkedReply: { ...linkedReply, connectorId: 'outlook-zoho', draftSaved: true } })).toBe('Your answer is a draft in Outlook. Open Outlook and send it there.');
   });

@@ -55,6 +55,12 @@ describe('whether the server can be reached', () => {
     expect(page.now()).toBe(false);
   });
 
+  it('does not wait for minutes on a connection that swallows the question', async () => {
+    const fetched = server(answers);
+    await mount(() => useOffline(true));
+    expect(fetched).toHaveBeenCalledWith('/api/health', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+
   it('takes a refusal for an answer, and a gateway in front of a dead server for none', async () => {
     server(async () => ({ ok: false, status: 401 }));
     const page = await mount(() => useOffline(true));

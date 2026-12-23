@@ -25,6 +25,6 @@ export function useShownAbout(view: OpenView | null, synced: string): Omit<About
     const timer = setTimeout(() => setLate(personId), GRACE_MS);
     return () => clearTimeout(timer);
   }, [waits, personId]);
-  const own = useMemo(() => (view ? aboutFromPage(view.person, view.threads) : null), [view]);
+  const own = useMemo(() => (view ? aboutFromPage(view.person, view.threads, view.status) : null), [view]);
   return { about: about ?? (waits && late !== personId ? null : own), state, retry };
 }

@@ -259,7 +259,7 @@ export interface CommsThread {
   /** The channel as people call it: "Outlook" rather than "Email". */
   channel: string;
   subject: string | null;
-  /** Conversations and calls, oldest first. Slack files one conversation per message. */
+  /** Conversations and calls, oldest first. Slack and linked mail file one conversation per message. */
   entries: ThreadEntry[];
   /** Drafts that wait to be checked, newest first. */
   drafts: ThreadEntry[];
@@ -281,14 +281,21 @@ function draftSubject(item: CommsItem | null): string | null {
 /** Every message of a day's calls or Slack mentions belongs in one flow. Other channels keep theirs apart. */
 const ONE_FLOW: ReadonlySet<CommsChannelGroup> = new Set(['Slack', 'Calls']);
 
+/** What a conversation belongs to. A linked mail account files every mail by itself, and names its thread. */
+function threadKeyOf(person: CommsPerson, { conversation, item }: ThreadEntry): string {
+  if (ONE_FLOW.has(conversation.channelGroup)) return `${conversation.channelGroup}:${person.id}`;
+  return item?.linkedReply && item.conversationKey ? `${conversation.channelGroup}:${item.conversationKey}` : conversation.itemId;
+}
+
 const bySeen = (a: ThreadEntry, b: ThreadEntry) => timeOf(a.conversation.lastActivityAt) - timeOf(b.conversation.lastActivityAt);
 
 /**
  * The conversations of a person as the middle column shows them. A draft joins the conversation it
  * answers: the only one on its channel, or the one with the subject the draft names. Without such a
- * conversation it stands alone, because messages above it would read as its context.
+ * conversation it stands alone, because messages above it would read as its context. A draft of the
+ * conversation that is `open` stays there, also when a mail with another subject arrives meanwhile.
  */
-export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, CommsItem>): CommsThread[] {
+export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, CommsItem>, open: CommsThread | null = null): CommsThread[] {
   const threads: CommsThread[] = [];
   const place = (channel: CommsPersonConversation) => (channel.channelGroup === 'Other' ? channel.channel : channel.channelGroup);
   const loose: ThreadEntry[] = [];
@@ -299,13 +306,14 @@ export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, Com
       loose.push(entry);
       continue;
     }
-    const flow = ONE_FLOW.has(conversation.channelGroup) ? threads.find((t) => t.channelGroup === conversation.channelGroup) : undefined;
-    if (flow) {
-      flow.entries.push(entry);
+    const key = threadKeyOf(person, entry);
+    const begun = threads.find((t) => t.key === key);
+    if (begun) {
+      begun.entries.push(entry);
       continue;
     }
     threads.push({
-      key: ONE_FLOW.has(conversation.channelGroup) ? `${conversation.channelGroup}:${person.id}` : conversation.itemId,
+      key,
       channelGroup: conversation.channelGroup,
       channel: conversation.channel,
       subject: ONE_FLOW.has(conversation.channelGroup) ? null : conversation.subject,
@@ -317,11 +325,13 @@ export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, Com
     });
   }
 
+  const openDrafts = new Set([...(open?.drafts ?? []), ...(open?.sent ? [open.sent] : [])].map(({ conversation }) => conversation.itemId));
   for (const entry of loose) {
     const { conversation, item } = entry;
+    const held = openDrafts.has(conversation.itemId) ? threads.find((t) => t.key === open!.key) : undefined;
     const same = threads.filter((t) => t.entries.length > 0 && t.channelGroup !== 'Calls' && place(t.entries[0].conversation) === place(conversation));
     const named = same.length > 1 ? draftSubject(item) : null;
-    let target = same.length === 1 ? same[0] : named ? same.find((t) => t.subject && subjectKey(t.subject) === named) : undefined;
+    let target = held ?? (same.length === 1 ? same[0] : named ? same.find((t) => t.subject && subjectKey(t.subject) === named) : undefined);
     if (!target) {
       const key = `draft:${place(conversation)}:${person.id}`;
       target = threads.find((t) => t.key === key);

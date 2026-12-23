@@ -371,6 +371,17 @@ describe('a person', () => {
     expect(person!.next).toBe('them');
   });
 
+  it('answers a mail thread of a linked account with one sent draft, whatever number of mails it has', () => {
+    const linkedReply = { connectorId: 'missive', generation: 1, recipient: 'dana@northwind.example', subject: 'Re: Plan' } as const;
+    const nextWith = (first: string, second: string) => groupCommsPeople([
+      item({ contact: 'Dana Reyes', channel: 'Missive', conversationKey: first, linkedReply, lastActivityAt: at(2) }),
+      item({ contact: 'Dana Reyes', channel: 'Missive', conversationKey: second, linkedReply, ...waiting, lastActivityAt: at(3) }),
+      item({ contact: 'Dana Reyes', ...draft, channel: 'Missive', state: 'approved', createdAt: at(4), updatedAt: at(4) }),
+    ])[0]!.next;
+    expect(nextWith('plan', 'plan')).toBe('them');
+    expect(nextWith('plan', 'invoice')).toBe('you');
+  });
+
   it('keeps the calls of one regular meeting together', () => {
     const call = { channel: 'Calls', waitReason: 'call', messages: [said('Call summary', 'Agreed on Friday')] } as const;
     const [sync, ...rest] = groupCommsPeople([item({ contact: 'Weekly', ...call, messages: [...call.messages] }), item({ contact: 'Weekly', ...call, messages: [...call.messages] })]);

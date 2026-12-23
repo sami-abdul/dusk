@@ -27,7 +27,15 @@ function openEnd(item: CommsItem, fromOperator: boolean): CommsMessage[] {
   return open;
 }
 
-export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread[]): CommsAbout {
+/** Where things stand with someone whose conversations are all closed. */
+const CLOSED = {
+  archived: 'Archived. They come back with the next message.',
+  gone: 'Closed. This is how it last looked.',
+};
+
+export function aboutFromPage(
+  person: CommsPerson, threads: readonly CommsThread[], state: 'open' | keyof typeof CLOSED = 'open'
+): CommsAbout {
   // In a group a point says who wrote it
   const sender = (message: CommsMessage) => (person.kind === 'group' && !message.isOperator ? `${commsDisplayName(message.sender)}: ` : '');
   const point = (itemId: string, message: CommsMessage): CommsOpenPoint =>
@@ -56,7 +64,7 @@ export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread
 
   return {
     personId: person.id,
-    status: {
+    status: state !== 'open' ? { line: CLOSED[state], since: null, tone: 'calm' } : {
       line: person.next === 'you' ? 'They wait on your answer.'
         : person.next === 'draft' ? 'A draft waits to be checked.'
         : person.next === 'them' ? 'You wrote last. They have not answered yet.'

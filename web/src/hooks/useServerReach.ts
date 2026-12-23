@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 
 const ASK_EVERY_MS = 8_000;
+/** A lost connection can leave a question open for minutes. Shorter than the wait for the next one. */
+const ANSWER_WITHIN_MS = 5_000;
 
 /** A gateway in front of a stopped server answers in its place, with an error of its own. */
 async function serverAnswers(): Promise<boolean> {
   try {
-    return (await fetch('/api/health', { cache: 'no-store', credentials: 'same-origin' })).status < 500;
+    const asked = { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(ANSWER_WITHIN_MS) } as const;
+    return (await fetch('/api/health', asked)).status < 500;
   } catch {
     return false;
   }

@@ -199,6 +199,26 @@ describe('the conversations of a person', () => {
     expect(composerChoices(thread!).map(({ kind, item }) => [kind, item.id])).toEqual([['reply', 's1'], ['reply', 's2'], ['reply', 's3']]);
   });
 
+  it('reads the mails of one thread in a linked account as one conversation, and keeps the draft in it', () => {
+    const linkedReply = { connectorId: 'missive' as const, generation: 1, recipient: 'dana@northwind.example', subject: 'Re: Launch' };
+    const mail = (id: string, minutesAgo: number, thread: string, more = {}) => chat({
+      id, contact: 'Dana Reyes', channel: 'Missive', subject: 'Launch', conversationKey: thread, linkedReply, lines: [[minutesAgo, 'them', `Mail ${id}`]], ...more,
+    });
+    const answer = draft({ id: 'answer', contact: 'Dana Reyes', channel: 'Missive' });
+    const threadsOf = (...items: ReturnType<typeof chat>[]) => {
+      const directory = directoryOf(items);
+      return buildThreads(only(directory.people), directory.items);
+    };
+    const [before] = threadsOf(mail('one', HOUR, 'T1'), answer);
+    // They write again: the server stops waiting on the first mail and files a new one
+    const threads = threadsOf(mail('one', HOUR, 'T1', { state: 'waiting', direction: 'inbound' }), mail('two', 5, 'T1'), answer);
+    expect(threads).toHaveLength(1);
+    expect(threads[0]!.key).toBe(before!.key);
+    expect(threadMessages(threads[0]!).map(({ text }) => text)).toEqual(['Mail one', 'Mail two']);
+    expect(composerChoices(threads[0]!).map(({ kind, item }) => [kind, item.id])).toEqual([['draft', 'answer'], ['reply', 'two']]);
+    expect(threadsOf(mail('one', HOUR, 'T1'), mail('two', 5, 'T2'))).toHaveLength(2);
+  });
+
   it('shows a draft that was sent until the account has its own copy of it', () => {
     const talk = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Thursday?']] });
     const sent = draft({ id: 'sent', contact: 'Dana Reyes', state: 'approved', minutesAgo: 20, text: 'Thursday works.' });

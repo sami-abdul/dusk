@@ -52,6 +52,13 @@ describe('what the page itself knows about a person', () => {
     expect(work).toMatchObject([{ kind: 'thread', link: 't3-thread://v2/env-test/thread-answer' }]);
   });
 
+  it('says that a closed conversation is closed, whatever waited in it', () => {
+    const { people, items } = directoryOf([draft({ id: 'answer', contact: 'Dana Reyes' })]);
+    const threads = buildThreads(people[0]!, items);
+    expect(aboutFromPage(people[0]!, threads).status).toMatchObject({ line: 'A draft waits to be checked.', tone: 'attention' });
+    expect(aboutFromPage(people[0]!, threads, 'gone').status).toEqual({ line: 'Closed. This is how it last looked.', since: null, tone: 'calm' });
+  });
+
   it('turns to their side once a draft was sent', () => {
     const { status, waitingOnYou, waitingOnThem, draft: open } =
       about(asked, draft({ id: 'answer', contact: 'Dana Reyes', state: 'approved', updatedAt: ago(5) }));

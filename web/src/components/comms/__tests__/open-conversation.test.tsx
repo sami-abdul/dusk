@@ -82,6 +82,31 @@ describe('the conversation that is open', () => {
     expect(view.now().open.view!.status).toBe('gone');
   });
 
+  it('keeps its draft when they start another mail meanwhile', async () => {
+    const plan = chat({ id: 'plan', contact: 'Dana Reyes', channel: 'Email', subject: 'Plan', lines: [[HOUR, 'them', 'Can you check it?']] });
+    const invoice = chat({ id: 'invoice', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice 42', lines: [[1, 'them', 'Is it paid?']] });
+    const answer = draft({ id: 'answer', contact: 'Dana Reyes', channel: 'Email' });
+    const shown = (view: Awaited<ReturnType<typeof opened>>) => {
+      const { key, drafts, sent } = view.now().open.view!.thread;
+      return { key, drafts: drafts.map(({ conversation }) => conversation.itemId), sent: sent?.conversation.itemId };
+    };
+    const view = await opened([plan, answer]);
+    expect(shown(view)).toEqual({ key: 'plan', drafts: ['answer'] });
+    for (const preview of ['A second mail came', 'And one more read']) {
+      await view.change([plan, invoice, { ...answer, preview }]);
+      expect(shown(view)).toEqual({ key: 'plan', drafts: ['answer'] });
+    }
+    // The panel names the draft too, and leads to where it is open
+    await act(async () => void view.now().open.openItem('answer'));
+    expect(shown(view)).toEqual({ key: 'plan', drafts: ['answer'] });
+    for (const preview of ['It was sent', 'And one more read']) {
+      await view.change([plan, invoice, { ...answer, preview, state: 'approved', updatedAt: ago(0) }]);
+      expect(shown(view)).toEqual({ key: 'plan', drafts: [], sent: 'answer' });
+    }
+    // Opened anew, it stands on its own: nothing says which of the two it answers
+    expect(shown(await opened([plan, invoice, answer], { selectedId: 'plan' }))).toEqual({ key: 'plan', drafts: [] });
+  });
+
   it('comes back to life when they write again', async () => {
     const view = await opened([dana, mira]);
     await view.change([closed(dana), mira]);

@@ -149,7 +149,8 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
 
   // ---- Copy ----
   const [copying, setCopying] = useState(false);
-  const [copied, setCopied] = useState(false);
+  /** The words that were copied. Once the draft is changed, those are not the ones to send. */
+  const [copied, setCopied] = useState<string | null>(null);
   const copy = useCallback(
     async (anyway = false) => {
       if (copying) return;
@@ -170,7 +171,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
           await navigator.clipboard.writeText(draft.text);
         }
         setLaterAsk(null);
-        setCopied(true);
+        setCopied(draft.text);
         toast.success('Draft copied', {
           description: how === 'copy_unchecked'
             ? `T3 could not be read, so look into the thread before you send it in ${item.channel}.`
@@ -371,7 +372,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
     setNote,
     copy: () => copy(),
     copying,
-    copied,
+    copied: copied === draft.text,
     confirm,
     confirming,
     showConfirmError,

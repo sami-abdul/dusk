@@ -41,6 +41,8 @@ export interface CommsRow {
   group: string | null;
   /** A direct message channel that files one conversation per message. */
   directChat: string | null;
+  /** The same for every row of one chat or one mail thread. */
+  chatKey: string;
   /** Null for a draft that was replaced or dropped: it belongs to a person but is not listed. */
   conversation: CommsPersonConversation | null;
   /** When something last happened in it, for sorting. */
@@ -323,6 +325,8 @@ export function readCommsRow(
     addresses: group ? [] : addressesOf(item, channelGroup),
     group,
     directChat,
+    // A linked mail account files every mail by itself, and names its thread
+    chatKey: directChat ?? (channelGroup !== 'Slack' && item.linkedReply && item.conversationKey ? item.conversationKey : item.id),
     conversation: isDraft && item.state === 'archived' ? null : {
       itemId: item.id,
       kind,
@@ -420,7 +424,7 @@ function withSentDrafts(rows: readonly Listed[]): Listed[] {
     if (row.kind !== 'chat' || row.conversation.next !== 'you') return row;
     const near = rows.filter((other) => placeOf(other) === placeOf(row));
     const sent = near.find((other) => other.kind === 'draft' && other.conversation.next === 'them' && (other.writtenAt ?? 0) > row.time);
-    const chats = new Set(near.filter((other) => other.kind === 'chat').map((other) => other.directChat ?? other.itemId));
+    const chats = new Set(near.filter((other) => other.kind === 'chat').map((other) => other.chatKey));
     if (!sent || chats.size > 1) return row;
     return { ...row, waitingSince: sent.waitingSince, conversation: { ...row.conversation, next: 'them' } };
   });

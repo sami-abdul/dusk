@@ -52,6 +52,9 @@ describe('a draft in the composer', () => {
     expect(writeText).toHaveBeenCalledWith('Hi Dana, Friday works.');
     expect(now().copied).toBe(true);
     expect(toast.success).toHaveBeenCalledWith('Draft copied', { description: 'Paste it into WhatsApp and send it yourself.' });
+    // The clipboard holds the words from before the change
+    await act(async () => now().setText('Hi Dana, Monday works.'));
+    expect(now().copied).toBe(false);
   });
 
   it('asks before it copies a draft that something came after, and remembers the answer', async () => {
