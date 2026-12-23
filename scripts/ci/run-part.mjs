@@ -11,7 +11,7 @@
  * several machines run the same parts.
  *
  * The log on GitHub is public. It gets test names, counts and short error messages. What the program
- * under test prints goes to a file on the machine and stays there.
+ * under test prints goes to a file on the machine and stays there, except the error lines of a failed `start`.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -39,7 +39,7 @@ const commands = { types: () => command('typecheck'), build: () => command('buil
 for (const part of parts) {
   const started = Date.now();
   const result = { part: MACHINE ? `${MACHINE} ${part}` : part, ...await (commands[part]?.() ?? testPackage(part)) };
-  if (MACHINE) result.failed = result.failed?.map((fault) => ({ ...fault, name: `${MACHINE}: ${fault.name}` }));
+  if (MACHINE) for (const list of ['failed', 'secondTry']) result[list] = result[list]?.map((fault) => ({ ...fault, name: `${MACHINE}: ${fault.name}` }));
   result.seconds = Math.round((Date.now() - started) / 1000);
   fs.writeFileSync(path.join(folder, `${result.part.replace(/[^a-z0-9]+/gi, '-')}.json`), JSON.stringify(result));
   if (!result.ok) process.exitCode = 1;

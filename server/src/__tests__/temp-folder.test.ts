@@ -73,12 +73,13 @@ describe('a script that opened a browser', () => {
     scripts.other = start('other', ['folder']);
     scripts.server = start('server', ['folder', 'server']);
     scripts.breaks = start('breaks', ['break']);
-    scripts.closes = start('closes', ['folder', 'close']);
+    scripts.closes = start('closes', ['folder', 'server', 'close']);
     scripts.noBrowser = start('noBrowser', [], { CHROME_BREAKS: '1' });
     await Promise.all(Object.values(scripts).map((one) => one.ready));
   });
 
   afterAll(() => {
+    for (const { script } of Object.values(scripts)) script.kill('SIGKILL');
     for (const row of processesOf(all)) process.kill(Number.parseInt(row, 10), 'SIGKILL');
     fs.rmSync(all, { recursive: true, force: true });
   });

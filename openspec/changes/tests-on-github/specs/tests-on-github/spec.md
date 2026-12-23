@@ -51,7 +51,7 @@ The workflows SHALL use no secrets and no event that runs a fork's code with thi
 
 #### Scenario: Public logs
 - **WHEN** anyone reads a run's log
-- **THEN** it holds test names, counts and short error messages, and no environment variables and no output of the program under test
+- **THEN** it holds test names, counts and short error messages, no environment variables, and nothing the program under test printed except the error lines of a start that failed
 
 ### Requirement: A Script Leaves Nothing Behind
 A script that opens a browser or a made-up inbox SHALL take the browser, every process it started and their temp folders with it, whether it ends by itself, breaks, is interrupted or is killed, and SHALL touch no process and no folder that it did not make.

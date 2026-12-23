@@ -35,6 +35,7 @@ export function tempFolder(prefix, command = () => []) {
     errors: shell.stderr,
     remove() {
       line.ref();
+      line.resume(); // Node stops reading what it has handed to another program.
       line.end();
       return gone;
     },

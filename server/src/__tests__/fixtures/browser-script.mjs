@@ -12,20 +12,19 @@ import { tempFolder } from '../../../../scripts/lib/temp-folder.mjs';
 const does = (word) => process.argv.includes(word);
 
 const folder = does('folder') && tempFolder('ci-e2e-');
-if (does('server')) {
-  // It is busy when the script goes, and writes to the folder half a second later.
-  const busy = `process.on('disconnect', () => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
-    require('fs').mkdirSync(process.argv[1] + '/data', { recursive: true });
-    process.exit();
-  })`;
-  spawn(process.execPath, ['-e', busy, folder.dir], { stdio: ['ignore', 'ignore', 'inherit', 'ipc', folder.line] });
-}
 const browser = await openBrowser();
+// A server that is busy when the script goes, and writes to the folder half a second later.
+const busy = `process.on('disconnect', () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  require('fs').mkdirSync(process.argv[1] + '/data', { recursive: true });
+  process.exit();
+})`;
+const server = does('server') && spawn(process.execPath, ['-e', busy, folder.dir], { stdio: ['ignore', 'ignore', 'inherit', 'ipc', folder.line] });
 console.log('open');
 
 if (does('break')) throw new Error('broken on purpose');
 if (does('close')) {
+  if (server) server.kill();
   await browser.close();
   await folder.remove();
   console.log(`left: ${fs.readdirSync(os.tmpdir()).join(' ')}`);
