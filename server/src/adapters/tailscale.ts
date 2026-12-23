@@ -84,13 +84,17 @@ export async function tailnetPeers(signal: AbortSignal, env: NodeJS.ProcessEnv =
 export interface TailnetPeople {
   /** This machine's own addresses. */
   self: ReadonlySet<string>;
-  /** The person each device belongs to, by address. A tagged device belongs to nobody and is left out. */
-  people: ReadonlyMap<string, { id: number; login: string }>;
+  /**
+   * The person behind each address, and Tailscale's own ID of the device, which no other device ever
+   * gets. A tagged device belongs to nobody and is left out.
+   */
+  people: ReadonlyMap<string, { id: number; login: string; device: string }>;
   /** The person this machine belongs to, or null when that is not one person. */
   owner: number | null;
 }
 
 const device = z.object({
+  ID: z.string().min(1),
   UserID: z.number().int().positive(),
   TailscaleIPs: z.array(z.string()).max(8),
   Tags: z.array(z.string()).nullish(),
@@ -110,14 +114,14 @@ export function parseTailnetPeople(raw: unknown): TailnetPeople | null {
   if (!parsed.success) return null;
   const { Self, Peer, User, CurrentTailnet } = parsed.data;
   const loginOf = (id: number) => User?.[id]?.LoginName ?? '';
-  const people = new Map<string, { id: number; login: string }>();
+  const people = new Map<string, { id: number; login: string; device: string }>();
   const ids = new Set<number>();
   for (const entry of Object.values(Peer ?? {})) {
     const peer = device.safeParse(entry);
     if (!peer.success || peer.data.Tags?.length) continue;
     const id = peer.data.UserID;
     if (!peer.data.ShareeNode) ids.add(id);
-    for (const ip of peer.data.TailscaleIPs) people.set(ip, { id, login: loginOf(id) });
+    for (const ip of peer.data.TailscaleIPs) people.set(ip, { id, login: loginOf(id), device: peer.data.ID });
   }
   // A tagged machine belongs to nobody. It counts as the one person's here, guests aside, only when the
   // tailnet is named after them, because Tailscale lists just the devices that this machine may see.

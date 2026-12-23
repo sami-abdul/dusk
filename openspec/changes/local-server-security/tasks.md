@@ -20,3 +20,5 @@
 - [x] 3.4 The page for somebody who is not let in, looked at in a browser at three sizes, light and dark
 - [x] 3.5 Proof with the real Tailscale Serve on a closed test network
 - [x] 3.6 README
+- [x] 3.7 Failing tests: alerts for a browser from before, a person who is not let in any more, a phone that left, a changed token, the owner's own browsers and a browser that opens the page again
+- [x] 3.8 Ask the rule in front of the API again before every alert, and give the subscription again when the page is let in

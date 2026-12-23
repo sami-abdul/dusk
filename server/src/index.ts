@@ -96,7 +96,7 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
-import { OwnDevices } from './own-devices.js';
+import { OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard } from './services/preferences.js';
 import {
@@ -430,6 +430,11 @@ function computeSessionCookieValue(apiToken: string): string {
   return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
 }
 
+/** Tells one access token from another, and gives away neither the token nor the session it opens. */
+function tokenFingerprint(apiToken: string): string {
+  return crypto.createHmac('sha256', apiToken).update('command-inbox-alerts-v1').digest('hex');
+}
+
 function extractDispatchedMessageId(stdout: string): string | null {
   if (!stdout) return null;
   try {
@@ -643,7 +648,17 @@ export async function createApp(opts?: {
   // Before any sync writes, so a database that already held live usage is recognised as existing.
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
   applyQuietHours(config, onboarding.committedPreferences());
-  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, onboarding);
+  const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
+  /** Whether a browser that `letInAs` let in would still be. Null while Tailscale was not asked yet. */
+  const stillLetIn = ({ kind, value }: LetInAs): boolean | null => {
+    if (config.apiToken) return kind === 'token' && value === tokenFingerprint(config.apiToken);
+    return kind === 'computer' || (kind === 'tailscale' && ownDevices.still(value));
+  };
+  const recheckLetIn = async () => {
+    if (!config.apiToken) await ownDevices.recheck();
+  };
+  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir,
+    { still: stillLetIn, recheck: recheckLetIn }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
@@ -1025,10 +1040,21 @@ export async function createApp(opts?: {
   }
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
   const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
-  const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
   const visitor = (req: FastifyRequest) => {
     const asked = extractHostnameFromHostHeader(req.headers.host);
     return ownDevices.visitor(req.headers, asked !== null && isLoopbackHost(asked));
+  };
+  /**
+   * Who a request is let in as, or null. With an access token that is whoever brings it, or the session
+   * it opened. Without one it is this computer and the owner's own devices.
+   */
+  const letInAs = async (req: FastifyRequest): Promise<LetInAs | null> => {
+    if (!config.apiToken) return (await visitor(req)).as;
+    const authHeader = req.headers.authorization ?? '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const session = parseCookieHeader(req.headers.cookie).command_inbox_session ?? '';
+    return timingSafeEquals(bearerToken, config.apiToken) || timingSafeEquals(session, computeSessionCookieValue(config.apiToken))
+      ? { kind: 'token', value: tokenFingerprint(config.apiToken) } : null;
   };
 
   const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
@@ -1096,30 +1122,19 @@ export async function createApp(opts?: {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
     if (OPEN_ROUTES.has(`${req.method} ${route}`)) return;
-    // Without a token, this computer and the owner's own devices need nothing more.
-    if (config.apiToken || !(await visitor(req)).own) {
-      const authHeader = req.headers.authorization ?? '';
-      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-      const cookies = parseCookieHeader(req.headers.cookie);
-      const token = config.apiToken || null;
-      const bearerOk = token !== null && timingSafeEquals(bearerToken, token);
-      const cookieOk =
-        token !== null && timingSafeEquals(cookies.command_inbox_session ?? '', computeSessionCookieValue(token));
-      // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
-      // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
-      // authenticated start route set for this exact pending state.
-      const { state } = req.query as { state?: unknown };
-      const correlated =
-        oauthCallbackId !== null &&
-        oauthCallbackCorrelated(
-          oauthCallbackId,
-          typeof state === 'string' ? state : undefined,
-          cookies[oauthCorrelationCookieName(oauthCallbackId)]
-        );
-      if (!bearerOk && !cookieOk && !correlated) {
-        return reply.code(401).send({ error: 'Unauthorized' });
-      }
-    }
+    if (await letInAs(req)) return;
+    // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
+    // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
+    // authenticated start route set for this exact pending state.
+    const { state } = req.query as { state?: unknown };
+    const correlated =
+      oauthCallbackId !== null &&
+      oauthCallbackCorrelated(
+        oauthCallbackId,
+        typeof state === 'string' ? state : undefined,
+        parseCookieHeader(req.headers.cookie)[oauthCorrelationCookieName(oauthCallbackId)]
+      );
+    if (!correlated) return reply.code(401).send({ error: 'Unauthorized' });
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -1153,6 +1168,8 @@ export async function createApp(opts?: {
   // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
   const pages = new LivePages(() => sync.buildSnapshot());
   sync.subscribe(() => pages.changed());
+  // Which of the browsers with alerts would still be let in is not known yet, and Settings shows how many.
+  if (push.deviceCount > 0) void recheckLetIn().then(() => sync.announce());
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
@@ -4285,13 +4302,15 @@ export async function createApp(opts?: {
         .code(400)
         .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
     }
-    store.savePushSubscription({
+    const changed = store.savePushSubscription({
       endpoint: body.endpoint,
       p256dh: body.keys.p256dh,
       auth: body.keys.auth,
       userAgent: req.headers['user-agent'] ?? null,
+      letInAs: await letInAs(req),
     });
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    if (changed) sync.announce();
+    return { ok: true };
   });
 
   app.post('/api/push/test', async () => {

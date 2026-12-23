@@ -242,6 +242,8 @@ Set `tailscaleUrl` to the address that command prints, such as `https://laptop.e
 
 **With an access token.** Dusk requires one to listen beyond this machine, and then asks for it on every device.
 
+Alerts follow the same rule either way. A browser that would not be let in gets none. That goes for a phone you removed from your tailnet, and for every device after you change the token. A browser that is let in again gets its alerts back when it opens Dusk.
+
 For `pnpm start`, you can export `COMMAND_INBOX_API_TOKEN` in the same terminal. On macOS and Linux, the login service saves only `PATH` from that terminal. Put `apiToken` in `~/.config/command-inbox/workspaces.json` before you install or update the service.
 
 Create the file if needed and make it private before adding the token. If your only `workspaces.json` is in `~/.config/dusk/`, use that folder in all three commands instead. Creating a second file in `command-inbox` would hide your existing settings.

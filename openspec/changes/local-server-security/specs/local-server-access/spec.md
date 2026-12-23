@@ -75,3 +75,23 @@ A copy without an access token listens on its own computer only, but another pro
 
 - **WHEN** an access token is set
 - **THEN** every request needs it, whichever device sent it
+
+### Requirement: Alerts go only where the page would open
+
+The server SHALL keep with a browser's alert subscription who the browser was let in as: its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in.
+
+#### Scenario: The owner's browsers
+
+- **WHEN** an alert is due
+- **THEN** it reaches every browser of the owner that has alerts on
+
+#### Scenario: Somebody who is not let in any more
+
+- **WHEN** a person is taken out of `tailscaleUsers`, a device leaves the tailnet or changes hands, or the access token changes
+- **THEN** no alert goes to their browser, and Settings does not count it
+- **AND** a new device that took over the address of an old one does not bring the old one's alerts back
+
+#### Scenario: A browser that is let in again
+
+- **WHEN** a browser with alerts opens the page and is let in, also one whose subscription is older than this rule
+- **THEN** alerts reach it again with nothing to press

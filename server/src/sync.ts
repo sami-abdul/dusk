@@ -2630,7 +2630,7 @@ export class SyncEngine {
       recentAudit,
       pushStatus: {
         enabled: Boolean(this.push.getPublicKey()),
-        subscriptionCount: this.store.listPushSubscriptions().length,
+        subscriptionCount: this.push.deviceCount ?? 0,
         vapidPublicKey: this.push.getPublicKey(),
         quietHoursPkt: this.config.quietHoursPkt,
       },

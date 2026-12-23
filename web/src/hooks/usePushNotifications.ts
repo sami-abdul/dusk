@@ -13,6 +13,25 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+function giveSubscription(subscription: PushSubscription) {
+  const { endpoint, keys } = subscription.toJSON();
+  if (!endpoint || !keys?.p256dh || !keys?.auth) {
+    throw new Error('Browser push subscription returned incomplete keys');
+  }
+  return api.subscribePush({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } });
+}
+
+/**
+ * Gives the server the subscription this browser already has, if any. Alerts go only to browsers that
+ * would still be let in, so each one gives it again whenever it is.
+ */
+export async function renewPushSubscription(): Promise<void> {
+  if (!('serviceWorker' in navigator)) return;
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = await registration?.pushManager?.getSubscription();
+  if (subscription) await giveSubscription(subscription);
+}
+
 export function usePushNotifications(vapidPublicKey: string | null) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -40,14 +59,7 @@ export function usePushNotifications(vapidPublicKey: string | null) {
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
       });
-      const json = sub.toJSON();
-      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
-        throw new Error('Browser push subscription returned incomplete keys');
-      }
-      await api.subscribePush({
-        endpoint: json.endpoint,
-        keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
-      });
+      await giveSubscription(sub);
       setStatus('Tier-1 push notifications enabled on this browser.');
       return true;
     } catch (err) {

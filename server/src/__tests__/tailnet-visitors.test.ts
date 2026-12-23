@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
 import { createApp } from '../index.js';
+import type { InboxCard } from '../types.js';
 import { apiRoutes, OPEN } from './api-routes.js';
 
 const HOST = 'laptop.example.ts.net';
@@ -11,6 +13,7 @@ const OWNER = 11, COLLEAGUE = 22, GUEST = 33, TAGS = 99;
 
 let dir = '';
 let app: Awaited<ReturnType<typeof createApp>>['app'];
+let made: Awaited<ReturnType<typeof createApp>>;
 /** Each route whose own code would have run. */
 let ran: string[] = [];
 const at = (name: string) => path.join(dir, name);
@@ -18,7 +21,7 @@ const at = (name: string) => path.join(dir, name);
 /** What `tailscale status --json` says on the owner's laptop. The tailnet is named after the person who made it. */
 function tailnet(change: { self?: object; peers?: object; name?: string } = {}) {
   const peer = (UserID: number, last: number, extra = {}) => ({
-    HostName: `device-${last}`, DNSName: `device-${last}.example.ts.net.`, UserID,
+    ID: `n${last}CNTRL`, HostName: `device-${last}`, DNSName: `device-${last}.example.ts.net.`, UserID,
     TailscaleIPs: [`100.64.0.${last}`, `fd7a:115c:a1e0::${last}`], Online: true, ...extra,
   });
   return {
@@ -52,8 +55,8 @@ const serve = (address: string, login?: string) => ({
 });
 
 async function start(config: { apiToken?: string; tailscaleUsers?: string[] } = {}, stopBeforeRoutes = true) {
-  ({ app } = await createApp({
-    dbPath: ':memory:', disableTimer: true, webDistDir: at('page'),
+  made = await createApp({
+    dbPath: at('dusk.sqlite'), disableTimer: true, webDistDir: at('page'),
     configOverride: {
       port: 8471, host: '127.0.0.1', tailscaleUrl: `https://${HOST}`, apiToken: null,
       t3EnvironmentId: 'env-test', t3DataDir: dir, t3HistoryBin: at('no-t3-history'),
@@ -61,7 +64,8 @@ async function start(config: { apiToken?: string; tailscaleUsers?: string[] } = 
       linearEnvFile: at('no-linear.env'), planeEnvFile: at('no-plane.env'), ...config,
     },
     connectors: { vaultDir: null, masterKey: crypto.randomBytes(32) },
-  }));
+  });
+  app = made.app;
   if (!stopBeforeRoutes) return;
   // Comes after the check and before the route's own code, which never starts here.
   app.addHook('preHandler', async (req, reply) => {
@@ -267,7 +271,7 @@ describe('When Tailscale does not answer', () => {
   it('keeps out a device that stopped being the owner\'s, from its first request on', async () => {
     await start();
     expect(await open(phone)).toBe(204);
-    says(tailnet({ peers: { phone: { UserID: TAGS, TailscaleIPs: ['100.64.0.2'], Tags: ['tag:server'] } } }));
+    says(tailnet({ peers: { phone: { ID: 'n2CNTRL', UserID: TAGS, TailscaleIPs: ['100.64.0.2'], Tags: ['tag:server'] } } }));
     now += 2 * MINUTE;
     expect(await open(phone)).toBe(401);
   });
@@ -275,7 +279,7 @@ describe('When Tailscale does not answer', () => {
   it('asks again when the clock was set back, rather than trust an answer from later on', async () => {
     await start();
     expect(await open(phone)).toBe(204);
-    says(tailnet({ peers: { phone: { UserID: TAGS, TailscaleIPs: ['100.64.0.2'], Tags: ['tag:server'] } } }));
+    says(tailnet({ peers: { phone: { ID: 'n2CNTRL', UserID: TAGS, TailscaleIPs: ['100.64.0.2'], Tags: ['tag:server'] } } }));
     now -= 120 * MINUTE;
     expect(await open(phone)).toBe(401);
     expect(asked()).toBe(2);
@@ -295,8 +299,138 @@ describe('When Tailscale does not answer', () => {
   it('lets a new phone of the owner in without a restart', async () => {
     await start();
     expect(await open(serve('100.64.0.9'))).toBe(401);
-    says(tailnet({ peers: { tablet: { HostName: 'tablet', UserID: OWNER, TailscaleIPs: ['100.64.0.9'], Online: true } } }));
+    says(tailnet({ peers: { tablet: { ID: 'n9CNTRL', HostName: 'tablet', UserID: OWNER, TailscaleIPs: ['100.64.0.9'], Online: true } } }));
     now += 10_000;
     expect(await open(serve('100.64.0.9'))).toBe(204);
+  });
+});
+
+describe('Alerts go only where the page would open', () => {
+  const here = { host: '127.0.0.1:8471' };
+  const phone = serve('100.64.0.2', 'dana@example.com');
+  const colleague = serve('100.64.0.3', 'sam@example.com');
+  const PUSH = 'https://fcm.googleapis.com/fcm/send/';
+  let sent: string[] = [];
+  beforeEach(() => {
+    sent = [];
+    vi.spyOn(webpush, 'sendNotification').mockImplementation(async (device) => {
+      sent.push(device.endpoint.slice(PUSH.length));
+      return { statusCode: 201, body: '', headers: {} };
+    });
+  });
+
+  /** A browser opens Dusk and gives its subscription, as the page does at the start. */
+  const opens = async (browser: string, headers: Record<string, string>) => (await app.inject({
+    method: 'POST', url: '/api/push/subscribe', headers,
+    payload: { endpoint: PUSH + browser, keys: { p256dh: 'key', auth: 'auth' } },
+  })).statusCode;
+  /** The browsers a test alert reaches, and the number that Settings shows. */
+  const reaches = async (headers: Record<string, string> = here) => {
+    sent = [];
+    await app.inject({ method: 'POST', url: '/api/push/test', headers, payload: {} });
+    const { pushStatus } = (await app.inject({ method: 'GET', url: '/api/snapshot', headers })).json();
+    expect(pushStatus.subscriptionCount).toBe(sent.length);
+    return [...sent].sort();
+  };
+  const question = (id: string) => ({
+    id, fingerprint: id, kind: 'decision', status: 'open', priority: 'urgent', title: 'Pick a colour', summary: 'Pick a colour',
+    threadId: null, askMessageId: null, askCreatedAt: '2026-01-01T00:00:00.000Z', metadata: {}, workspace: 'work',
+  } as unknown as InboxCard);
+  /** The browsers the alert for a question reaches. */
+  const asks = async (id: string) => {
+    sent = [];
+    made.sync.notifyCards([question(id)]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return [...sent].sort();
+  };
+  const again = async (config: Parameters<typeof start>[0] = {}) => {
+    await app.close();
+    await start(config, false);
+  };
+
+  it('reaches the owner\'s own browsers', async () => {
+    await start({}, false);
+    expect(await opens('phone', phone)).toBe(200);
+    expect(await opens('laptop', here)).toBe(200);
+    expect(await reaches()).toEqual(['laptop', 'phone']);
+    expect(await asks('q1')).toEqual(['laptop', 'phone']);
+    await again();
+    expect(await reaches()).toEqual(['laptop', 'phone']);
+  });
+
+  it('sends nothing to a browser from before, until it opens Dusk again', async () => {
+    await start({}, false);
+    made.store.db.prepare('INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?)')
+      .run(PUSH + 'phone', 'key', 'auth', '2026-01-01T00:00:00.000Z');
+    expect(await reaches()).toEqual([]);
+    expect(await asks('q1')).toEqual([]);
+    expect(await opens('phone', phone)).toBe(200);
+    expect(await reaches()).toEqual(['phone']);
+    // The question was not marked as told while nobody could be told.
+    expect(await asks('q1')).toEqual(['phone']);
+  });
+
+  it('stops for a person who is not let in any more', async () => {
+    await start({ tailscaleUsers: ['sam@example.com'] }, false);
+    expect(await opens('phone', phone)).toBe(200);
+    expect(await opens('colleague', colleague)).toBe(200);
+    expect(await reaches()).toEqual(['colleague', 'phone']);
+    await again();
+    expect(await opens('colleague', colleague)).toBe(401);
+    expect(await asks('q1')).toEqual(['phone']);
+    expect(await reaches()).toEqual(['phone']);
+  });
+
+  it('stops for a phone that left, also when a new one took over its address', async () => {
+    await start({}, false);
+    expect(await opens('lost', phone)).toBe(200);
+    const next = { ...(tailnet().Peer as { phone: object }).phone, ID: 'n7CNTRL' };
+    says(tailnet({ peers: { next } }));
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 2 * 60_000);
+    expect(await asks('q1')).toEqual([]);
+    expect(await opens('new', phone)).toBe(200);
+    expect(await asks('q1')).toEqual(['new']);
+    expect(await reaches()).toEqual(['new']);
+  });
+
+  it('asks Tailscale nothing while no browser has alerts', async () => {
+    await start({}, false);
+    expect(await asks('q1')).toEqual([]);
+    expect(await reaches()).toEqual([]);
+    expect(asked()).toBe(0);
+  });
+
+  // Whoever sends an alert first asks whether it would reach anybody, and reads the card again only then.
+  it('leaves an alert to the next sync when nobody could have had it until now', async () => {
+    await start({}, false);
+    expect(await opens('phone', phone)).toBe(200);
+    says({ BackendState: 'NoState' });
+    await again();
+    expect(await reaches()).toEqual([]);
+    says(tailnet());
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 10_000);
+    expect(await asks('q1')).toEqual([]);
+    expect(await asks('q1')).toEqual(['phone']);
+  });
+
+  it('stops when the access token changes, until the browser signs in with the new one', async () => {
+    const withToken = (token: string) => ({ ...phone, authorization: `Bearer ${token}` });
+    await start({}, false);
+    expect(await opens('laptop', here)).toBe(200);
+    await again({ apiToken: 'the-first-token' });
+    expect(await opens('phone', withToken('the-first-token'))).toBe(200);
+    expect(await reaches(withToken('the-first-token'))).toEqual(['phone']);
+    const session = String((await app.inject({ method: 'POST', url: '/api/auth/session', headers: here,
+      payload: { token: 'the-first-token' } })).headers['set-cookie']).match(/=([^;]+)/)![1];
+    const kept = JSON.stringify(made.store.db.prepare('SELECT * FROM push_subscriptions').all());
+    expect(kept).not.toContain('the-first-token');
+    expect(kept).not.toContain(session);
+    await again({ apiToken: 'the-second-token' });
+    expect(await asks('q1')).toEqual([]);
+    expect(await reaches(withToken('the-second-token'))).toEqual([]);
+    expect(await opens('phone', withToken('the-second-token'))).toBe(200);
+    expect(await asks('q1')).toEqual(['phone']);
   });
 });

@@ -693,10 +693,10 @@ export const api = {
     }).then(assertMutationResult),
 
   subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
-    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>('/api/push/subscribe', {
+    apiFetch<{ ok: boolean }>('/api/push/subscribe', {
       method: 'POST',
       body: JSON.stringify(sub),
-    }).then(assertMutationResult),
+    }),
 
   testPush: () =>
     apiFetch<{ sent: number; failed: number }>('/api/push/test', {

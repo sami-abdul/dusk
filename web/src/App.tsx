@@ -48,6 +48,8 @@ import { NotLetIn } from '@/components/NotLetIn';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useLock } from '@/hooks/useLock';
+import { renewPushSubscription } from '@/hooks/usePushNotifications';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -347,12 +349,17 @@ export function App() {
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
+  const letIn = Boolean(snapshot) && !authRequired;
+  // Without it, a phone that was let in again would get no alerts. The next start tries again.
+  useEffect(() => {
+    if (letIn) void renewPushSubscription().catch(() => {});
+  }, [letIn]);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
-  const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
+  const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
   // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
   const connectorNudges = useConnectorNudges(
-    Boolean(snapshot) && !authRequired && view === 'inbox',
+    letIn && view === 'inbox',
     snapshot?.health ?? NO_HEALTH
   );
   // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
@@ -505,31 +512,7 @@ export function App() {
     return () => setUnauthorizedHandler(null);
   }, []);
 
-  // Why the server does not let this page in: it asks for the token, or this device is not the owner's.
-  const [lock, setLock] = useState<{ asksForToken: boolean; login: string | null } | null>(null);
-  useEffect(() => {
-    if (!authRequired) {
-      setLock(null);
-      return;
-    }
-    const controller = new AbortController();
-    let current = true;
-    const giveUp = window.setTimeout(() => controller.abort(), 10_000);
-    void api
-      .getHealth(controller.signal)
-      .then((health) => ({ asksForToken: health.authRequired, login: health.tailscaleLogin ?? null }))
-      // Without an answer, the token form is the one thing that can still help.
-      .catch(() => ({ asksForToken: true, login: null }))
-      .then((next) => {
-        window.clearTimeout(giveUp);
-        if (current) setLock(next);
-      });
-    return () => {
-      current = false;
-      window.clearTimeout(giveUp);
-      controller.abort();
-    };
-  }, [authRequired]);
+  const lock = useLock(authRequired);
 
   // Clear any pending overlays and toasts whenever authentication lock activates.
   useEffect(() => {
