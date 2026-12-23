@@ -673,7 +673,8 @@ export class SyncEngine {
 
     const openByThread = new Map<string, InboxCard[]>();
     for (const c of this.store.listCards('open')) {
-      if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
+      // A parked card opens again by this reader's list of threads, which has none of another machine.
+      if (!c.threadId || c.threadId.startsWith('@') || c.metadata.t3RuntimeRequest) continue;
       const arr = openByThread.get(c.threadId) ?? [];
       arr.push(c);
       openByThread.set(c.threadId, arr);

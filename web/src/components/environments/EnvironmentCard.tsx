@@ -107,18 +107,21 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
 }) {
   const source = card.metadata.environment as Source;
   const [text, setText] = useState('');
-  const [reviewing, setReviewing] = useState(false);
-  const [state, setState] = useState<'editing' | 'sending' | 'sent' | 'uncertain'>('editing');
-  const [error, setError] = useState('');
+  // Another ask can take over this card. What was reviewed or sent was for the ask before, so both name theirs.
+  const ask = askKey(source);
+  const [reviewed, setReviewed] = useState<string | null>(null);
+  const [reply, setReply] = useState<{ ask: string; state: 'sending' | 'sent' | 'uncertain'; error?: string } | null>(null);
+  const reviewing = reviewed === ask;
+  const state = reply?.ask === ask ? reply.state : 'editing';
   const send = async () => {
     if (source.stale || !reviewing || state !== 'editing') return;
-    setState('sending');
+    setReply({ ask, state: 'sending' });
     try {
-      await environmentsApi.reply(source, askKey(source), text.trim(), newRequestId());
-      setState('sent');
+      await environmentsApi.reply(source, ask, text.trim(), newRequestId());
+      setReply({ ask, state: 'sent' });
+      setText((now) => (now === text ? '' : now));
     } catch (e) {
-      setState('uncertain');
-      setError((e as Error).message);
+      setReply({ ask, state: 'uncertain', error: (e as Error).message });
     }
   };
   return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
@@ -136,7 +139,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     {!source.signIn && !source.request && card.status === 'open' && <>
       {source.stale ? <p>Replies are paused until this machine reconnects.</p>
         : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
-        : state === 'uncertain' ? <p role="alert">{error} Check the thread in T3 before sending again.</p>
+        : state === 'uncertain' ? <p role="alert">{reply?.error} Check the thread in T3 before sending again.</p>
         : <div className="mt-auto space-y-3">
           <label className="block font-medium">Reply to {source.environmentName}
             <textarea className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
@@ -144,9 +147,9 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
           </label>
           <div className="flex justify-end gap-2">
             {reviewing ? <>
-              <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => setReviewing(false)}>Edit</Button>
+              <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => setReviewed(null)}>Edit</Button>
               <Button type="button" leadingIcon={Send} loading={state === 'sending'} onClick={send}>Confirm and send</Button>
-            </> : <Button type="button" disabled={!text.trim()} onClick={() => setReviewing(true)}>Review reply</Button>}
+            </> : <Button type="button" disabled={!text.trim()} onClick={() => setReviewed(ask)}>Review reply</Button>}
           </div>
         </div>}
     </>}

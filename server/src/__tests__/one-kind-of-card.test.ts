@@ -245,6 +245,26 @@ describe('A card of a paired machine', () => {
   });
 });
 
+describe('A thread that was renamed while the inbox was closed', () => {
+  it('moves its card to the context of the new name before its messages are read', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages] = waiting('header', 'Website header');
+    t3.hold(row, messages);
+    const d = await dusk(t3, database(), contexts('Northwind'));
+    await have(d, 'Website header');
+    const before = (await d.board())['Website header'];
+    expect(before.workspace).toBe('other');
+    await d.close();
+    t3.hold({ ...row, title: 'Northwind header' }, messages);
+    t3.state.failReads = 100;
+    const next = await dusk(t3, d.dbPath, contexts('Northwind'));
+    await next.shows('Northwind header');
+    expect(await next.board()).toMatchObject({ 'Northwind header': { id: before.id, status: 'open', workspace: 'northwind' } });
+    expect(stored(next)).toHaveLength(1);
+    expect(next.alerts).toEqual([]);
+  });
+});
+
 describe('One turn is one card', () => {
   const failed = (row: Listed): Listed => ({ ...row, status: 'failed' });
 
@@ -441,6 +461,50 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     expect((await d.board())['Website header']).toMatchObject(same);
     expect(stored(d)).toHaveLength(1);
+  });
+
+  it('opens a question again that the reader closed with its thread, once T3 waits on it and the reader is away', async () => {
+    const { t3, history } = await studio();
+    const row = listed('header', 'Website header', { status: 'waiting' });
+    const messages = [said('header-start', 'user', 'Please begin.', 0)];
+    const request = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(1) };
+    history.hold(row, messages);
+    history.ask('header', 'request-1', 'Which header do you want?', ['The photo', 'The plain one']);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    const { id } = (await d.board())['Website header'];
+    d.store.updateCardStatus(id, 'done', { resolutionNote: 't3_request_archived' });
+    history.breaks();
+    await check(d);
+    t3.hold({ ...row, pendingRuntimeRequest: request }, messages, [request]);
+    t3.drop();
+    await d.shows('Website header');
+    expect((await d.board())['Website header']).toMatchObject({ id, status: 'open' });
+    expect(stored(d)).toHaveLength(1);
+  });
+
+  it('closes its cards when the person disconnects it while nothing reads them, and the reader opens them again', async () => {
+    const [both, only] = [waiting('both', 'Both'), waiting('only', 'Only the reader')];
+    const { t3, history } = await studio(both);
+    history.hold(...only);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    const before = await d.board();
+    const are = async (status: string, note: string | null) => expect(await d.board()).toMatchObject({
+      Both: { id: before.Both.id, status, resolutionNote: note }, 'Only the reader': { id: before['Only the reader'].id, status, resolutionNote: note } });
+    await are('open', null);
+    history.breaks();
+    await check(d);
+    await d.call('DELETE', '/environments/studio');
+    await are('done', 'machine_removed');
+    history.works();
+    await check(d);
+    await are('open', null);
+    expect(stored(d)).toHaveLength(2);
   });
 
   it('closes a card answered while the reader was away, files a new ask once, and neither changes when the reader is back', async () => {

@@ -544,7 +544,7 @@ export function InboxView({
           })
           .join(' ');
         const itemAsks = c.items.map((it) => it.ask).join(' ');
-        const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemAsks} ${linkedTrackers} ${c.sender ?? ''} ${c.threadTitle ?? ''}`.toLowerCase();
+        const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemAsks} ${linkedTrackers} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${(c.metadata?.environment as Source | undefined)?.environmentName ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;

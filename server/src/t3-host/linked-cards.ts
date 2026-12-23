@@ -16,9 +16,10 @@ export const MACHINE_REMOVED = 'machine_removed';
 const FAILED_RUN = 'Run failed';
 /**
  * How the history reader closes a card without anybody having dealt with it: the thread left T3's
- * list, or the thread had more open asks than are shown at once.
+ * list, a request left T3 with its thread or its row, or the thread had more open asks than are shown
+ * at once.
  */
-const PUT_AWAY_BY_READER = ['settled_in_t3', 'capped_by_per_thread_limit'];
+const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', 'capped_by_per_thread_limit'];
 /** How long a closed ask is left to a reader that may have just stopped: two of its checks, each with its bound. */
 const READER_CLOSES_MS = 45_000;
 
@@ -88,8 +89,9 @@ export class LinkedCards {
     if (places !== this.places) this.asks.refile();
     this.places = places;
     let changed = false;
-    for (const card of this.waiting()) {
-      const source = linkedSource(card)!;
+    for (const card of this.unfinished()) {
+      const source = linkedSource(card);
+      if (!source) continue;
       const ask = this.asks.get(shownAsk(source));
       const here = this.machine(source.environmentId) !== undefined;
       if (here && ask?.status === 'open') continue;
@@ -100,18 +102,26 @@ export class LinkedCards {
     return changed;
   }
 
-  /** The open and snoozed cards a link keeps: every machine's, or one's. */
-  waiting(environmentId?: string): InboxCard[] {
-    return [...this.store.listCards('open'), ...this.store.listCards('snoozed')].filter((card) => {
-      const source = linkedSource(card);
-      return source && (environmentId === undefined || source.environmentId === environmentId);
-    });
+  /** Every open and snoozed card. */
+  private unfinished(): InboxCard[] {
+    return [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
   }
 
-  /** A person took a machine out of Connections: its open cards close and say so, and its asks are forgotten. */
+  /**
+   * A person took a machine out of Connections: its open cards close and say so, and its asks are
+   * forgotten. The history reader keeps the cards it filed for this computer, unless it does not read:
+   * then nothing would ever close them.
+   */
   remove(environmentId: string) {
+    const readerReads = environmentId === this.config.t3EnvironmentId && localHistoryState(this.config) !== 'unreadable';
+    const link = `t3-thread://v2/${environmentId}/`;
     this.store.transaction(() => {
-      for (const card of this.waiting(environmentId)) this.finish(card, MACHINE_REMOVED);
+      for (const card of this.unfinished()) {
+        const source = linkedSource(card);
+        // `local` is no machine: it stands for this computer until T3 has written its ID.
+        const filed = !readerReads && environmentId !== 'local' && card.threadLink?.startsWith(link);
+        if (source ? source.environmentId === environmentId : filed) this.finish(card, MACHINE_REMOVED);
+      }
       this.asks.forget(environmentId);
     });
     this.store.reconcileWorkstreamsFromOpenCards();
@@ -210,8 +220,15 @@ export class LinkedCards {
   private comesBack(card: InboxCard): Pick<InboxCard, 'status' | 'snoozedUntil'> | null {
     const before = closedByThread(card);
     if (before?.status === 'snoozed' && time(before.snoozedUntil) > Date.now()) return before;
-    if (before || (card.status === 'done' && PUT_AWAY_BY_READER.includes(card.resolutionNote ?? ''))) return { status: 'open', snoozedUntil: null };
-    return null;
+    if (before) return { status: 'open', snoozedUntil: null };
+    if (card.status !== 'done' || !PUT_AWAY_BY_READER.includes(card.resolutionNote ?? '')) return null;
+    // The reader notes how a request was before its row was gone. One that a person hid stays off the list.
+    const was = (card.metadata.t3RuntimeRequest as { before?: { status?: string; snoozedUntil?: string | null } } | undefined)?.before;
+    if (card.resolutionNote === 't3_request_removed' && was?.status === 'hidden') return null;
+    if (card.resolutionNote === 't3_request_removed' && was?.status === 'snoozed' && time(was.snoozedUntil) > Date.now()) {
+      return { status: 'snoozed', snoozedUntil: was.snoozedUntil! };
+    }
+    return { status: 'open', snoozedUntil: null };
   }
 
   /** Whether the history reader brings the asks of this one's machine: it is this computer's, and nothing says the reader fails. */
@@ -286,7 +303,8 @@ export class LinkedCards {
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
-      return { ...card, priority: card.basePriority, status: 'open', metadata: { environment, closingState: 'NEEDS YOU' } };
+      return { ...card, threadTitle: content.threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
+        priority: card.basePriority, status: 'open', metadata: { environment, closingState: 'NEEDS YOU' } };
     }
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.

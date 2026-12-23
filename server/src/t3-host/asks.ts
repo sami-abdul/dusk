@@ -297,6 +297,16 @@ export class EnvironmentAskStore {
   }
 
   /**
+   * Gives a thread's open asks the name their thread has now. A list without message bodies renames a
+   * thread whose ask it does not show, and the name decides the context of the ask's card.
+   */
+  rename(environmentId: string, nativeThreadId: string, title: string): void {
+    this.db.prepare(`UPDATE environment_asks SET content_json = json_set(content_json, '$.title', ?, '$.threadTitle', ?)
+      WHERE environment_id = ? AND native_thread_id = ? AND status = 'open' AND json_extract(content_json, '$.threadTitle') IS NOT ?`)
+      .run(title, title, environmentId, nativeThreadId, title);
+  }
+
+  /**
    * Records that a reply from this inbox answered an ask. An open ask closes. One that a read closed
    * meanwhile by inference, or by an answer of its own moment, is answered all the same: the reply
    * reached T3, so no later read opens it again. An answer already recorded keeps its note.

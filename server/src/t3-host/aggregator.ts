@@ -527,7 +527,10 @@ export class EnvironmentAggregator {
           }
         }
       }
-      if (live.length || stored.length) this.asks.snooze(environmentId, threadId, state.row.snoozedUntil ?? null);
+      if (live.length || stored.length) {
+        this.asks.rename(environmentId, threadId, state.row.title);
+        this.asks.snooze(environmentId, threadId, state.row.snoozedUntil ?? null);
+      }
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {

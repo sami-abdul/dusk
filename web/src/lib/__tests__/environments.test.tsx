@@ -331,5 +331,34 @@ describe('Connections', () => {
       await press('Confirm and send');
       expect(sent).toMatchObject([{ cardId: '@workstation-alpha/shared/second-ask', threadId: 'shared', text: 'Blue, please.', confirmed: true }]);
     });
+
+    it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      stubWindow();
+      const sent: Record<string, unknown>[] = [];
+      vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        return json({ ok: true });
+      });
+      let card = askCard();
+      const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: () => {} }));
+      const box = () => findAll(page.view(), (el) => el.type === 'textarea')[0]?.props;
+      const press = (label: string) => click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
+      await type(box(), 'Blue');
+      await press('Review reply');
+      card = askCard({ askId: 'third-ask' });
+      await type(box(), 'Blue, please.');
+      expect(page.markup()).toContain('Review reply');
+      expect(page.markup()).toContain('Blue, please.');
+      await press('Review reply');
+      const change = box();
+      await press('Confirm and send');
+      expect(sent).toMatchObject([{ cardId: '@workstation-alpha/shared/third-ask' }]);
+      expect(page.markup()).toContain('Reply sent to Studio.');
+      card = askCard({ askId: 'fourth-ask' });
+      await type(change, '');
+      expect(page.markup()).not.toContain('Reply sent');
+      expect(box().value).toBe('');
+    });
   });
 });

@@ -1026,7 +1026,7 @@ export async function createApp(opts?: {
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
   const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
 
-  const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
+  const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1400 } });
   await app.register(cors, {
     origin: (origin, cb) => {
       // Allow same-origin / non-browser requests with no Origin header, or explicit allowlist
