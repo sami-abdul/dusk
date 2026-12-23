@@ -26,6 +26,7 @@ export const commsPersonSchema = z.object({
   name: z.string(),
   workspace: z.string(),
   conversations: z.array(commsPersonConversationSchema),
+  olderConversations: z.number().optional(),
   lastActivityAt: nullableText,
   lastLine: z.object({
     fromYou: z.boolean(),

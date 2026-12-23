@@ -181,7 +181,7 @@ export class SyncEngine {
     voice: VoiceService,
     adapters?: HostAdapterRegistry,
     private readonly contexts = new ContextService(store, config),
-    readonly people = new CommsPeople(store)
+    readonly people = new CommsPeople(store, config)
   ) {
     this.adapters = adapters ?? createHostAdapters(config, voice);
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();

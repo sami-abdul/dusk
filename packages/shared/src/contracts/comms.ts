@@ -42,7 +42,7 @@ export interface CommsPersonConversation {
 export interface CommsLastLine {
   fromYou: boolean;
   text: string;
-  /** Who wrote it, in a group. */
+  /** Who wrote it, when that is not the person: in a group, and for a teammate or a machine. */
   sender: string | null;
   /** The person has nothing but a draft, and this is its first line. Nobody has sent it. */
   unsent: boolean;
@@ -50,24 +50,30 @@ export interface CommsLastLine {
 
 /** One person in one workspace, over all channels, or one group chat or channel. */
 export interface CommsPerson {
-  /** Stays the same over syncs and restarts. Holds no name, address or number. */
+  /** Stays the same while their first conversation is stored. Holds no name, address or number. */
   id: string;
   kind: 'person' | 'group';
   name: string;
   workspace: string;
-  /** Newest first. */
+  /** Newest first. All that wait or are drafts to check, and the newest others on each channel. */
   conversations: CommsPersonConversation[];
+  /** How many older ones the snapshot leaves out. `GET /api/comms/items/<this ID>` has them all. */
+  olderConversations?: number;
   lastActivityAt: string | null;
   lastLine: CommsLastLine | null;
   next: CommsNextMove;
-  /** For `you`, since when they wait. For `them`, when the operator wrote last. Else null. */
+  /** For `you`, when their oldest open message came. For `them`, when the operator wrote last. Else null. */
   waitingSince: string | null;
 }
 
-/** `GET /api/comms/items/:id`: one stored conversation, and the person it belongs to. */
+/**
+ * `GET /api/comms/items/:id`: one stored conversation, and the person it belongs to. Also takes a
+ * `CommsPerson.id`, which leads to that person's first conversation.
+ */
 export interface CommsItemResponse {
   item: CommsItem;
-  personId: string;
+  /** Null when there is nothing of them to list, as for a draft that was replaced and stands alone. */
+  person: CommsPerson | null;
 }
 
 /** Something one side waits for, and the message that says so. */
