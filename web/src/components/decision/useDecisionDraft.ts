@@ -24,9 +24,13 @@ import {
   type RowModel,
 } from './logic';
 
-function readStored(cardId: string, askMessageId: string | null): DecisionDraft {
+function readStored(cardId: string, askMessageId: string | null, questionsHash: string | null = null): DecisionDraft {
   try {
-    return parseStoredDraft(readCardDraft(draftStorageKey(cardId)), askMessageId);
+    const draft = parseStoredDraft(readCardDraft(draftStorageKey(cardId)), askMessageId);
+    // Text kept across a newer ask is checked against the question shown with that ask, so a
+    // later change of question under the same ask still blocks the send.
+    if (draft.askChanged && draft.baseQuestionsHash === undefined && questionsHash) draft.baseQuestionsHash = questionsHash;
+    return draft;
   } catch {
     return emptyDraft(askMessageId);
   }
@@ -39,20 +43,23 @@ function writeStored(cardId: string, draft: DecisionDraft): void {
 /**
  * The operator's work in progress on one card: a choice and an override text per item, the
  * composer's note, and which answered items were opened again. It is kept in session storage
- * under `ci.draft.<cardId>`, so moving through the queue and back loses nothing, and it is
- * thrown away when the agent asks again: an answer to the old ask does not fit the new one.
+ * under `ci.draft.<cardId>`, so moving through the queue and back loses nothing. When the agent
+ * asks again its answers are thrown away, since they do not fit the new ask; the note is kept
+ * and marked `askChanged`, so the composer can say the ask changed.
  */
 export function useDecisionDraft(card: InboxCard | null) {
   const cardId = card?.id ?? null;
   const askMessageId = card?.askMessageId ?? null;
-  const [draft, setDraft] = useState<DecisionDraft>(() => (cardId ? readStored(cardId, askMessageId) : emptyDraft(null)));
+  const [draft, setDraft] = useState<DecisionDraft>(() =>
+    cardId ? readStored(cardId, askMessageId, getNativeUserInputQuestionsHash(card)) : emptyDraft(null)
+  );
   const loadedFor = useRef<string | null>(cardId ? `${cardId}|${askMessageId ?? ''}` : null);
 
   // A different card, or a newer ask on the same card, loads its own draft.
   const identity = cardId ? `${cardId}|${askMessageId ?? ''}` : null;
   if (loadedFor.current !== identity) {
     loadedFor.current = identity;
-    setDraft(cardId ? readStored(cardId, askMessageId) : emptyDraft(null));
+    setDraft(cardId ? readStored(cardId, askMessageId, getNativeUserInputQuestionsHash(card)) : emptyDraft(null));
   }
 
   useLayoutEffect(() => {
@@ -65,11 +72,9 @@ export function useDecisionDraft(card: InboxCard | null) {
   const currentQuestionsHash = useMemo(() => getNativeUserInputQuestionsHash(card), [card]);
   const currentQuestionsHashRef = useRef<string | null>(currentQuestionsHash);
   currentQuestionsHashRef.current = currentQuestionsHash;
-  // Text kept across a newer ask already says the ask changed, so the question notice waits for an edit.
   const nativeQuestionStale = Boolean(
     currentQuestionsHash &&
       draft.note.trim().length > 0 &&
-      !draft.askChanged &&
       draft.baseQuestionsHash !== currentQuestionsHash
   );
   const pending = useMemo(() => pendingRows(rows, draft), [rows, draft]);
@@ -182,7 +187,11 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
-  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null; askChanged?: boolean }) => {
+  /**
+   * `askChanged` marks text put back under a newer ask. `keepAskChanged` keeps the mark the note
+   * already has, for text added to it by something other than the person's own editing.
+   */
+  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null; askChanged?: boolean; keepAskChanged?: boolean }) => {
     const liveQuestionsHash = currentQuestionsHashRef.current;
     setDraft((current) => {
       const nextHash =
@@ -191,8 +200,9 @@ export function useDecisionDraft(card: InboxCard | null) {
           : opts && opts.baseQuestionsHash !== undefined
             ? opts.baseQuestionsHash
             : (liveQuestionsHash ?? undefined);
-      if (current.note === note && current.baseQuestionsHash === nextHash && Boolean(current.askChanged) === Boolean(opts?.askChanged)) return current;
-      return withNote(current, note, nextHash, Boolean(opts?.askChanged));
+      const mark = opts?.keepAskChanged ? Boolean(current.askChanged) : Boolean(opts?.askChanged);
+      if (current.note === note && current.baseQuestionsHash === nextHash && Boolean(current.askChanged) === mark) return current;
+      return withNote(current, note, nextHash, mark);
     });
   }, []);
 

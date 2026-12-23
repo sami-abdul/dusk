@@ -176,7 +176,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       const tail = after && !/^\s/.test(after) ? ' ' : '';
       const next = `${before}${lead}${text}${tail}${after}`;
       const at = before.length + lead.length + text.length;
-      reply.setNote(next);
+      reply.setNote(next, { keepAskChanged: true });
       caret.current = { start: at, end: at };
       requestAnimationFrame(() => {
         const field = textarea();

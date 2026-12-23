@@ -85,32 +85,107 @@ describe('typed text survives a newer ask', () => {
     await page.close();
   });
 
+  const keptReply = {
+    selections: [],
+    note: 'Make the summary shorter.',
+    lane: null,
+    attachments: [],
+    expectedAskMessageId: askA,
+    clientRequestId: `req-${t3Id('first-try', 120)}`,
+    startedAt: Date.parse('2026-12-20T02:05:00.000Z'),
+    outgoing: 'Make the summary shorter.',
+    needle: 'Make the summary shorter.',
+    preSendMessageIds: [],
+    checked: 'missing',
+    wentBack: true,
+  };
+
   it('puts back a reply kept by Go back whose ask changed while the card was closed, and sends nothing', async () => {
     const entries = installSessionStorage();
-    entries.set(
-      'ci.unconfirmed.card-1',
-      JSON.stringify({
-        selections: [],
-        note: 'Make the summary shorter.',
-        lane: null,
-        attachments: [],
-        expectedAskMessageId: askA,
-        clientRequestId: `req-${t3Id('first-try', 120)}`,
-        startedAt: Date.parse('2026-12-20T02:05:00.000Z'),
-        outgoing: 'Make the summary shorter.',
-        needle: 'Make the summary shorter.',
-        preSendMessageIds: [],
-        checked: 'missing',
-        wentBack: true,
-      })
-    );
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
     const page = await loadPage();
     const reply = vi.spyOn(page.api, 'replyCard');
+    const read = vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({ messages: [] } as never);
     await page.show(cardB());
+    expect(read).toHaveBeenCalledTimes(1);
     expect(page.seen.reply!.unconfirmed).toBeNull();
     expect(page.seen.reply!.note).toBe('Make the summary shorter.');
     expect(page.seen.reply!.textFromEarlierAsk).toBe(true);
     expect(reply).not.toHaveBeenCalled();
+    await page.close();
+  });
+
+  it('does not put back a kept reply whose first attempt reached the thread late', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
+    const page = await loadPage();
+    vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({
+      messages: [
+        {
+          id: t3Id('landed'),
+          role: 'user',
+          createdBy: 'user',
+          text: 'Make the summary shorter.',
+          createdAt: '2026-12-20T02:06:00.000Z',
+          dispatchedCardId: 'card-1',
+          dispatchedRequestId: keptReply.clientRequestId,
+        },
+      ],
+    } as never);
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('');
+    await page.close();
+  });
+
+  it('puts back a kept reply on the next open when the thread could not be read', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
+    const page = await loadPage();
+    const read = vi.spyOn(page.api, 'getThreadMessages').mockRejectedValueOnce(new Error('offline'));
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('');
+    read.mockResolvedValue({ messages: [] } as never);
+    await page.show(other());
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    await page.close();
+  });
+
+  it('clears a reply that went through after the ask moved, and keeps what was typed after it', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    let land!: (value: unknown) => void;
+    vi.spyOn(page.api, 'replyCard').mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('First reply.'));
+    let sent!: Promise<boolean>;
+    await act(page, () => {
+      sent = page.seen.reply!.submit();
+    });
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('First reply.');
+    await act(page, async () => {
+      land({ snapshot: { cards: [] }, keptOpen: false });
+      await sent;
+    });
+    expect(page.seen.reply!.note).toBe('');
+    await page.close();
+  });
+
+  it('checks kept text against the question shown with the newer ask', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    const withQuestion = (hash: string) => ({
+      ...cardB(),
+      metadata: { t3RuntimeRequest: { kind: 'user_input_request', questionsHash: hash } },
+    });
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('Blue, and make it bold.'));
+    await page.show(withQuestion('questions-1'));
+    expect(page.seen.reply!.textFromEarlierAsk).toBe(true);
+    expect(page.seen.reply!.nativeQuestionChanged).toBe(false);
+    await page.show(withQuestion('questions-2'));
+    expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
     await page.close();
   });
 });
@@ -125,6 +200,13 @@ describe('the line that says the ask changed', () => {
     expect(page.seen.reply!.textFromEarlierAsk).toBe(true);
     return page;
   }
+
+  it('stays when text is added to it by something other than the person editing', async () => {
+    const page = await keptText();
+    await act(page, () => page.seen.reply!.setNote('Blue, and make it bold.\nThe answer.', { keepAskChanged: true }));
+    expect(page.seen.reply!.textFromEarlierAsk).toBe(true);
+    await page.close();
+  });
 
   it('goes when the person edits the text', async () => {
     const page = await keptText();

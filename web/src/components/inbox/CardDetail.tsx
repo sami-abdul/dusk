@@ -335,9 +335,9 @@ export function CardDetail({
           ? `${text}\n\n${existing}`
           : text;
       if (opts?.expectedQuestionsHash !== undefined) {
-        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash });
+        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash, keepAskChanged: merged !== text });
       } else {
-        liveDecision.setNote(merged);
+        liveDecision.setNote(merged, { keepAskChanged: merged !== text });
       }
       if (Array.isArray(decisions) && decisions.length > 0) {
         liveDecision.restoreSelections(decisions, {
@@ -1411,7 +1411,7 @@ export function CardDetail({
                       onInsertIntoComposer={(answer) => {
                         const existing = decision.draft.note.trim();
                         const next = existing ? `${existing}\n${answer}` : answer;
-                        decision.setNote(next);
+                        decision.setNote(next, { keepAskChanged: true });
                         composerRef.current?.focus();
                       }}
                     />

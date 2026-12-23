@@ -79,6 +79,7 @@ describe('Go back on a retried reply, kept on the reply itself', () => {
 
     vi.resetModules();
     const page = await loadPage();
+    vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({ messages: [] } as never);
     await page.show(card('card-1', askA));
     expect(page.seen.reply!.unconfirmed?.clientRequestId).toBe(requestId);
 
