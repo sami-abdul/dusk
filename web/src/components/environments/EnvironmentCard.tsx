@@ -33,7 +33,7 @@ const PRIORITIES: { value: Priority; label: string }[] = [
   { value: 'urgent', label: 'Urgent' }, { value: 'high', label: 'High' }, { value: 'normal', label: 'Normal' }, { value: 'low', label: 'Low' },
 ];
 
-type LinkedCard = Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadLink' | 'body' | 'metadata' | 'status' | 'priority' | 'updatedAt'
+type LinkedCard = Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadTitle' | 'threadLink' | 'body' | 'metadata' | 'status' | 'priority' | 'updatedAt'
   | 'askMessageId' | 'snoozedUntil' | 'resolutionNote'>;
 
 /** Done, Snooze, Priority and Hide, and Reopen for a card that is off the list, as every other card has them. */
@@ -129,7 +129,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
         href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}
     </header>
     {!source.signIn && <LinkedCardActions card={card} onSnapshot={onSnapshot} />}
-    <h2 className="text-xl font-semibold">{card.title}</h2>
+    <h2 className="text-xl font-semibold">{card.threadTitle ?? card.title}</h2>
     {Boolean(card.metadata.runFailed) && <p data-run-failed className="text-[var(--u-urgent-ink)]">The run failed after this message.</p>}
     {source.signIn ? <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
       : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}

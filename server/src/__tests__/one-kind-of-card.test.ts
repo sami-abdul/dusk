@@ -116,13 +116,22 @@ describe('A card of a paired machine', () => {
 
   it('is closed by Select and comes back with Undo, as it was', async () => {
     const t3 = await anotherMachine();
-    for (const title of ['One', 'Two']) t3.hold(...waiting(title.toLowerCase(), title));
+    for (const title of ['One', 'Two']) {
+      const [row, [start, ask]] = waiting(title.toLowerCase(), title);
+      // T3 names a message by its provider, agent, session and turn.
+      const id = `message:provider:acpRegistry:native-item:${'provider-instance%3Aclaude%3Asession%3A'.repeat(6)}${row.id}`;
+      t3.hold(row, [start, { ...ask, id }]);
+    }
     const d = await dusk(t3);
     await have(d, 'One', 'Two');
-    const cards = await d.board();
     const until = tomorrow();
-    await press(d, cards.Two, 'snoozed', { snoozedUntil: until });
-    const done = await d.call('POST', '/cards/batch-status', { ids: [cards.One.id, cards.Two.id], status: 'done' });
+    await press(d, (await d.board()).Two, 'snoozed', { snoozedUntil: until });
+    const cards = await d.board();
+    const both = [cards.One, cards.Two];
+    const done = await d.call('POST', '/cards/batch-status', {
+      ids: both.map((c) => c.id), status: 'done',
+      expectedCardStates: Object.fromEntries(both.map((c) => [c.id, { status: c.status, updatedAt: c.updatedAt, askMessageId: c.askMessageId }])),
+    });
     expect(done.body).toMatchObject({ updatedCount: 2 });
     expect(await d.cards()).toEqual([]);
     const entries = done.body.previousStates.map((s: object) => ({ ...s, expectedStatus: 'done' }));
