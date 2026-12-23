@@ -60,7 +60,7 @@ describe('Paired-machine asks after Codex R5', () => {
       status: 'online',
     } as unknown as T3HostAdapter;
     const start = () => {
-      const aggregate = new EnvironmentAggregator(config, asks);
+      const aggregate = new EnvironmentAggregator(config, asks, store);
       aggregate.attach(adapter);
       const opened: string[] = [];
       aggregate.onOpened = (card) => opened.push(card.id);
