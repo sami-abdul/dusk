@@ -483,6 +483,20 @@ describe('reads of T3 history while threads run', () => {
     expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-question']));
   });
 
+  // SQLite writes a change to the file a moment before readers see it. A read in that moment gets the
+  // old answer, and afterwards the file looks the same.
+  it('reads once more after a write so new that the last read may have missed it', async () => {
+    seedOpenAsks();
+    bumpDbMtime(0);
+    const written = fs.statSync(file('statev2.sqlite')).mtimeMs;
+    vi.spyOn(Date, 'now').mockReturnValue(written + 500);
+    await startServer();
+    setStatus('turn_items', 'req-approve', 'completed');
+    fs.utimesSync(file('statev2.sqlite'), new Date(written), new Date(written));
+    await server!.sync.syncNow(true, { cached: true });
+    expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-question']));
+  });
+
   it('reads everything on the first pass of a new server', async () => {
     seedOpenAsks();
     await startServer();

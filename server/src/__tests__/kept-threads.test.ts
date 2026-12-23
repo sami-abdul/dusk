@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
-import { collectFromT3, forgetKeptThreads, readT3ChangeMark } from '../collectors/t3.js';
+import { collectFromT3, forgetKeptThreads, readT3ChangeMark, T3KeptReads, withT3KeptReads } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
@@ -137,12 +137,45 @@ describe('messages of threads T3 did not change', () => {
     expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
   });
 
-  it('are read again after T3 changed its own tables, and no read before that fails twice', async () => {
-    t3.exec('ALTER TABLE orchestration_events RENAME TO events_before; DROP INDEX idx_orchestration_events_agent_stream_sequence');
-    expect((await collectFromT3(warm)).t3Error).not.toBeNull();
+  it('are read again after T3 updated itself, which can change them without a number', async () => {
+    const id = waiting()[3];
+    t3.prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.text', 'All done.' || char(10, 10) || 'DONE')
+      WHERE message_id = ?`).run(newest(id, 'assistant').id);
+    t3.exec("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (180, 'ShorterTexts')");
     let after: Awaited<ReturnType<typeof read>> | undefined;
     expect((await threadsReadBy(async () => { after = await read(warm); })).length).toBeGreaterThan(12);
+    expect(after!.cards.some((card) => card.threadId === id)).toBe(false);
     expect(after).toEqual(await read(server()));
+  });
+
+  it('are read as before by the very read that finds the numbers gone, so nobody hears of a broken reader', async () => {
+    t3.exec('ALTER TABLE orchestration_events RENAME TO events_before; DROP INDEX idx_orchestration_events_agent_stream_sequence');
+    let after: Awaited<ReturnType<typeof read>> | undefined;
+    expect((await threadsReadBy(async () => { after = await read(warm); })).length).toBeGreaterThan(12);
+    expect(after!.t3Error).toBeNull();
+    expect(after).toEqual(await read(server()));
+  });
+
+  it('are read again when only the time of the thread moved, as for a change noted in a way Dusk does not know', async () => {
+    const id = waiting()[3];
+    t3.prepare("UPDATE orchestration_v2_projection_threads SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+1 seconds') WHERE thread_id = ?").run(id);
+    expect(await threadsReadBy(() => read(warm))).toEqual([id]);
+  });
+
+  // A pass that reuses kept answers reads the list again when a new card or a new hour changes its
+  // question. T3 can write between the two, and then the list names a change the answers do not have.
+  it('are not kept under a change that only the list of threads shows', async () => {
+    const id = waiting()[3];
+    const kept = new T3KeptReads();
+    const pass = (openThreads: string[]) => withT3KeptReads(kept, () => collectFromT3(warm, new Map(), new Set(), openThreads));
+    change(id, 'UPDATE orchestration_v2_projection_threads SET title = title WHERE thread_id = ?', id);
+    kept.start('first');
+    expect((await pass([])).cards.some((card) => card.threadId === id)).toBe(true);
+    change(id, `UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.text', 'All done.' || char(10, 10) || 'DONE')
+      WHERE message_id = ?`, newest(id, 'assistant').id);
+    expect((await pass([id])).cards.some((card) => card.threadId === id)).toBe(true);
+    kept.start('second');
+    expect((await pass([id])).cards.some((card) => card.threadId === id)).toBe(false);
   });
 
   it('are read every time from a T3 that keeps no numbers, or from another database file', async () => {

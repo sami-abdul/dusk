@@ -2963,10 +2963,12 @@ export const T3_UNCHANGED_READ_MAX_AGE_MS = 60 * 60_000;
  */
 export class T3KeptReads {
   private mark: string | null = null;
-  /** T3's files as they were just before the fingerprint was read. */
+  /** T3's files as they were just before the fingerprint was read. Null when T3 was writing to them. */
   private files: string | null = null;
   private since = 0;
   private readonly answers = new Map<string, string>();
+  /** How often a kept answer stood for a read. */
+  reused = 0;
   /** Whether a read failed or a pass threw since the last pass that started from a fingerprint. */
   owed = false;
 
@@ -3004,7 +3006,9 @@ export class T3KeptReads {
   }
 
   get(key: string): string | undefined {
-    return this.mark === null ? undefined : this.answers.get(key);
+    const answer = this.mark === null ? undefined : this.answers.get(key);
+    if (answer !== undefined) this.reused += 1;
+    return answer;
   }
 
   set(key: string, stdout: string): void {
@@ -3195,6 +3199,8 @@ interface RawThreadRow {
   total_threads: number;
   /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
   last_event?: number | null;
+  /** The number of the last change T3 made to its own tables, as an update of T3 brings. */
+  tables_version?: number | null;
 }
 
 interface RawMsgRow {
@@ -3261,23 +3267,41 @@ const T3_DB_CANDIDATES = [
   'projection.sqlite-wal',
 ];
 
+/** Readers see what SQLite wrote to the file a moment later, and some disks keep time in whole seconds. */
+const T3_WRITE_SHOWN_MS = 2000;
+
+function t3Files(config: RuntimeConfig): { signature: string; writtenAt: number } | null {
+  if (!config.t3DataDir) return null;
+  const parts: string[] = [];
+  let writtenAt = 0;
+  for (const name of T3_DB_CANDIDATES) {
+    try {
+      const st = fs.statSync(path.join(config.t3DataDir, name), { bigint: true });
+      parts.push(`${name}:${st.mtimeNs.toString()}:${st.size.toString()}`);
+      writtenAt = Math.max(writtenAt, Number(st.mtimeMs));
+    } catch {
+      // file absent or unreadable
+    }
+  }
+  return parts.length > 0 ? { signature: parts.join('|'), writtenAt } : null;
+}
+
 /**
  * Lightweight read-only filesystem signature (mtime + size) of T3's SQLite/WAL files
  * under `config.t3DataDir`. Returns null when no known DB file exists in `t3DataDir`.
  * The `-shm` file is left out: whoever reads the database writes to it.
  */
 export function getT3DbChangeSignature(config: RuntimeConfig): string | null {
-  if (!config.t3DataDir) return null;
-  const parts: string[] = [];
-  for (const name of T3_DB_CANDIDATES) {
-    try {
-      const st = fs.statSync(path.join(config.t3DataDir, name), { bigint: true });
-      parts.push(`${name}:${st.mtimeNs.toString()}:${st.size.toString()}`);
-    } catch {
-      // file absent or unreadable
-    }
-  }
-  return parts.length > 0 ? parts.join('|') : null;
+  return t3Files(config)?.signature ?? null;
+}
+
+/**
+ * The same, or null while T3's last write is so new that a read may not see it yet. Only what was
+ * read after that counts as read from the files with this signature.
+ */
+export function t3FilesAtRest(config: RuntimeConfig): string | null {
+  const files = t3Files(config);
+  return files && Date.now() - files.writtenAt >= T3_WRITE_SHOWN_MS ? files.signature : null;
 }
 
 export interface UserMessageDeliverySignals {
@@ -6721,9 +6745,9 @@ export function forgetKeptThreads(config: RuntimeConfig): void {
 }
 
 /**
- * Whether T3 numbers its changes in the log this reads, and can look the newest one of a thread up by
- * its index. Asked once for each reader and database, and again after a read of the threads failed,
- * as when T3 updated itself and changed its tables. A question that fails is asked again next time.
+ * Whether T3 numbers its changes in the log this reads, can look the newest one of a thread up by its
+ * index, and numbers the changes of its own tables. Asked once for each reader and database, and again
+ * after a read of the threads failed. A question that fails is asked again next time.
  */
 async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
   const profile = readerProfileKey(config);
@@ -6731,12 +6755,21 @@ async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
   const known = withEventLog.get(profile);
   if (known !== undefined) return known;
   const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{ n: number }>(
-    config, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_orchestration_events_agent_stream_sequence'", 1
+    config, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('idx_orchestration_events_agent_stream_sequence', 'effect_sql_migrations')", 1
   ));
   if (error || rows.length !== 1 || typeof rows[0].n !== 'number') return false;
-  withEventLog.set(profile, rows[0].n === 1);
-  return rows[0].n === 1;
+  withEventLog.set(profile, rows[0].n === 2);
+  return rows[0].n === 2;
 }
+
+/**
+ * The newest change of a thread, as T3 itself asks for it, and of T3's tables. Its events of version 1
+ * are from before these tables.
+ */
+const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.application_event_version = 2
+        AND e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id) AS last_event,
+      (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
+const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
 async function readT3History(
   config: RuntimeConfig,
@@ -6759,15 +6792,9 @@ async function readT3History(
     // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
     .slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
 
-  // As T3 itself asks for a thread's newest change. Its events of version 1 are from before these tables.
-  const lastEvent = await hasEventLog(config)
-    ? `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.application_event_version = 2
-        AND e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id)`
-    : 'NULL';
-
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
-  const threadQuery = `SELECT
+  const threadQuery = (numbers: string) => `SELECT
       t.thread_id,
       t.project_id,
       t.title,
@@ -6797,7 +6824,7 @@ async function readT3History(
         OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
       ) AS has_unread,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count,
-      ${lastEvent} AS last_event
+      ${numbers}
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
@@ -6820,21 +6847,28 @@ async function readT3History(
       ELSE 3 END, t.updated_at DESC, t.thread_id
     LIMIT ${pageSize}`;
   const threads = new Map<string, RawThreadRow>();
-  let threadError: string | null = null;
-  for (let offset = 0; ; offset += pageSize) {
-    const page = await runT3Sql<RawThreadRow>(config, `${threadQuery} OFFSET ${offset}`);
-    if (page.error) {
-      threadError = page.error;
-      break;
+  /** Reads every page, or says what stopped it. */
+  const readThreads = async (numbers: string) => {
+    threads.clear();
+    for (let offset = 0; ; offset += pageSize) {
+      const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`);
+      if (page.error) return { error: page.error, stderr: page.stderr };
+      for (const row of page.rows) threads.set(row.thread_id, row);
+      if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
-    for (const row of page.rows) threads.set(row.thread_id, row);
-    if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) break;
-  }
-
-  if (threadError) {
+  };
+  const numbered = await hasEventLog(config);
+  let failure = await readThreads(numbered ? T3_NUMBERS : NO_T3_NUMBERS);
+  if (failure) {
     withEventLog.clear();
-    return failedRead(coverage, pullRequestsByThread, threadError);
+    // T3 updated itself and has other tables now. The threads can still be read without the numbers.
+    if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
+  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
+  // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
+  const keptReads = keptReadScope.getStore();
+  const reusedBefore = keptReads?.reused;
+  const readAfterList = () => keptReads?.reused === reusedBefore;
 
   // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');
@@ -6991,7 +7025,7 @@ async function readT3History(
   // Only the threads T3 wrote to since they were read are read again.
   const keptThreads = keptThreadsOf.get(config) ?? new KeptThreads<RawCollectedMsgRow>();
   keptThreadsOf.set(config, keptThreads);
-  keptThreads.readFrom(readerProfileKey(config));
+  keptThreads.readFrom(`${readerProfileKey(config)}\0${topThreads[0]?.tables_version}`);
   const keptAnswers = new Map<string, { rows: RawCollectedMsgRow[]; scanned: number }>();
   const threadKeys = new Map<string, string>();
   const withMessages = topThreads.filter((thread) => {
@@ -7001,7 +7035,7 @@ async function readT3History(
     const replies = dispatchedRepliesByThread.get(id);
     // Beside T3's own number, what decides how far back a thread is read and which rows count.
     const key = JSON.stringify([
-      thread.last_event, thread.msg_count, thread.has_active_run, thread.has_window_ask, thread.has_scoped_reply, thread.has_unread,
+      thread.last_event, thread.updated_at, thread.msg_count, thread.has_active_run, thread.has_window_ask, thread.has_scoped_reply, thread.has_unread,
       openThreadSet.has(id) || runtimeThreadIds.has(id), Boolean(replies), Boolean(replies?.some((reply) => reply.cardId)),
       activeRunsByThread.has(id),
     ]);
@@ -7258,7 +7292,7 @@ async function readT3History(
       const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
       msgsByThread.set(cand.th.thread_id, combined);
       rawScannedCountByThread.set(cand.th.thread_id, combined.length);
-      setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
+      if (readAfterList()) setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
     }
   }
 
@@ -7274,9 +7308,8 @@ async function readT3History(
       filterMeta.metadataError
     );
   }
-  for (const [id, key] of threadKeys) {
-    if (filterMeta.metadataUnavailable || deepReadFailed) break;
-    keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0);
+  if (!filterMeta.metadataUnavailable && !deepReadFailed && readAfterList()) {
+    for (const [id, key] of threadKeys) keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0);
   }
   keptThreads.keepOnly(scannedIds);
   for (const [id, { rows, scanned }] of keptAnswers) {

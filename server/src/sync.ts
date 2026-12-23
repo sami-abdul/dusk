@@ -24,6 +24,7 @@ import {
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
   t3AlertStillDue,
+  t3FilesAtRest,
   resolveStoredCardsFromThreadEval,
   T3KeptReads,
   T3_KEPT_READ_MAX_AGE_MS,
@@ -1151,6 +1152,7 @@ export class SyncEngine {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
     const currentSig = getT3DbChangeSignature(this.config);
+    const files = t3FilesAtRest(this.config);
     const dbChanged =
       currentSig !== null &&
       this.lastT3DbSignature !== null &&
@@ -1179,7 +1181,7 @@ export class SyncEngine {
     const pass = (async (): Promise<T3FastWatchResult> => {
       const mark = await this.readT3Mark();
       if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
-      if (!fresh && this.t3Kept.holds(mark, currentSig)) {
+      if (!fresh && this.t3Kept.holds(mark, files)) {
         // T3 wrote only what asks do not depend on, such as a step of a running thread. An open
         // thread view still hears that T3 changed, so its timeline refreshes.
         if (currentSig !== null) this.lastT3DbSignature = currentSig;
@@ -1188,7 +1190,7 @@ export class SyncEngine {
         }
         return { ran: false, changed: dbChanged, dbChanged, changedThreadIds: [] };
       }
-      this.t3Kept.start(mark, currentSig);
+      this.t3Kept.start(mark, files);
       try {
         return await withT3KeptReads(this.t3Kept, () =>
           this.runFastT3Pass(currentSig, dbChanged, pushAfter, alertsChanges)
@@ -1541,7 +1543,7 @@ export class SyncEngine {
     if (this.closing) return;
     // The fingerprint is read before anything else, so a change made during the reads shows next time.
     // While T3 wrote nothing it is the one from last time, and no reader starts.
-    const files = getT3DbChangeSignature(this.config);
+    const files = t3FilesAtRest(this.config);
     const sameReader = readerProfileKey(this.config) === this.lastReaderKey;
     const mark = (cached && sameReader ? this.t3Kept.markWhile(files) : null) ?? await this.readT3Mark();
     if (this.closing) return;

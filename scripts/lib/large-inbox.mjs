@@ -245,6 +245,8 @@ const HISTORY_SCHEMA = `
   CREATE INDEX idx_orch_events_stream_sequence ON orchestration_events(aggregate_kind, stream_id, sequence);
   CREATE INDEX idx_orchestration_events_agent_stream_sequence ON orchestration_events(stream_id, sequence)
     WHERE application_event_version = 2 AND aggregate_kind = 'thread';
+  CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY NOT NULL, created_at TEXT NOT NULL DEFAULT current_timestamp, name TEXT NOT NULL);
+  INSERT INTO effect_sql_migrations (migration_id, name) VALUES (179, 'ContextHandoffWindowIndex');
   CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, scripts_json TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, default_model_selection_json TEXT, archived_at TEXT);
 `;
@@ -356,8 +358,7 @@ export function historyWriter(file, inbox) {
       db.exec('COMMIT');
     },
     /** Another thread finishes a turn: the kind of write a new or closed ask comes with. */
-    finish(kind = 'done') {
-      const t = inbox.threads[LARGE.running + LARGE.asks + (said % 40)];
+    finish(kind = 'done', t = inbox.threads[LARGE.running + LARGE.asks + (said % 40)]) {
       const at = iso(Date.now());
       said++;
       say.run(idOf('message', `finish/${said}/${at}`), t.id, null, at, at,
