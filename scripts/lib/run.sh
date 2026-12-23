@@ -26,4 +26,5 @@ if [ -e "$root/.versions/replacing-files" ] && [ -e "$root/.versions/current/scr
 fi
 # For what the commands fetch. The server talks to T3 on this computer, which no proxy can reach.
 [ "$script" = start.mjs ] || export NODE_USE_ENV_PROXY=1
-exec node "$code/scripts/$script" "$@"
+# Older versions of Node.js 24 call their SQLite experimental, in the middle of what a command says.
+exec node --disable-warning=ExperimentalWarning "$code/scripts/$script" "$@"

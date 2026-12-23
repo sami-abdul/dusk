@@ -3,6 +3,7 @@ import path from 'node:path';
 import webpush from 'web-push';
 import { BRAND } from '@dusk/shared/brand';
 import type { Store } from '../db.js';
+import type { LetInAs } from '../own-devices.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
 interface VapidKeys {
@@ -116,13 +117,22 @@ function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
   return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
 }
 
+/** The rule in front of the API, asked again about a browser it let in before. */
+export interface AlertAccess {
+  /** Whether it would still be let in, by what is known now. Null while nothing is. */
+  still(mark: LetInAs): boolean | null;
+  /** Finds out again when that is old. After it, `still` knows. */
+  recheck(): Promise<void>;
+}
+
 export class PushService {
   private keys: VapidKeys | null = null;
 
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
-    private readonly dataDir: string | null
+    private readonly dataDir: string | null,
+    private readonly access: AlertAccess
   ) {
     this.initVapid();
   }
@@ -154,12 +164,27 @@ export class PushService {
     return this.keys?.publicKey ?? null;
   }
 
+  /** The browsers that alerts go to: the ones that would still be let in. One not asked about yet counts. */
+  private devices() {
+    return this.store.listPushSubscriptions()
+      .filter(({ letInAs }) => letInAs && this.access.still(letInAs) !== false);
+  }
+
+  get deviceCount(): number {
+    return this.devices().length;
+  }
+
+  /** Finds out again who would be let in, when there is a browser to ask about. */
+  async recheck(): Promise<void> {
+    if (this.store.listPushSubscriptions().some(({ letInAs }) => letInAs)) await this.access.recheck();
+  }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
     if (!this.keys) return false;
     if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
     if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
-    return this.store.listPushSubscriptions().length > 0;
+    return this.deviceCount > 0;
   }
 
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
@@ -167,12 +192,17 @@ export class PushService {
     const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
     if (!verdict.shouldSend) return false;
 
-    // The same ask can reach the inbox from this device's store and from its paired stream, at the
-    // same moment. The keys are claimed before the first await, so only one of them sends.
+    // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
+    // with a later sync, also if that changes while this one waits.
     const keys = alertKeys(card, this.config.t3EnvironmentId);
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
+    const reachedNobody = this.deviceCount === 0;
+    await this.recheck();
+    if (reachedNobody) return false;
 
-    const subs = this.store.listPushSubscriptions();
+    // The same ask can reach the inbox from this device's store and from its paired stream, at the
+    // same moment. Only one of them gets the claim.
+    const subs = this.devices();
     if (subs.length === 0) return false;
     if (!this.store.claimPush(keys, card.id)) return false;
 
@@ -207,7 +237,8 @@ export class PushService {
 
   async sendTest(): Promise<{ sent: number; failed: number }> {
     if (!this.keys) return { sent: 0, failed: 0 };
-    const subs = this.store.listPushSubscriptions();
+    await this.recheck();
+    const subs = this.devices();
     let sent = 0;
     let failed = 0;
     const payload = JSON.stringify({

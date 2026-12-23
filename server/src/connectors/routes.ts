@@ -16,7 +16,7 @@ import {
   registerRemoteMcpServer,
 } from './mcp-import.js';
 import { OAuthPkceError, type OAuthPkceManager } from './oauth-pkce.js';
-import { ConnectorSetupError, TOKENLESS_AUTH_MODES, type ConnectorSetup } from './machine-check.js';
+import { accountName, ConnectorSetupError, TOKENLESS_AUTH_MODES, type ConnectorSetup } from './machine-check.js';
 import {
   ConfirmationRequiredError,
   ConnectorNotLinkedError,
@@ -237,6 +237,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       status = 'expired';
     }
 
+    const authMode = tokenMeta.authMode ?? state?.authMode ?? null;
     return {
       id: entry.id,
       name: entry.name,
@@ -248,12 +249,12 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       oauthConfigured: deps.oauthManager.isOAuthConfigured(entry.id),
       clientIdEnvVar: entry.oauth.clientIdEnvVar,
       status,
-      accountLabel: tokenMeta.accountLabel ?? state?.accountLabel ?? null,
+      accountLabel: accountName(tokenMeta.accountLabel ?? state?.accountLabel ?? null, authMode),
       grantedScopes:
         tokenMeta.scopes.length > 0 ? tokenMeta.scopes : [...(state?.grantedScopes ?? [])],
       tokenExpiresAt: tokenMeta.expiresAt ?? state?.tokenExpiresAt ?? null,
       connectedAt: state?.connectedAt ?? tokenMeta.obtainedAt ?? null,
-      authMode: tokenMeta.authMode ?? state?.authMode ?? null,
+      authMode,
       probe: {
         ok: state?.lastProbeOk ?? null,
         checkedAt: state?.lastProbeAt ?? null,

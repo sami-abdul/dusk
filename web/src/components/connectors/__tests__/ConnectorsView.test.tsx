@@ -336,7 +336,7 @@ describe('ConnectorsView', () => {
         <ConnectorsView workspaces={WORKSPACES} initialOverview={overview} />
       </FluidProvider>
     );
-    expect(html).toContain('data-service-logo="github"');
+    expect(html).toContain('data-logo="github"');
     expect(html).toContain('through the GitHub CLI');
     expect(html).not.toContain('Picked in setup');
   });

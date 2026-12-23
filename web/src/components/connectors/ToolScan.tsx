@@ -1,7 +1,7 @@
 import { Check, RefreshCw, ScanSearch } from 'lucide-react';
 import { BRAND, toolState, type MachineCheckSourceResult } from '@dusk/shared';
 import '../onboarding/onboarding.css';
-import { ServiceLogo } from './service-logos';
+import { ToolLogo } from '../logos/Logo';
 import { foundOnComputer } from './tool-words';
 import './tool-rows.css';
 import type { Tools } from './useTools';
@@ -39,7 +39,7 @@ export function ToolScan({ tools, place }: { tools: Pick<Tools, 'setup' | 'servi
               const connected = toolState(service) === 'connected';
               return (
                 <li key={service.id} className="tool-chip" data-onb-found={service.id} data-connected={connected || undefined}>
-                  <ServiceLogo id={service.id} name={service.name} size={18} />
+                  <ToolLogo id={service.id} name={service.name} size={18} />
                   {service.name}
                   {connected && <Check role="img" aria-label="connected" />}
                 </li>

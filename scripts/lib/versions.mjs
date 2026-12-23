@@ -1,7 +1,7 @@
 /**
  * The versions on this computer. Each one is a whole copy of the code with its packages and its
- * build, in a folder of its own under `.versions`, made in that place and never moved. `current` names
- * the one that runs, and one rename changes it, so a start finds a whole version at any moment.
+ * build, in a folder of its own under `.versions`, made in the place where it runs. `current` names
+ * that one, and one rename changes it, so a start finds a whole version at any moment.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,6 +35,16 @@ export function writeWhole(file, text, mode = 0o644) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(`${file}.new`, text, { mode, flush: true });
   fs.renameSync(`${file}.new`, file);
+}
+
+/** Fills new folders, whole or not at all: when the work fails, they are deleted again. */
+export async function fill(folders, work) {
+  try {
+    await work();
+  } catch (err) {
+    for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 export function readJson(file) {
@@ -85,13 +95,21 @@ export const hasHalfABuild = (p) => !isLauncher(p.root) && Boolean(stampOf(p.roo
 export const hasOwnBuild = (p) => !isLauncher(p.root) && !stampOf(p.root)?.unfinished
   && fs.existsSync(entryOf(p.root, 'index.js')) && fs.existsSync(path.join(p.root, 'web', 'dist', 'index.html'));
 
+/** What the build says that runs from here, or null when there is none. One from before the stamp says nothing. */
+export function inPlace(p) {
+  const version = currentVersion(p);
+  return version ? buildOf(folderOf(p, version)) : hasOwnBuild(p) ? (stampOf(p.root) ?? {}) : null;
+}
+
 /** Makes a version the one that runs, from the next start on. */
 export async function pointTo(p, version) {
   // A power cut after the rename must not find files that never reached the disk.
   await run('sync', []).catch(() => {});
-  fs.rmSync(`${p.current}.new`, { force: true });
-  fs.symlinkSync(version, `${p.current}.new`);
-  fs.renameSync(`${p.current}.new`, p.current);
+  const next = `${p.current}.new`;
+  // A cut right here leaves this link, and on Node 24.0 rmSync refuses a link to a folder.
+  if (fs.lstatSync(next, { throwIfNoEntry: false })) fs.unlinkSync(next);
+  fs.symlinkSync(version, next);
+  fs.renameSync(next, p.current);
   for (const name of ENTRIES) writeWhole(entryOf(p.root, name), fs.readFileSync(LAUNCHER, 'utf8'));
   // It was about the build that was there, and one that failed would stop a restart from the page.
   fs.rmSync(stampFile(p.root), { force: true });
@@ -149,6 +167,11 @@ export function removeOthers(p, keep) {
 /** `previous`: what `--back` returns to. `pending`: a change between two versions that has begun and not ended. */
 export const readState = (p) => ({ previous: null, pending: null, ...readJson(p.state) });
 export const writeState = (p, change) => writeWhole(p.state, JSON.stringify({ ...readState(p), ...change }, null, 2), 0o600);
+
+/** Only the update command knows how to go on after an update that was cut off. */
+export function refuseHalfAnUpdate(p) {
+  if (readState(p).pending && inPlace(p)) throw new Stop('The last update was cut off. End it first, with: sh scripts/update.sh');
+}
 
 export function isAlive(pid) {
   try {

@@ -13,7 +13,7 @@ import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
 import {
-  adoptOwnBuild, alone, buildOf, currentVersion, folderOf, hasHalfABuild, hasOwnBuild, places, pointTo, readState, removeFolder, removeOthers, writeState,
+  adoptOwnBuild, alone, buildOf, currentVersion, folderOf, hasHalfABuild, inPlace, places, pointTo, readState, removeFolder, removeOthers, writeState,
 } from './versions.mjs';
 
 /** What the command ends with when the old version could not be brought back either. */
@@ -203,7 +203,7 @@ async function update(p, given) {
   const here = currentVersion(p);
   const ran = here ? folderOf(p, here) : p.root;
   if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again.`);
-  if (!(here ? buildOf(ran) : hasOwnBuild(p))) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: sh scripts/install.sh`);
+  if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: sh scripts/install.sh`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
   const looked = Date.now();
@@ -230,7 +230,7 @@ async function update(p, given) {
     '  2. try it on a copy of your inbox',
     runner ? `  3. stop ${APP} for a few seconds, copy your inbox and settings to backups/, and start the new version`
       : `  3. copy your inbox and settings to backups/, and use the new version from the next start. ${APP} does not run now`, '',
-    'If the new version does not start, the old one comes back by itself, with your inbox as it was.', '',
+    ...(runner ? ['If the new version does not start, the old one comes back by itself, with your inbox as it was.', ''] : []),
   );
   if (own.length) say(next.unknown ? 'Nothing says what this copy came with, so its files are copied to backups/ too.\n' : `${own.length === 1 ? 'The file you changed is' : 'The files you changed are'} copied to backups/ too.\n`);
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
@@ -278,7 +278,7 @@ async function returnToPrevious(p, given) {
 }
 
 await main(async () => {
-  const given = options({ '--yes': 'flag', '--back': 'flag', '--set-aside': 'flag', '--folder': 'value' }, helpOf('update.sh'));
+  const given = options({ '--yes': 'flag', '--back': 'flag', '--set-aside': 'flag', '--folder': 'value' }, helpOf('update.sh'), 1);
   const root = given.folder ? path.resolve(given.folder) : ROOT;
   if (!fs.existsSync(path.join(root, 'server'))) throw new Stop(`There is no copy of ${APP} in ${root}.`);
   const p = places(fs.realpathSync(root));
