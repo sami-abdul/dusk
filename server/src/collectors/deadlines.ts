@@ -85,41 +85,80 @@ const RECURRING_CLOCK = new RegExp(
   'i'
 );
 // "closed on Friday" says how things are, not when something happens.
-const STATE_ON_DAY = /\b(?:closed|open|shut|off|away|free|busy)\s+on\s+[`"'*_(\[]*$/i;
+const STATE_ON_DAY = /\b(?:closed|open|shut|off|away|free|busy)\s+(?:on\s+)?[`"'*_(\[]*$/i;
+// "Dana lands on Friday at 10:00": what begins then is not what the person has to be done with.
+const EVENT_CUE = /\b(?:starts|opens|begins|lands|arrives|returns)\s+(?:(?:on|at|from)\s+)?[`"'*_(\[]*$/i;
+// "Check it before the shop opens at 09:00" is a deadline again.
+const BEFORE_EVENT_CUE = /\b(?:before|by\s+the\s+time)\s[^,;]{0,150}\b(?:starts?|opens?|begins?|lands?|arrives?|returns?)\s+(?:(?:on|at)\s+)?[`"'*_(\[]*$/i;
+// "now" as the end or the start of a request, not "the page now loads fast" or "as it is now".
+const NOW =
+  /\b(?:immediately|asap)\b|(?:^|[,;:]\s+|\b(?:please|kindly)\s+)now\b(?!\s+that\b)|(?<!\b(?:for|not|from|until|as\s+of|do|does|did|is|are|was|were|has|have|had|works?|runs?|looks?|stands?)\s+)\bnow(?=\s*(?:$|[^\w\s'\u2019-])|\s+(?:and|or|so|to|before|because|while|if|please|as|since|for|with|in|on|at|by|unless)\b)/i;
 const QUOTED = /"[^"\n]{1,200}"|\u201c[^\u201d\n]{1,200}\u201d|\u00ab[^\u00bb\n]{1,200}\u00bb/g;
-const REASON = /\b(?:because|since)\b[^,;.]*/gi;
+// "because it is cheaper I take the small one at 22:05": the reason ends where the agent acts.
+const REASON = /\b(?:because|since)\s+(?:(?:I|[Ww]e)\s+)?(?:(?!\s(?:I|[Ww]e)\s)[^,;.])*/g;
 const TIME_WORDS = /\b(?:on|at|by|before|after|until|from|to|and|or|due|deadline|no|earlier|later|than|the|this|next|finish)\b/gi;
 
 const DECIDES =
-  'approve|confirm|decide|answer|reply|respond|choose|pick|select|sign|log\\s+in|grant|review|authori[sz]e|accept|reject|allow';
-const ACTS =
-  'send|pay|call|open|run|give|tell|share|provide|enter|paste|upload|add|set|create|connect|install|start|stop|restart|renew|file|submit|' +
-  'book|order|buy|cancel|delete|remove|move|update|merge|publish|post|ship|deploy|test|check|try|read|write|fill|finish|complete|join|' +
-  'meet|bring|return|visit|scan|turn|switch|make|let|do|take|get|hand|deliver|collect|print|put|fix';
-const POLITE = '(?:(?:please|kindly|now|then|also|just|and)\\s+)*';
-const STARTS_WITH_DECISION = new RegExp(`^${POLITE}(?:${DECIDES})\\b`, 'i');
-const STARTS_WITH_ACTION = new RegExp(`^${POLITE}(?:${DECIDES}|${ACTS})\\b`, 'i');
+  'approve|confirm|decide|answer|reply|respond|choose|pick|select|sign|log\\s+in|grant|review|authori[sz]e|accept|reject|allow|agree';
+const ANSWER = 'answer|decision|approval|reply|response|confirmation|input|choice|sign-?off|go-?ahead';
+const LEAD = '(?:(?:please|kindly|now|then|also|just|and|but|so|ok(?:ay)?)[\\s,]+)*';
+const STARTS_WITH_DECISION = new RegExp(`^${LEAD}(?:${DECIDES})\\b`, 'i');
 const ASKS_THE_PERSON = new RegExp(
-  `\\b(?:(?:can|could|would|will)\\s+you\\b(?!\\s+(?:like|prefer|rather|want|say|expect|mind\\s+if)\\b)|(?:please|kindly)\\b)\\s*${POLITE}[\\w-]*|` +
-    '\\byour\\s+(?:answer|decision|approval|reply|response|confirmation|input|choice|ok(?:ay)?|sign-?off|go-?ahead)\\b',
+  '\\b(?:can|could|would|will)\\s+you\\b(?!\\s+(?:like|prefer|rather|want|need|expect|mind\\s+if)\\b)|' +
+    `\\b(?:do|are)\\s+you\\s+(?:(?:able|ready|willing|free)\\s+to\\b|(?:ok(?:ay)?|fine|happy|good)\\b|(?:want\\s+to\\s+)?(?:${DECIDES})\\b)|` +
+    '\\b(?:may|can|could|might)\\s+(?:i|we)\\s+(?:please\\s+)?(?:have|get)\\b|' +
+    `\\b(?:please|kindly|let\\s+me\\s+know|tell\\s+me)\\b|\\byour\\s+(?:${ANSWER}|ok(?:ay)?)\\b`,
   'i'
 );
-// "Confirm the slot on Friday at 10:00": the time is part of what is confirmed, so only "by" and its like count.
-const ABOUT_A_FACT = /\b(?:confirm|decide|choose|pick|select|check|verify|say|tell|see|look|find|read|name|explain|note|remember)$/i;
-// "whether the cafe closes by 18:00" is about the cafe. "If you agree by 18:00" is about the person.
-const FACT = /\b(?:(?:whether|if)(?!\s+(?:possible|needed|you|i|we)\b)|that\s+(?:the|an?|it|we|our|all|every|each|these|they|there|no)\b)/i;
-const NEEDED = /\b(?:need|needed|required|wanted|due)\b/i;
-const CONDITION = /^(?:if|when|while|once|after|since|as|although|though|because|given|unless|until)\b/i;
-// Between "confirm" and "today": "confirm the budget today", but not "confirm the shop is open today".
-const FEW_WORDS = /^(?:\s+(?!(?:is|are|was|were|be|has|have)\b)[\w'-]+){0,3}\s+$/i;
+const ANSWER_NEEDED = new RegExp(
+  `\\b(?:${ANSWER})\\s+(?:(?:is|are)\\s+)?(?:needed|required|wanted|due)\\b|^(?:your\\s+)?(?:${ANSWER})\\s+(?:by|before|until|today|now)\\b|` +
+    `\\b(?:need|want|require)(?:s|ed)?\\s+(?:(?:an?|the|this)\\s+)?(?:${ANSWER})\\b|\\bdeadline\\s*:?\\s*(?=\\d|today|tomorrow|${WEEKDAY})`,
+  'i'
+);
+// "Any objections before I publish at 22:00?", "at 22:00, unless you object": the agent's own plan.
+const AGENT_GOES_ON = /\b(?:unless|otherwise)\b|\bbefore\s+(?:i|we)\b|^(?:i|we)\b/i;
+const FACT_OR_WISH = new RegExp(
+  `^${LEAD}(?:does|did|was|were|has|had|is|are|have\\s+(?:you|we|they|the|all|any)|when|(?:since|until)\\s+when|` +
+    'how\\s+(?:long|late|early|soon|often)|(?:what|which)\\s+(?:time|day|date|hours?|deadline)|' +
+    '(?:do|would)\\s+you\\s+(?:like|prefer|rather|want|need|expect|mean)(?!\\s+(?:me|us)\\s+to\\b))\\b',
+  'i'
+);
+// "Is it fine to merge this by 18:00?" asks for leave, not for a fact.
+const ASKS_FOR_LEAVE = /\b(?:ok(?:ay)?|fine|good|alright|safe|clear|ready|allowed)\s+(?:to|if|for)\b|\bis\s+there\b/i;
+const CONDITION = /^(?:if|when|while|once|after|since|as|although|though|because|given|unless|until)\b[^,?]*,\s*/i;
+// "The page loads faster now." A sentence like "The token needs a new key now" asks for something.
+const TELLS = new RegExp(
+  "^(?:the|an?|this|that|these|those|it|it['\u2019]s|there|he|she|they|our|my|his|her|their|its|all|both|some|no|nobody|nothing|everybody|everything)\\b" +
+    `(?!.*\\b(?:you|your|need(?:s|ed)?|required?|requires|must|has\\s+to|have\\s+to|should|due|deadline|expires?|ends?|closes?|waits?|urgent|unless|${ANSWER})\\b)`,
+  'i'
+);
+// "whether the cafe closes by 18:00 on Friday" is about the cafe.
+const HAPPENS =
+  '\\b(?:closes|shuts|opens|ends|starts|begins|stays|lasts|leaves|lands|arrives|' +
+  '(?:is|are|be|stays?)\\s+(?:still\\s+)?(?:open|closed|shut|off|away|free|busy|live)|(?<=:\\s+)(?:open|closed)|' +
+  '(?<!\\b(?:and|or|to|then|please|you|i|we)\\s+)(?:close|open|end|start|begin|land|arrive|leave))' +
+  '(?<!\\b(?:before|by\\s+the\\s+time)\\s[^,;]{0,150})\\s+(?:by|at|on|until|before|from|today|tomorrow|now)\\b[^,;]*';
+const HAPPENS_THEN = new RegExp(HAPPENS, 'gi');
+const FACT_TO_CHECK = new RegExp(`(\\b(?:whether|if|that|confirm|check|verify)\\b[^,;]{0,150}?)${HAPPENS}`, 'gi');
+const SENTENCES = /[\r\n]+|(?<=(?<!\.)[.!?])\s+/;
+const QUESTION = /[?\uff1f][^\p{L}\p{N}]*$/u;
 const MARKERS = /^[\s>*#_`"'\u201c(\[-]*(?:\d{1,2}[.)]\s+)?/;
 
 /**
  * Which line of a closing block a text is. The default says when the agent goes on, so a time in it
- * counts. In the ask only a stated deadline does, and the time the person is asked to act. In free
+ * counts. In the ask a time counts as well, unless it is part of what the agent asks about. In free
  * text every time counts.
  */
 type Line = 'ask' | 'default' | 'text';
+
+/**
+ * What a sentence of the ask does.
+ * - `asks`: asks the person for something, or says what the agent will do. Every time counts.
+ * - `tells`: tells how things are. "Now" is no deadline, and "at 18:00" gives way to the default's time.
+ * - `offers`: asks what the agent should do. Only "by 18:00" and its like count, and give way too.
+ * - `wonders`: asks about a fact or a wish. No time counts.
+ */
+type Voice = 'asks' | 'tells' | 'offers' | 'wonders';
 
 /** From this rank on, words such as "by", "before" or "until" mark the time as a deadline. */
 const STATED = 5;
@@ -133,6 +172,8 @@ interface DeadlineToken {
 interface DeadlineReading {
   token: DeadlineToken;
   rank: number;
+  /** True for a time that only counts when nothing else says when. */
+  givesWay: boolean;
 }
 
 const isTimeOnly = (text: string) =>
@@ -141,38 +182,33 @@ const isTimeOnly = (text: string) =>
 /** A quoted text is something to write or say, so a time in it is not the agent's own. A quoted time is. */
 const withoutQuotes = (text: string) => text.replace(QUOTED, (quoted) => (isTimeOnly(quoted) ? quoted : ' '));
 
-interface Scope {
-  text: string;
-  /** The lowest rank that counts in the text. */
-  lowest: number;
-  /** Where the words end that tell the person what to do, such as "can you approve", or null. */
-  asked: number | null;
+function voiceOf(sentence: string, question: boolean): Voice {
+  const main = sentence.replace(CONDITION, '');
+  if (ASKS_THE_PERSON.test(sentence) || AGENT_GOES_ON.test(main)) return 'asks';
+  // "The disk is full, so free some space now" asks for something after all.
+  if (!question) return main.split(/[;:]\s+|,?\s+so\s+/i).every((clause) => TELLS.test(clause)) ? 'tells' : 'asks';
+  if (STARTS_WITH_DECISION.test(main)) return 'asks';
+  return FACT_OR_WISH.test(main) && !ASKS_FOR_LEAVE.test(main) ? 'wonders' : 'offers';
 }
 
-/** The part of an ask's sentence that can hold its deadline, or null. */
-function askScope(sentence: string): Scope | null {
-  const text = sentence.replace(MARKERS, '');
-  const question = /[?\uff1f][^\p{L}\p{N}]*$/u.test(text);
-  // "On Friday, approve the change" starts with "approve".
-  const comma = text.indexOf(',');
-  const lead = comma > 0 && isTimeOnly(text.slice(0, comma)) ? text.slice(comma + 1).trimStart() : text;
-  const request = text.match(ASKS_THE_PERSON) ?? lead.match(question ? STARTS_WITH_DECISION : STARTS_WITH_ACTION);
-  if (request) {
-    const asked = text.indexOf(request[0]) + request[0].length;
-    const fact = text.slice(asked).search(FACT);
-    return {
-      text: fact < 0 ? text : text.slice(0, asked + fact),
-      lowest: ABOUT_A_FACT.test(request[0]) ? STATED : 0,
-      asked,
-    };
+/** The parts of an ask's sentence with what each does, without the times that are part of a fact. */
+function readSentence(raw: string): { text: string; voice: Voice }[] {
+  const sentence = raw.replace(MARKERS, '');
+  const question = QUESTION.test(sentence);
+  const voice = voiceOf(sentence, question);
+  if (!question || voice === 'asks') return [{ text: sentence.replace(FACT_TO_CHECK, '$1'), voice }];
+  // "Decision needed by 18:00: ship A or B?", "By 18:00, which plan do you want?", "Ship it (deadline 18:00)?"
+  const parts = sentence.split(/[:;]\s+|\s+[-\u2013\u2014]\s+|\s*\(/);
+  const comma = parts[0].indexOf(',');
+  if (comma > 0 && isTimeOnly(parts[0].slice(0, comma))) {
+    parts.splice(0, 1, parts[0].slice(0, comma), parts[0].slice(comma + 1).trimStart());
   }
-  if (!question) return { text, lowest: isTimeOnly(text) || NEEDED.test(text) ? 0 : STATED, asked: null };
-  // Any other question holds the times it asks about. A deadline can stand before it: "Decision
-  // needed by 18:00: ship A or B?", "By 18:00, which plan do you want?"
-  const end = text.search(/[,:;]\s/);
-  if (end < 0 || CONDITION.test(text)) return null;
-  const before = text.slice(0, end);
-  return { text: before, lowest: NEEDED.test(before) ? 0 : STATED, asked: null };
+  const says = (part: string, index: number) =>
+    (ANSWER_NEEDED.test(part) && !FACT_OR_WISH.test(part)) ||
+    (index === 0 && /^(?:by|before|until|no\s+later|due)\b/i.test(part) && isTimeOnly(part));
+  const asked = voiceOf(parts.find((part, index) => !says(part, index)) ?? '', true);
+  return parts.map((part, index) =>
+    says(part, index) ? { text: part, voice: 'asks' } : { text: part.replace(HAPPENS_THEN, ' '), voice: asked });
 }
 
 /** Choose a single deadline before interpreting its date, AM/PM and time zone. */
@@ -180,26 +216,25 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
   // The reason for a default is not when the agent goes on.
   const text = line === 'text' ? raw : line === 'ask' ? withoutQuotes(raw) : withoutQuotes(raw).replace(REASON, ' ');
   let best: DeadlineReading | null = null;
-  let lowest = 0;
-  function consider(token: DeadlineToken, rank: number) {
-    if (rank >= lowest && rank > (best?.rank ?? 0)) best = { token, rank };
+  function consider(token: DeadlineToken, rank: number, voice: Voice) {
+    const givesWay = voice === 'offers' || (voice === 'tells' && rank < STATED);
+    if (!best || (best.givesWay === givesWay ? rank > best.rank : best.givesWay)) best = { token, rank, givesWay };
   }
 
   // A weekday can scope a later clock in the same sentence, even across a comma.
   // When a sentence mentions a cancelled deadline alongside a new deadline after a comma/semicolon
   // (e.g. "The 12:00 PKT deadline was cancelled, please reply by 16:00 PKT today"), strip ONLY the
   // cancelled clause so the replacement deadline is still captured.
-  for (const rawSentence of text.split(/[\r\n]+|(?<=(?<!\.)[.!?])\s+/)) {
-    const scope: Scope | null = line === 'ask' ? askScope(rawSentence) : { text: rawSentence, lowest: 0, asked: null };
-    if (!scope) continue;
-    lowest = scope.lowest;
-    const asksFor = (sentence: string, index: number) =>
-      scope.asked !== null && sentence === scope.text && FEW_WORDS.test(sentence.slice(scope.asked, index));
-    const sentenceParts = CANCELLED_DEADLINE_SENTENCE_RE.test(scope.text)
-      ? scope.text.split(/\s*[,;]\s*/).filter((part) => !CANCELLED_DEADLINE_SENTENCE_RE.test(part))
-      : [scope.text];
+  for (const rawSentence of text.split(SENTENCES)) {
+    for (const { text: part, voice } of line === 'ask' ? readSentence(rawSentence) : [{ text: rawSentence, voice: 'asks' as Voice }]) {
+    if (voice === 'wonders') continue;
+    const sentenceParts = CANCELLED_DEADLINE_SENTENCE_RE.test(part)
+      ? part.split(/\s*[,;]\s*/).filter((clause) => !CANCELLED_DEADLINE_SENTENCE_RE.test(clause))
+      : [part];
     for (const sentence of sentenceParts) {
     if (!sentence.trim()) continue;
+    const isEvent = (prefix: string) => !BEFORE_EVENT_CUE.test(prefix) &&
+      (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix) || (line === 'ask' && EVENT_CUE.test(prefix)));
     const days = [...sentence.matchAll(DAY_TOKEN)].filter(([word]) => {
       // Short weekdays and month names are case sensitive to avoid "sat" and "3 may be 4".
       if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
@@ -207,8 +242,8 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
     });
     for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
       const prefix = sentence.slice(0, clock.index);
-      if (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix) || RECURRING_CLOCK.test(prefix)) continue;
-      const clockStrongFinish = STRONG_FINISH_CUE.test(prefix);
+      if (isEvent(prefix) || RECURRING_CLOCK.test(prefix)) continue;
+      const clockStrongFinish = STRONG_FINISH_CUE.test(prefix) || BEFORE_EVENT_CUE.test(prefix);
       const clockBackgroundUntil = BACKGROUND_UNTIL_CUE.test(prefix);
       const clockUntilFinish = !clockStrongFinish && !clockBackgroundUntil && UNTIL_FINISH_CUE.test(prefix);
       const clockFinish = clockStrongFinish || clockUntilFinish || clockBackgroundUntil;
@@ -221,17 +256,13 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
       );
       const precedingDate = days.findLast((day) => day.index < clock.index);
       const rawDate = trailingDate ?? precedingDate;
-      const dateStarted = Boolean(
-        !trailingDate &&
-          rawDate &&
-          (START_CUE.test(sentence.slice(0, rawDate.index)) || PAST_EVENT_CUE.test(sentence.slice(0, rawDate.index)))
-      );
+      const dateStarted = Boolean(!trailingDate && rawDate && isEvent(sentence.slice(0, rawDate.index)));
       const recurring = Boolean(rawDate && RECURRING_DAY.test(sentence.slice(0, rawDate.index)));
       if ((dateStarted || recurring) && !clockFinish) continue;
       const date = dateStarted || recurring ? undefined : rawDate;
       const day = date?.[0];
       const datePrefix = date ? sentence.slice(0, date.index) : '';
-      const byDayStrong = Boolean(date && STRONG_FINISH_CUE.test(datePrefix));
+      const byDayStrong = Boolean(date && (STRONG_FINISH_CUE.test(datePrefix) || BEFORE_EVENT_CUE.test(datePrefix)));
       const byDayBgUntil = Boolean(date && BACKGROUND_UNTIL_CUE.test(datePrefix));
       const byDayUntil = Boolean(date && !byDayStrong && !byDayBgUntil && UNTIL_FINISH_CUE.test(datePrefix));
       const strongFinish = clockStrongFinish || byDayStrong;
@@ -239,6 +270,7 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
       const finish = strongFinish || untilFinish || clockBackgroundUntil || byDayBgUntil;
       const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
       if (!finish && !at && !clock[4] && !day) continue;
+      if (voice === 'offers' && !strongFinish) continue;
       const cleanClock = clock[0].replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
       const label = day ? day + ' ' + cleanClock : cleanClock;
       const rank = strongFinish
@@ -248,36 +280,37 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
           : clockBackgroundUntil || byDayBgUntil
             ? 3
             : day
-              ? day.toLowerCase() === 'today' && asksFor(sentence, date!.index) ? 5 : 4
+              ? 4
               : at
                 ? 3
                 : 2;
-      consider({ day, clock, label }, rank);
+      consider({ day, clock, label }, rank, voice);
     }
     for (const date of days) {
       const prefix = sentence.slice(0, date.index);
       const day = date[0];
-      if (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix) || RECURRING_DAY.test(prefix)) continue;
+      if (isEvent(prefix) || RECURRING_DAY.test(prefix)) continue;
       const finish = FINISH_CUE.test(prefix);
+      if (voice === 'offers' && !STRONG_FINISH_CUE.test(prefix)) continue;
       const onDay = /\bon\s+[`"'*_(\[]*$/i.test(prefix) && !STATE_ON_DAY.test(prefix) &&
         WEEKDAY_INDEX[day.toLowerCase()] !== undefined;
       const suffix = sentence.slice(date.index + day.length);
       const explicitToday =
         day.toLowerCase() === 'today' &&
         !/^['’]s\b|^\s+(?:is|was|will|has|had|looks|seems)\b/i.test(suffix) &&
-        !NON_DEADLINE_TODAY_PREFIX.test(prefix);
+        !NON_DEADLINE_TODAY_PREFIX.test(prefix) && !STATE_ON_DAY.test(prefix);
       if (finish || onDay || explicitToday || day === sentence.trim().replace(/[.!?]$/, '')) {
-        consider({ day, label: day }, finish || (explicitToday && asksFor(sentence, date.index)) ? 5 : explicitToday ? 3 : 1);
+        consider({ day, label: day }, finish ? 5 : explicitToday ? 3 : 1, voice);
       }
     }
-    if (!NON_URGENT_NOW_SENTENCE_RE.test(sentence)) {
+    // What the agent does now by itself is no deadline for the person.
+    if (line !== 'default' && voice === 'asks' && !NON_URGENT_NOW_SENTENCE_RE.test(sentence)) {
       if (IMMEDIATE_DECISION_CUE.test(sentence)) {
-        consider({ label: 'Now' }, 8);
-      } else if (line !== 'default') {
-        const now = sentence.match(/\b(?:immediately|asap|(?<!for |not |from |until |as of )now(?!\s+that\b|-))\b/i);
-        // "Restart the server now" tells the person when, whatever the agent does later.
-        if (now) consider({ label: 'Now' }, scope.asked !== null && (lowest === 0 || asksFor(sentence, now.index!)) ? 8 : 3);
+        consider({ label: 'Now' }, 8, voice);
+      } else if (NOW.test(sentence)) {
+        consider({ label: 'Now' }, 3, voice);
       }
+    }
     }
     }
   }
@@ -345,39 +378,52 @@ export function parseDeadlineToIso(text: string | null | undefined, anchorIso?: 
 }
 
 const LEAD_IN =
-  /^(?:(?:should|shall|can|could|may)\s+(?:i|we)|do\s+you\s+want\s+me\s+to|would\s+you\s+like\s+me\s+to|(?:is\s+it\s+)?ok(?:ay)?(?:\s+for\s+me)?\s+to)\s+/i;
+  /^(?:(?:should|shall|can|could|may)\s+(?:i|we)|(?:do\s+you\s+want|would\s+you\s+like)\s+me\s+to|(?:is\s+it\s+)?ok(?:ay)?(?:\s+for\s+me)?\s+to)\s+/i;
+const NO_ACT =
+  /^(?:which|what|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|has|have|had|should|shall|can|could|may|will|would|the|an?|this|that|these|those|it|there|any|or|and|so|if)\b/i;
+const AGREES = /^(?:yes|ok(?:ay)?|sure|go\s+ahead|do\s+(?:it|so|that))\b/i;
+const GOES_ON = /\b(?:go(?:es)?\s+(?:on|ahead)|proceed|continue|do\s+(?:it|so|that))\b/i;
 
 /**
- * The day an ask names for what its default does: "Deploy on Friday?" with "deploy it at 10:00".
- * A default about something else keeps its own time.
+ * The day an ask names without a time, when the default's time falls on it: "Decide on Friday", or
+ * "Deploy on Friday?" with "deploy it at 10:00". In "Pick the banner for the sale on Friday" the day
+ * is the sale's, so a default about something else keeps its own time.
  */
 function sharedDay(ask: string, rawDefault: string): string | null {
-  const text = withoutQuotes(ask);
-  const days = [...text.matchAll(DAY_TOKEN)].filter((day) => {
-    const prefix = text.slice(0, day.index);
-    return /\bon\s+$/i.test(prefix) && /^[A-Z\d]/.test(day[0]) &&
-      !STATE_ON_DAY.test(prefix) && !START_CUE.test(prefix) && !PAST_EVENT_CUE.test(prefix);
-  });
-  if (days.length !== 1) return null;
-  const verb = ask.replace(MARKERS, '').replace(LEAD_IN, '').match(/^[a-z]{3,}/i)?.[0].toLowerCase();
-  if (!verb || STARTS_WITH_DECISION.test(verb)) return null;
-  const same = /^(?:yes|ok(?:ay)?|sure|do it|go ahead)\b/i.test(rawDefault) || new RegExp(`\\b${verb.slice(0, 6)}`, 'i').test(rawDefault);
-  return same ? days[0][0] : null;
+  for (const raw of withoutQuotes(ask).split(SENTENCES)) {
+    const sentence = raw.replace(MARKERS, '');
+    const act = sentence.replace(LEAD_IN, '');
+    const days = [...act.matchAll(DAY_TOKEN)];
+    const before = act.slice(0, days[0]?.index);
+    if (days.length !== 1 || !/^[A-Z\d]/.test(days[0][0]) || !/(?<!\b(?:is|are|was|were|be)\s+)\bon\s+$/i.test(before)) continue;
+    if (NO_ACT.test(act) || STATE_ON_DAY.test(before) || START_CUE.test(before) || PAST_EVENT_CUE.test(before)) continue;
+    const verb = rawDefault.replace(/^(?:(?:yes|ok(?:ay)?|sure|then|and|i|we)\b(?:['\u2019]ll)?[\s,:]*)+/i, '').match(/^[a-z]{3,}/i)?.[0];
+    // "Pay it on Friday" gives the day. "Dana pays on Friday" and "the sale on Friday" only mention one.
+    const asks = !QUESTION.test(sentence) && !/\b(?:for|of|about|during|at)\s/i.test(before) && !/^\p{Lu}[\p{L}'\u2019-]*\s+\p{Ll}+s\b/u.test(act);
+    if (asks || AGREES.test(rawDefault) || (GOES_ON.test(rawDefault) && !STARTS_WITH_DECISION.test(act)) ||
+      (verb && !NO_ACT.test(verb) && !STARTS_WITH_DECISION.test(verb) && new RegExp(`\\b${verb.slice(0, 6)}`, 'i').test(act))) return days[0][0];
+  }
+  return null;
 }
 
-/**
- * When the agent goes on, or needs the answer: a deadline stated in the ask, else the time in the
- * default, else a bare time in a sentence that tells the person what to do.
- */
+/** When the agent goes on, or when it needs the answer: the earlier of the two, if both lines say so. */
 export function itemDeadline(ask: string, rawDefault: string | null, anchorIso?: string) {
   const stated = readDeadline(ask, 'ask');
-  const planned = rawDefault ? readDeadline(rawDefault, 'default') : null;
-  const best = planned && (!stated || stated.rank < STATED || planned.rank > stated.rank) ? planned : stated;
-  let token = best?.token ?? null;
-  if (token && best === planned && token.clock && !token.day) {
-    // The ask can name the day and leave its cutoff to the default. A time of its own stays whole.
-    const day = (stated && !stated.token.clock && stated.token.day) || sharedDay(ask, rawDefault!);
-    if (day) token = { ...token, day, label: day + ' ' + token.label };
+  let planned = (rawDefault && readDeadline(rawDefault, 'default')?.token) || null;
+  const at = (token: DeadlineToken) => Date.parse(deadlineInstant(token, anchorIso) ?? '');
+  const asked = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
+  let token = stated?.token ?? null;
+  if (planned && token?.label !== 'Now') {
+    if (planned.clock && !planned.day) {
+      // The ask can name the day and leave the clock to the default. "Today at 00:00" would be over already.
+      const day = (stated && stated.rank >= STATED && stated.token.day) || sharedDay(ask, rawDefault!);
+      const dated = day ? { ...planned, day, label: day + ' ' + planned.label } : planned;
+      if (at(dated) >= asked - 30 * 60_000) planned = dated;
+    }
+    // "By Friday" ends with the day, so a time on that day is the more exact one.
+    const wholeDay = token && !token.clock && WEEKDAY_INDEX[token.day!.toLowerCase()] !== undefined ? 6 * 3600_000 - 60_000 : 0;
+    const askFirst = stated && !stated.givesWay && !(at(token!) + wholeDay >= at(planned)) && !Number.isNaN(at(token!));
+    if (!askFirst) token = planned;
   }
   return { deadlinePkt: token?.label ?? null, deadlineAt: deadlineInstant(token, anchorIso) };
 }

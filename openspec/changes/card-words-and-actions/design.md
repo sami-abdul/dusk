@@ -45,7 +45,7 @@ The reply box is on a card only when an agent is there to read it.
 ## Decisions
 
 - **One file holds the table.** `cardFace(card)` in the web app gives the kind's name, who asks, the link's name and what is offered. The head, the rows, the dock and the keys ask it. A test walks through every kind. Rejected: a condition in each part, which is how the kinds came apart.
-- **Reading a deadline.** The default is read first: the time in it is when the agent goes on. In the question only a stated deadline counts: "by", "before", "due", "no later than", "until", or that an answer is needed now. In a sentence that ends in a question mark a time counts only when it asks the person to act by then ("Can you approve by 18:00?", "Can you approve this today?") or stands before the question ("Decision needed by 18:00: ship A or B?"). Rejected: a score over both lines, because any time in the question could win.
+- **Reading a deadline.** Every time in the ask and in the default counts, except one that is part of what the agent asks about. So the reader looks at what each sentence of the ask does. A question about a fact or a wish ("Does the cafe close by 18:00?") gives nothing. A question about the agent's next step ("Restart it now?") gives only a time after "by", "before", "due" or "no later than", and only when the default names none. A request, and any other sentence, keeps its time. When the ask and the default both say when, the earlier one counts. Rejected: a score over both lines, because any time in the question could win. Rejected after the second review: a list of the wordings that may hold a deadline, because every wording it missed lost one.
 - **Zone.** A time without a zone is read in the person's zone, the one saved with quiet hours, else the server's own. Rejected: Pakistan's for everybody.
 - **The words of an alert are made on the server**, once, from the check it comes from, because a phone alert carries the same words. The time of the last check is not in them, so an alert does not change every minute.
 - **An alert has no Done.** Done closed it while the plan was still signed out. Snooze is there for a person who cannot deal with it now.
@@ -56,5 +56,5 @@ The reply box is on a card only when an agent is there to read it.
 
 ## Risks
 
-- A deadline that only a person can see in free text is missed more often than before, and shows as "No deadline". That is the safe side: a wrong one puts a card on top as late.
+- The reader works on words, so a rare wording can still be read wrongly. A sentence it cannot place keeps its time, as before.
 - Other changes work in the same files. Each part here lands as its own small pull request.

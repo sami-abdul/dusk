@@ -45,6 +45,13 @@ describe('the reason an agent gives for having no default', () => {
     ].join('\n'))).toEqual(['wait, because a merge goes live at once', 'wait, because none can be undone', undefined]);
   });
 
+  it('says nothing for a question that a line about other defaults does not cover', () => {
+    expect(notes([
+      '1. Merge pull request 214?', '2. Which banner goes up?', '   Default: the winter one', '',
+      'NEEDS YOU', 'Needs operator: decisions 1 and 2 above', 'Default: use the defaults above',
+    ].join('\n'))).toEqual([undefined, undefined]);
+  });
+
   it('is saved with the card and sent to the page', () => {
     const store = new Store(':memory:');
     try {

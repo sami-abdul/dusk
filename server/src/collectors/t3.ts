@@ -5,12 +5,12 @@ import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
-import { itemDeadline } from './deadlines.js';
+import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
@@ -278,8 +278,9 @@ function extractBodyNumberedDecisions(
         filteredInformationalCount++;
         continue;
       }
-      // A line that stops without a full stop goes on in the next one: "approve it by" / "18:00?"
-      const wording = [askRaw, ...ctxParts].join('\n').replace(/(?<![.!?:;])\n(?![-*#]|[A-Za-z][\w ]{0,20}:\s)/g, ' ');
+      // A sentence can go on in the next line: "approve it by" / "18:00?", "restart it now" / "or on Monday?"
+      const wording = [askRaw, ...ctxParts].join('\n')
+        .replace(/(?<![.!?:;])\n(?=[a-z])|(?<=\b(?:by|before|at|on|until|than|the|an?|to|of|for|and|or|with|in))\n(?![-*#])/g, ' ');
       const own = itemDeadline(wording, rawDefault, anchorIso);
       const inherit = !own.deadlinePkt && defInfo.hasDefault;
 
@@ -2358,7 +2359,8 @@ export function parseClosingBlock(
     const closingDef = items[0]?.defaultAction ?? '';
     const closingDeadlinePkt = items[0]?.deadlinePkt ?? null;
     const closingDeadlineAt = items[0]?.deadlineAt ?? null;
-    const closingNote = items[0]?.defaultNote;
+    // "Use the defaults above" says nothing about a question that has none.
+    const closingNote = pointsToOtherDefaults(items[0]?.defaultNote) ? undefined : items[0]?.defaultNote;
 
     // 1. Check inline numbered asks like "(1) ...; (2) ..."
     if (closingAsk) {

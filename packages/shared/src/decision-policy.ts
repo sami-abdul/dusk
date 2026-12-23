@@ -1,14 +1,22 @@
 // Shared by the T3 collector, cached decision validation and the browser.
 const REFERENCE_ONLY = /^(?:(?:use|take|follow|apply|do|go\s+with|pick|choose|select|keep|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|default)\s+){0,2}(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|(?:options?|choices?|items?|steps?|proposals?|recommendations?|actions?|plans?|changes?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i;
 
+/** The line in lower case, without "please" and "I will" before the action. */
+const bareAction = (text: string) =>
+  text.toLowerCase().replace(/\s+/g, ' ').replace(/’/g, "'")
+    .replace(/^(?:(?:please|kindly)\s+)+/, '')
+    .replace(/^(?:(?:(?:i|we)(?:'ll|'m|'re| will| shall| am| are)|(?:the )?agent(?:'s| is| will)|will|shall)\s+)(?:just\s+|simply\s+|only\s+)?/, '')
+    .replace(/^(?:(?:please|kindly)\s+)+/, '');
+
+/** True for a line that only points at defaults written elsewhere, such as "use the defaults above". */
+export const pointsToOtherDefaults = (raw: string | null | undefined): boolean =>
+  REFERENCE_ONLY.test(bareAction(raw?.trim() ?? ''));
+
 /** Return only a concrete proposal. Preserve its original text for exact approval checks. */
 export function proposedDefaultAction(raw: string | null | undefined): string {
   const text = raw?.trim() ?? '';
   if (!text) return '';
-  const action = text.toLowerCase().replace(/\s+/g, ' ').replace(/’/g, "'")
-    .replace(/^(?:(?:please|kindly)\s+)+/, '')
-    .replace(/^(?:(?:(?:i|we)(?:'ll|'m|'re| will| shall| am| are)|(?:the )?agent(?:'s| is| will)|will|shall)\s+)(?:just\s+|simply\s+|only\s+)?/, '')
-    .replace(/^(?:(?:please|kindly)\s+)+/, '');
+  const action = bareAction(text);
   if (
     /^(?:none(?!\s+(?:but|except|other\s+than)\b)|nothing(?!\s+(?:but|except|other\s+than)\b)|n\s*\/\s*a|not applicable|no[- ]?op|tbd|to\s+be\s+(?:decided|determined)|undecided|no (?:default|(?:further |additional |more )?(?:actions?|changes?))|take no (?:further |additional |other )?action|make no (?:further |additional |other )?changes?|do nothing)\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:wait(?:ing)?|await(?:ing)?)\b/.test(action) ||

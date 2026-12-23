@@ -31,7 +31,7 @@ A notice or a closed card SHALL say "sent" only when a message went to an agent,
 - **THEN** the card moves to Closed, nothing is sent, and the notice says that the agent was not told
 
 ### Requirement: Deadlines Come From The Agent
-A deadline SHALL come from the agent's default, from a stated deadline in the ask, or from the time at which the ask tells the person to act. A time that is part of a question SHALL NOT become a deadline. When both lines hold a time, a stated deadline in the ask SHALL win over a mere time in the default, and the default SHALL win over any other time in the ask.
+A deadline SHALL come from the agent's default or from its ask. When both say when, the earlier one SHALL count, and an answer needed now SHALL come first. A time that is part of what the agent asks about SHALL NOT become a deadline: a question about a fact or a wish SHALL give none, and in a question about the agent's next step only a time after "by", "before", "due" or "no later than" SHALL count, and only when the default names none. Every other sentence of the ask SHALL keep its time, unless it only tells when something else begins or comes back.
 
 #### Scenario: Now inside a question
 - **WHEN** an agent asks "Round the tax once on the order total, or on every line as the shop does now?" with the default "once on the order total, at 22:05"
@@ -41,17 +41,25 @@ A deadline SHALL come from the agent's default, from a stated deadline in the as
 - **WHEN** an agent asks "Send this report to the team every Monday at 09:00?" with the default "yes, starting next Monday"
 - **THEN** the card has no deadline
 
-#### Scenario: The person is asked to act at a time
-- **WHEN** an agent asks "Can you approve this today?" or "The shop is down. Can you restart the server now?"
-- **THEN** the card is due today, or says "Now", whatever the agent does later
+#### Scenario: A time to check
+- **WHEN** an agent asks "Can you confirm whether the cafe closes by 18:00 on Friday?"
+- **THEN** the card has no deadline
 
-#### Scenario: A deadline stated before the question
-- **WHEN** an agent asks "Decision needed by 18:00: ship A or B?"
-- **THEN** the card is due at 18:00
+#### Scenario: The person is asked to act at a time
+- **WHEN** an agent asks "Can you approve this today?" or writes "Rotate the key now."
+- **THEN** the first card is due today, and the second says "Now"
 
 #### Scenario: A stated deadline
-- **WHEN** an agent asks "Can you approve the budget by 18:00?"
+- **WHEN** an agent asks "Can you approve the budget by 18:00?" or "Decision needed by 18:00: ship A or B?"
 - **THEN** the card is due at 18:00
+
+#### Scenario: Both lines name a time
+- **WHEN** an agent writes "Which plan? Please answer by 22:00." and its default is "the small one, at 21:00"
+- **THEN** the card is due at 21:00, and at 22:00 when the default says 23:00
+
+#### Scenario: The ask names the day
+- **WHEN** an agent asks "Deploy the new build on Friday?" with the default "deploy it at 10:00"
+- **THEN** the card is due on Friday at 10:00
 
 ### Requirement: Times Without A Zone Are The Person's Own
 A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved. A time with a zone SHALL keep it.
