@@ -51,7 +51,7 @@ import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
-import { renewPushSubscription } from '@/hooks/usePushNotifications';
+import { useRenewedAlerts } from '@/hooks/usePushNotifications';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -365,10 +365,8 @@ export function App() {
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
   const letIn = Boolean(snapshot) && !authRequired;
-  // Without it, a phone that was let in again would get no alerts. The next start tries again.
-  useEffect(() => {
-    if (letIn) void renewPushSubscription().catch(() => {});
-  }, [letIn]);
+  // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
+  useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;

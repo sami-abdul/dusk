@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -21,15 +21,31 @@ function giveSubscription(subscription: PushSubscription) {
   return api.subscribePush({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } });
 }
 
+/** Whether the server with this key can send to the subscription. A push service takes nothing for one made for another key. */
+function madeFor(subscription: PushSubscription, vapidPublicKey: string): boolean {
+  const key = subscription.options?.applicationServerKey;
+  if (!key) return true;
+  const servers = urlBase64ToUint8Array(vapidPublicKey);
+  return key.byteLength === servers.length && new Uint8Array(key).every((byte, i) => byte === servers[i]);
+}
+
 /**
  * Gives the server the subscription this browser already has, if any. Alerts go only to browsers that
  * would still be let in, so each one gives it again whenever it is.
  */
-export async function renewPushSubscription(): Promise<void> {
+async function renewPushSubscription(vapidPublicKey: string): Promise<void> {
   if (!('serviceWorker' in navigator)) return;
   const registration = await navigator.serviceWorker.getRegistration();
   const subscription = await registration?.pushManager?.getSubscription();
-  if (subscription) await giveSubscription(subscription);
+  if (subscription && madeFor(subscription, vapidPublicKey)) await giveSubscription(subscription);
+}
+
+/** Keeps this browser's alerts coming. `vapidPublicKey` is null while the page is not let in or not connected. */
+export function useRenewedAlerts(vapidPublicKey: string | null): void {
+  useEffect(() => {
+    // When it fails, the next connection tries again.
+    if (vapidPublicKey) void renewPushSubscription(vapidPublicKey).catch(() => {});
+  }, [vapidPublicKey]);
 }
 
 export function usePushNotifications(vapidPublicKey: string | null) {

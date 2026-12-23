@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { createApp } from '../index.js';
+import type { PushService } from '../services/push.js';
 import type { InboxCard } from '../types.js';
 import { apiRoutes, OPEN } from './api-routes.js';
 
@@ -336,12 +337,16 @@ describe('Alerts go only where the page would open', () => {
     id, fingerprint: id, kind: 'decision', status: 'open', priority: 'urgent', title: 'Pick a colour', summary: 'Pick a colour',
     threadId: null, askMessageId: null, askCreatedAt: '2026-01-01T00:00:00.000Z', metadata: {}, workspace: 'work',
   } as unknown as InboxCard);
+  const alert = (id: string) => (made.sync as unknown as { push: PushService }).push.notifyForCard(question(id));
   /** The browsers the alert for a question reaches. */
   const asks = async (id: string) => {
     sent = [];
-    made.sync.notifyCards([question(id)]);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await alert(id);
     return [...sent].sort();
+  };
+  const later = (ms: number) => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + ms);
   };
   const again = async (config: Parameters<typeof start>[0] = {}) => {
     await app.close();
@@ -386,8 +391,7 @@ describe('Alerts go only where the page would open', () => {
     expect(await opens('lost', phone)).toBe(200);
     const next = { ...(tailnet().Peer as { phone: object }).phone, ID: 'n7CNTRL' };
     says(tailnet({ peers: { next } }));
-    const now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now + 2 * 60_000);
+    later(2 * 60_000);
     expect(await asks('q1')).toEqual([]);
     expect(await opens('new', phone)).toBe(200);
     expect(await asks('q1')).toEqual(['new']);
@@ -409,10 +413,48 @@ describe('Alerts go only where the page would open', () => {
     await again();
     expect(await reaches()).toEqual([]);
     says(tailnet());
-    const now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now + 10_000);
+    later(10_000);
     expect(await asks('q1')).toEqual([]);
     expect(await asks('q1')).toEqual(['phone']);
+  });
+
+  it('leaves an alert to the next sync when another path was sending it and failed meanwhile', async () => {
+    await start({}, false);
+    expect(await opens('phone', phone)).toBe(200);
+    let fail = (_: Error) => {};
+    vi.mocked(webpush.sendNotification).mockImplementationOnce(() => {
+      sent.push('first try');
+      return new Promise((_, reject) => { fail = reject; });
+    });
+    const first = alert('q1');
+    await vi.waitFor(() => expect(sent).toEqual(['first try']));
+    // The second path has to wait for Tailscale, and the first gives up before it answers.
+    later(2 * 60_000);
+    const second = alert('q1');
+    fail(new Error('No answer'));
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+    expect(sent).toEqual(['first try']);
+    expect(await asks('q1')).toEqual(['phone']);
+  });
+
+  it('shows an open page the right number once Tailscale is up', async () => {
+    await start({}, false);
+    expect(await opens('phone', phone)).toBe(200);
+    says({ BackendState: 'NoState' });
+    await again();
+    const stream = (await fetch(`${await app.listen({ port: 0, host: '127.0.0.1' })}/api/events`)).body!.getReader();
+    let text = '';
+    const shows = async (count: number) => {
+      while (!text.includes(`"subscriptionCount":${count},`)) text += Buffer.from((await stream.read()).value!).toString();
+      text = '';
+    };
+    await shows(0);
+    says(tailnet());
+    later(10_000);
+    // As at the end of every sync.
+    made.sync.announce();
+    await shows(1);
+    await stream.cancel();
   });
 
   it('stops when the access token changes, until the browser signs in with the new one', async () => {

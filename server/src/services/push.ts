@@ -173,7 +173,7 @@ export class PushService {
   }
 
   /** Finds out again who would be let in, when there is a browser to ask about. */
-  private async recheck(): Promise<void> {
+  async recheck(): Promise<void> {
     if (this.store.listPushSubscriptions().some(({ letInAs }) => letInAs)) await this.access.recheck();
   }
 
@@ -190,16 +190,16 @@ export class PushService {
     const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
     if (!verdict.shouldSend) return false;
 
-    const reachedNobody = this.deviceCount === 0;
-    await this.recheck();
-    // The caller reads a card again only when `wouldNotify` says that somebody would get it. When that
-    // is new, this card was not read again, and it goes with the next sync.
-    if (reachedNobody) return false;
-    // The same ask can reach the inbox from this device's store and from its paired stream, at the
-    // same moment. From here to the claim nothing waits, so only one of them sends.
+    // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
+    // with a later sync, also if that changes while this one waits.
     const keys = alertKeys(card, this.config.t3EnvironmentId);
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
+    const reachedNobody = this.deviceCount === 0;
+    await this.recheck();
+    if (reachedNobody) return false;
 
+    // The same ask can reach the inbox from this device's store and from its paired stream, at the
+    // same moment. Only one of them gets the claim.
     const subs = this.devices();
     if (subs.length === 0) return false;
     if (!this.store.claimPush(keys, card.id)) return false;

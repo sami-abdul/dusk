@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared';
 import { NotLetIn } from '@/components/NotLetIn';
 import { useLock, type Lock } from '@/hooks/useLock';
-import { renewPushSubscription } from '@/hooks/usePushNotifications';
+import { useRenewedAlerts } from '@/hooks/usePushNotifications';
 
 const page = (login: string | null) => renderToStaticMarkup(<NotLetIn login={login} onRetry={() => {}} />);
 
@@ -36,13 +36,18 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', http);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', { HTMLIFrameElement: class {} });
+  vi.stubGlobal('window', { HTMLIFrameElement: class {}, atob });
 });
 afterEach(() => {
   http.mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+/** The tests run without a browser, on a root that holds nothing. */
+const emptyRoot = () => createRoot({
+  nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
+} as unknown as HTMLElement);
 
 describe('What shows once the server refused the page', () => {
   const tokenForm = { asksForToken: true, login: null };
@@ -55,10 +60,7 @@ describe('What shows once the server refused the page', () => {
       lock = useLock(true);
       return null;
     }
-    // The tests run without a browser, on a root that holds nothing.
-    const root = createRoot({
-      nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
-    } as unknown as HTMLElement);
+    const root = emptyRoot();
     await act(async () => root.render(<Page />));
     return { shows: () => lock, wait: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }) };
   }
@@ -85,28 +87,59 @@ describe('What shows once the server refused the page', () => {
 });
 
 describe('A browser with alerts that opens the page', () => {
+  /** The server's key, whose bytes are 251 and 255. */
+  const KEY = '-_8';
+  const given = { endpoint: 'https://fcm.googleapis.com/fcm/send/phone', keys: { p256dh: 'key', auth: 'auth' } };
+  const made = (...forKey: number[]) => ({
+    toJSON: () => ({ ...given, expirationTime: null }),
+    options: { applicationServerKey: forKey.length ? new Uint8Array(forKey).buffer : null },
+  });
   const browser = (subscription: object | null) => vi.stubGlobal('navigator', {
     serviceWorker: { getRegistration: async () => ({ pushManager: { getSubscription: async () => subscription } }) },
   });
-
-  it('gives its subscription again', async () => {
+  /** A page that has the server's key while it is let in and connected. */
+  function open() {
     http.mockImplementation(async () => Response.json({ ok: true }));
-    const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/phone', keys: { p256dh: 'key', auth: 'auth' } };
-    browser({ toJSON: () => ({ ...subscription, expirationTime: null }) });
-    await renewPushSubscription();
+    function Page({ vapidPublicKey }: { vapidPublicKey: string | null }) {
+      useRenewedAlerts(vapidPublicKey);
+      return null;
+    }
+    const root = emptyRoot();
+    return (vapidPublicKey: string | null) => act(async () => root.render(<Page vapidPublicKey={vapidPublicKey} />));
+  }
+
+  it('gives its subscription again, also when the connection comes back', async () => {
+    browser(made(251, 255));
+    const page = open();
+    await page(null);
+    expect(http).not.toHaveBeenCalled();
+    await page(KEY);
+    await page(KEY);
     expect(http).toHaveBeenCalledTimes(1);
     const [address, request] = http.mock.calls[0];
     expect(address).toBe('/api/push/subscribe');
-    expect(JSON.parse(String(request?.body))).toEqual(subscription);
+    expect(JSON.parse(String(request?.body))).toEqual(given);
+    // A restarted server may let the same browser in as somebody else.
+    await page(null);
+    await page(KEY);
+    expect(http).toHaveBeenCalledTimes(2);
   });
 
-  it('says nothing when it has none', async () => {
-    browser(null);
-    await renewPushSubscription();
-    vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => undefined } });
-    await renewPushSubscription();
-    vi.stubGlobal('navigator', {});
-    await renewPushSubscription();
+  it.each([
+    ['was made for another server', made(1, 2), 0],
+    ['does not say for which server it was made', made(), 1],
+    ['does not exist', null, 0],
+  ])('knows what to do with a subscription that %s', async (_what, subscription, times) => {
+    browser(subscription);
+    await open()(KEY);
+    expect(http).toHaveBeenCalledTimes(times);
+  });
+
+  it('says nothing in a browser without alerts', async () => {
+    for (const navigator of [{ serviceWorker: { getRegistration: async () => undefined } }, {}]) {
+      vi.stubGlobal('navigator', navigator);
+      await open()(KEY);
+    }
     expect(http).not.toHaveBeenCalled();
   });
 });

@@ -430,11 +430,6 @@ function computeSessionCookieValue(apiToken: string): string {
   return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
 }
 
-/** Tells one access token from another, and gives away neither the token nor the session it opens. */
-function tokenFingerprint(apiToken: string): string {
-  return crypto.createHmac('sha256', apiToken).update('command-inbox-alerts-v1').digest('hex');
-}
-
 function extractDispatchedMessageId(stdout: string): string | null {
   if (!stdout) return null;
   try {
@@ -649,16 +644,20 @@ export async function createApp(opts?: {
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
   applyQuietHours(config, onboarding.committedPreferences());
   const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
+  /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
+  const withToken: LetInAs | null = config.apiToken
+    ? { kind: 'token', value: crypto.scryptSync(config.apiToken, 'command-inbox-alerts-v1', 32).toString('hex') } : null;
   /** Whether a browser that `letInAs` let in would still be. Null while Tailscale was not asked yet. */
   const stillLetIn = ({ kind, value }: LetInAs): boolean | null => {
-    if (config.apiToken) return kind === 'token' && value === tokenFingerprint(config.apiToken);
+    if (withToken) return kind === withToken.kind && value === withToken.value;
     return kind === 'computer' || (kind === 'tailscale' && ownDevices.still(value));
   };
-  const recheckLetIn = async () => {
-    if (!config.apiToken) await ownDevices.recheck();
-  };
-  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir,
-    { still: stillLetIn, recheck: recheckLetIn }, onboarding);
+  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, {
+    still: stillLetIn,
+    recheck: async () => {
+      if (!config.apiToken) await ownDevices.recheck();
+    },
+  }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
@@ -1054,7 +1053,7 @@ export async function createApp(opts?: {
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
     const session = parseCookieHeader(req.headers.cookie).command_inbox_session ?? '';
     return timingSafeEquals(bearerToken, config.apiToken) || timingSafeEquals(session, computeSessionCookieValue(config.apiToken))
-      ? { kind: 'token', value: tokenFingerprint(config.apiToken) } : null;
+      ? withToken : null;
   };
 
   const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
@@ -1166,10 +1165,15 @@ export async function createApp(opts?: {
   });
 
   // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
-  const pages = new LivePages(() => sync.buildSnapshot());
+  const pages: LivePages = new LivePages(() => {
+    const state = sync.buildSnapshot();
+    // Settings shows how many browsers get alerts. While a page is open, that is found out again once it is old.
+    void push.recheck?.()
+      .then(() => { if (push.deviceCount !== state.pushStatus.subscriptionCount) pages.changed(); })
+      .catch(() => {});
+    return state;
+  });
   sync.subscribe(() => pages.changed());
-  // Which of the browsers with alerts would still be let in is not known yet, and Settings shows how many.
-  if (push.deviceCount > 0) void recheckLetIn().then(() => sync.announce());
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,

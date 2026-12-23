@@ -78,7 +78,7 @@ A copy without an access token listens on its own computer only, but another pro
 
 ### Requirement: Alerts go only where the page would open
 
-The server SHALL keep with a browser's alert subscription who the browser was let in as: its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in.
+The server SHALL keep with a browser's alert subscription who the browser was let in as: its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in and each time its connection comes back, unless the subscription was made for another server.
 
 #### Scenario: The owner's browsers
 
@@ -95,3 +95,14 @@ The server SHALL keep with a browser's alert subscription who the browser was le
 
 - **WHEN** a browser with alerts opens the page and is let in, also one whose subscription is older than this rule
 - **THEN** alerts reach it again with nothing to press
+
+#### Scenario: The server restarts under an open page
+
+- **WHEN** the server lets an open page in as somebody else after a restart, such as after the access token was removed
+- **THEN** alerts keep reaching that browser with nothing to press
+
+#### Scenario: Tailscale comes up after the server
+
+- **WHEN** Tailscale could not be asked at first and answers later
+- **THEN** Settings shows the right number on an open page by itself
+- **AND** an alert that nobody could have until then goes with the next sync, once its card was read again
