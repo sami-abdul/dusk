@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { commandPath, isFile } from '../adapters/files.js';
+import { isExecutableFile } from '../config.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -84,7 +85,7 @@ export class VoiceService {
       path.join(os.homedir(), '.local', 'bin'),
       ...commandPath().split(path.delimiter),
     ];
-    return folders.map((dir) => path.join(dir, 'ffmpeg')).find(isFile) ?? null;
+    return folders.map((dir) => path.join(dir, 'ffmpeg')).find(isExecutableFile) ?? null;
   }
 
   getStatus(): { available: boolean; model: string; warm: boolean } {

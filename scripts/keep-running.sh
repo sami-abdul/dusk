@@ -319,34 +319,41 @@ uninstall_mac() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
-# The Node.js that a plist of this script starts: the first path in its ProgramArguments.
+# The Node.js that a plist of this script starts: the first of its ProgramArguments. Nothing when that
+# is not a full path, since it then means a file in a folder that only launchd knows.
 mac_node() {
   grep -q "$MARK" "$1" || return 0
-  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(\/.*\)<\/string>$/\1/p' "$1" | sed -n 1p |
+  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n '1{/^\//p;}' |
     sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'
 }
 
 status_mac() {
-  local plist node job="" loaded=1
+  local plist node gone job="" code=0
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
     echo "No $NAME service is installed. Run: $INSTALL"
     return 0
   fi
-  job="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || loaded=""
+  # 113 says that launchd has no such job. Any other failure says nothing about it.
+  job="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || code=$?
   node="$(mac_node "$plist")"
   if [ -n "$node" ] && [ ! -x "$node" ]; then
+    gone="the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
     # What runs goes on without the file it was started from, until it is started again.
     if grep -Eq '^[[:space:]]*state = running' <<<"$job"; then
-      echo "$APP still runs, but it cannot start again: the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
+      echo "$APP still runs, but it cannot start again: $gone"
+    elif [ "$code" -eq 0 ] || [ "$code" -eq 113 ]; then
+      echo "$APP cannot start: $gone"
     else
-      echo "$APP cannot start: the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
+      echo "launchctl could not say whether $APP still runs (exit $code), and it cannot start again: $gone"
     fi
     echo "Logs: $(mac_log)"
-  elif [ -n "$loaded" ]; then
+  elif [ "$code" -eq 0 ]; then
     echo "The $NAME service is loaded. Logs: $(mac_log)"
-  else
+  elif [ "$code" -eq 113 ]; then
     echo "The $NAME service is installed but not loaded. Run: $INSTALL"
+  else
+    echo "The $NAME service is installed. launchctl could not say whether it is loaded (exit $code). Logs: $(mac_log)"
   fi
 }
 

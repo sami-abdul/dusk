@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commandPath } from '../adapters/files.js';
 import { runGh } from '../adapters/gh-cli.js';
-import { tailnetPeers } from '../adapters/tailscale.js';
+import { tailnetPeers, tailscaleBin } from '../adapters/tailscale.js';
 
 /* A login service keeps the PATH of the day it was installed, and launchd gives it nothing of a terminal. */
 
@@ -34,6 +34,16 @@ describe('A tool that came after the login service', () => {
     program(path.join(os.homedir(), '.local', 'bin', 'gh'), ['echo "the one in the home folder: $*"']);
     process.env.PATH = path.join(os.homedir(), 'nothing-here');
     expect(await runGh(['auth', 'status'])).toMatchObject({ code: 0, stdout: 'the one in the home folder: auth status\n' });
+  });
+});
+
+describe('The Tailscale command', () => {
+  it('never comes from a folder on PATH without its full path, which would be one of the server', () => {
+    const file = path.join(os.homedir(), 'tools', 'tailscale');
+    program(file, ['exit 0']);
+    expect(tailscaleBin({ PATH: path.dirname(file) })).toBe(file);
+    const near = path.relative(process.cwd(), path.dirname(file));
+    expect(tailscaleBin({ PATH: near })).not.toBe(path.join(near, 'tailscale'));
   });
 });
 

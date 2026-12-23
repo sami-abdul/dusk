@@ -296,7 +296,10 @@ describe('dictation setup', () => {
     write(path.join(onPath, 'ffmpeg'), '', 0o700);
     expect(voice.getStatus().available).toBe(true);
     fs.rmSync(path.join(onPath, 'ffmpeg'));
-    write(inHome('.local', 'bin', 'ffmpeg'), '', 0o700);
+    // One that was fetched and never made a program does not hide the one on PATH.
+    write(inHome('.local', 'bin', 'ffmpeg'), '', 0o600);
+    expect(voice.getStatus().available).toBe(false);
+    fs.chmodSync(inHome('.local', 'bin', 'ffmpeg'), 0o700);
     expect(voice.getStatus().available).toBe(true);
   });
 });

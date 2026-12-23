@@ -153,6 +153,14 @@ describe('Keeping Dusk running', () => {
     writeFileSync(s.state, 'spawn scheduled');
     expect(status()).toMatch(/ cannot start: /);
     expect(status()).toContain(again);
+    // Without an answer from launchd nobody knows whether it runs.
+    writeFileSync(s.printFails, '');
+    expect(status()).toMatch(/could not say whether .* still runs \(exit 5\), and it cannot start again: /);
+    expect(status()).toContain(again);
+    rmSync(s.printFails);
+    // Only launchd knows the folder that a path without its start is in.
+    writeFileSync(plist, body.replace('/gone/R&amp;D/node', 'tools/node'));
+    expect(status()).toContain('The second-copy service is loaded');
     // In a file someone else wrote the program can be anything, and install would refuse it.
     writeFileSync(plist, body.replace('Written by scripts/keep-running.sh', 'Written by hand'));
     expect(status()).toContain('The second-copy service is loaded');
