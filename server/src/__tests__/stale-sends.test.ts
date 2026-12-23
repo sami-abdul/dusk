@@ -500,20 +500,6 @@ describe('a draft is refused only on facts', { timeout: 60_000 }, () => {
     bumpDbMtime(9000);
     await expectRefusedTwice(draft.id);
   });
-
-  it('refuses a revision for a draft a sync archived', async () => {
-    const draft = await draftServer();
-    publish('m-d2', DRAFT_TWO, t2);
-    bumpDbMtime(9000);
-    await server!.sync.syncNow(false);
-    expect(server!.store.getCommsById(draft.id)?.state).toBe('archived');
-    const res = await post(`/api/comms/${encodeURIComponent(draft.id)}/action`, {
-      action: 'request_revision',
-      revisionNote: 'Shorter, please.',
-    });
-    expect(res.statusCode).toBe(409);
-    expect(sends()).toEqual([]);
-  });
 });
 
 describe('a draft asks when something came after it', { timeout: 60_000 }, () => {
@@ -607,6 +593,20 @@ describe('a draft asks when something came after it', { timeout: 60_000 }, () =>
     expect(sends()).toEqual([]);
     expect((await revise({ sendAnyway: asked.messageId })).statusCode).toBe(200);
     expect(sends()).toHaveLength(1);
+  });
+
+  it('asks before a revision for a draft that a sync archived for a newer one', async () => {
+    const draft = await draftServer();
+    publish('m-d2', DRAFT_TWO, t2);
+    bumpDbMtime(9000);
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCommsById(draft.id)?.state).toBe('archived');
+    const res = await post(`/api/comms/${encodeURIComponent(draft.id)}/action`, {
+      action: 'request_revision',
+      revisionNote: 'Shorter, please.',
+    });
+    expectAsked(res, 'draft');
+    expect(sends()).toEqual([]);
   });
 
   it('sends a current draft in a busy thread with a later draft for someone else', async () => {

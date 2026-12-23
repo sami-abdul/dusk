@@ -447,11 +447,14 @@ export const healthResponseSchema = z.object({
 
 // ---- Requests that act on cards and drafts ----
 
+/** An ID that T3 made. Those of messages and requests are known to reach 574 characters. */
+const t3Id = z.string().max(4096);
+
 /** What the client last saw of a card. A mismatch is refused instead of overwriting newer state. */
 const expectedCardState = z.object({
   status: cardStatus.optional(),
   updatedAt: z.string().nullable().optional(),
-  askMessageId: z.string().max(200).nullable().optional(),
+  askMessageId: t3Id.nullable().optional(),
 });
 const cardExpectations = z.object({
   expectedStatus: expectedCardState.shape.status,
@@ -468,9 +471,9 @@ export const cardReplyRequestSchema = z.object({
   confirmSent: z.boolean().optional().default(false),
   confirmNotDelivered: z.boolean().optional().default(false),
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
-  sendAnyway: z.string().min(1).max(4096).optional(),
+  sendAnyway: t3Id.min(1).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
-  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedAskMessageId: t3Id.nullable().optional(),
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedDraftBody: z.string().max(50_000).optional(),
@@ -512,7 +515,7 @@ export const cardDecideRequestSchema = z.object({
     .default([]),
   note: z.string().max(8000).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
-  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedAskMessageId: t3Id.nullable().optional(),
   attachments: z
     .array(z.object({ path: z.string().min(1).max(512) }))
     .max(10)
@@ -525,7 +528,7 @@ export const cardDecideRequestSchema = z.object({
 
 /** `POST /api/cards/:id/take-default`. The body is optional. */
 export const takeDefaultRequestSchema = z.object({
-  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedAskMessageId: t3Id.nullable().optional(),
   expectedItems: z
     .array(
       z.object({
@@ -560,7 +563,7 @@ export const cardStatusRequestSchema = cardExpectations.extend({
 export const batchCardStatusRequestSchema = z.object({
   ids: z.array(z.string().min(1).max(120)).min(1).max(200),
   expectedCardStates: z.record(expectedCardState).optional(),
-  expectedAskMessageIds: z.record(z.string().max(200).nullable()).optional(),
+  expectedAskMessageIds: z.record(t3Id.nullable()).optional(),
   status: cardStatus,
   expectedAskMessageId: expectedCardState.shape.askMessageId,
   snoozedUntil: z.string().datetime().nullable().optional(),
@@ -599,12 +602,12 @@ export const commsActionRequestSchema = z.object({
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedContact: z.string().max(256).nullable().optional(),
   expectedChannel: z.string().max(128).nullable().optional(),
-  expectedEventId: z.string().max(256).nullable().optional(),
+  expectedEventId: t3Id.nullable().optional(),
   expectedLastInboundAt: z.string().max(128).nullable().optional(),
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
-  sendAnyway: z.string().min(1).max(4096).optional(),
+  sendAnyway: t3Id.min(1).optional(),
 });
 
 export { LATER_ACTIVITY_CODE } from './later-activity.js';

@@ -1,0 +1,99 @@
+## ADDED Requirements
+
+### Requirement: A Note Names Its Draft
+A confirm and a change request SHALL name the person, the channel and the draft's own words, whether they come from Comms or from the Inbox. When another draft in the thread for that person and channel has the same beginning, the quoted words SHALL differ from it. When the operator confirms a draft after being told of a newer one, the note SHALL say that it is not about the newest one. The answer to the request SHALL carry the exact words posted.
+
+#### Scenario: Two drafts for one person
+- **WHEN** a message holds a WhatsApp draft and an Email draft for one person and the operator confirms the Email one
+- **THEN** the note says that a message was sent to that person and quotes the Email draft
+
+#### Scenario: Confirmed from the Inbox
+- **WHEN** the operator confirms the draft on an Inbox card
+- **THEN** the agent gets the same words as from Comms
+
+### Requirement: A Note Is Posted Once
+The server SHALL record a note before it sends it. Before a later try posts, the server SHALL look in T3 for the earlier one, by ID or by its exact words since that try, and SHALL finish without posting when it is there. A confirm from Comms and one from the Inbox SHALL share the record. After T3 has taken a note, the answer SHALL NOT say that the draft changed.
+
+#### Scenario: The first try landed after all
+- **WHEN** a change request ended in a timeout, T3 has the message, and the operator presses Retry
+- **THEN** the answer is a success and nothing is posted
+
+#### Scenario: A sync archives the draft while the note goes out
+- **WHEN** a sync archives the draft while T3 takes the confirm
+- **THEN** the answer is a success and the draft is marked sent
+
+#### Scenario: Confirmed in Comms, then on its card
+- **WHEN** a draft was confirmed in Comms and its card is confirmed later
+- **THEN** the card closes and nothing is posted
+
+### Requirement: The Same Change Twice Is A Question
+When the operator asks for a change that T3 already has for the same draft, the server SHALL ask with reason `user` and the earlier request, and SHALL post it again only when the operator says so. A different change SHALL go out without this question.
+
+#### Scenario: From two pages
+- **WHEN** the same change is asked for from two pages
+- **THEN** the second page shows the earlier request and nothing is posted
+
+### Requirement: A Question Can Be Answered
+A draft the operator was asked about, or whose note was not sent or got no answer, SHALL stay as it is for 30 minutes, and so SHALL its Inbox card, also when the agent finished or wrote a newer draft. A note that goes through SHALL end this. The draft SHALL still close when its own message changes. A draft that was archived SHALL be confirmed or sent back through the same check as a pending one. Only a draft already confirmed SHALL be refused for its state.
+
+#### Scenario: The agent finished just before the confirm
+- **WHEN** the operator is asked because the agent wrote DONE, and a sync then runs
+- **THEN** the draft and its card are still there, and I sent this one confirms the draft
+
+#### Scenario: Archived before the answer
+- **WHEN** an archived draft is confirmed and something came after it
+- **THEN** the server asks, and the answer sends
+
+### Requirement: A Draft And Its Card Move Together
+When the operator archives a draft in Comms, the Inbox card that shows it SHALL close, unless that card asks for something else as well. When the operator marks that card done or hides it, alone or in a batch, the draft SHALL be archived. When the card is opened again or the action is undone, the draft SHALL come back. A confirmed draft SHALL stay confirmed. Another draft of the same message SHALL NOT change.
+
+#### Scenario: Archived in Comms
+- **WHEN** the operator archives a draft in Comms
+- **THEN** its Inbox card is closed
+
+#### Scenario: A card that asks for more
+- **WHEN** the operator archives a draft in Comms and its card also asks to pick a menu
+- **THEN** the card stays open
+
+#### Scenario: Done and Undo
+- **WHEN** the operator marks a draft's card done and presses Undo
+- **THEN** the draft is archived and then waits again
+
+### Requirement: Done Counts For The Draft It Answers
+A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not confirmed or sent back, and its card. It SHALL close the other asks and the drafts that had a note. A DONE that answers any other message SHALL close them all, as before.
+
+#### Scenario: One of two confirmed
+- **WHEN** the operator confirms one of two drafts and the agent answers DONE
+- **THEN** the other draft and its card still wait
+
+#### Scenario: Sent back, then confirmed
+- **WHEN** the operator sends a draft back, confirms its new version, and the agent answers DONE
+- **THEN** neither version waits in Comms or in the Inbox
+
+### Requirement: Only Finished Drafts
+The server SHALL take drafts from finished messages only. A message the operator wrote before the agent finished writing a draft SHALL NOT count as an answer to that draft.
+
+#### Scenario: Written while the agent writes
+- **WHEN** a sync runs while the agent writes a draft and the operator sends a message before it is finished
+- **THEN** no half draft is filed, and the whole draft waits in Comms once it is finished
+
+### Requirement: Drafts Without A Source Are Checked
+For a stored draft without a source message, the server SHALL use the newest message of the thread that holds the draft word for word as its source. When there is none, the draft SHALL send as before.
+
+#### Scenario: Old draft with a later DONE
+- **WHEN** a draft without a source message is confirmed after the agent wrote DONE
+- **THEN** the server asks about the DONE
+
+### Requirement: The Check Can Be Asked Alone
+`GET /api/comms/:id/later-activity` SHALL answer with a state and the later activity, and SHALL send nothing: `clear` when a confirm would send, `later` with the same activity a confirm would ask about, `gone` when T3 no longer holds the draft as written, `sent` when the agent was already told, and `unknown` when T3 cannot be read. An unknown ID SHALL answer 404, and a draft of an excluded thread 403.
+
+#### Scenario: Before Copy
+- **WHEN** the screen asks for a draft after which the agent wrote DONE
+- **THEN** the state is `later` with reason `done`, and T3 has no new message
+
+### Requirement: Long IDs Fit
+Every request field that carries a T3 ID SHALL accept IDs of up to 4096 characters.
+
+#### Scenario: A long source ID
+- **WHEN** a confirm names a source message of 574 characters
+- **THEN** the request is read and checked

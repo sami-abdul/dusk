@@ -608,7 +608,8 @@ export class SyncEngine {
         !c.threadId ||
         !c.askMessageId ||
         c.metadata.t3RuntimeRequest ||
-        this.settledDuringSync.has(c.threadId)
+        this.settledDuringSync.has(c.threadId) ||
+        this.store.isDraftHeld(c.metadata.draftId)
       ) {
         continue;
       }
@@ -1272,7 +1273,7 @@ export class SyncEngine {
         for (const c of t3Res.draftComms) {
           this.store.upsertCommsItem(c);
         }
-        this.store.retireSupersededThreadDrafts(t3Res.draftComms, t3Res.latestDoneAtByThread);
+        this.store.retireSupersededThreadDrafts(t3Res.draftComms, t3Res.latestDoneAtByThread, t3Res.finishedDraftIds);
       }
 
       // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
@@ -2337,7 +2338,8 @@ export class SyncEngine {
     if (!t3Res.t3Error) {
       this.store.retireSupersededThreadDrafts(
         t3Res.draftComms,
-        t3Res.latestDoneAtByThread
+        t3Res.latestDoneAtByThread,
+        t3Res.finishedDraftIds
       );
     }
 

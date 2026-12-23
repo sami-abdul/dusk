@@ -155,7 +155,17 @@ export function databaseHeldTables(dbPath: string, key: string, value: string): 
   }
 }
 
+/** A note to an agent about one draft: that it was sent, or, with `change`, a hash of what should change. */
+export interface DraftNote {
+  draftId: string;
+  change: string | null;
+}
+
+/** Long enough to look at the thread and at the app the message goes out from. */
+const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
+
 export class Store {
+  private readonly heldDrafts = new Map<string, number>();
   readonly db: DatabaseSync;
   private txDepth = 0;
 
@@ -394,7 +404,10 @@ export class Store {
         ask_message_id TEXT,
         client_request_id TEXT,
         resolve_on_echo INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        -- For a note about a draft: the draft, and for a change request a hash of what was asked.
+        draft_id TEXT,
+        draft_change TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
@@ -515,7 +528,7 @@ export class Store {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
     }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
-    for (const column of ['message_id', 'ask_message_id', 'client_request_id']) {
+    for (const column of ['message_id', 'ask_message_id', 'client_request_id', 'draft_id', 'draft_change']) {
       if (!drCols.some((c) => c.name === column)) {
         this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} TEXT`);
       }
@@ -524,6 +537,7 @@ export class Store {
     if (!drCols.some((c) => c.name === 'resolve_on_echo')) {
       this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN resolve_on_echo INTEGER NOT NULL DEFAULT 0');
     }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_dispatched_replies_draft ON dispatched_replies(draft_id) WHERE draft_id IS NOT NULL');
 
     // Normalize legacy lowercase channel labels in comms_items
     this.db.exec(`
@@ -764,6 +778,12 @@ export class Store {
     ).run(status, key, process.pid);
   }
 
+  /** Whether the request with this key went out and the client was told so. */
+  isClientRequestConfirmed(key: string): boolean {
+    return this.db.prepare("SELECT 1 FROM client_request_reservations WHERE request_key = ? AND status = 'confirmed'")
+      .get(key) !== undefined;
+  }
+
   releaseClientRequest(key: string): void {
     this.db.prepare(
       "DELETE FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?"
@@ -777,16 +797,46 @@ export class Store {
     dispatchedAt: string = new Date().toISOString(),
     messageId: string | null = null,
     askMessageId: string | null = null,
-    clientRequestId: string | null = null
+    clientRequestId: string | null = null,
+    note?: DraftNote
   ): string {
     const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
     this.db
       .prepare(
-        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at, ask_message_id, client_request_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at, ask_message_id, client_request_id,
+           draft_id, draft_change)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt, askMessageId, clientRequestId);
+      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt, askMessageId, clientRequestId,
+        note?.draftId ?? null, note?.change ?? null);
     return id;
+  }
+
+  /** The notes sent or tried about a draft, newest first. One without a message ID has an unknown outcome. */
+  draftNotes({ draftId, change }: DraftNote): {
+    id: string; messageId: string | null; messageHash: string; createdAt: string;
+  }[] {
+    return this.db.prepare(
+      `SELECT id, message_id AS messageId, message_hash AS messageHash, created_at AS createdAt
+       FROM dispatched_replies WHERE draft_id = ? AND draft_change IS ? ORDER BY created_at DESC, rowid DESC`
+    ).all(draftId, change) as ReturnType<Store['draftNotes']>;
+  }
+
+  /**
+   * The operator was asked whether to go on with this draft, or their note about it did not go out.
+   * Until they had time to answer, a sync leaves the draft and its card alone.
+   */
+  holdDraft(draftId: string): void {
+    for (const [id, until] of this.heldDrafts) if (until <= Date.now()) this.heldDrafts.delete(id);
+    this.heldDrafts.set(draftId, Date.now() + DRAFT_QUESTION_HOLD_MS);
+  }
+
+  releaseDraft(draftId: string): void {
+    this.heldDrafts.delete(draftId);
+  }
+
+  isDraftHeld(draftId: unknown): boolean {
+    return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */
@@ -838,7 +888,7 @@ export class Store {
     const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, created_at
+        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, created_at, draft_id
          FROM dispatched_replies WHERE created_at >= ? ${threadId ? 'AND thread_id = ?' : ''}
          ORDER BY created_at ASC, id ASC`
       )
@@ -852,6 +902,7 @@ export class Store {
       message_hash: string;
       message_id: string | null;
       created_at: string;
+      draft_id: string | null;
     }[];
     const map = new Map<string, (DispatchedReplyRecord & { id: string })[]>();
     for (const r of rows) {
@@ -867,6 +918,7 @@ export class Store {
         messageHash: r.message_hash,
         messageId: r.message_id ? String(r.message_id) : null,
         createdAtMs: ts,
+        draftId: r.draft_id,
       });
       map.set(r.thread_id, list);
     }
@@ -1636,7 +1688,18 @@ export class Store {
     return false;
   }
 
-  resolveConfirmedDraft(item: CommsItem): void {
+  /** What the thread's other drafts for the same person and channel say, also those already closed. */
+  otherDraftTexts(draft: { id: string | null; threadId: string; contact: string; channel: string }): string[] {
+    const rows = this.db.prepare(
+      `SELECT id, contact, channel, full_text FROM comms_items WHERE thread_id = ? AND direction = 'outbound_draft'`
+    ).all(draft.threadId) as { id: string; contact: string; channel: string; full_text: string }[];
+    const to = (d: { contact: string; channel: string }) =>
+      `${normalizeContact(d.contact)}::${normalizeCommsChannel(d.channel).toLowerCase()}`;
+    return rows.filter((r) => r.id !== draft.id && to(r) === to(draft)).map((r) => r.full_text);
+  }
+
+  /** Closes the Inbox card that shows this draft. With `onlyAsk`, a card that asks for more stays open. */
+  closeDraftCards(item: CommsItem, resolutionNote: string, { onlyAsk = false } = {}): void {
     if (!item.threadId || item.direction !== 'outbound_draft') return;
     const rows = this.db.prepare(
       `SELECT * FROM cards WHERE thread_id = ? AND kind = 'outbound_draft'
@@ -1666,9 +1729,27 @@ export class Store {
         if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
-      this.updateCardStatus(card.id, 'done', { resolutionNote: 'confirmed_sent_in_comms' });
+      if (onlyAsk && card.items.length > 1) continue;
+      this.updateCardStatus(card.id, 'done', { resolutionNote });
     }
     this.reconcileWorkstreamsFromOpenCards();
+  }
+
+  /**
+   * The operator closed or reopened these cards by hand. The draft a card shows goes with it: closed
+   * with a closed card, waiting again with an open one. A confirmed draft stays confirmed.
+   */
+  moveDraftsWithCards(cardIds: readonly string[]): void {
+    for (const id of cardIds) {
+      const card = this.getCardById(id);
+      const draftId = card?.kind === 'outbound_draft' ? (card.metadata.draftId ?? card.metadata.commsId) : null;
+      const draft = typeof draftId === 'string' ? this.getCommsById(draftId) : null;
+      if (draft?.direction !== 'outbound_draft') continue;
+      const closed = card!.status === 'done' || card!.status === 'hidden';
+      if (draft.state === (closed ? 'pending_review' : 'archived')) {
+        this.updateCommsState(draft.id, closed ? 'archived' : 'pending_review');
+      }
+    }
   }
 
   findPairedOutboundDraftCardIds(item: {
@@ -2123,10 +2204,11 @@ export class Store {
     const ceilingMs = opts?.createdAtCeiling ? Date.parse(opts.createdAtCeiling) : NaN;
     const expectedNorm = opts?.expectedBody?.trim().replace(/\s+/g, ' ') ?? null;
     const expectedChannel = opts?.channel ? normalizeCommsChannel(opts.channel).toLowerCase() : null;
+    // The draft the card names is confirmed also when it was archived in the meantime.
     const pending = this.db.prepare(
       `SELECT id, contact, channel, created_at, full_text, source_message_id FROM comms_items WHERE thread_id = ?
-       AND direction = 'outbound_draft' AND state = 'pending_review'`
-    ).all(threadId) as {
+       AND direction = 'outbound_draft' AND (state = 'pending_review' OR (state = 'archived' AND id = ?))`
+    ).all(threadId, opts?.draftId ?? null) as {
       id: string;
       contact: string;
       channel: string;
@@ -2175,7 +2257,9 @@ export class Store {
       fullText?: string;
       sourceMessageId?: string | null;
     }[],
-    latestDoneAtByThread: Map<string, string>
+    latestDoneAtByThread: Map<string, string>,
+    /** Drafts whose last note the agent answered with DONE. */
+    finishedDraftIds: ReadonlySet<string> = new Set()
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
     const latestActiveMsByKey = new Map<string, number>();
@@ -2216,6 +2300,11 @@ export class Store {
       source_message_id: string | null;
     }[];
     for (const row of rows) {
+      if (finishedDraftIds.has(row.id) && !this.isDraftHeld(row.id)) {
+        this.updateCommsState(row.id, 'archived');
+        this.closeDraftCards(this.getCommsById(row.id)!, 'answered_in_t3');
+        continue;
+      }
       if (activeIds.has(row.id)) continue;
       const contactLow = normalizeContact(row.contact);
       const chLow = normalizeCommsChannel(String(row.channel ?? '')).toLowerCase();
@@ -2237,7 +2326,7 @@ export class Store {
         Number.isFinite(Date.parse(doneAt!)) &&
         Number.isFinite(rowMs) &&
         Date.parse(doneAt!) > rowMs;
-      if (supersededByNewRevision || duplicatesActiveDraft || threadFinishedAfterDraft) {
+      if (duplicatesActiveDraft || ((supersededByNewRevision || threadFinishedAfterDraft) && !this.isDraftHeld(row.id))) {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       }
     }
@@ -2473,10 +2562,13 @@ export class Store {
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime
+        `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime,
+           json_extract(metadata_json, '$.draftId') AS draft_id
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
-      .all() as { id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null }[];
+      .all() as {
+        id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null; draft_id: string | null;
+      }[];
 
     const openCountByThread = new Map<string, number>();
     for (const r of rows) {
@@ -2484,7 +2576,7 @@ export class Store {
     }
 
     for (const row of rows) {
-      if (row.runtime) continue;
+      if (row.runtime || this.isDraftHeld(row.draft_id)) continue;
       if (options?.managedThreadIds?.has(row.thread_id)) {
         const perCardResolvedAt = options.resolvedCardIds?.get(row.id);
         if (perCardResolvedAt) {

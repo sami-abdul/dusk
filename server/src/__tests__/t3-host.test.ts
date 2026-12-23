@@ -222,6 +222,8 @@ async function mockServer(id: string) {
     pairClient: null as object | null, pairClientAsked: [] as object[],
     /** Sessions ended through `/api/auth/clients/revoke`. */
     revoked: [] as string[],
+    /** Takes a message, then drops the connection instead of answering. */
+    loseSends: false,
     /** Every RPC request's tag, in order. */
     calls: [] as string[] };
   const server = createServer(async (req, res) => {
@@ -321,7 +323,10 @@ async function mockServer(id: string) {
       if (frame.tag === 'subscribeServerConfig') return update(frame.tag, { type: 'snapshot', config });
       if (frame.tag === 'orchestration.subscribeThread') return update(frame.tag,
         { kind: 'snapshot', projection: { messages: [ask], runs: [{ id: 'queued-1', status: 'queued' }] } });
-      if (frame.tag === 'orchestration.dispatchCommand') state.sent.push(frame.payload);
+      if (frame.tag === 'orchestration.dispatchCommand') {
+        state.sent.push(frame.payload);
+        if (state.loseSends) return client.terminate();
+      }
       if (frame.tag === 'orchestration.getThreadProjection') {
         state.reads++;
         state.beforeRead?.();
@@ -2616,6 +2621,52 @@ describe('This device joins Connections on its own', () => {
     const snapshot = sync.buildSnapshot();
     expect(snapshot.cards.filter((c) => c.status === 'open').map((c) => c.id)).toEqual(['local-ask']);
     expect(snapshot.workstreams.filter((w) => w.threadId === row.id || w.threadId.endsWith('/' + row.id))).toHaveLength(1);
+  });
+});
+
+describe('A message to a thread of this device', () => {
+  async function online() {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { environments, call, machines } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => {
+      expect((await machines())[0]?.status).toBe('online');
+      expect((await call('GET', '/feed')).body.threads).toHaveLength(1);
+    }, { timeout: 5000 });
+    return { host, call, machines, send: environments.localReply, commands: () => t3.args().filter((arg) => arg === 'send').length };
+  }
+
+  it('goes over the connection, and once it may have arrived nothing sends it again', async () => {
+    const { host, send, commands } = await online();
+    expect(await send(row.id, 'Sent.', { orCommand: true })).toMatchObject({ ok: true });
+    host.state.loseSends = true;
+    const lost = await send(row.id, 'Sent again.', { orCommand: true });
+    expect(lost.ok).toBe(false);
+    expect(lost.failedBeforeDelivery).toBeFalsy();
+    expect(host.state.sent.map((s) => s.text)).toEqual(['Sent.', 'Sent again.']);
+    expect(commands()).toBe(0);
+  });
+
+  it('takes the command when the connection never sent it, and only where the caller allows that', async () => {
+    const { host, send, commands } = await online();
+    // T3 stops answering while the thread is read, before anything goes out.
+    host.state.beforeRead = () => host.drop();
+    expect(await send(row.id, 'Sent.')).toMatchObject({ ok: false, failedBeforeDelivery: true });
+    expect(commands()).toBe(0);
+    expect(await send(row.id, 'Sent.', { orCommand: true })).toMatchObject({ ok: true });
+    expect(commands()).toBe(1);
+    // A settled thread is not on the list here, and T3 still takes messages for it.
+    expect(await send('settled-thread', 'Sent.')).toMatchObject({ ok: false, failedBeforeDelivery: true });
+    expect(await send('settled-thread', 'Sent.', { orCommand: true })).toMatchObject({ ok: true });
+    expect(commands()).toBe(2);
+    expect(host.state.sent).toEqual([]);
+  });
+
+  it('takes no command when the thread itself says no', async () => {
+    const { host, send, commands } = await online();
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    expect(await send(row.id, 'Sent.', { orCommand: true })).toMatchObject({ ok: false, failedBeforeDelivery: true });
+    expect([host.state.sent, commands()]).toEqual([[], 0]);
   });
 });
 

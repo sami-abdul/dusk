@@ -21,6 +21,7 @@ import * as healthCollector from '../collectors/health.js';
 import * as runtimeCollector from '../collectors/t3-runtime-requests.js';
 import * as t3Collector from '../collectors/t3.js';
 import * as trackers from '../collectors/trackers.js';
+import type { Store } from '../db.js';
 import { createApp } from '../index.js';
 import * as llm from '../services/automation-llm.js';
 import { immediateHealthCards } from '../services/automation.js';
@@ -50,6 +51,10 @@ const start = (disableTimer = true, dbPath = ':memory:') => createApp({
 });
 const post = (url: string, payload: Record<string, unknown> = {}) =>
   server.app.inject({ url, method: 'POST', payload });
+// Leaves a lost confirm as a version did that kept no record of notes about drafts.
+const beforeNotes = ({ store }: { store: Store }) => store.db.exec(
+  'DELETE FROM dispatched_replies WHERE card_id IS NULL AND draft_id IS NOT NULL; UPDATE dispatched_replies SET draft_id = NULL'
+);
 const settings = async () => (await server.app.inject({ url: preferences })).json().settings;
 // As the Settings page does: a change to the plan names the T3 profile the page read its plans under.
 const patch = async (payload: Record<string, unknown>) => {
@@ -1173,13 +1178,13 @@ describe('Final QA hardening regressions', () => {
       await inst.app.close();
     }
 
-    // Direction 2: Comms -> fail 2nd SQLite write (resolveConfirmedDraft) -> 4h clock jump -> retry from Needs You
+    // Direction 2: Comms -> fail 2nd SQLite write (closeDraftCards) -> 4h clock jump -> retry from Needs You
     dispatchCount = 0;
     const dbFile2 = file('restart-confirm-2.sqlite');
     let inst2 = await start(true, dbFile2);
     try {
       const { commsId, card } = seedPair(inst2, 'c', draftBodyA);
-      vi.spyOn(inst2.store, 'resolveConfirmedDraft').mockImplementationOnce(() => {
+      vi.spyOn(inst2.store, 'closeDraftCards').mockImplementationOnce(() => {
         throw new Error('simulated card resolve failure');
       });
       const c1 = await inst2.app.inject({
@@ -1622,6 +1627,7 @@ else console.log('[]');
       });
       expect(r1.statusCode).toBe(502);
       expect(sends).toBe(1);
+      beforeNotes(uApp);
       await uApp.app.close();
 
       // Reopen store (restart) and try confirming via Comms view immediately -> must be 409, zero second send
@@ -1901,6 +1907,7 @@ else console.log('[]');
         url: `/api/cards/${legCard.id}/reply`, method: 'POST',
         payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'leg-1-try' },
       })).statusCode).toBe(504);
+      beforeNotes(sApp);
       expect((await sApp.app.inject({
         url: '/api/comms/draft_leg_1/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'leg-1-comms' },
@@ -2158,6 +2165,7 @@ console.log(JSON.stringify(process.argv.at(-1).includes("type = 'user_input_requ
         url: '/api/comms/r7_draft_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r7-a-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r7App);
       // Draft B succeeds on same thread for same contact -> echo lands in T3
       spy.mockResolvedValueOnce({ ok: true, stdout: JSON.stringify({ messageId: 'sib-echo-1' }), stderr: '' });
       expect((await r7App.app.inject({
@@ -2477,6 +2485,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r8_unsync_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r8-u-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r8App);
       const afterReserve1 = new Date(Date.now() + 1_000).toISOString();
       const afterReserve2 = new Date(Date.now() + 2_000).toISOString();
       fs.writeFileSync(tlFile, JSON.stringify([
@@ -2529,6 +2538,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: `/api/cards/${pairCard.id}/reply`, method: 'POST',
         payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'r8-pair-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r8App);
       const pairEchoAt = new Date(Date.now() + 500).toISOString();
       const decReplyAt = new Date(Date.now() + 1_500).toISOString();
       // Answer unrelated decision card on same thread AFTER echo lands
@@ -2854,6 +2864,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r9_ch_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r9-ch-a1' },
       })).statusCode).toBe(504);
+      beforeNotes(r9App);
       spy.mockResolvedValueOnce({ ok: true, stdout: JSON.stringify({ messageId: 'b-sent' }), stderr: '' });
       expect((await r9App.app.inject({
         url: '/api/comms/r9_ch_b/confirm', method: 'POST',
@@ -2887,6 +2898,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r9_clip_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r9-clip-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r9App);
       const baseMs = Date.now() + 1_000;
       const clippedMsgs = [
         { message_id: 'clip-echo', thread_id: 'th-r9-clip', role: 'user', created_by: 'user', created_at: new Date(baseMs).toISOString(), text: 'Confirmed sent.' },
@@ -2919,6 +2931,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r9_clean_v2/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r9-clean-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r9App);
       const cleanEchoAt = new Date(Date.now() + 1_000).toISOString();
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-local-old', thread_id: 'th-r9-clean', role: 'assistant', created_by: 'assistant', created_at: tOld, text: 'Draft for Partner Clean: Old local draft' },
@@ -3098,6 +3111,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r10_md_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r10-md-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r10App);
       const mdEchoAt = new Date(Date.now() + 1_000).toISOString();
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-md-a', thread_id: 'th-r10-md', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha Client, Email**\nAlpha body' },
@@ -3122,6 +3136,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r10_rev_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r10-rev-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r10App);
       const revEchoAt = new Date(Date.now() + 1_000).toISOString();
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-rev-b', thread_id: 'th-r10-rev', role: 'assistant', created_by: 'assistant', created_at: tOld, text: '**Draft for Gamma Contact, Email**\nHello Gamma, please review.' },
@@ -3151,6 +3166,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r10_arch_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r10-arch-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r10App);
       // Archive B AFTER A timed out, then sync re-upserts B with tOld
       r10App.store.updateCommsState('r10_arch_b', 'archived');
       r10App.store.upsertCommsItem({
@@ -3190,6 +3206,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r10_othercard_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r10-oc-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r10App);
       const ocEchoAt = new Date(Date.now() + 1_000).toISOString();
       r10App.store.recordDispatchedReply(
         'th-r10-othercard',
@@ -3220,6 +3237,7 @@ if (sql.includes("type = 'user_input_request'")) {
         url: '/api/comms/r10_force_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r10-force-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r10App);
       // Forced retry fails before delivery (spawn ENOENT)
       spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'spawn ENOENT', timedOut: false, failedBeforeDelivery: true });
       expect((await r10App.app.inject({
@@ -3379,6 +3397,7 @@ esac
         url: '/api/comms/r11_mc_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r11-mc-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r11App);
       const echoAfter = new Date(Date.now() + 1_000).toISOString();
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-mc-multi', thread_id: 'th-r11-mc', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for One, Email**\nBody one here.\n\n**Draft for Two, WhatsApp**\nBody two here.' },
@@ -3402,6 +3421,7 @@ esac
         url: '/api/comms/r11_email_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r11-em-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r11App);
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-em-alpha', thread_id: 'th-r11-em', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha, Email**\nHello Alpha team.' },
         { message_id: 'rev-em-other', thread_id: 'th-r11-em', role: 'user', created_by: 'user', created_at: t0, text: 'Revise the draft for alpha.billing@example.com: shorten it' },
@@ -3429,6 +3449,7 @@ esac
         url: '/api/comms/r11_sh_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r11-sh-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r11App);
       r11App.store.updateCommsState('r11_sh_b', 'archived');
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-shared', thread_id: 'th-r11-shared', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Shared Alpha, Email**\nShared A body\n\n**Draft for Shared Beta, WhatsApp**\nShared B body' },
@@ -3461,6 +3482,7 @@ esac
         url: '/api/comms/r11_null_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r11-null-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r11App);
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-null-a', thread_id: 'th-r11-null', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Null Partner, Email**\nNull body' },
         { message_id: 'delayed-null-echo', thread_id: 'th-r11-null', role: 'user', created_by: 'user', created_at: echoAfter, text: 'Confirmed sent.' },
@@ -3482,6 +3504,7 @@ esac
         url: '/api/comms/r11_ts_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r11-ts-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r11App);
       const originalEchoAt = new Date(Date.now() + 10).toISOString();
       await new Promise((r) => setTimeout(r, 60));
       spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'spawn ENOENT', timedOut: false, failedBeforeDelivery: true });
@@ -3581,6 +3604,7 @@ esac
         url: '/api/comms/r12_121_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r12-121-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r12App);
       const dispAt = Date.now();
       r12App.store.recordDispatchedReply('th-r12-121', dec12.id, hashReplyText('Confirmed sent.'), new Date(dispAt).toISOString(), null);
       fs.writeFileSync(tlFile, JSON.stringify([
@@ -3603,6 +3627,7 @@ esac
         url: '/api/comms/r12_paren_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r12-p-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r12App);
       const parenEchoAt = new Date(Date.now() + 1_000).toISOString();
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-paren-v1', thread_id: 'th-r12-paren', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'Draft for Alpha (Email): Old body v1' },
@@ -3629,6 +3654,7 @@ esac
         url: '/api/comms/r13_samec_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r13-sc-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r12App);
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-samec-prior', thread_id: 'th-r13-samec', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'Draft for Alpha (Email): Email body\nDraft for Alpha (WhatsApp): WA body' },
         { message_id: 'confirm-samec-one', thread_id: 'th-r13-samec', role: 'user', created_by: 'user', created_at: t0, text: 'Sent message to Alpha.' },
@@ -3661,6 +3687,7 @@ esac
         url: '/api/comms/r13_old_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r13-old-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r12App);
       const laterEchoAt = new Date(Date.now() + 1_000).toISOString();
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'echo-old-dec', thread_id: 'th-r13-old', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
@@ -3688,6 +3715,7 @@ esac
         url: '/api/comms/r14_mixid_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r14-mid-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r12App);
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'echo-known-id', thread_id: 'th-r14-mixid', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
         { message_id: 'ask-mixid-a', thread_id: 'th-r14-mixid', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for MixId Partner, Email**\nMixId body' },
@@ -3709,6 +3737,7 @@ esac
         url: '/api/comms/r14_mixfmt_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r14-mf-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r12App);
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-mixfmt-prior', thread_id: 'th-r14-mixfmt', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha, Email**\nHello Alpha body.\n\nDraft for Beta (WhatsApp): Hello Beta body.' },
         { message_id: 'confirm-mixfmt-one', thread_id: 'th-r14-mixfmt', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
@@ -3731,6 +3760,7 @@ esac
         url: '/api/comms/r15_inline_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r15-in-1' },
       })).statusCode).toBe(504);
+      beforeNotes(r12App);
       fs.writeFileSync(tlFile, JSON.stringify([
         { message_id: 'ask-inline-prior', thread_id: 'th-r15-inline', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha, Email** Hello Alpha.\nDraft for Beta (WhatsApp): Hello Beta.' },
         { message_id: 'confirm-inline-one', thread_id: 'th-r15-inline', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },

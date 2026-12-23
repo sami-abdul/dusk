@@ -12,7 +12,7 @@ import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState 
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
-import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
+import { T3HostAdapter, UnknownOutcome, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
 import { EnvironmentAskStore } from './asks.js';
 import { ConnectLogin } from './connect.js';
@@ -687,12 +687,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
-    async localReply(id: string, text: string): ReturnType<typeof dispatchToT3Thread> {
+    /**
+     * Posts into a thread of this device's T3. With `orCommand`, the `t3` command takes over when this
+     * connection cannot reach the thread and has sent nothing: it is offline or slow, or the thread is
+     * settled, which leaves it off the list here while T3 still takes messages for it.
+     */
+    async localReply(id: string, text: string, { orCommand = false } = {}): ReturnType<typeof dispatchToT3Thread> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
       const adapter = hosts.get(config.t3EnvironmentId);
       if (!adapter || adapter.status === 'compatibility') return dispatchToT3Thread(config, id, text);
       if (adapter.status !== 'online' || !aggregate.lookup(adapter.host.id, id)) {
+        if (orCommand) return dispatchToT3Thread(config, id, text);
         return { ok: false, stdout: '', stderr: 'The local T3 thread is unavailable.', failedBeforeDelivery: true };
       }
       try {
@@ -701,7 +707,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         });
         return { ok: true, stdout: JSON.stringify(result), stderr: '' };
       } catch (error) {
-        return { ok: false, stdout: '', stderr: error instanceof HostError ? error.message : 'Check the thread before retrying.' };
+        if (error instanceof UnknownOutcome) return { ok: false, stdout: '', stderr: error.message };
+        const status = error instanceof HostError ? error.status : 503;
+        // 409 and 502 say no about this thread. The rest is about the connection, and the command can still try.
+        if (orCommand && status !== 409 && status !== 502) return dispatchToT3Thread(config, id, text);
+        const said = status === 503 ? 'T3 did not answer, so nothing was sent. Try again.' : (error as HostError).message;
+        return { ok: false, stdout: '', stderr: said, failedBeforeDelivery: true };
       }
     },
   };

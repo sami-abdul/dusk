@@ -116,6 +116,9 @@ export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): bool
 /** The ask a confirmed reply answers, as the reply checks it against a fresh read. */
 export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId' | 'runStartedAt'> };
 
+/** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
+export class UnknownOutcome extends HostError {}
+
 export class T3HostAdapter {
   readonly manager: RouteManager;
   private client?: RpcClient;
@@ -355,7 +358,13 @@ export class T3HostAdapter {
       throw new HostError('Answer the pending request in T3 first.', 409);
     }
     const busy = live.runs.some((r) => ['preparing', 'starting', 'running', 'waiting', 'queued'].includes(r.status));
-    return client.dispatch(data, busy);
+    try {
+      return await client.dispatch(data, busy);
+    } catch (error) {
+      // T3's own refusal, and a session that may not reply, posted nothing.
+      if (error instanceof HostError && (error.status === 502 || error.status === 403)) throw error;
+      throw new UnknownOutcome(error instanceof HostError ? error.message : 'Check the thread before retrying.', 503);
+    }
   }
 
   stop() {
