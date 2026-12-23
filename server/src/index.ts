@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
@@ -38,9 +39,11 @@ import {
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
+import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
@@ -123,10 +126,12 @@ import {
   createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
+import { DATA_DIR, forgetRunning, localUrl, noteRunning, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
 } from './types.js';
+import { readBuildId } from './build-info.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
@@ -583,6 +588,8 @@ const MACHINE_SETTLE_MS = 4_000;
 const UPGRADE_PICK_DELAY_MS = 30_000;
 
 export async function createApp(opts?: {
+  /** The settings to run with, when the caller has read them already. */
+  config?: RuntimeConfig;
   dbPath?: string;
   uploadsDir?: string;
   webDistDir?: string;
@@ -613,17 +620,19 @@ export async function createApp(opts?: {
     env?: NodeJS.ProcessEnv;
     executablePath?: string;
   };
+  /** The process a restart from the page starts again. Tests replace parts of it. */
+  restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
 }) {
-  const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
+  const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
   if (!isLoopbackHost(config.host) && !config.apiToken) {
-    throw new Error(
+    throw new StartProblem(
       `Refusing to listen on ${config.host} without an access token. Set COMMAND_INBOX_API_TOKEN or apiToken in workspaces.json, or listen on 127.0.0.1.`,
     );
   }
-  const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
-  const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
+  const dbPath = opts?.dbPath ?? path.join(DATA_DIR, 'command-inbox.sqlite');
+  const dataDir = dbPath === ':memory:' ? DATA_DIR : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
   const databaseExisted = databaseHeldTables(dbPath, STARTING_WORKSPACES_KEY, 'work-personal');
   const store = new Store(dbPath);
@@ -1640,12 +1649,16 @@ export async function createApp(opts?: {
   };
 
   // Health probe
+  const build = readBuildId();
   app.get('/api/health', async (): Promise<HealthResponse> => ({
     ok: true,
     syncedAt: sync.buildSnapshot().syncedAt,
     authRequired: Boolean(config.apiToken),
     capabilities: hostAdapters.capabilities(),
+    ...(build ? { build } : {}),
   }));
+
+  registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
   // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
   app.post('/api/auth/session', async (req, reply) => {
@@ -4643,6 +4656,9 @@ export async function createApp(opts?: {
   return { app, store, sync, config, environments };
 }
 
+/** How long the process may live on after an orderly close before it ends itself. */
+const STOP_LIMIT_MS = 3_000;
+
 export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   let closing = false;
   const shutdown = async () => {
@@ -4656,18 +4672,38 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
     } finally {
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
+      process.off('SIGHUP', shutdown);
+      // Node.js ends only once every file open has returned, and macOS can hold one for as long as its
+      // own question about it stays on the screen. Everything is closed and stored by now. It waits
+      // twice, since a computer that sleeps or stalls can use up one wait without this process running.
+      const end = () => process.kill(process.pid, 'SIGKILL');
+      setTimeout(() => setTimeout(end, STOP_LIMIT_MS / 2).unref(), STOP_LIMIT_MS / 2).unref();
     }
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  // A terminal that closes sends this to the server too, not only to the parent that `pnpm start` runs.
+  process.on('SIGHUP', shutdown);
 }
 
 /** Starts the server with the settings from this machine, as `pnpm start` does. */
-export async function startServer(): Promise<void> {
-  const { app, config } = await createApp();
-  installShutdownHandlers(app);
+export async function startServer(config: RuntimeConfig = loadConfig()): Promise<void> {
+  const { app, store } = await createApp({ config });
+  // The note goes last. A hook added here would run before the one that closes the inbox.
+  installShutdownHandlers({
+    close: async () => {
+      await app.close();
+      forgetRunning(DATA_DIR);
+    },
+  });
   await app.listen({ port: config.port, host: config.host });
-  console.log(`${BRAND.name} listening on http://${config.host}:${config.port}`);
+  const { port } = app.server.address() as AddressInfo;
+  const url = localUrl({ host: config.host, port });
+  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
+  console.log(`${BRAND.name} is running. Open ${url} in your browser.`);
+  const t3 = t3InstallState(config);
+  const linked = store.db.prepare("SELECT 1 FROM t3_environments WHERE id <> 'local' LIMIT 1").get();
+  if (t3 !== 'ready' && !linked) console.log(t3StartLine(t3));
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
