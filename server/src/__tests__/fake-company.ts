@@ -18,6 +18,8 @@ export type FakePart = 'resource' | 'issuer' | 'register' | 'token' | 'revoke' |
 export interface FakeOdd {
   hang?: FakePart[];
   flood?: FakePart[];
+  /** Holds an answer back until this ends. */
+  wait?: (part: FakePart, tool: string | null) => Promise<unknown> | undefined;
   status?: Partial<Record<FakePart, { status: number; headers?: Record<string, string>; body?: string }>>;
   /** Replaces fields of the metadata, such as the token address or the issuer's own name. */
   issuer?: Json;
@@ -32,6 +34,8 @@ export interface FakeOdd {
   noHttpsReturn?: boolean;
   /** Lets the person in, and then turns every read down. */
   forbidReads?: boolean;
+  /** Turns one tool down with a status. */
+  toolStatus?: (tool: string, args: Json) => { status: number; headers?: Record<string, string> } | undefined;
   /** Tools answer with this instead of data. */
   toolAnswer?: (tool: string, args: Json) => Json | undefined;
 }
@@ -388,7 +392,9 @@ export class FakeCompanies {
     const part: FakePart | 'authorize' = known ? (known[1] === 'protected-resource' ? 'resource' : 'issuer') : direct![2] === 'mcp' ? 'tools' : (direct![2] as FakePart | 'authorize');
     company.asked.push(`${req.method} /${known ? part : direct![2]}`);
     const { odd } = company;
+    const params = part === 'tools' ? ((JSON.parse(body) as Json).params as { name?: string; arguments?: Json } | undefined) : undefined;
     if (part !== 'authorize') {
+      await odd.wait?.(part, params?.name ?? null);
       if (odd.hang?.includes(part)) return;
       if (odd.flood?.includes(part)) {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -396,8 +402,8 @@ export class FakeCompanies {
         res.on('drain', pour);
         return pour();
       }
-      const status = odd.status?.[part];
-      if (status) return void res.writeHead(status.status, { 'content-type': 'application/json', ...status.headers }).end(status.body ?? '{}');
+      const status = odd.status?.[part] ?? (params?.name ? odd.toolStatus?.(params.name, params.arguments ?? {}) : undefined);
+      if (status) return void res.writeHead(status.status, { 'content-type': 'application/json', ...status.headers }).end('body' in status ? status.body : '{}');
     }
     const json = (status: number, value: unknown, headers: Record<string, string> = {}) => res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(value === null ? '' : JSON.stringify(value));
     const auth = req.headers.authorization;

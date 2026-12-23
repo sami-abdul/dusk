@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SignInStatus } from '@dusk/shared/types';
-import { SIGN_IN_SERVICE_IDS } from '../connectors/sign-in/services.js';
+import { SIGN_IN_SERVICE_IDS, type SignInServiceId } from '../connectors/sign-in/services.js';
 import { pressOnPage } from './fake-company.js';
 import { Browser, HERE, PORT, REMOTE, startSignInApp, words, type SignInApp } from './sign-in-app.js';
 
@@ -190,6 +189,229 @@ describe('only the browser that went there finishes the sign-in', () => {
     const { status, body } = await new Browser(dusk).ask<{ error: string }>('POST', '/api/connectors/linear/sign-in', { origin: 'https://evil.example' });
     expect(status).toBe(400);
     expect(body.error).toBe('Open this page at the address you use for it, and try again.');
+  });
+});
+
+describe('when it does not work, the person reads why and what to press', () => {
+  /** Presses, answers on the company's page and comes back. Returns the words of the last page and what the panel says. */
+  async function tryOnce(browser: Browser, id: SignInServiceId, agree = true) {
+    const { attempt, openPath } = await browser.panel(id);
+    const page = await browser.visit(await browser.press(openPath, agree), 'cross-site');
+    const status = await browser.status(id, attempt);
+    // The page and the panel never say two things.
+    if (status.message) expect(words(page.body)).toBe(`${NAMES[id]} is not connected ${status.message} Try again`);
+    return { page, status, attempt, openPath };
+  }
+
+  it('said no: nothing changes, and the page itself offers another try', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const { page, status, attempt } = await tryOnce(browser, 'linear', false);
+    expect(status).toEqual({ state: 'failed', back: 'here', account: null, message: "You said no on Linear's page, so nothing was connected." });
+    expect((await browser.connector('linear')).status).toBe('disconnected');
+    const again = /href="([^"]+)"/.exec(page.body)![1].replaceAll('&amp;', '&');
+    expect((await browser.visit(await browser.press(again), 'cross-site')).body).toContain('Linear is connected');
+    expect((await browser.status('linear', attempt)).state).toBe('connected');
+  });
+
+  it.each([
+    ['another issuer', 'linear', 'https://evil.example'],
+    ['no issuer from a company that always names itself', 'linear', null],
+    ['another issuer from a company that never promised one', 'jira', 'https://evil.example'],
+  ] as const)('%s in the way back: the code is not sent anywhere', async (_, id, returnIssuer) => {
+    await start();
+    dusk.companies[id].odd = { returnIssuer };
+    const { status } = await tryOnce(new Browser(dusk), id);
+    expect(status.state).toBe('failed');
+    expect(status.message).toMatch(/sent an answer Dusk does not understand, so nothing was connected/);
+    expect(dusk.companies[id].count('POST /token')).toBe(0);
+  });
+
+  it.each([
+    ['server_error', 'GitLab did not answer. Try again in a moment.'],
+    ['temporarily_unavailable', 'GitLab did not answer. Try again in a moment.'],
+    ['unauthorized_client', 'GitLab did not recognise Dusk. Press the button again.'],
+    ['<b>made up</b>', 'GitLab sent an answer Dusk does not understand, so nothing was connected. Try again, or use a key.'],
+  ])('the company comes back with %s', async (error, message) => {
+    await start();
+    const browser = new Browser(dusk);
+    const { attempt, openPath } = await browser.panel('gitlab');
+    const back = new URL(await browser.press(openPath));
+    back.searchParams.delete('code');
+    back.searchParams.set('error', error);
+    back.searchParams.set('error_description', 'words from outside');
+    const page = await browser.visit(back.href, 'cross-site');
+    expect((await browser.status('gitlab', attempt)).message).toBe(message);
+    expect(page.body).toContain(message);
+    expect(page.body).not.toMatch(/made up|words from outside/);
+  });
+
+  it.each([
+    ['is down', 'resource', { status: { resource: { status: 503 } } }, 'did not answer. Try again in a moment.'],
+    ['asks to wait', 'register', { status: { register: { status: 429, headers: { 'retry-after': '120' } } } }, 'asks to wait a little. Try again in a few minutes.'],
+    ['sends an endless answer', 'issuer', { flood: ['issuer'] }, 'sent an answer Dusk does not understand, so nothing was connected. Try again, or use a key.'],
+    ['names another place for its codes', 'issuer', { issuer: { token_endpoint: 'https://evil.example/token' } }, 'sent an answer Dusk does not understand, so nothing was connected. Try again, or use a key.'],
+  ] as const)('the company %s: the tab that opened says so, and works once the trouble is over', async (_, part, odd, rest) => {
+    await start();
+    const browser = new Browser(dusk);
+    dusk.companies.linear.odd = odd as never;
+    const { attempt, openPath } = await browser.panel('linear');
+    const opened = await browser.visit(openPath, 'same-origin');
+    expect(opened.statusCode).toBe(200);
+    expect(words(opened.body)).toBe(`Linear is not connected Linear ${rest} Try again`);
+    expect(await browser.status('linear', attempt)).toMatchObject({ state: 'failed', message: `Linear ${rest}` });
+    expect(dusk.companies.linear.asked.at(-1)).toMatch(new RegExp(` /${part}$`));
+    dusk.companies.linear.odd = {};
+    expect((await browser.visit(await browser.press(openPath), 'cross-site')).body).toContain('Linear is connected');
+  });
+
+  it('a trip that took longer than a quarter of an hour is over, and the same button starts another', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const { attempt, openPath } = await browser.panel('jira');
+    const back = await browser.press(openPath);
+    dusk.pass(16 * 60_000);
+    const page = await browser.visit(back, 'cross-site');
+    expect(page.statusCode).toBe(410);
+    expect(words(page.body)).toBe('This sign-in cannot be finished here Go back to Dusk and press “Sign in with Jira” again. If you pressed it on another device, copy the address of this page and paste it into Dusk there. Copy the address');
+    expect(dusk.companies.jira.count('POST /token')).toBe(0);
+    expect((await browser.visit(await browser.press(openPath), 'cross-site')).body).toContain('Jira is connected');
+    expect((await browser.status('jira', attempt)).state).toBe('connected');
+  });
+
+  it('a panel left open for over an hour gets a new link', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const { attempt, openPath, endsAt } = await browser.panel('jira');
+    dusk.pass(61 * 60_000);
+    expect(Date.parse(endsAt)).toBeLessThan(Date.now() + 61 * 60_000);
+    const page = await browser.visit(openPath, 'same-origin');
+    expect(page.statusCode).toBe(410);
+    expect(words(page.body)).toBe('This link is too old Go back to Dusk and press “Sign in with Jira” again.');
+    expect((await browser.ask('GET', `/api/connectors/jira/sign-in/${attempt}`)).status).toBe(404);
+  });
+
+  it('a company that lost its list of apps is signed up with again on the second press', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('plane');
+    dusk.companies.plane.forgetApps();
+    dusk.pass(60_000);
+    const { openPath } = await browser.panel('plane');
+    // The company says it on its own page, which Dusk cannot see.
+    await expect(browser.press(openPath)).rejects.toThrow('This app is not registered.');
+    // Pressed again at once, as people do: too early to conclude anything.
+    await expect(browser.press(openPath)).rejects.toThrow('This app is not registered.');
+    expect(dusk.companies.plane.count('POST /register')).toBe(1);
+    dusk.pass(21_000);
+    expect((await browser.visit(await browser.press(openPath), 'cross-site')).body).toContain('Plane is connected');
+    expect(dusk.companies.plane.count('POST /register')).toBe(2);
+  });
+
+  it('an app the company no longer knows when the code comes back is signed up again on the next press', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const { attempt, openPath } = await browser.panel('plane');
+    const back = await browser.press(openPath);
+    dusk.companies.plane.forgetApps();
+    await browser.visit(back, 'cross-site');
+    expect((await browser.status('plane', attempt)).message).toBe('Plane did not recognise Dusk. Press the button again.');
+    expect((await browser.visit(await browser.press(openPath), 'cross-site')).body).toContain('Plane is connected');
+    expect(dusk.companies.plane.count('POST /register')).toBe(2);
+  });
+
+  it('more access than asked for: nothing is stored, and the session is ended', async () => {
+    await start();
+    dusk.companies.linear.odd = { grants: 'read write' };
+    const { status } = await tryOnce(new Browser(dusk), 'linear');
+    expect(status.message).toBe('Linear gave more access than Dusk asked for, so nothing was connected. Use a key instead.');
+    expect(dusk.companies.linear.liveSessions).toEqual([]);
+    expect(dusk.companies.linear.calls).toEqual([]);
+    expect((await new Browser(dusk).connector('linear')).status).toBe('disconnected');
+  });
+
+  it.each([
+    ['linear', 'Linear let you in, but it does not let Dusk read your issues. Use a key instead.'],
+    ['jira', 'Atlassian let you in, but your site does not let Dusk read. Ask its admin, or use a key.'],
+    ['gitlab', 'GitLab let you in, but it lets Dusk read only when a group you are in allows it. Ask an owner of your group, or use a key.'],
+  ] as const)('%s lets the person in and no reading: the row never says connected', async (id, message) => {
+    await start();
+    dusk.companies[id].odd = { forbidReads: true };
+    const { status } = await tryOnce(new Browser(dusk), id);
+    expect(status).toMatchObject({ state: 'failed', message });
+    expect(dusk.companies[id].liveSessions).toEqual([]);
+    expect((await new Browser(dusk).connector(id)).status).toBe('disconnected');
+  });
+
+  it('no Jira site picked on the page', async () => {
+    await start();
+    dusk.companies.jira.sites = [];
+    const { status } = await tryOnce(new Browser(dusk), 'jira');
+    expect(status.message).toBe('You picked no Jira site. Press the button again, and pick your site on the page of Atlassian.');
+    expect(dusk.companies.jira.liveSessions).toEqual([]);
+  });
+
+  it('a list that is slow or busy at that moment has refused nothing', async () => {
+    await start();
+    dusk.companies.gitlab.odd = { toolStatus: (tool) => (tool === 'list_todos' ? { status: 429, headers: { 'retry-after': '30' } } : undefined) };
+    const { status } = await tryOnce(new Browser(dusk), 'gitlab');
+    expect(status).toEqual({ state: 'connected', back: 'here', account: 'Dana Reyes', message: null });
+  });
+
+  it('disconnected, or connected with a key, while the company was answering: this sign-in is not used and is ended', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    for (const [meanwhile, message] of [
+      [() => browser.disconnect('linear'), 'Linear was disconnected while you signed in, so nothing was connected.'],
+      [() => browser.useKey('linear'), 'Linear was connected another way while you signed in, so this sign-in was not used.'],
+    ] as const) {
+      let done = false;
+      dusk.companies.linear.odd = {
+        wait: async (_, tool) => {
+          if (tool !== 'ListIssues' || done) return;
+          done = true;
+          expect((await meanwhile()).status).toBe(200);
+        },
+      };
+      const { status } = await tryOnce(browser, 'linear');
+      expect(status.message).toBe(message);
+      expect(dusk.companies.linear.liveSessions).toEqual([]);
+    }
+    expect(await browser.connector('linear')).toMatchObject({ status: 'connected', authMode: 'api_key' });
+  });
+
+  it('opened twice and agreed twice: one account, one session kept', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const { attempt, openPath } = await browser.panel('jira');
+    const [first, second] = [await browser.press(openPath), await browser.press(openPath)];
+    const pages = await Promise.all([browser.visit(second, 'cross-site'), browser.visit(first, 'cross-site')]);
+    for (const page of pages) expect(page.body).toContain('Jira is connected');
+    // Reloading the page the company led to says the same, though its code is used up.
+    expect((await browser.visit(first, 'cross-site')).body).toContain('Jira is connected');
+    expect((await browser.status('jira', attempt)).state).toBe('connected');
+    expect(dusk.companies.jira.count('POST /token')).toBe(1);
+    expect(dusk.companies.jira.liveSessions).toHaveLength(1);
+  });
+
+  it('what is pasted and is not the last page is turned down, with what to copy instead', async () => {
+    await start();
+    const phone = new Browser(dusk, REMOTE);
+    const { attempt, openPath } = await phone.panel('jira');
+    await phone.press(openPath);
+    const back = await phone.press((await phone.panel('jira')).openPath);
+    for (const [address, message] of [
+      ['not an address at all', 'That is not an address. Copy the whole address of the last page, from its start to its end.'],
+      ['https://home.atlassian.com/', "That is not the last page. Agree on Atlassian's page first, then copy the address of the page that did not open."],
+      [back, 'That address is from another sign-in. Press the button, and copy the address of the page you get then.'],
+      [back.replace(HERE, 'http://evil.example'), 'That address is from another sign-in. Press the button, and copy the address of the page you get then.'],
+    ]) {
+      const { status, body } = await phone.paste('jira', attempt, address);
+      expect(status).toBe(400);
+      expect(body.error).toBe(message);
+    }
+    expect((await phone.status('jira', attempt)).state).toBe('waiting');
+    expect(dusk.companies.jira.count('POST /token')).toBe(0);
   });
 });
 

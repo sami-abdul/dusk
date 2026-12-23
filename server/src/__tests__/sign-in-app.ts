@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ConnectorPublicItem, ConnectorsOverviewResponse, SignInStartResponse, SignInStatus } from '@dusk/shared/types';
 import { expect, vi } from 'vitest';
+import type { HealthProbeRequest } from '../connectors/health-monitor.js';
 import { SIGN_IN_SERVICE_IDS, type SignInServiceId } from '../connectors/sign-in/services.js';
 import { createApp } from '../index.js';
 import { FakeCompanies, fakeIssue, fakeTodo, pressOnPage } from './fake-company.js';
@@ -21,6 +22,8 @@ export interface SignInApp {
   sync: Awaited<ReturnType<typeof createApp>>['sync'];
   companies: FakeCompanies;
   dir: string;
+  /** Requests made with a key, to connect or check it. The made-up answer takes every key. */
+  keyed: HealthProbeRequest[];
   /** Moves the clock of Dusk and of the companies. */
   pass(ms: number): void;
   /** Everything Dusk wrote to its log so far. */
@@ -46,6 +49,11 @@ export async function startSignInApp(options: { apiToken?: string; keep?: boolea
   for (const id of SIGN_IN_SERVICE_IDS) companies[id].issues = [fakeIssue(1), fakeIssue(2, { priority: 1 })];
   companies.gitlab.todos = [fakeTodo(1)];
   const masterKey = crypto.randomBytes(32);
+  const keyed: HealthProbeRequest[] = [];
+  const probe = async (request: HealthProbeRequest) => {
+    keyed.push(request);
+    return { status: 200, ok: true, body: JSON.stringify({ data: { viewer: { name: 'Dana Reyes' } }, username: 'dana.reyes', displayName: 'Dana Reyes', results: [] }) };
+  };
   const start = () => createApp({
     dbPath: options.keep ? path.join(dir, 'inbox.sqlite') : ':memory:', disableTimer: true, webDistDir: path.join(dir, 'no-web-build'),
     configOverride: {
@@ -56,7 +64,7 @@ export async function startSignInApp(options: { apiToken?: string; keep?: boolea
     },
     connectors: {
       vaultDir: options.keep ? path.join(dir, 'connectors') : null, masterKey, env: {}, now: () => now,
-      signIn: { services: companies.services },
+      signIn: { services: companies.services }, probeTransport: { probe },
       setup: { ghSignIn: async () => ({ installed: false, login: null }), readAgentFiles: () => [] },
     },
   });
@@ -65,7 +73,7 @@ export async function startSignInApp(options: { apiToken?: string; keep?: boolea
     get app() { return running.app; },
     get store() { return running.store; },
     get sync() { return running.sync; },
-    companies, dir,
+    companies, dir, keyed,
     pass: (ms) => { now += ms; },
     log: () => log,
     async restart() {
@@ -137,6 +145,16 @@ export class Browser {
     const { attempt, openPath } = await this.panel(id);
     const page = await this.visit(await this.press(openPath), 'cross-site');
     return { attempt, openPath, page };
+  }
+
+  /** Connects a tool with a pasted key. */
+  useKey(id: SignInServiceId) {
+    const values = { linear: {}, jira: { site: 'northwind.atlassian.net', email: 'dana@northwind.example' }, plane: { workspace: 'northwind' }, gitlab: {} }[id];
+    return this.ask<{ error?: string }>('POST', `/api/connectors/${id}/connect`, { method: 'api_key', values: { apiKey: 'a-made-up-key', ...values } });
+  }
+
+  disconnect(id: string) {
+    return this.ask<{ remoteRevoked: boolean; note: string | null }>('POST', `/api/connectors/${id}/revoke`);
   }
 
   async connector(id: string): Promise<ConnectorPublicItem> {
