@@ -65,9 +65,11 @@ export function useDecisionDraft(card: InboxCard | null) {
   const currentQuestionsHash = useMemo(() => getNativeUserInputQuestionsHash(card), [card]);
   const currentQuestionsHashRef = useRef<string | null>(currentQuestionsHash);
   currentQuestionsHashRef.current = currentQuestionsHash;
+  // Text kept across a newer ask already says the ask changed, so the question notice waits for an edit.
   const nativeQuestionStale = Boolean(
     currentQuestionsHash &&
       draft.note.trim().length > 0 &&
+      !draft.askChanged &&
       draft.baseQuestionsHash !== currentQuestionsHash
   );
   const pending = useMemo(() => pendingRows(rows, draft), [rows, draft]);
@@ -180,7 +182,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
-  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null; carry?: boolean }) => {
+  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null; askChanged?: boolean }) => {
     const liveQuestionsHash = currentQuestionsHashRef.current;
     setDraft((current) => {
       const nextHash =
@@ -189,8 +191,8 @@ export function useDecisionDraft(card: InboxCard | null) {
           : opts && opts.baseQuestionsHash !== undefined
             ? opts.baseQuestionsHash
             : (liveQuestionsHash ?? undefined);
-      if (current.note === note && current.baseQuestionsHash === nextHash && !opts?.carry) return current;
-      return withNote(current, note, nextHash, Boolean(opts?.carry));
+      if (current.note === note && current.baseQuestionsHash === nextHash && Boolean(current.askChanged) === Boolean(opts?.askChanged)) return current;
+      return withNote(current, note, nextHash, Boolean(opts?.askChanged));
     });
   }, []);
 

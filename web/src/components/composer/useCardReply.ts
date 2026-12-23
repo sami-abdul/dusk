@@ -391,6 +391,15 @@ const UNCONFIRMED_KEY = (cardId: string) => `ci.unconfirmed.${cardId}`;
 const unconfirmedMemory = new Map<string, UnconfirmedSend>();
 const inFlightCardSends = new Set<string>();
 const unconfirmedListeners = new Set<(cardId: string, value: UnconfirmedSend | null) => void>();
+/**
+ * Replies kept by Go back that were dropped because their ask is older, by card: at a change of
+ * ask, a card switch or a page load. The card's next render puts the text in an empty composer.
+ */
+const droppedKeptReplies = new Map<string, UnconfirmedSend>();
+
+function noteDroppedReply(cardId: string, record: UnconfirmedSend): void {
+  if (record.wentBack && record.note.trim()) droppedKeptReplies.set(cardId, record);
+}
 
 function notifyUnconfirmed(cardId: string, value: UnconfirmedSend | null): void {
   for (const fn of unconfirmedListeners) {
@@ -404,6 +413,7 @@ function notifyUnconfirmed(cardId: string, value: UnconfirmedSend | null): void 
 
 export function clearAllSentHistory(): void {
   sentHistoryByScope.clear();
+  droppedKeptReplies.clear();
   for (const cardId of Array.from(unconfirmedMemory.keys())) {
     unconfirmedMemory.delete(cardId);
     notifyUnconfirmed(cardId, null);
@@ -422,6 +432,7 @@ function readUnconfirmed(cardId: string, askMessageId: string | null): Unconfirm
   const mem = unconfirmedMemory.get(cardId);
   if (mem) {
     if ((mem.expectedAskMessageId ?? null) === (askMessageId ?? null)) return mem;
+    noteDroppedReply(cardId, mem);
     unconfirmedMemory.delete(cardId);
   }
   try {
@@ -430,6 +441,7 @@ function readUnconfirmed(cardId: string, askMessageId: string | null): Unconfirm
     const parsed = JSON.parse(raw) as UnconfirmedSend;
     if (!parsed || typeof parsed !== 'object' || typeof parsed.outgoing !== 'string') return null;
     if ((parsed.expectedAskMessageId ?? null) !== (askMessageId ?? null)) {
+      noteDroppedReply(cardId, parsed);
       window.sessionStorage.removeItem(UNCONFIRMED_KEY(cardId));
       return null;
     }
@@ -705,10 +717,8 @@ export function useCardReply({
         questionsHash: currentQuestionsHash,
       };
       clearDraftAfterEnqueue();
-      // A reply kept by Go back is cleared with the old ask like any other, but its text goes back
-      // into an empty composer under the newer ask, so nothing typed is lost. It is not sent.
-      const restore = textToRestoreAfterAskChange(unconfirmedRef.current, noteRef.current);
-      if (restore !== null) decision.setNote(restore);
+      // A reply kept by Go back is cleared with the old ask like any other; its text goes back below.
+      if (unconfirmedRef.current) noteDroppedReply(card.id, unconfirmedRef.current);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('This card updated with a newer ask', {
@@ -748,6 +758,14 @@ export function useCardReply({
       setHistory(getScopedSentHistory(historyScopeKey));
     } else {
       boundAskRef.current.questionsHash = currentQuestionsHash;
+    }
+    // A reply kept by Go back and dropped with its older ask, here or while the card was closed,
+    // puts its text in an empty composer, marked as written for an earlier ask. It is not sent.
+    const dropped = droppedKeptReplies.get(card.id) ?? null;
+    if (dropped) {
+      droppedKeptReplies.delete(card.id);
+      const restore = textToRestoreAfterAskChange(dropped, noteRef.current);
+      if (restore !== null) decision.setNote(restore, { askChanged: true });
     }
   }, [
     card.id,
@@ -1516,6 +1534,8 @@ export function useCardReply({
     note,
     setNote: decision.setNote,
     hasNote,
+    /** The composer's text was written for an earlier ask and kept when a newer one arrived. */
+    textFromEarlierAsk: Boolean(decision.draft.askChanged && hasNote),
     nativeQuestionChanged,
     acknowledgeNativeQuestionChange,
     files,

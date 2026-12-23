@@ -471,6 +471,11 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           </BannerDescription>
         </Banner>
       )}
+      {reply.textFromEarlierAsk && reply.open && (
+        <Banner role="status" status="warning" size="compact" className="mb-2" data-text-from-earlier-ask>
+          <BannerTitle>The ask changed. Check your text before you send it.</BannerTitle>
+        </Banner>
+      )}
       {reply.nativeQuestionChanged && reply.open && (
         <Banner
           role="alert"

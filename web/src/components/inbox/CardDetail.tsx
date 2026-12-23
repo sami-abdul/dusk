@@ -1670,7 +1670,7 @@ export function CardDetail({
                 onDontSend={() => {
                   // Nothing was sent. Put the typed text back in an empty composer so it is not lost,
                   // also when the next sync moves the card to the newer draft's ask.
-                  if (!reply.hasNote && laterQueueItem.text.trim()) reply.setNote(laterQueueItem.text, { carry: true });
+                  if (!reply.hasNote && laterQueueItem.text.trim()) reply.setNote(laterQueueItem.text);
                   messageQueue.cancelQueued(laterQueueItem.id);
                 }}
               />

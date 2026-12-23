@@ -213,23 +213,19 @@ describe('text that Go back put back', () => {
   const askB = t3Id('ask-b', 163);
   const stored = (draft: ReturnType<typeof emptyDraft>) => JSON.stringify(draft);
 
-  it('a queued reply put back by Go back survives one change of ask, once, without its answers', () => {
+  it('text kept across a newer ask loses its answers and carries the mark until it is edited', () => {
     const before = { ...emptyDraft(askA), rows: { '0': { choice: 'approve' as const, text: '' } } };
-    const wentBack = withNote(before, 'Make it shorter.', undefined, true);
-    const underB = parseStoredDraft(stored(wentBack), askB);
+    const typed = withNote(before, 'Make it shorter.', undefined);
+    const underB = parseStoredDraft(stored(typed), askB);
     expect(underB.note).toBe('Make it shorter.');
     expect(underB.rows).toEqual({});
-    expect(underB.carryNote).toBeUndefined();
-    expect(parseStoredDraft(stored(underB), t3Id('ask-c', 163)).note).toBe('');
-  });
-
-  it('typed text with no question is cleared by a newer ask, as on main', () => {
-    const typed = withNote(emptyDraft(askA), 'Typed by hand.', undefined);
-    expect(typed.carryNote).toBeUndefined();
-    expect(parseStoredDraft(stored(typed), askB).note).toBe('');
-    // Clearing text that Go back put back drops the mark, so what is typed next is plain text.
-    const cleared = withNote(withNote(emptyDraft(askA), 'Put back.', undefined, true), '', undefined);
-    expect(withNote(cleared, 'New text.', undefined).carryNote).toBeUndefined();
+    expect(underB.askChanged).toBe(true);
+    // The mark is stored, so it survives a reload under the same ask, and another newer ask.
+    expect(parseStoredDraft(stored(underB), askB).askChanged).toBe(true);
+    expect(parseStoredDraft(stored(underB), t3Id('ask-c', 163)).note).toBe('Make it shorter.');
+    expect(withNote(underB, 'Make it much shorter.', undefined).askChanged).toBeUndefined();
+    expect(withNote(underB, '', undefined, true).askChanged).toBeUndefined();
+    expect(parseStoredDraft(stored(emptyDraft(askA)), askB)).toEqual(emptyDraft(askB));
   });
 
   it('a retried reply kept by Go back returns to an empty composer when a newer ask clears it', () => {

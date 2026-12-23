@@ -65,7 +65,7 @@ export interface RowDraft {
 export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | null;
 
 export interface DecisionDraft {
-  /** The ask this draft was written against. A draft for an older ask is thrown away. */
+  /** The ask this draft was written against. Answers for an older ask are thrown away; the note is kept. */
   askMessageId: string | null;
   rows: Record<string, RowDraft>;
   /** Answered rows the operator opened again to change. */
@@ -75,25 +75,27 @@ export interface DecisionDraft {
   /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
   baseQuestionsHash?: string | null;
   /**
-   * Set when "Go back" on a question about a draft put this note back in the composer. Such a note
-   * survives one change of ask on the same card, since a newer draft is the usual reason for the
-   * question. It is never sent by itself.
+   * Set when this note was written for an earlier ask and kept when a newer one arrived. The
+   * composer says so until the person edits, sends or clears the note. It is never sent by itself.
    */
-  carryNote?: true;
+  askChanged?: true;
 }
 
-/** The draft with a new composer note. `carry` marks text that Go back put back; clearing the note drops the mark. */
+/**
+ * The draft with a new composer note. Any new note drops the `askChanged` mark, since the person
+ * has now looked at the text, unless `askChanged` sets it for text put back under a newer ask.
+ */
 export function withNote(
   current: DecisionDraft,
   note: string,
   baseQuestionsHash: string | null | undefined,
-  carry = false
+  askChanged = false
 ): DecisionDraft {
   const next: DecisionDraft = { ...current, note };
   if (baseQuestionsHash !== undefined) next.baseQuestionsHash = baseQuestionsHash;
   else delete next.baseQuestionsHash;
-  if (carry || (current.carryNote && note.trim() !== '')) next.carryNote = true;
-  else delete next.carryNote;
+  if (askChanged && note.trim() !== '') next.askChanged = true;
+  else delete next.askChanged;
   return next;
 }
 
@@ -836,11 +838,11 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
   try {
     const parsed = JSON.parse(raw) as Partial<DecisionDraft> | null;
     if (!parsed || typeof parsed !== 'object') return emptyDraft(askMessageId);
-    // A draft written against an older ask answers questions that are no longer on the card. Only a
-    // note that Go back put back moves to the newer ask, once, without its answers.
+    // A draft written against an older ask answers questions that are no longer on the card, so
+    // its answers go. Its text stays, marked, so nothing the person typed is lost.
     if ((parsed.askMessageId ?? null) !== askMessageId) {
-      const carried = parsed.carryNote === true && typeof parsed.note === 'string' ? parsed.note : '';
-      return carried.trim() ? { ...emptyDraft(askMessageId), note: carried } : emptyDraft(askMessageId);
+      const kept = typeof parsed.note === 'string' ? parsed.note : '';
+      return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged: true } : emptyDraft(askMessageId);
     }
     const rows: Record<string, RowDraft> = {};
     const valid: DecisionChoice[] = ['default', 'approve', 'override', 'hold', 'done'];
@@ -879,7 +881,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       reopened,
       note: typeof parsed.note === 'string' ? parsed.note : '',
       ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
-      ...(parsed.carryNote === true && typeof parsed.note === 'string' && parsed.note.trim() ? { carryNote: true as const } : {}),
+      ...(parsed.askChanged === true && typeof parsed.note === 'string' && parsed.note.trim() ? { askChanged: true as const } : {}),
     };
   } catch {
     return emptyDraft(askMessageId);
