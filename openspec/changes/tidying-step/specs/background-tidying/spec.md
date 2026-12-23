@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Setup And Settings Ask The Same Way
-Settings, Automation & Rules SHALL ask for the tidying plan with the same sentence, cards, "Change model", sentence on what tidying sends, and button as setup's tidying step. The plan in use SHALL be picked and marked as in use. A change SHALL be saved only by the button, which names the plan.
+Settings, Automation & Rules SHALL ask for the tidying plan with the same sentence, cards, "Change model", sentence on what tidying sends, and button as setup's tidying step. The plan in use SHALL be picked and marked as in use. A change SHALL be saved only by the button, which names the plan, together with the T3 profile its list was read under. A plan in use that no card shows SHALL be named as missing in words, and stays until the person picks another. A list that could not be read again SHALL keep its cards and say so.
 
 #### Scenario: Another plan in Settings
 - **WHEN** the person picks another plan's card in Settings
@@ -10,6 +10,14 @@ Settings, Automation & Rules SHALL ask for the tidying plan with the same senten
 #### Scenario: No plan yet
 - **WHEN** no plan is recorded and the person opens Settings from the Needs You card
 - **THEN** the cards are in view, none is picked, and the plan with the most room is marked Recommended
+
+#### Scenario: Setting without a thinking level
+- **WHEN** the plan in use was saved without a thinking level
+- **THEN** its card says "Default effort" and stays picked, and opening Settings changes nothing
+
+#### Scenario: T3 uses another profile now
+- **WHEN** the T3 folder names another profile while Settings is open and the person presses "Check again"
+- **THEN** the plans of that profile are listed, a pick made from the old list is dropped, and nothing is saved
 
 ### Requirement: Plans T3 Has By Itself
 T3 has a Codex and a Claude plan without any settings of the person's, and names them only in its own answer. Once the T3 on this computer is connected, Dusk SHALL list them like the plans the person named in T3, in a first setup too, with the name, models and state T3 reports. Tidying SHALL be able to run on them with the program and the sign-in folder T3 uses. A plan T3 has by itself whose program it cannot find SHALL NOT be listed. A plan the person named in T3 whose program it cannot find SHALL be listed with that reason. When T3's settings file is there and cannot be read, Dusk SHALL NOT assume such a plan, so tidying never runs on another account than T3 does. A list T3 did not send itself, such as the one from its files while T3 is offline, cannot name such a plan and SHALL NOT count against it: tidying the person picked it for stays on it. Nor SHALL such a list count against the model picked on a plan it does name.
