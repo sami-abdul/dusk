@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND, type AlertRefusal } from '@dusk/shared';
-import { alertsApi, failureText } from '@/lib/alerts-api';
+import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { alertsApi } from '@/lib/alerts-api';
+import { failureText } from '@/lib/api';
+import { giveSignUp, keyBytes, madeWithKey, signUp } from '@/lib/browser-push';
 import type { DashboardSnapshot } from '@/lib/types';
 
 /** Whether this browser gets alerts, or why it cannot. */
@@ -20,26 +23,10 @@ export type BrowserAlertState =
 
 export interface BrowserAlerts {
   state: BrowserAlertState;
+  /** Alerts are off although this browser is signed up: no alert reaches it any more. */
+  stopped: boolean;
   /** Why the last alert to this browser did not get through. */
   refusal: AlertRefusal | null;
-}
-
-function keyBytes(base64Url: string): Uint8Array<ArrayBuffer> {
-  const base64 = (base64Url + '='.repeat((4 - (base64Url.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = window.atob(base64);
-  const out = new Uint8Array(new ArrayBuffer(raw.length));
-  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out;
-}
-
-/** Whether the sign-up was made with this server's key. One made with another key never gets an alert. */
-export function madeWithKey(sub: Pick<PushSubscription, 'options'>, publicKey: string): boolean {
-  const used = sub.options?.applicationServerKey;
-  // A browser that does not name the key is taken at its word.
-  if (!used) return true;
-  const mine = keyBytes(publicKey);
-  const theirs = new Uint8Array(used);
-  return mine.length === theirs.length && mine.every((byte, i) => byte === theirs[i]);
 }
 
 function onAppleTouchDevice(): boolean {
@@ -56,18 +43,15 @@ function hindrance(): BrowserAlertState | null {
   return Notification.permission === 'denied' ? 'blocked' : null;
 }
 
-async function signUp(): Promise<PushSubscription | null> {
-  const registration = await navigator.serviceWorker.getRegistration();
-  return (await registration?.pushManager.getSubscription()) ?? null;
-}
-
 async function readState(publicKey: string | null): Promise<BrowserAlerts> {
   const reason = hindrance();
-  if (reason) return { state: reason, refusal: null };
+  if (reason) return { state: reason, stopped: false, refusal: null };
   const sub = Notification.permission === 'granted' ? await signUp() : null;
-  if (!sub || !publicKey || !madeWithKey(sub, publicKey)) return { state: 'off', refusal: null };
-  const { known, refusal } = await alertsApi.status(sub.endpoint);
-  return { state: known ? 'on' : 'off', refusal };
+  if (!sub || !publicKey) return { state: 'off', stopped: false, refusal: null };
+  const { known, refusal } = madeWithKey(sub, publicKey)
+    ? await alertsApi.status(sub.endpoint)
+    : { known: false, refusal: null };
+  return { state: known ? 'on' : 'off', stopped: !known, refusal };
 }
 
 export type AlertMessage = { tone: 'ok' | 'high'; text: string };
@@ -80,24 +64,23 @@ export function refusalText({ service, answer }: AlertRefusal): string {
 }
 
 /** Turns alerts on and off in this browser, and knows whether they are on. */
-export function useBrowserAlerts(
-  pushStatus: DashboardSnapshot['pushStatus'],
-  onSnapshot: (snap: DashboardSnapshot) => void
-) {
+export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], renewed?: RenewedAlerts) {
   const { vapidPublicKey, subscriptionCount, refusal } = pushStatus;
-  const [alerts, setAlerts] = useState<BrowserAlerts>({ state: 'checking', refusal: null });
+  // The page is giving the server this browser's sign-up again. Until then the answer would be old.
+  const renewing = renewed?.renewing ?? false;
+  const [alerts, setAlerts] = useState<BrowserAlerts>({ state: 'checking', stopped: false, refusal: null });
   const [busy, setBusy] = useState<'on' | 'off' | 'test' | null>(null);
   const [message, setMessage] = useState<AlertMessage | null>(null);
   const reads = useRef(0);
   const working = useRef(false);
 
   const check = useCallback(async () => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || renewing) return;
     const read = ++reads.current;
-    const next = await readState(vapidPublicKey).catch((): BrowserAlerts => ({ state: 'unknown', refusal: null }));
+    const next = await readState(vapidPublicKey).catch((): BrowserAlerts => ({ state: 'unknown', stopped: false, refusal: null }));
     // Only the newest read counts, and none while a change of ours is on its way.
     if (read === reads.current && !working.current) setAlerts(next);
-  }, [vapidPublicKey]);
+  }, [vapidPublicKey, renewing]);
 
   // The person can change the permission in the browser's own settings, and another window can turn
   // alerts off, so the state is read again when either may have happened.
@@ -141,29 +124,24 @@ export function useBrowserAlerts(
       }
       const registration = await navigator.serviceWorker.register('/sw.js');
       await navigator.serviceWorker.ready;
-      let sub = await registration.pushManager.getSubscription();
-      if (sub && !madeWithKey(sub, vapidPublicKey)) {
-        await sub.unsubscribe();
-        sub = null;
-      }
-      sub ??= await registration.pushManager.subscribe({
+      // A sign-up that is still here gets no alerts, so a new one takes its place.
+      await (await registration.pushManager.getSubscription())?.unsubscribe().catch(() => false);
+      await giveSignUp(await registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: keyBytes(vapidPublicKey),
-      });
-      const { endpoint, keys } = sub.toJSON();
-      if (!endpoint || !keys?.p256dh || !keys?.auth) throw new Error('The browser gave an incomplete sign-up.');
-      onSnapshot((await alertsApi.subscribe({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } })).snapshot);
+      }));
+      renewed?.settled();
       return null;
     }, 'Could not turn alerts on.');
 
   const turnOff = () =>
     run('off', async () => {
       const sub = await signUp();
-      if (sub) {
-        // The server first: once it has forgotten this browser, no alert comes even if the rest fails.
-        onSnapshot((await alertsApi.unsubscribe(sub.endpoint)).snapshot);
-        await sub.unsubscribe().catch(() => false);
-      }
+      // Nothing may sign this browser up again behind the person's back.
+      renewed?.settled();
+      // The server first: when it does not answer, nothing has changed.
+      if (sub) await alertsApi.unsubscribe(sub.endpoint);
+      await sub?.unsubscribe();
       return null;
     }, 'Could not turn alerts off.');
 
@@ -178,7 +156,7 @@ export function useBrowserAlerts(
         tone: 'high',
         text: result?.refusal
           ? `The test did not get through. ${refusalText(result.refusal)}`
-          : 'This browser is no longer signed up. Turn alerts on again.',
+          : 'The test did not reach this browser. Turn alerts on again.',
       };
     }, 'Could not send a test.');
 

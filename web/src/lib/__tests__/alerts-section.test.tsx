@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND, mergeAlertSettings, type AlertRefusal, type AlertSettings } from '@dusk/shared';
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
 import { VoiceSection } from '@/components/settings/VoiceSection';
-import { madeWithKey } from '@/hooks/useBrowserAlerts';
+import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { madeWithKey } from '@/lib/browser-push';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -48,14 +49,18 @@ const answer = vi.fn(async (url: string, body: Record<string, never>): Promise<R
   if (url === '/api/push/unsubscribe') signedUp.delete(body.endpoint);
   if (url === '/api/push/status') return Response.json({ known: signedUp.has(body.endpoint), refusal });
   if (url === '/api/push/test') return Response.json(refusal ? { sent: 0, failed: 1, refusal } : { sent: 1, failed: 0, refusal: null });
+  if (url.startsWith('/api/push/')) return Response.json({ ok: true });
   return Response.json(url === '/api/snapshot' ? snapshot() : { ok: true, snapshot: snapshot() });
 });
+/** How the page keeps this browser signed up. */
+let renewed: RenewedAlerts;
 
 let root: Root | undefined;
 let view: ReactNode;
 let receive: (next: DashboardSnapshot) => void;
 
 beforeEach(() => {
+  renewed = { renewing: false, settled: vi.fn() };
   settings = {
     quietHours: { enabled: true, start: '22:30', end: '07:15', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     alerts: { humanBlockingAsks: true, urgentFailures: true },
@@ -88,13 +93,14 @@ afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
 // As in contexts.test.tsx: React owns state and effects on a root with no host children, and the
 // returned elements are kept to press and to render.
 async function mount(render = (snap: DashboardSnapshot, onSnapshot: (next: DashboardSnapshot) => void): ReactNode =>
-  AlertsSection({ pushStatus: snap.pushStatus, onSnapshot })) {
+  AlertsSection({ pushStatus: snap.pushStatus, alerts: renewed, onSnapshot })) {
   function App() {
     const [snap, setSnapshot] = useState(snapshot);
     receive = setSnapshot;
@@ -149,30 +155,57 @@ describe('alerts in this browser', () => {
     expect(text()).not.toContain('Test sent.');
   });
 
-  it('is off when the server does not know this browser, and counts the others', async () => {
-    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+  it('counts the other browsers that get alerts', async () => {
     signedUp.add('https://fcm.googleapis.com/another');
     await mount();
-    expect(isOn('browser-alerts')).toBe(false);
     expect(text()).toContain('Off. Nothing appears in this browser. One other browser gets alerts.');
-    signedUp.add(HERE).add('https://fcm.googleapis.com/third');
+    await flip('browser-alerts', true);
+    signedUp.add('https://fcm.googleapis.com/third');
     await act(async () => receive(snapshot()));
-    expect(isOn('browser-alerts')).toBe(true);
     expect(text()).toContain('2 other browsers get alerts too.');
   });
 
-  it('replaces a sign-up made with another key, which never gets an alert', async () => {
-    const earlier = signUpOf('BPk-older');
+  it.each([
+    ['made with another key', 'BPk-older', () => signedUp.add(HERE)],
+    ['the server no longer has', KEY, () => {}],
+  ])('says that alerts stopped for a sign-up %s, and replaces it', async (_why, key, happen) => {
+    const earlier = signUpOf(key);
     browser = { ...browser, sub: earlier, permission: 'granted' };
-    signedUp.add(HERE);
+    happen();
     await mount();
     expect(isOn('browser-alerts')).toBe(false);
+    expect(text()).toContain('Alerts stopped coming to this browser. Turn them on again.');
     await flip('browser-alerts', true);
     expect(earlier.unsubscribe).toHaveBeenCalled();
+    expect(renewed.settled).toHaveBeenCalled();
     expect(isOn('browser-alerts')).toBe(true);
+    expect(text()).not.toContain('Alerts stopped');
     expect(madeWithKey(browser.sub as unknown as PushSubscription, KEY)).toBe(true);
-    expect(madeWithKey(earlier as unknown as PushSubscription, KEY)).toBe(false);
+    expect(madeWithKey(earlier as unknown as PushSubscription, KEY)).toBe(key === KEY);
     expect(madeWithKey({ options: {} } as unknown as PushSubscription, KEY)).toBe(true);
+  });
+
+  it('waits with its answer until the page has signed this browser up again', async () => {
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    renewed = { ...renewed, renewing: true };
+    await mount();
+    expect(text()).toContain('Checking this browser');
+    expect(sent('/api/push/status')).toEqual([]);
+    signedUp.add(HERE);
+    renewed = { ...renewed, renewing: false };
+    await act(async () => receive(snapshot()));
+    expect(isOn('browser-alerts')).toBe(true);
+  });
+
+  it('stays on when the server does not hear that it is turned off', async () => {
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    signedUp.add(HERE);
+    await mount();
+    answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await flip('browser-alerts', false);
+    expect(browser.sub!.unsubscribe).not.toHaveBeenCalled();
+    expect(isOn('browser-alerts')).toBe(true);
+    expect(text()).toContain(`Could not turn alerts off. ${BRAND.name} did not answer.`);
   });
 
   it.each<[string, () => void, string]>([
@@ -226,6 +259,8 @@ describe('alerts in this browser', () => {
 });
 
 describe('what alerts the person, and when', () => {
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
   it('shows the saved times and changes one thing at a time', async () => {
     await mount();
     expect(control('dataAttr', 'start')).toMatchObject({ value: '22:30' });
@@ -235,7 +270,7 @@ describe('what alerts the person, and when', () => {
 
     await flip('alert-failures', false);
     await act(async () => (control('dataAttr', 'start')!.onSave as (time: string) => void)('23:05'));
-    expect(sent('/api/alerts')).toEqual([{ alerts: { urgentFailures: false } }, { quietHours: { start: '23:05' } }]);
+    expect(sent('/api/alerts')).toEqual([{ alerts: { urgentFailures: false } }, { quietHours: { start: '23:05', timezone: here } }]);
     expect([isOn('alert-asks'), isOn('alert-failures')]).toEqual([true, false]);
     expect(control('dataAttr', 'start')).toMatchObject({ value: '23:05' });
     expect(text()).toContain('Saved');
@@ -247,8 +282,27 @@ describe('what alerts the person, and when', () => {
     expect(control('dataAttr', 'start')).toBeUndefined();
   });
 
+  it.each([['New York', 'America/New_York'], ['Kolkata', 'Asia/Kolkata']])('counts on the clock of the person in %s who sets the hours', async (city, name) => {
+    vi.stubEnv('TZ', name);
+    // Some browsers name this zone Asia/Calcutta.
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    // Nobody saved any yet, so the clock of the server counts.
+    settings.quietHours = { enabled: true, start: '22:00', end: '08:00', timezone: 'UTC' };
+    await mount();
+    expect(text()).toContain(`UTC time Use ${city} time`);
+    await act(async () => (control('dataAttr', 'end')!.onSave as (time: string) => void)('07:00'));
+    expect(settings.quietHours).toEqual({ enabled: true, start: '22:00', end: '07:00', timezone: zone });
+    expect(markup()).not.toContain('data-quiet-zone');
+    settings.quietHours.timezone = 'UTC';
+    await act(async () => receive(snapshot()));
+    await flip('quiet-hours', false);
+    await flip('quiet-hours', true);
+    expect(sent('/api/alerts').slice(1)).toEqual([
+      { quietHours: { enabled: false, timezone: zone } }, { quietHours: { enabled: true, timezone: zone } },
+    ]);
+  });
+
   it('names the place when the times were saved elsewhere, and moves them here', async () => {
-    const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
     settings.quietHours.timezone = here === 'America/Argentina/Buenos_Aires' ? 'Asia/Tokyo' : 'America/Argentina/Buenos_Aires';
     await mount();
     expect(text()).toContain(here === 'America/Argentina/Buenos_Aires' ? 'Tokyo time' : 'Buenos Aires time');

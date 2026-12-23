@@ -1483,7 +1483,7 @@ export async function bootSyntheticApp(options = {}) {
 
   const { createApp } = await import(pathToFileURL(distIndex).href);
   const { collectVaultComms } = await import(pathToFileURL(distComms).href);
-  const { app, store } = await createApp({
+  const { app, store, environments } = await createApp({
     dbPath: ':memory:',
     uploadsDir: dirs.uploads,
     trackerDeps: trackerFixtures(nowMs),
@@ -1507,7 +1507,7 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
-  const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], quietHoursPkt: { start: 22, end: 7 }, linearEnvVar: 'LINEAR_API_KEY' });
+  const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);
 
@@ -1527,6 +1527,7 @@ export async function bootSyntheticApp(options = {}) {
   return {
     app,
     store,
+    environments,
     baseUrl,
     tmpRoot,
     chartPath,
@@ -1543,6 +1544,26 @@ export async function bootSyntheticApp(options = {}) {
       }
     },
   };
+}
+
+/** Plans for tidying, with the share of the week used. */
+const PLANS = [
+  { instanceId: 'studio', driver: 'claudeAgent', displayName: 'Studio Max', used: 28, model: ['small-haiku', 'Claude Haiku'] },
+  { instanceId: 'dana', driver: 'codex', displayName: 'Dana Plus', used: 62, model: ['small-mini', 'GPT Mini'] },
+];
+
+/** Lets the made-up T3 answer with those plans, as once this device is connected. */
+export function connectPlans(synthetic) {
+  fs.writeFileSync(path.join(synthetic.tmpRoot, 't3', 'userdata', 'settings.json'), JSON.stringify({
+    providerInstances: Object.fromEntries(PLANS.map(({ instanceId, driver, displayName }) =>
+      [instanceId, { driver, displayName, config: { homePath: `~/.${instanceId}` } }])),
+  }));
+  const levels = ['low', 'medium', 'high'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
+  synthetic.environments.localProviderLimits = async () => PLANS.map(({ instanceId, driver, displayName, used, model: [id, label] }) => ({
+    instanceId, driver, displayName, installed: true, enabled: true, status: 'ready', auth: 'authenticated',
+    models: [{ id, label, options: [{ id: 'effort', label: 'Effort', options: levels }] }],
+    limits: { windows: [{ kind: 'weekly', label: 'Week', usedPercent: used, resetsAt: null }], needsUsageAccess: false, unavailable: null },
+  }));
 }
 
 /**

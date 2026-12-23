@@ -10,16 +10,14 @@ import { createApp } from '../index.js';
 import {
   maintenanceToAutomationPatch,
   OnboardingAwarePushService,
-  quietHoursToPkt,
-  timeZoneOffsetMinutes,
 } from '../onboarding/apply.js';
+import { quietHoursToPkt, timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
 import { encodeQr, qrRows, type QrMatrix } from '../onboarding/qr.js';
 import { buildPairPayload, installLinksFromEnv, toStateDto } from '../onboarding/routes.js';
 import {
   applyClusterOverrides,
   assertReadOnlySql,
   buildMaintenanceCandidates,
-  chooseSmartDefault,
   clusterIdFor,
   OnboardingScanner,
   syntheticClusters,
@@ -32,7 +30,7 @@ import {
   OnboardingStore,
 } from '../onboarding/store.js';
 import { defaultOnboardingPreferences, onboardingStatePatchSchema, upgradeStoredMaintenance, type WorkspaceCluster } from '../onboarding/types.js';
-import { rankPlans } from '../services/maintenance-plans.js';
+import { rankPlans, T3_NO_ANSWER } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
@@ -169,6 +167,60 @@ describe('onboarding store: install detection', () => {
     restarted.close();
   });
 
+  describe('a setup an earlier build saved in five steps', () => {
+    const plan = { providerInstanceId: 'studio', model: 'small-haiku', effort: 'low' };
+    /** A database as that build left it: its own step number, the plan it had picked, and no marker. */
+    const earlier = (name: string, save: (onboarding: OnboardingStore) => void, step: number) => {
+      const dbPath = file(name);
+      const store = new Store(dbPath);
+      save(new OnboardingStore(store));
+      store.db.prepare('UPDATE onboarding_state SET current_step = ? WHERE id = 1').run(step);
+      store.deleteMeta('onboarding_tidying_step');
+      store.close();
+      return dbPath;
+    };
+    const progress = (onboarding: OnboardingStore) => void onboarding.patch({
+      currentStep: 3, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' },
+      quietHours: { start: '23:15' }, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }],
+    });
+
+    it.each([4, 5])('resumes on the tidying step once when it was left on screen %i, without the plan nobody picked', (step) => {
+      const dbPath = earlier('left.sqlite', progress, step);
+      const store = new Store(dbPath);
+      const onboarding = new OnboardingStore(store);
+      const resumed = onboarding.read();
+      expect(resumed).toMatchObject({ status: 'in_progress', currentStep: 4 });
+      expect(resumed.preferences).toMatchObject({
+        maintenanceModel: null, maintenanceConsent: null,
+        quietHours: { start: '23:15' }, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }],
+      });
+      // Only once: a choice made on this build and the step it reached stay after a restart.
+      onboarding.patch({ currentStep: 6, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' }, expectedVersion: resumed.version });
+      store.close();
+      const restarted = new Store(dbPath);
+      expect(new OnboardingStore(restarted).read()).toMatchObject({ currentStep: 6, preferences: { maintenanceConsent: { plan, profile: 'A' } } });
+      restarted.close();
+    });
+
+    it('stays on an earlier screen, where the plan was not agreed to either', () => {
+      const store = new Store(earlier('early.sqlite', progress, 2));
+      expect(new OnboardingStore(store).read()).toMatchObject({ currentStep: 2, preferences: { maintenanceModel: null, maintenanceConsent: null } });
+      store.close();
+    });
+
+    it.each(['completed', 'skipped'] as const)('never opens a %s setup again', (status) => {
+      const store = new Store(earlier(`${status}.sqlite`, (onboarding) => {
+        progress(onboarding);
+        onboarding.complete({ skipped: status === 'skipped', expectedVersion: onboarding.read().version });
+      }, status === 'completed' ? 5 : 4));
+      const record = new OnboardingStore(store).read();
+      expect(record).toMatchObject({ status, currentStep: status === 'completed' ? 6 : 5, autoStart: false });
+      expect(toStateDto(record, { localT3Detected: true, hostLabel: 'x' }).shouldAutoStart).toBe(false);
+      if (status === 'completed') expect(record.committedPreferences?.maintenanceConsent).toEqual({ plan, profile: 'A' });
+      store.close();
+    });
+  });
+
   it('leaves a fresh install\'s choices without a zone', () => {
     const store = new Store(':memory:');
     const onboarding = new OnboardingStore(store);
@@ -255,15 +307,17 @@ describe('onboarding store: draft, commit, replay', () => {
     const draft = onboarding.patch({ maintenanceModel: plan });
     const done = onboarding.complete({ preferences: { alerts: { humanBlockingAsks: false } }, expectedVersion: draft.version });
     expect(done.committedChanged).toBe(true);
-    expect(done.record).toMatchObject({ status: 'completed', autoStart: false, currentStep: 5 });
+    expect(done.record).toMatchObject({ status: 'completed', autoStart: false, currentStep: 6 });
     expect(done.committed?.maintenanceModel).toEqual(plan);
     expect(done.committed?.alerts.humanBlockingAsks).toBe(false);
     expect(done.record.completedAt).toBe(NOW.toISOString());
 
     const replay = onboarding.reset();
     expect(replay).toMatchObject({ status: 'not_started', currentStep: 1, autoStart: true, completedAt: null });
-    // The replay starts from what is in force, which stays in force until completion.
-    expect(replay.preferences).toEqual(done.committed);
+    // The replay starts from what is in force, which stays in force until completion. The tidying plan
+    // alone is left out, so the person picks one again on its screen.
+    expect(replay.preferences).toEqual({ ...done.committed, maintenanceModel: null, maintenanceConsent: null });
+    expect(replay.committedPreferences).toEqual(done.committed);
     onboarding.patch({ alerts: { humanBlockingAsks: true }, expectedVersion: replay.version });
     const skipped = onboarding.complete({ skipped: true });
     expect(skipped.committedChanged).toBe(false);
@@ -319,7 +373,7 @@ describe('onboarding store: draft, commit, replay', () => {
     const bad = [
       { quietHours: { start: '24:00' } },
       { quietHours: { timezone: 'Mars/Olympus' } },
-      { currentStep: 6 },
+      { currentStep: 7 },
       { workspaceOverrides: [{ clusterId: 'ws:a', label: '   ' }] },
       { workspaceOverrides: [{ clusterId: 'ws:a', label: 'x'.repeat(41) }] },
       { workspaceOverrides: [{ clusterId: 'ws:a', label: 'bad\u0007name' }] },
@@ -421,64 +475,16 @@ describe('onboarding store: mobile pairing codes', () => {
 });
 
 describe('committed preferences in the running inbox', () => {
-  it('maps quiet hours in the person\'s zone to Pakistan time, to the minute', () => {
+  it('names today\'s quiet hours in Pakistan time for a page of an earlier version', () => {
     const at = new Date('2026-01-15T12:00:00.000Z');
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22, end: 8 });
-    // On a server kept in UTC, the same hours without a zone are five hours later in PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '23:00', end: '06:00', timezone: null }, at, 'UTC')).toEqual({ start: 4, end: 11 });
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at)).toEqual({
-      start: 22,
-      end: 8,
-    });
-    expect(quietHoursToPkt({ enabled: true, start: '17:00', end: '03:00', timezone: 'UTC' }, at)).toEqual({ start: 22, end: 8 });
-    // New York is UTC-5 in January: 22:00 there is 08:00 PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'America/New_York' }, at)).toEqual({
-      start: 8,
-      end: 18,
-    });
-    // India is PKT+0:30: 22:00 there is 21:30 PKT, and 08:00 is 07:30 PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Kolkata' }, at)).toEqual({
-      start: 21.5,
-      end: 7.5,
-    });
-    expect(quietHoursToPkt({ enabled: false, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
-    expect(quietHoursToPkt({ enabled: true, start: '09:00', end: '09:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
-    // Half past stays half past, also for a window just short of a day.
-    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '07:15', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22.5, end: 7.25 });
-    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22.5, end: 22 });
-    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 23.5, end: 0 });
+    const quiet = (timezone: string, start = '22:00', end = '08:00', enabled = true) => quietHoursToPkt({ enabled, start, end, timezone }, at);
+    expect(quiet('Asia/Karachi', '22:30', '07:15')).toEqual({ start: 22.5, end: 7.25 });
+    // New York is UTC-5 in January: 22:00 there is 08:00 PKT. India is PKT+0:30.
+    expect(quiet('America/New_York')).toEqual({ start: 8, end: 18 });
+    expect(quiet('Asia/Kolkata')).toEqual({ start: 21.5, end: 7.5 });
+    expect(quiet('UTC', '22:00', '08:00', false)).toEqual({ start: 0, end: 0 });
+    expect(quiet('UTC', '09:00', '09:00')).toEqual({ start: 0, end: 0 });
     expect(timeZoneOffsetMinutes('America/New_York', new Date('2026-07-01T12:00:00.123Z'))).toBe(-240);
-  });
-
-  it('reads quiet hours saved without a zone in the server zone, and survives an unknown zone name', () => {
-    const at = new Date('2026-01-15T12:00:00.000Z');
-    // A server in UTC: 22:00 to 08:00 there is 03:00 to 13:00 PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'UTC')).toEqual({
-      start: 3,
-      end: 13,
-    });
-    // A server in New York: 22:00 to 08:00 there is 08:00 to 18:00 PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'America/New_York')).toEqual({
-      start: 8,
-      end: 18,
-    });
-    // A saved zone wins over the server zone.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at, 'UTC')).toEqual({
-      start: 22,
-      end: 8,
-    });
-    // A zone this runtime does not know falls back to the server zone instead of throwing.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Not/AZone' }, at, 'UTC')).toEqual({
-      start: 3,
-      end: 13,
-    });
-    // With no zone anywhere, the process clock's own offset applies.
-    const local = -at.getTimezoneOffset();
-    const inPkt = (minutes: number) => (((minutes - local + 300) % 1440) + 1440) % 1440;
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, null)).toEqual({
-      start: inPkt(22 * 60) / 60,
-      end: inPkt(8 * 60) / 60,
-    });
   });
 
   it('maps the maintenance choice to automation settings, and no choice leaves them alone', () => {
@@ -497,28 +503,23 @@ describe('committed preferences in the running inbox', () => {
     expect(alertAllows(muted, 'outbound_draft')).toBe(false);
     expect(alertAllows(muted, 'failed_run')).toBe(false);
     expect(alertAllows(muted, 'connector_alert')).toBe(false);
-    expect(alertAllows(muted, 'pr_review')).toBe(true);
+    expect(alertAllows(muted, 'pr_review')).toBe(false);
 
     const store = new Store(':memory:');
-    const config = testConfig({ quietHoursPkt: { start: 22, end: 7 } });
+    const config = testConfig({ quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null } });
     let committed: ReturnType<typeof defaultOnboardingPreferences> | null = null;
-    const push = new OnboardingAwarePushService(store, config, null, { committedPreferences: () => committed });
+    const push = new OnboardingAwarePushService(store, config, null, { still: () => true, recheck: async () => {} }, { committedPreferences: () => committed });
     const base = vi.spyOn(PushService.prototype, 'notifyForCard').mockResolvedValue(true);
     const card = { kind: 'decision' } as InboxCard;
 
     expect(await push.notifyForCard(card, NOW)).toBe(true);
-    expect(config.quietHoursPkt).toEqual({ start: 22, end: 7 });
 
     committed = { ...prefs, alerts: muted };
     expect(await push.notifyForCard(card, NOW)).toBe(false);
     expect(base).toHaveBeenCalledTimes(1);
 
-    const quiet = { enabled: true, start: '23:00', end: '06:00', timezone: null };
-    committed = { ...prefs, quietHours: quiet };
+    committed = prefs;
     expect(await push.notifyForCard(card, NOW)).toBe(true);
-    // Saved without a zone, the hours read in the server's own zone, whichever zone the tests run in.
-    const serverZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    expect(config.quietHoursPkt).toEqual(quietHoursToPkt({ ...quiet, timezone: serverZone }, NOW));
     store.close();
   });
 });
@@ -697,9 +698,9 @@ describe('onboarding scan preview', () => {
       now: () => NOW,
       machineThreads: () => [
         // This device's own stream: the reader already counts its threads.
-        { environmentId: 'env-here', label: 'This laptop', connected: true, thisDevice: true, threads: [{ id: 'a', title: 'A' }] },
-        { environmentId: 'env-build', label: 'Build server', connected: true, threads: [{ id: 'x', title: 'Fix login' }, { id: 'y', title: 'Ship docs' }] },
-        { environmentId: 'env-off', label: 'Old box', connected: false, off: true, threads: [] },
+        { environmentId: 'env-here', label: 'This laptop', state: 'read', thisDevice: true, threads: [{ id: 'a', title: 'A' }] },
+        { environmentId: 'env-build', label: 'Build server', state: 'read', threads: [{ id: 'x', title: 'Fix login' }, { id: 'y', title: 'Ship docs' }] },
+        { environmentId: 'env-off', label: 'Old box', state: 'off', threads: [] },
       ],
       runSql: async <T>(query: string) =>
         query.includes('GROUP BY bucket')
@@ -713,6 +714,11 @@ describe('onboarding scan preview', () => {
       { id: 'ws:alpha', threadCount: 1 },
     ]);
     expect(preview.totals.userThreads).toBe(3);
+    expect(preview.machines).toEqual([
+      { id: 'env-here', name: 'This laptop', thisDevice: true, threads: 1, state: 'read' },
+      { id: 'env-build', name: 'Build server', thisDevice: false, threads: 2, state: 'read' },
+      { id: 'env-off', name: 'Old box', thisDevice: false, threads: 0, state: 'off' },
+    ]);
     expect(preview.notes).toContain('Includes the threads of Build server, one workspace per machine.');
   });
 
@@ -723,8 +729,8 @@ describe('onboarding scan preview', () => {
       getCatalog: async () => [],
       now: () => NOW,
       machineThreads: () => [
-        { environmentId: 'env-alpha', label: 'Alpha', connected: true, threads: [{ id: 'x', title: 'Fix login' }, { id: 'y', title: 'Ship docs' }] },
-        { environmentId: 'env-build', label: 'Build server', connected: true, threads: [{ id: 'z', title: 'Tune backups' }] },
+        { environmentId: 'env-alpha', label: 'Alpha', state: 'read', threads: [{ id: 'x', title: 'Fix login' }, { id: 'y', title: 'Ship docs' }] },
+        { environmentId: 'env-build', label: 'Build server', state: 'read', threads: [{ id: 'z', title: 'Tune backups' }] },
       ],
       runSql: async <T>(query: string) =>
         query.includes('GROUP BY bucket')
@@ -770,19 +776,19 @@ describe('onboarding scan preview', () => {
       runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
     });
     const sample = await offline.preview();
-    expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true });
+    expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true, machines: [] });
     expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
     expect(sample.totals.userThreads).toBe(15);
-    expect(sample.maintenance.smartDefault).toBeNull();
-    expect(sample.maintenance.reason).toMatch(/No T3 subscription on this machine can tidy yet/);
-    expect(sample.notes.join(' ')).toMatch(/sample/);
+    // What went wrong with the plans is said on the tidying step, not among the threads.
+    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER.none] });
+    expect(sample.notes).toEqual([]);
   });
 
   it('previews the paired machines\' live threads when t3-history cannot answer', async () => {
     let lists: MachineThreadList[] = [
-      { environmentId: 'env-build', label: 'Build server', connected: true, threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
-      { environmentId: 'env-lab', label: 'Home lab', connected: true, threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
-      { environmentId: 'env-idle', label: 'Laptop', connected: false, threads: [] },
+      { environmentId: 'env-build', label: 'Build server', state: 'read', threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
+      { environmentId: 'env-lab', label: 'Home lab', state: 'read', threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
+      { environmentId: 'env-idle', label: 'Laptop', state: 'sending', threads: [] },
     ];
     const scanner = new OnboardingScanner({
       config: testConfig(),
@@ -801,6 +807,12 @@ describe('onboarding scan preview', () => {
     expect(preview.totals).toEqual({
       userThreads: 3, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 1, total: 1 },
     });
+    // Each machine has the threads that count, without the ones hidden by their title.
+    expect(preview.machines).toEqual([
+      { id: 'env-build', name: 'Build server', thisDevice: false, threads: 1, state: 'read' },
+      { id: 'env-lab', name: 'Home lab', thisDevice: false, threads: 2, state: 'read' },
+      { id: 'env-idle', name: 'Laptop', thisDevice: false, threads: 0, state: 'sending' },
+    ]);
     expect(preview.notes.join(' ')).toMatch(/paired machines/);
     // Merges still apply to the machines' clusters.
     const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:build-server', mergeInto: 'ws:home-lab' }] });
@@ -811,11 +823,11 @@ describe('onboarding scan preview', () => {
     expect(preview.notes).toContain('Laptop has not sent its threads yet. Scan again to include them.');
 
     // A paired machine that has listed nothing yet, however long it takes: its threads are on the way, never the sample.
-    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: false, threads: [] }];
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', state: 'sending', threads: [] }];
     expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'live', connecting: true, t3Connected: false, clusters: [] });
 
     // A connected T3 with no threads is an empty T3, not a reason to show the sample.
-    lists = [{ environmentId: 'env-idle', label: 'Laptop', connected: true, threads: [] }];
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', state: 'read', threads: [] }];
     const empty = await scanner.preview({ refresh: true });
     expect(empty).toMatchObject({ source: 'live', t3Connected: true, clusters: [], totals: { userThreads: 0, buriedAsks: 0 } });
     expect(empty.notes.join(' ')).toMatch(/no threads yet/);
@@ -838,16 +850,16 @@ describe('onboarding scan preview', () => {
     reads = false;
     expect(await scanner.preview()).toMatchObject({ source: 'synthetic' });
 
-    const machine = (connected: boolean, threads: string[] = [], label = 'Build server'): MachineThreadList => ({
-      environmentId: 'env-' + label, label, connected, threads: threads.map((id) => ({ id, title: 'Thread ' + id })),
+    const machine = (state: MachineThreadList['state'], threads: string[] = [], label = 'Build server'): MachineThreadList => ({
+      environmentId: 'env-' + label, label, state, threads: threads.map((id) => ({ id, title: 'Thread ' + id })),
     });
     const states: Record<string, { lists: MachineThreadList[]; expect: object }> = {
-      'connecting, nothing listed yet': { lists: [machine(false)], expect: { source: 'live', connecting: true, clusters: [] } },
-      'online and empty': { lists: [machine(true)], expect: { source: 'live', t3Connected: true, totals: { userThreads: 0 } } },
-      'online with a thread': { lists: [machine(true, ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
-      'offline with a thread it sent before': { lists: [machine(false, ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
+      'connecting, nothing listed yet': { lists: [machine('sending')], expect: { source: 'live', connecting: true, clusters: [] } },
+      'online and empty': { lists: [machine('read')], expect: { source: 'live', t3Connected: true, totals: { userThreads: 0 } } },
+      'online with a thread': { lists: [machine('read', ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
+      'offline with a thread it sent before': { lists: [machine('offline', ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
       'online with a thread beside one still connecting': {
-        lists: [machine(true, ['a']), machine(false, [], 'Home lab')], expect: { source: 'live', totals: { userThreads: 1 } },
+        lists: [machine('read', ['a']), machine('sending', [], 'Home lab')], expect: { source: 'live', totals: { userThreads: 1 } },
       },
     };
     for (const [name, state] of Object.entries(states)) {
@@ -868,7 +880,7 @@ describe('onboarding scan preview', () => {
 
   it('never shows the sample while a paired machine is still sending its threads, and never reuses that scan', async () => {
     let lists: MachineThreadList[] = [
-      { environmentId: 'env-new', label: 'Build server', connected: false, threads: [] },
+      { environmentId: 'env-new', label: 'Build server', state: 'sending', threads: [] },
     ];
     const scanner = new OnboardingScanner({
       config: testConfig(),
@@ -884,7 +896,7 @@ describe('onboarding scan preview', () => {
     expect(waiting.notes.join(' ')).not.toMatch(/sample/);
 
     // Its list arrives: the next read, even one that takes a cached answer, shows it.
-    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true,
+    lists = [{ environmentId: 'env-new', label: 'Build server', state: 'read',
       threads: [{ id: 'a', title: 'Fix login' }] }];
     const arrived = await scanner.preview();
     expect(arrived).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
@@ -893,11 +905,23 @@ describe('onboarding scan preview', () => {
 
     // One machine has listed its threads and another is still connecting: the list that arrived is
     // the result, and it names the other, so a machine that stays offline never hides it.
-    lists = [...lists, { environmentId: 'env-lab', label: 'Home lab', connected: false, threads: [] }];
+    lists = [...lists, { environmentId: 'env-lab', label: 'Home lab', state: 'sending', threads: [] }];
     const partial = await scanner.preview({ refresh: true });
     expect(partial).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
     expect(partial.connecting).toBeUndefined();
     expect(partial.notes).toContain('Home lab has not sent its threads yet. Scan again to include them.');
+    // An ordinary read never reuses it either while the other still sends, nor once that one's list is here.
+    expect(await scanner.preview()).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    lists = [lists[0], { ...lists[1], state: 'read', threads: [{ id: 'b', title: 'Tune backups' }] }];
+    expect(await scanner.preview()).toMatchObject({
+      source: 'live', totals: { userThreads: 2 }, machines: [{ name: 'Build server', threads: 1 }, { name: 'Home lab', threads: 1, state: 'read' }],
+    });
+    // A machine that went offline keeps the threads it sent, and an ordinary read says that it is offline.
+    lists = [lists[0], { ...lists[1], state: 'offline' }];
+    expect(await scanner.preview()).toMatchObject({
+      source: 'live', totals: { userThreads: 2 }, machines: [{ state: 'read' }, { name: 'Home lab', threads: 1, state: 'offline' }],
+    });
+    expect((await scanner.preview()).source).toBe('cached');
   });
 
   it('reads again on a refresh while a scan that began before a machine was paired still runs', async () => {
@@ -916,7 +940,7 @@ describe('onboarding scan preview', () => {
     });
     const before = scanner.preview();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true,
+    lists = [{ environmentId: 'env-new', label: 'Build server', state: 'read',
       threads: [{ id: 'a', title: 'Fix login' }] }];
     const after = await scanner.preview({ refresh: true });
     expect(after).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
@@ -942,7 +966,7 @@ describe('onboarding scan preview', () => {
     });
     const before = scanner.preview();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true,
+    lists = [{ environmentId: 'env-new', label: 'Build server', state: 'read',
       threads: [{ id: 'a', title: 'Fix login' }] }];
     // An ordinary read after the pairing, as a screen that opened before it makes, scans again.
     const after = scanner.preview();
@@ -953,10 +977,131 @@ describe('onboarding scan preview', () => {
     expect(await scanner.preview()).toMatchObject({ source: 'cached', totals: { userThreads: 1 } });
 
     // Turned off in Connections: the kept scan, which listed its thread, is not reused.
-    lists = [{ environmentId: 'env-new', label: 'Build server', connected: false, off: true, threads: [] }];
+    lists = [{ environmentId: 'env-new', label: 'Build server', state: 'off', threads: [] }];
     const off = await scanner.preview();
     expect(off).toMatchObject({ source: 'live', t3Connected: false, clusters: [], totals: { userThreads: 0 } });
     expect(off.notes).toContain('Build server is turned off in Connections. Turn it on to include its threads.');
+  });
+
+  it.each([
+    ['another machine', false, 'read', 'offline'], ['this device', true, 'read', 'offline'], ['this device', true, 'offline', 'read'],
+  ] as const)('never keeps a scan that found %s in another state than when it started (%s, %s to %s)', async (_label, thisDevice, first, found) => {
+    const machine = (state: MachineThreadList['state'], label = 'Home lab'): MachineThreadList => ({
+      environmentId: 'env-lab', label, state, thisDevice, threads: [{ id: 'a', title: 'Fix login' }],
+    });
+    let lists = [machine(first)];
+    let drops = true;
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      // The machine changes its state just before the first scan reads its list.
+      machinesSettled: async () => { if (drops) lists = [machine(found)]; drops = false; },
+      cacheTtlMs: 60_000,
+    });
+    expect((await scanner.preview()).machines).toMatchObject([{ state: found }]);
+    // Back in the state it had when that scan started: an ordinary read says so.
+    lists = [machine(first)];
+    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ state: first }] });
+    expect((await scanner.preview()).source).toBe('cached');
+    // Renamed in Connections: an ordinary read has the new name.
+    lists = [machine(first, 'Rack')];
+    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ name: 'Rack' }], clusters: [{ label: 'Rack' }] });
+  });
+
+  it('never names a workspace after a machine that brought no threads', async () => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => [
+        { environmentId: 'env-old', label: 'Mac Mini', state: 'off', threads: [] },
+        { environmentId: 'env-new', label: 'mac-mini', state: 'read', threads: [{ id: 'a', title: 'Fix login' }] },
+      ],
+    });
+    expect((await scanner.preview()).clusters).toMatchObject([{ label: 'mac-mini', threadCount: 1 }]);
+  });
+
+  it.each([['with', true], ['without', false]] as const)('says what a machine that is signed out or turned off needs, %s the history reader', async (_label, reads) => {
+    const machine = (label: string, state: MachineThreadList['state'], threads = 0): MachineThreadList => ({
+      environmentId: 'env-' + label, label, state, threads: Array.from({ length: threads }, (_, n) => ({ id: label + n, title: 'Thread ' + n })),
+    });
+    let lists = [machine('Home lab', 'signed_out')];
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: null }),
+      readerReads: async () => reads,
+      machineThreads: () => lists,
+    });
+    const pairAgain = 'Home lab must be paired again in Connections to include its threads.';
+    // Nothing more comes by itself, so the import step is not told to wait for it.
+    const alone = await scanner.preview();
+    expect(alone).toMatchObject({ source: 'live', t3Connected: reads, totals: { userThreads: 0 } });
+    expect(alone.connecting).toBeUndefined();
+    expect(alone.notes).toEqual([pairAgain]);
+    lists = [machine('Home lab', 'signed_out'), machine('Build server', 'sending')];
+    const beside = await scanner.preview();
+    expect(beside.notes).toContain(pairAgain);
+    expect(beside.notes.join(' ')).not.toMatch(/Home lab(, Build server)? (has|have) not sent/);
+    // It sent its list before: its threads count, and the note on them would be wrong.
+    lists = [machine('Home lab', 'signed_out', 2)];
+    const before = await scanner.preview();
+    expect(before.totals.userThreads).toBe(2);
+    expect(before.notes).not.toContain(pairAgain);
+    lists = [machine('Home lab', 'off')];
+    expect((await scanner.preview()).notes).toEqual(['Home lab is turned off in Connections. Turn it on to include its threads.']);
+  });
+
+  it('leaves this device out while it is turned off in Connections, as the inbox does', async () => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async <T>() => ({ rows: [{ bucket: 'active', n: 12 }] as unknown as T[], error: null }),
+      machineThreads: () => [
+        { environmentId: 'env-lab', label: 'Home lab', state: 'read', threads: [{ id: 'a', title: 'Fix login' }] },
+        { environmentId: 'env-here', label: 'Laptop', thisDevice: true, state: 'off', threads: [] },
+      ],
+    });
+    const preview = await scanner.preview();
+    expect(preview).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    expect(preview.machines).toEqual([
+      { id: 'env-here', name: 'Laptop', thisDevice: true, threads: 0, state: 'off' },
+      { id: 'env-lab', name: 'Home lab', thisDevice: false, threads: 1, state: 'read' },
+    ]);
+    expect(preview.notes).toContain('Laptop is turned off in Connections. Turn it on to include its threads.');
+  });
+
+  it.each([['off', 'read', 'off'], ['on', 'off', 'read']] as const)('goes by whether this device is on when a scan reads the machines, also when it is turned %s meanwhile', async (_label, first, then) => {
+    const device = (state: MachineThreadList['state']): MachineThreadList => ({
+      environmentId: 'env-here', label: 'Laptop', thisDevice: true, state,
+      threads: state === 'off' ? [] : [{ id: 'a', title: 'Fix login' }],
+    });
+    let lists = [device(first)];
+    const runSql = async <T>(query: string) =>
+      query.includes('GROUP BY bucket')
+        ? { rows: [{ bucket: 'active', n: 1 }] as unknown as T[], error: null }
+        : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'Fix login', project_title: 'Alpha' }] as unknown as T[], error: null };
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql,
+      machineThreads: () => lists,
+      machinesSettled: async () => { lists = [device(then)]; },
+      cacheTtlMs: 60_000,
+    });
+    // On, its threads come from the history reader, by project. Off, none of them count.
+    const expected = then === 'off'
+      ? { totals: { userThreads: 0 }, machines: [{ state: 'off', threads: 0 }], clusters: [] }
+      : { totals: { userThreads: 1 }, machines: [{ state: 'read', threads: 1 }], clusters: [{ id: 'ws:alpha' }] };
+    expect(await scanner.preview()).toMatchObject({ source: 'live', ...expected });
+    expect(await scanner.preview()).toMatchObject({ source: 'cached', ...expected });
   });
 
   it('refuses any statement that could write', () => {
@@ -1048,7 +1193,7 @@ function subscription(providerId: string, fiveHourPct: number | null, sevenDayPc
   } as SubscriptionStatus;
 }
 
-describe('maintenance model smart default', () => {
+describe('the plans tidying can run on', () => {
   const providers = [
     provider('busy', 'claudeAgent', ['big-model', 'small-haiku']),
     provider('roomy', 'codex', ['gpt-large', 'gpt-mini']),
@@ -1108,12 +1253,40 @@ describe('maintenance model smart default', () => {
   it('never calls a plan out of room when nobody has its numbers', () => {
     const candidates = build(null, []);
     expect(candidates.filter((c) => c.quota.healthy).map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty']);
-    expect(candidates[0].quota.note).toBe('Pair T3 to see room');
-    const { smartDefault, reason } = chooseSmartDefault(candidates);
-    expect(smartDefault).toEqual({ providerInstanceId: 'busy', model: 'small-haiku', effort: 'low' });
-    expect(reason).not.toMatch(/no subscription|healthy quota/i);
-    expect(reason).toMatch(/cannot see its room yet/);
+    expect(candidates[0].quota).toMatchObject({ headroomPct: null, exhausted: false, note: 'Connect T3 to see room' });
     expect(build([], [])[0].quota.note).toBe('No usage reading yet');
+    // A paired T3 that is only offline is never asked to be paired.
+    const offline = buildMaintenanceCandidates({ providers, t3: null, connected: true, subscriptions: [], canRun });
+    expect(offline[0].quota.note).toBe('No usage reading yet');
+  });
+
+  it('lists the thinking levels of each model, with the lightest one recommended', () => {
+    const [plan] = buildMaintenanceCandidates({
+      providers: [provider('mixed', 'claudeAgent', ['big-model', 'small-haiku'], { models: [
+        { id: 'big-model', label: 'Big', options: [{ id: 'effort', label: 'Effort', defaultValue: 'high', values: [
+          { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] }] },
+        { id: 'small-haiku', label: 'Small', options: [] },
+      ] })],
+      t3: null, subscriptions: [], canRun: () => true,
+    });
+    expect(plan).toMatchObject({ recommendedModel: 'small-haiku', recommendedEffort: null, effortChoices: [] });
+    expect(plan.models).toEqual([
+      { id: 'big-model', label: 'Big', efforts: [{ value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }], recommendedEffort: 'medium' },
+      { id: 'small-haiku', label: 'Small', efforts: [], recommendedEffort: null },
+    ]);
+  });
+
+  it('says when a plan that is out of room has room again, once every full window says so', () => {
+    const at = (kind: 'session' | 'weekly', usedPercent: number, resetsAt: string | null) => ({ kind, label: kind, usedPercent, resetsAt });
+    const resets = (...windows: ReturnType<typeof at>[]) => build([{
+      instanceId: 'busy', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated',
+      limits: { windows, needsUsageAccess: false, unavailable: null },
+    }], [])[0].quota.resetsAt;
+    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 100, '2026-08-04T10:00:00.000Z'))).toBe('2026-08-04T10:00:00.000Z');
+    // A window with room left does not hold it back, and one that does not say when leaves it unknown.
+    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 60, '2026-08-04T10:00:00.000Z'))).toBe('2026-08-01T10:00:00.000Z');
+    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 100, null))).toBeNull();
+    expect(resets(at('session', 40, '2026-08-01T10:00:00.000Z'))).toBeNull();
   });
 
   it('ranks known room first, then unknown room, then low room, then plans that cannot serve', () => {
@@ -1122,26 +1295,6 @@ describe('maintenance model smart default', () => {
     ];
     const ranked = rankPlans(build(t3, [subscription('busy', 80, 40), subscription('empty', 5, 5)]));
     expect(ranked.map((c) => c.providerInstanceId)).toEqual(['empty', 'roomy', 'busy', 'gone']);
-  });
-
-  it('picks the plan with the most room, keeps a working current choice, and always picks one', () => {
-    const candidates = build();
-    expect(chooseSmartDefault(candidates).smartDefault).toEqual({
-      providerInstanceId: 'roomy',
-      model: 'gpt-mini',
-      effort: 'low',
-    });
-    expect(chooseSmartDefault(candidates).reason).toMatch(/most room left \(70%\)/);
-    expect(chooseSmartDefault(candidates, { provider: 'busy', model: 'big-model', effort: 'high' })).toMatchObject({
-      smartDefault: { providerInstanceId: 'busy', model: 'big-model', effort: 'high' },
-      reason: expect.stringMatching(/plan you already use/),
-    });
-    // A current choice that cannot serve is not kept.
-    expect(chooseSmartDefault(candidates, { provider: 'empty', model: 'x-model', effort: null }).smartDefault?.providerInstanceId).toBe('roomy');
-    const unhealthy = candidates.filter((c) => !c.quota.healthy);
-    expect(chooseSmartDefault(unhealthy).smartDefault?.providerInstanceId).toBe('empty');
-    expect(chooseSmartDefault(unhealthy).reason).toMatch(/No plan can tidy right now/);
-    expect(chooseSmartDefault([])).toMatchObject({ smartDefault: null, reason: expect.stringMatching(/No T3 subscription on this machine/) });
   });
 });
 
@@ -1335,7 +1488,7 @@ describe('onboarding API', () => {
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         tailscaleUrl: 'https://box.example.ts.net',
-        quietHoursPkt: { start: 22, end: 7 },
+        quietHours: { enabled: true, start: '22:00', end: '07:00', timezone: 'Asia/Karachi' },
       },
     });
 
@@ -1411,13 +1564,14 @@ describe('onboarding API', () => {
     expect(done.json()).toMatchObject({ applied: true, applyError: null, state: { status: 'completed', shouldAutoStart: false } });
     const automation = (await inject('GET', '/api/automation/settings')).json().settings;
     expect(automation).toMatchObject({ provider: 'slot', model: 'small-model', effort: 'low' });
-    expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
-    expect((await inject('GET', '/api/snapshot')).json().pushStatus.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    const inForce = async () => (await inject('GET', '/api/snapshot')).json().pushStatus;
+    const saved = { enabled: true, start: '23:00', end: '06:00', timezone: 'Asia/Karachi' };
+    expect(await inForce()).toMatchObject({ settings: { quietHours: saved }, quietHoursPkt: { start: 23, end: 6 } });
 
     const replay = (await inject('POST', '/api/onboarding/reset')).json().state;
     expect(replay).toMatchObject({ status: 'not_started', shouldAutoStart: true, currentStep: 1 });
     expect(replay.committedPreferences.maintenanceModel.model).toBe('small-model');
-    expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    expect(await inForce()).toMatchObject({ settings: { quietHours: saved } });
 
     const finished = await inject('POST', '/api/onboarding/complete', {
       preferences: {
@@ -1438,7 +1592,7 @@ describe('onboarding API', () => {
     });
     expect(res.json().state).toMatchObject({ status: 'skipped', committedPreferences: null });
     expect((await inject('GET', '/api/automation/settings')).json().settings.provider).toBe(before.provider);
-    expect(server.config.quietHoursPkt).toEqual({ start: 22, end: 7 });
+    expect((await inject('GET', '/api/snapshot')).json().pushStatus.settings.quietHours).toMatchObject({ enabled: true, start: '22:00', end: '07:00' });
   });
 
   it('previews the import read-only, with a sample when T3 is absent', async () => {

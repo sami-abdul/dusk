@@ -30,8 +30,11 @@ const ASK = {};
 
 const q = (value) => JSON.stringify(value);
 
-/** True while at least one queue row is laid out, which on a phone means the queue is showing. */
-const QUEUE_ON_SCREEN = `Array.from(document.querySelectorAll('[data-queue-row]')).some((n) => n.getClientRects().length > 0)`;
+/** True while a queue row can be pressed, which on a phone means no card lies over the queue. */
+const QUEUE_ON_SCREEN = `Array.from(document.querySelectorAll('[data-queue-row]')).some((n) => {
+  const box = n.getBoundingClientRect();
+  return box.height > 0 && n.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+})`;
 
 /** True when no workstream title wraps: a squeezed card header breaks its title over two lines. */
 const ONE_LINE_STREAM_TITLES = `(() => {
@@ -390,6 +393,35 @@ async function main() {
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
     });
 
+    await section('queue: the next card opens after Done, and a tab or a reload keeps the place', async () => {
+      const ids = await js(`[...document.querySelectorAll('[data-queue-row]')].map((n) => n.getAttribute('data-card-id'))`);
+      const heights = `[...document.querySelectorAll('[data-queue-row]')].map((n) => n.getBoundingClientRect().height)`;
+      const isOpen = (id) => `(() => {
+        const row = document.querySelector('[data-queue-row][aria-current="true"]');
+        const list = row?.closest('[role="tabpanel"]').getBoundingClientRect();
+        const box = row?.getBoundingClientRect();
+        return row?.getAttribute('data-card-id') === ${q(id)} && box.top >= list.top && box.bottom <= list.bottom &&
+          document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(id)};
+      })()`;
+      // A short window: only the first rows fit, so the row of the open card has to be brought into view.
+      await cdp.setViewport({ width: 1100, height: 420, scale: 1 });
+      await openCard(ids[0]);
+      const before = await js(heights);
+      await openCard(ids[2]);
+      equal(await js(heights), before, 'the open row is as high as the others');
+      await cdp.press('e');
+      await until(isOpen(ids[3]), 'the next card in the list opens after Done, with its row in view');
+      await cdp.clickText('Undo');
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+      await cdp.selectTab('Closed', '[data-inbox-queue]');
+      await waitText('Completed staging verification', 'done card');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+      await until(isOpen(ids[3]), 'Open comes back with the same card');
+      await browser.navigate(synthetic.baseUrl);
+      await until(isOpen(ids[3]), 'a reload comes back to the same card');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+    });
+
     await section('reload: missing attachments stay visible above four decisions and quota stays quiet', async () => {
       await cdp.setViewport({ width: 1376, height: 836, scale: 1 });
       const reminder = { askMessageId: ASK.urgent, attachments: [{ name: 'rehearsal.csv', status: 'ready' }] };
@@ -504,7 +536,7 @@ async function main() {
       check(rows[0].proposal.startsWith('Agent will, once you approve: Run the production cutover at 22:00 PKT'), 'an irreversible default waits for approval');
       check(rows[1].proposal.startsWith('Agent will: Show "Scheduled maintenance, back by 22:30 PKT"'), 'a safe default is quoted exactly');
       check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then review retention'), 'the third default is quoted exactly');
-      equal(rows[3].proposal, 'No default. Agent waits.', 'an item with no default says so');
+      equal(rows[3].proposal, 'The agent waits for your answer.', 'an item with no default says so');
       equal(rows.map((r) => r.choices), [
         ['approve', 'override', 'hold'],
         ['default', 'override', 'hold'],
@@ -816,15 +848,72 @@ async function main() {
       await sleep(500);
       await noOverflow('phone card');
       check(await js(`(() => { const b = document.querySelector('[aria-label="Back to Needs you"]'); return Boolean(b) && b.getClientRects().length > 0; })()`), 'a phone card has a way back to the queue');
-      const phone = await js(`(() => {
-        const field = document.querySelector('[data-prompt-composer] textarea').getBoundingClientRect();
-        const tabs = Array.from(document.querySelectorAll('[data-nav="inbox"]')).find((n) => n.getClientRects().length > 0).getBoundingClientRect();
-        return { fieldBottom: field.bottom, fieldHeight: field.height, tabsTop: tabs.top, height: window.innerHeight };
-      })()`);
-      check(phone.fieldHeight > 0 && phone.fieldBottom <= phone.tabsTop + 1, 'the reply field sits above the tab bar');
-      check(phone.tabsTop < phone.height, 'the tab bar is on screen');
+      const cardOnPhone = `(() => {
+        const card = document.querySelector('section[aria-label="Card"]');
+        const field = card.querySelector('[data-prompt-composer] textarea').getBoundingClientRect();
+        const onTop = (y) => card.contains(document.elementFromPoint(window.innerWidth / 2, y));
+        return {
+          bottom: card.getBoundingClientRect().bottom, height: window.innerHeight, covers: onTop(12) && onTop(card.getBoundingClientRect().bottom - 12),
+          fieldHeight: field.height, fieldBottom: field.bottom, talk: card.querySelector('[role="region"]').clientHeight,
+          bars: Array.from(document.querySelectorAll('[data-topbar], [data-tabbar]')).filter((n) => n.getClientRects().length > 0).map((n) => n.inert),
+        };
+      })()`;
+      let phone = await js(cardOnPhone);
+      check(phone.covers && phone.bottom === phone.height, 'an open card covers the whole phone');
+      equal(phone.bars, [true, true], 'the bars behind it take no focus');
+      check(phone.fieldHeight > 0 && phone.fieldBottom <= phone.height, 'the reply field ends inside the screen');
+      check(phone.talk >= 560, `the conversation has most of the screen, ${phone.talk}px`);
       await cdp.click('[aria-label="Back to Needs you"]', 'back');
       await until(QUEUE_ON_SCREEN, 'queue back on the phone');
+      equal(await js(`document.querySelector('[data-tabbar]').inert`), false, 'the tab bar works again on the list');
+
+      // A keyboard covers the page instead of shrinking it, and only the visual viewport tells
+      await js(`(() => {
+        const view = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, scale: 1 });
+        Object.defineProperty(window, 'visualViewport', { value: view, configurable: true });
+        window.keyboard = (px) => { view.height = 844 - px; view.dispatchEvent(new Event('resize')); };
+        return true;
+      })()`);
+      await openCard(CARD.artifacts);
+      await sleep(500);
+      await js(`window.keyboard(336), true`);
+      await until(`document.querySelector('section[aria-label="Card"]').getBoundingClientRect().bottom === 508`, 'the card ends at the keyboard');
+      phone = await js(cardOnPhone);
+      check(phone.fieldHeight > 0 && phone.fieldBottom <= 508, 'the reply field stays above the keyboard');
+      await js(`window.keyboard(0), delete window.visualViewport`);
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await until(QUEUE_ON_SCREEN, 'queue back after the keyboard');
+
+      // Everything but Done stands behind More, at the size of a thumb
+      await openCard(CARD.artifacts);
+      await cdp.click('[data-card-more]', 'More');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-phone-sheet] [data-action="hide"]'))`, 'the sheet with the other actions');
+      await sleep(400);
+      const thumbs = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] a, [data-card-header] button')).filter((n) => n.getBoundingClientRect().height < 43.5).map((n) => n.innerText || n.getAttribute('aria-label'))`);
+      equal(thumbs, [], 'every action of a card is at least 44px high');
+      await noOverflow('phone sheet');
+      await cdp.click('[data-phone-sheet] [data-action="hide"]', 'Hide this card');
+      await cdp.waitFor(`document.querySelectorAll('[data-phone-sheet]').length === 1 && Boolean(document.querySelector('[data-phone-sheet] input[aria-label="Reason"]'))`, 'the sheet that hides the card');
+      await sleep(400);
+      const small = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] input')).filter((n) => n.getBoundingClientRect().height < 43.5).length`);
+      equal(small, 0, 'its fields and buttons are at least 44px high');
+      await cdp.click('[data-phone-sheet] [aria-label="Close"]', 'close the sheet');
+      await cdp.waitFor(`!document.querySelector('[data-phone-sheet]')`, 'sheet closed');
+
+      // Turning a small tablet changes the layout in the middle of a sentence
+      const typing = `document.activeElement === document.querySelector('[data-prompt-composer] textarea')`;
+      check(await focusOn('[data-prompt-composer] textarea'), 'the reply field takes the focus');
+      await cdp.setViewport({ width: 1024, height: 744, scale: 2, mobile: true });
+      await until(`!document.querySelector('[data-covers-phone]')`, 'the wide layout');
+      await sleep(200);
+      check(await js(typing), 'the caret stays in the reply field on the wide side');
+      await cdp.setViewport({ width: 744, height: 1024, scale: 2, mobile: true });
+      await until(`Boolean(document.querySelector('[data-covers-phone]'))`, 'the phone layout');
+      await sleep(200);
+      check(await js(typing), 'and when it is turned back');
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await until(QUEUE_ON_SCREEN, 'queue back after the sheet');
 
       // A draft whose card is selected while the queue covers it is laid out hidden. Its field
       // has no size to measure then, and used to stay shut when the card was opened.
@@ -960,6 +1049,8 @@ async function main() {
       await cdp.click('[data-show-all-contexts]', 'Show all contexts');
       await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all contexts brings every one back');
       await waitBadge('inbox', alpha + beta + 1);
+      // A wide window shows the list next to the card. A phone would show the card that the reload above brought back.
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('inbox');
       await until(QUEUE_ON_SCREEN, 'the queue is back');
     });

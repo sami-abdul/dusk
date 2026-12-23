@@ -70,7 +70,8 @@ export const shellThread = z.object({
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
   createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(),
-  activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(), latestRunStartedAt: z.string().nullish(),
+  activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
+  latestRunStartedAt: z.string().nullish(), latestRunCompletedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
   latestUserAuthoredMessageAt: z.string().nullish(),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
@@ -86,7 +87,12 @@ export const provider = z.object({
 });
 export type Provider = z.infer<typeof provider>;
 export const runtimeRequest = pending.extend({ status: z.string() });
-export const run = z.object({ id: threadId, status: z.string(), startedAt: z.string().nullish() });
+export const run = z.object({
+  id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
+  /** The message that started the run. T3 lists it after it stopped sending the message itself. */
+  userMessageId: z.string().nullish(),
+});
+export type Run = z.infer<typeof run>;
 export const projection = z.object({
   // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
   thread: shellThread.pick({
@@ -96,21 +102,31 @@ export const projection = z.object({
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
 });
+export type Projection = z.infer<typeof projection>;
+/**
+ * T3's number of a message. It counts everything that happens on a machine, so of a row of T3's list and
+ * a message of the thread itself it says which one is older. A T3 that sends no number is taken at its word.
+ */
+export const sequence = z.number().optional().catch(undefined);
 export const streamEvent = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('snapshot'), threads: z.array(shellThread) }),
-  z.object({ type: z.literal('thread.updated'), thread: shellThread }),
+  // T3's full thread list. `unread` names the threads it holds in a row that could not be read: they
+  // did not leave the list, so what is known of them stays.
+  z.object({ type: z.literal('snapshot'), threads: z.array(shellThread), unread: z.array(threadId).optional() }),
+  z.object({ type: z.literal('thread.updated'), thread: shellThread, sequence }),
   z.object({ type: z.literal('thread.removed'), threadId }),
   z.object({ type: z.literal('catalog'), providers: z.array(provider) }),
   z.object({ type: z.literal('message.updated'), threadId, message }),
-  z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest }),
-  z.object({ type: z.literal('run.updated'), threadId, run }),
+  z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
+  z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
-  z.object({ type: z.literal('projection'), threadId, projection }),
+  z.object({ type: z.literal('projection'), threadId, projection, sequence }),
 ]);
 export type StreamEvent = z.infer<typeof streamEvent>;
 export class HostError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
+/** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
+export class UnknownOutcome extends HostError {}
 export class AuthError extends HostError {
   constructor() { super('T3 rejected the session. Pair this machine again.', 403); }
 }

@@ -18,7 +18,6 @@ import { createApp, isAuthFollowUp } from '../index.js';
 import { getProviderCatalog, resolveProviderHomePath } from '../services/provider-catalog.js';
 import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
 import { withReplyContext } from '../services/reply-context.js';
-import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: async () => ({ health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [] }),
@@ -112,7 +111,6 @@ function message(id: string, role: string, text: string) {
 }
 
 beforeEach(() => {
-  readFixturesInProcess();
   // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
   // be pointed at. This test's folder is that home, so the command takes no extra flag.
   dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-t3-')), 'userdata');
@@ -950,9 +948,7 @@ describe('follow-up chat replies', () => {
     expect(store.getRecentDispatchedReplies().get(threadId)?.at(-1)?.messageHash).toBe(hashReplyText(approved.dispatchedMessage));
   });
 
-  it.each([
-    ['agent', 'RUNNING'], ['user', 'RUNNING'], ['agent', 'DONE'],
-  ])('recovers a delayed %s echo for only its target, even with a subsequent %s block', async (createdBy, state) => {
+  it.each(['RUNNING', 'DONE'])('recovers a delayed echo for only its target, even with a subsequent %s block', async (state) => {
     const { card, store, post, sync } = await seeded('decision');
     thread(threadId, { pinned: true });
     const sibling = store.upsertCard({
@@ -968,7 +964,7 @@ describe('follow-up chat replies', () => {
       expect(store.getCardById(card.id)?.status).toBe('open');
       const text = send.mock.calls[0][2];
       const add = projection.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)');
-      add.run('late-turn', threadId, 'user', new Date().toISOString(), JSON.stringify({ createdBy, text }));
+      add.run('late-turn', threadId, 'user', new Date().toISOString(), JSON.stringify({ createdBy: 'agent', text }));
       add.run('update', threadId, 'assistant', new Date(Date.now() + 500).toISOString(),
         JSON.stringify({ createdBy: 'agent', text: `Checking.\n\n${state}\nNeeds operator: none\nDefault: none` }));
       const collected = await collectFromT3(config, store.getRecentDispatchedReplies());

@@ -1,4 +1,4 @@
-import type { WorkspaceDefinition } from '@dusk/shared/types';
+import type { QuietHoursConfig, WorkspaceDefinition } from '@dusk/shared/types';
 
 // The API contracts live in the shared package. Only host settings are defined here.
 export type * from '@dusk/shared/types';
@@ -12,6 +12,12 @@ export interface RuntimeConfig {
   port: number;
   host: string;
   tailscaleUrl: string;
+  /**
+   * Tailscale logins of other people whose devices may open a copy that has no access token. The owner's
+   * own devices need no entry, unless this machine carries a tag. Then they need one too, except on a
+   * tailnet that carries the owner's login as its name and lists nobody else.
+   */
+  tailscaleUsers?: string[];
   apiToken: string | null;
   t3EnvironmentId: string;
   /**
@@ -64,7 +70,8 @@ export interface RuntimeConfig {
   excludeThreadTitlePatterns: string[];
   metaThreadTitlePatterns: string[];
   prReviewerRules: PrReviewerRule[];
-  quietHoursPkt: { start: number; end: number };
+  /** When only urgent cards alert, until the person saves hours of their own. */
+  quietHours: QuietHoursConfig;
   mediaRoots?: string[];
   workspaces: WorkspaceDefinition[];
 }

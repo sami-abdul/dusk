@@ -16,12 +16,13 @@ import {
   parseStoredDraft,
   pendingRows,
   previewReply,
-  proposalLead,
+  proposalLine,
   readAnswered,
   readRevisions,
   reconcileDecisionDraftAfterConflict,
   remainingAfter,
   rowDraftStaleReason,
+  rowDue,
   safeDefaultRows,
   selectSafeDefaults,
   sendSummary,
@@ -58,18 +59,50 @@ describe('row models', () => {
     const [safe, irreversible, open] = buildRowModels(mixed);
     expect(safe.accept).toBe('default');
     expect(choicesFor(safe)).toEqual(['default', 'override', 'hold']);
-    expect(proposalLead(safe)).toBe('Agent will:');
+    expect(proposalLine(safe)).toEqual({ lead: 'Agent will:', text: 'Use three retries' });
 
     expect(irreversible.accept).toBe('approve');
     expect(choicesFor(irreversible)).toEqual(['approve', 'override', 'hold']);
-    expect(proposalLead(irreversible)).toBe('Agent will, once you approve:');
+    expect(proposalLine(irreversible)).toEqual({ lead: 'Agent will, once you approve:', text: 'Drop it tonight' });
 
     expect(open.accept).toBeNull();
     expect(open.hasDefault).toBe(false);
     expect(choicesFor(open)).toEqual(['override', 'hold']);
     expect(choicesFor(open).map((choice) => CHOICE_LABELS[choice])).toEqual(['Override', 'Defer']);
     expect(CHOICE_LABELS.default).toBe('Approve default');
-    expect(proposalLead(open)).toBe('No default. Agent waits.');
+    expect(proposalLine(open)).toEqual({ lead: 'The agent waits for your answer.', text: null });
+  });
+
+  it.each([
+    ['wait, because a sent message cannot be taken back', 'The agent waits for your answer: a sent message cannot be taken back.'],
+    ['Wait. The domain cannot be returned.', 'The agent waits for your answer. The domain cannot be returned.'],
+    ['wait until 18:00, then use the small plan', 'If you do not answer: wait until 18:00, then use the small plan'],
+    ['wait', 'The agent waits for your answer.'],
+    [undefined, 'The agent waits for your answer.'],
+  ])('says why the agent waits: %s', (defaultNote, line) => {
+    const [row] = buildRowModels(card([item('Merge pull request 214?', { defaultAction: '', hasDefault: false, defaultNote })]));
+    const { lead, text } = proposalLine(row);
+    expect([lead, text].filter(Boolean).join(' ')).toBe(line);
+    expect(choicesFor(row)).toEqual(['approve', 'override', 'hold']);
+  });
+
+  it('shows a deadline as the list does, in the time of the person who looks', () => {
+    const now = Date.parse('2026-12-23T14:00:00.000Z');
+    const [timed, dayOnly, urgent, open, bare] = buildRowModels(card([
+      item('A', { deadlinePkt: '22:05 PKT', deadlineAt: '2026-12-23T17:05:00.000Z' }),
+      item('B', { deadlinePkt: 'Friday', deadlineAt: '2026-12-25T13:00:00.000Z' }),
+      item('C', { deadlinePkt: 'Now', deadlineAt: null }),
+      item('D'),
+      item('E', { deadlinePkt: '22:05 PKT' }),
+    ]));
+    const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' }).format(Date.parse('2026-12-23T17:05:00.000Z'));
+    expect(rowDue(timed, now)?.label).toMatch(new RegExp(`^Due \\w+ ${clock}$`));
+    expect(rowDue(timed, now)?.label).not.toContain('PKT');
+    expect(rowDue(timed, Date.parse('2026-12-23T19:05:00.000Z'))?.label).toBe('Overdue 2h');
+    expect(rowDue(dayOnly, now)?.label).toBe('Due 25 Dec');
+    expect(rowDue(urgent, now)?.label).toBe('Now');
+    expect(rowDue(open, now)).toBeNull();
+    expect(rowDue(bare, now)).toBeNull();
   });
 
   it.each([

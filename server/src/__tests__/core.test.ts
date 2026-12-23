@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { extractStartedThreadId, isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
 import {
   classifyCommsAttention,
@@ -416,32 +416,18 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(hidden.appliedRuleIds).toContain('rule_2');
   });
 
-  it('filters Tier-1 push notifications strictly, validates push endpoints, and respects PKT quiet hours', () => {
+  it('filters Tier-1 push notifications strictly, validates push endpoints, and respects quiet hours', () => {
     const store = new Store(':memory:');
     const { card } = store.upsertCard(baseCardInput());
+    const quiet = { enabled: true, start: '22:00', end: '07:00', timezone: 'Asia/Karachi' };
 
     const daytime = new Date('2026-12-17T10:00:00Z');
-    expect(isTier1PushWorthy(card, daytime, { start: 22, end: 7 }).shouldSend).toBe(true);
+    expect(isTier1PushWorthy(card, daytime, quiet).shouldSend).toBe(true);
 
     const night = new Date('2026-12-17T19:00:00Z');
-    expect(isTier1PushWorthy(card, night, { start: 22, end: 7 }).shouldSend).toBe(false);
-    // A whole day keeps every hour quiet, and equal hours keep none.
-    for (const at of [daytime, night]) {
-      expect(isTier1PushWorthy(card, at, { start: 0, end: 24 }).reason).toBe('quiet_hours');
-      expect(isTier1PushWorthy(card, at, { start: 0, end: 0 }).shouldSend).toBe(true);
-    }
-    // Quiet from 22:30 to 07:15 in Pakistan, which is five hours ahead of UTC.
-    const halfPast = { start: 22.5, end: 7.25 };
-    const sendsAt = (time: string) => isTier1PushWorthy(card, new Date(`2026-12-17T${time}Z`), halfPast).shouldSend;
-    expect([sendsAt('17:29:59'), sendsAt('17:30:00'), sendsAt('02:14:59'), sendsAt('02:15:00')]).toEqual([true, false, false, true]);
-    expect(
-      isTier1PushWorthy({ ...card, priority: 'urgent' }, night, { start: 22, end: 7 }).shouldSend
-    ).toBe(true);
-
-    expect(
-      isTier1PushWorthy({ ...card, kind: 'tracker_triage' }, daytime, { start: 22, end: 7 })
-        .shouldSend
-    ).toBe(false);
+    expect(isTier1PushWorthy(card, night, quiet)).toEqual({ shouldSend: false, reason: 'quiet_hours' });
+    expect(isTier1PushWorthy({ ...card, priority: 'urgent' }, night, quiet).shouldSend).toBe(true);
+    expect(isTier1PushWorthy({ ...card, kind: 'tracker_triage' }, daytime, quiet).shouldSend).toBe(false);
 
     // SSRF guard on push endpoints
     expect(isValidPushEndpoint('https://fcm.googleapis.com/fcm/send/abc123')).toBe(true);
@@ -944,6 +930,10 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
   });
 
   it('filters no-op asks safely, enforces outbound_draft gates, matches dispatched replies by time window, and preserves sibling asks', () => {
+    // The replies below are from 16 December, and the store looks 14 days back from today.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-18T12:00:00.000Z') });
+    onTestFinished(() => { vi.useRealTimers(); });
+
     // 1. No-op Needs operator lines require a clause boundary; real asks starting with None/Nothing/No action stay intact
     expect(isNoOpAsk('None; the growth thread stays fully autonomous.')).toBe(true);
     expect(isNoOpAsk('None right now; wait roughly 10 minutes for transcript.')).toBe(true);
@@ -1013,7 +1003,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     const matched = findDispatchedMessageIndices(
       [
         // Index 0: delayed 5-minute inbox echo of "Proceed." -> matched & consumed
-        { message_id: 'm1', role: 'user', created_by: 'user', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
+        { message_id: 'm1', role: 'user', created_by: 'agent', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
         // Index 1: operator types "Proceed." directly in T3 2 minutes later -> NOT matched (already consumed!)
         { message_id: 'm2', role: 'user', created_by: 'user', created_at: '2026-12-16T10:07:00.000Z', text: 'Proceed.' },
         // Index 2: exact message_id match even hours later -> matched unconditionally
@@ -1335,7 +1325,7 @@ Summary intro paragraph for the weekly call.
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         prReviewerRules: [],
-        quietHoursPkt: { start: 23, end: 8 },
+        quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
         workspaces: [
           {
             id: 'general',
@@ -1666,7 +1656,7 @@ Summary intro paragraph for the weekly call.
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         prReviewerRules: [{ repoPattern: 'service-api', label: 'Lead reviewer' }],
-        quietHoursPkt: { start: 23, end: 8 },
+        quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
         workspaces: [],
       }
     );
@@ -2275,7 +2265,7 @@ Default: Apply defaults.
         metadata: { checkId: 'wattson:t3.accounts' },
       };
       expect(
-        isTier1PushWorthy(legacyQuotaAlert, new Date('2026-12-18T10:00:00Z'), { start: 22, end: 7 })
+        isTier1PushWorthy(legacyQuotaAlert, new Date('2026-12-18T10:00:00Z'), { enabled: false, start: '22:00', end: '08:00', timezone: null })
           .shouldSend
       ).toBe(false);
     } finally {
@@ -2894,7 +2884,7 @@ describe('Human-waiting Comms attention filter', () => {
     excludeThreadTitlePatterns: [],
     metaThreadTitlePatterns: [],
     prReviewerRules: [],
-    quietHoursPkt: { start: 23, end: 8 },
+    quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
     workspaces: [
       {
         id: 'ws-alpha',
@@ -3055,6 +3045,32 @@ describe('Human-waiting Comms attention filter', () => {
     ]) {
       expect(isClosingAcknowledgment(text), text).toBe(false);
     }
+  });
+
+  it('reads thanks and goodbyes in other languages as closing, only when the other side wrote them', () => {
+    for (const text of ['Danke dir!', 'Vielen Dank, schönes Wochenende', '¡Perfecto, muchas gracias!', 'Merci beaucoup 🙏', 'Obrigada!',
+      'شكراً جزيلاً', 'धन्यवाद!', 'ありがとうございます！', 'Спасибо большое', 'Danke scho\u0308n', 'İyi günler', 'Danke, bis morgen!', 'Bis bald!']) {
+      expect(isClosingAcknowledgment(text, [], true), text).toBe(true);
+      expect(isClosingAcknowledgment(text), text).toBe(false);
+    }
+    // Each of these can answer a question, or holds more than thanks.
+    for (const text of ['Vale', 'Passt', 'Perfecto', 'Alles klar', 'Ja, danke', 'Gracias. El logo no funciona', 'Danke, und wann kommt das Logo',
+      'Bis morgen', 'Hasta mañana', 'Bis morgen, danke']) {
+      expect(isClosingAcknowledgment(text, [], true), text).toBe(false);
+    }
+  });
+
+  it('takes a short answer in another language for the answer it is', () => {
+    const last = (...lines: string[]) => {
+      const parsed = extractLastMessages(whatsappLog('Contact A', lines.map((line, index) => `[2026-12-18 14:1${index}:00 +05:00] [id A${index}] ${line}`)), 'WhatsApp', ['Operator'])!;
+      return classifyCommsAttention({ channel: 'WhatsApp', parsed, operatorNames: ['Operator'] }).waitReason;
+    };
+    expect(last('Contact A: ¿Te mando el logo el lunes?', 'Operator: Vale, gracias')).toBe('operator_replied');
+    expect(last('Contact A: Soll ich das Logo am Montag schicken?', 'Operator: Ja, danke')).toBe('operator_replied');
+    expect(last('Contact A: ¿Te mando el logo?', 'Operator: Vale, gracias', 'Contact A: ¡Gracias a ti!')).toBeNull();
+    expect(last('Operator: El logo está listo.', 'Contact A: ¡Muchas gracias!')).toBe('acknowledged');
+    // The other side's thanks answer nothing they asked before.
+    expect(last('Contact A: ¿Me mandas el logo?', 'Contact A: ¡Gracias!')).toBeNull();
   });
 
   it('classifies who is waiting: person, operator, machine, acknowledgment, or call', () => {

@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { consentFor, mergePreferences as mergeDraft } from '@dusk/shared/types';
+import { consentFor, mergePreferences as mergeDraft, onboardingStepNumber } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
+import { EARLIER_QUIET_ZONE } from './quiet-hours.js';
 import {
   ONBOARDING_STEP_COUNT,
   alertPreferencesSchema,
@@ -144,6 +145,11 @@ function parseStoredPreferences(json: string | null): OnboardingPreferences | nu
   }
 }
 
+/** The same choices with no tidying plan and no agreement to one. */
+function withoutPlan(preferences: OnboardingPreferences): OnboardingPreferences {
+  return { ...preferences, maintenanceModel: null, maintenanceConsent: null };
+}
+
 /** Applies a partial edit with the browser's own rule, then validates the result. */
 export function mergePreferences(
   base: OnboardingPreferences,
@@ -152,19 +158,9 @@ export function mergePreferences(
   return onboardingPreferencesSchema.parse(mergeDraft(base, patch));
 }
 
-/** Which committed alert toggle governs a card kind. Kinds without a toggle are always allowed. */
+/** Whether the switch for a card of this kind is on: one for failures, one for whatever waits for the person. */
 export function alertAllows(alerts: AlertSettings['alerts'], kind: CardKind): boolean {
-  switch (kind) {
-    case 'decision':
-    case 'auth_grant':
-    case 'outbound_draft':
-      return alerts.humanBlockingAsks;
-    case 'failed_run':
-    case 'connector_alert':
-      return alerts.urgentFailures;
-    default:
-      return true;
-  }
+  return kind === 'failed_run' || kind === 'connector_alert' ? alerts.urgentFailures : alerts.humanBlockingAsks;
 }
 
 // No 0/O, 1/I/L: the code is read off a screen and typed on a phone.
@@ -202,11 +198,12 @@ export interface OnboardingStoreOptions {
 
 /** Set once committed quiet hours without a zone have been pinned to the zone earlier builds read. */
 const QUIET_ZONE_PINNED_KEY = 'onboarding_quiet_zone_pinned';
-/** The zone earlier builds read quiet hours in when none was saved. */
-const EARLIER_QUIET_ZONE = 'Asia/Karachi';
+
+/** Set once saved progress has been counted in six screens. Earlier builds had five, without tidying. */
+const TIDYING_STEP_KEY = 'onboarding_tidying_step';
 
 /**
- * Onboarding progress and the operator's choices. It owns its own two tables, and one marker in
+ * Onboarding progress and the operator's choices. It owns its own two tables, and two markers in
  * kv_meta, and never writes any other table, so replaying onboarding cannot disturb live inbox data.
  */
 export class OnboardingStore {
@@ -219,6 +216,7 @@ export class OnboardingStore {
     this.now = options.now ?? (() => new Date());
     this.migrate();
     this.pinEarlierQuietZone();
+    this.makeRoomForTidying();
     this.ensureRow(options.autoStartFreshInstall ?? true);
   }
 
@@ -279,6 +277,32 @@ export class OnboardingStore {
         this.db.prepare('UPDATE onboarding_state SET committed_json = ? WHERE id = 1').run(JSON.stringify(pinned));
       }
       this.store.setMeta(QUIET_ZONE_PINNED_KEY, '1');
+    });
+  }
+
+  /**
+   * Earlier builds had five screens and picked the tidying plan for the person on the import screen.
+   * Progress they saved is counted in six screens, once. An unfinished setup loses that plan, which
+   * nobody chose, and one that had gone past the import screen continues at the tidying screen. A
+   * finished or skipped setup keeps its state and its choices, and only its screen number moves.
+   */
+  private makeRoomForTidying(): void {
+    if (this.store.getMeta(TIDYING_STEP_KEY) !== null) return;
+    this.store.transaction(() => {
+      const row = this.db.prepare('SELECT status, current_step, draft_json FROM onboarding_state WHERE id = 1').get() as
+        | Pick<StateRow, 'status' | 'current_step' | 'draft_json'>
+        | undefined;
+      if (row) {
+        const tidying = onboardingStepNumber('tidying');
+        const step = Number(row.current_step);
+        const left = row.status === 'completed' || row.status === 'skipped';
+        const draft = parseStoredPreferences(String(row.draft_json)) ?? defaultOnboardingPreferences();
+        this.db.prepare('UPDATE onboarding_state SET current_step = ?, draft_json = ? WHERE id = 1').run(
+          step < tidying ? step : left ? Math.min(step + 1, ONBOARDING_STEP_COUNT) : tidying,
+          left ? String(row.draft_json) : JSON.stringify(withoutPlan(draft))
+        );
+      }
+      this.store.setMeta(TIDYING_STEP_KEY, '1');
     });
   }
 
@@ -421,7 +445,9 @@ export class OnboardingStore {
 
   /**
    * Starts onboarding over from the first screen and opens it on next load. The draft restarts
-   * from the committed choices, which stay in force until the operator completes again.
+   * from the committed choices, which stay in force until the operator completes again. The tidying
+   * plan alone is left out: the person picks one on its screen again, and until they finish the plan
+   * in use goes on running.
    */
   reset(): OnboardingRecord {
     return this.store.transaction(() => {
@@ -431,7 +457,7 @@ export class OnboardingStore {
         status: 'not_started',
         currentStep: 1,
         autoStart: true,
-        preferences: current.committedPreferences ?? defaultOnboardingPreferences(),
+        preferences: withoutPlan(current.committedPreferences ?? defaultOnboardingPreferences()),
         completedAt: null,
       });
       return this.read();

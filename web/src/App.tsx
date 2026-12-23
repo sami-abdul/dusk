@@ -31,6 +31,7 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
+import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
@@ -44,9 +45,13 @@ import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { NotLetIn } from '@/components/NotLetIn';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useLock } from '@/hooks/useLock';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -311,7 +316,11 @@ export function App() {
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
-  const [selectedWorkspace, setWorkspaceFilter] = useState('all');
+  // A link opens its card in whichever workspace it is. A reload comes back to the last one.
+  const [selectedWorkspace, setWorkspaceFilter] = useState(() =>
+    new URLSearchParams(window.location.search).has('card') ? 'all' : (recallList().workspace ?? 'all')
+  );
+  useEffect(() => rememberList({ workspace: selectedWorkspace }), [selectedWorkspace]);
   // Derive the effective filter before children render so they never see a transient empty queue.
   const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
@@ -328,12 +337,21 @@ export function App() {
     const id = new URLSearchParams(window.location.search).get('card');
     return id ? { cardId: id, nonce: 1 } : null;
   });
+  // A link's `?card=` stays until the Inbox has opened that card, so a reload during a slow start still
+  // leads to it. After that it would override the card that is open at a later reload.
+  useEffect(() => {
+    if (jumpRequest) return;
+    const href = withoutParams(window.location.href, ['card']);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  }, [jumpRequest]);
   const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
   const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
     null
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  // On a phone an open card or conversation lies over the top bar and the tab bar
+  const [barsCovered, setBarsCovered] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
@@ -346,12 +364,15 @@ export function App() {
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
+  const letIn = Boolean(snapshot) && !authRequired;
+  // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
+  const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
-  const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
+  const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
   // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
   const connectorNudges = useConnectorNudges(
-    Boolean(snapshot) && !authRequired && view === 'inbox',
+    letIn && view === 'inbox',
     snapshot?.health ?? NO_HEALTH
   );
   // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
@@ -503,6 +524,8 @@ export function App() {
     });
     return () => setUnauthorizedHandler(null);
   }, []);
+
+  const lock = useLock(authRequired);
 
   // Clear any pending overlays and toasts whenever authentication lock activates.
   useEffect(() => {
@@ -904,6 +927,7 @@ export function App() {
   const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
+  const phone = usePhoneLayout();
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -943,7 +967,7 @@ export function App() {
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && (
+      {sseDisconnected && !authRequired && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -989,11 +1013,16 @@ export function App() {
     <FluidProvider>
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Toasts stay clear of the card's action group in the top right corner and of the reply
-            field: bottom left on a desktop, over the title bar on a phone. Hidden while locked. */}
+            field: bottom left on a desktop, over the title bar on a phone, and under the head of a
+            card that covers the phone. Hidden while locked. */}
         {!authRequired && (
           <CardGlassToaster
-            side={isDesktop ? 'bottom' : 'top'}
-            align={isDesktop ? 'start' : 'center'}
+            side={phone ? 'top' : 'bottom'}
+            align={phone ? 'center' : 'start'}
+            offset={barsCovered ? 68 : undefined}
+            // A turned device moves them from the top to the bottom. Without this the browser's own
+            // rule for a popover would hold them at the top.
+            className={phone ? undefined : 'top-auto!'}
             onJumpToCard={handleJumpToCard}
           />
         )}
@@ -1006,7 +1035,7 @@ export function App() {
         >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
-          <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
+          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
             <div className="flex h-8 items-center px-1.5">{brand}</div>
 
             {!authRequired && (
@@ -1091,7 +1120,7 @@ export function App() {
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
-          <header data-topbar className="shrink-0 px-2.5 pt-2 pb-1.5">
+          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-2 pb-1.5">
             <div className="flex h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
@@ -1129,6 +1158,7 @@ export function App() {
                   exit={{ height: 0, opacity: 0 }}
                   transition={spring.fast}
                   data-health-strip
+                  inert={barsCovered || undefined}
                   className="shrink-0 overflow-hidden border-b border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)]"
                 >
                   <div className="flex items-center justify-between gap-3 px-4 py-1.5 text-[12.5px] text-[var(--u-urgent-ink)]">
@@ -1151,7 +1181,22 @@ export function App() {
             </AnimatePresence>
 
             <div className="min-h-0 flex-1 overflow-hidden">
-            {authRequired ? (
+            {authRequired && !lock ? (
+              // Still loading until the server has said which of the two it is, so no wrong form flashes up.
+              <AppBootSkeleton />
+            ) : authRequired && !lock?.asksForToken ? (
+              <div className="flex h-full items-center justify-center p-8">
+                <NotLetIn
+                  login={lock?.login ?? null}
+                  onRetry={() => {
+                    // Whoever was let in before may not be now, so the old inbox stays hidden until the answer.
+                    setSnapshotRaw(null);
+                    setAuthRequired(false);
+                    setAuthNonce((n) => n + 1);
+                  }}
+                />
+              </div>
+            ) : authRequired ? (
               <div className="flex h-full items-center justify-center p-8">
                 <form
                   onSubmit={async (e) => {
@@ -1265,6 +1310,7 @@ export function App() {
                 connectorNudges={connectorNudges}
                 onOpenComms={handleJumpToComms}
                 onOpenConnectors={openConnectors}
+                onCover={setBarsCovered}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
@@ -1316,6 +1362,7 @@ export function App() {
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
+                    alerts={alerts}
                     onOpenHealth={() => setView('health')}
                     intro={
                       <OnboardingSettingsEntry
@@ -1335,6 +1382,7 @@ export function App() {
           <nav
             aria-label="Primary navigation"
             data-tabbar
+            inert={barsCovered || undefined}
             className="shrink-0 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"
           >
             <div ref={navRef} {...navHover.handlers} className="relative grid grid-cols-5 gap-1">

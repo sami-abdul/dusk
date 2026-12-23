@@ -34,6 +34,7 @@ import { VoiceSection } from '@/components/settings/VoiceSection';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import { SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE } from '@dusk/shared';
@@ -424,6 +425,8 @@ export interface AutomationSettingsViewProps {
   providerCatalogProfile?: string | null;
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
+  /** How this browser's alerts are kept coming while the page is open. */
+  alerts?: RenewedAlerts;
   onOpenHealth?: () => void;
   /** A section shown under the page header, such as the setup tour entry. */
   intro?: ReactNode;
@@ -447,6 +450,7 @@ export function AutomationSettingsView({
   providerCatalogProfile = null,
   onRefreshCatalog,
   onSnapshot,
+  alerts,
   onOpenHealth,
   intro,
   initialSection,
@@ -703,7 +707,7 @@ export function AutomationSettingsView({
 
         {intro}
 
-        <AlertsSection pushStatus={snapshot.pushStatus} onSnapshot={onSnapshot} />
+        <AlertsSection pushStatus={snapshot.pushStatus} alerts={alerts} onSnapshot={onSnapshot} />
 
         <ContextsSection visibility={snapshot.contextVisibility} onSnapshot={onSnapshot} />
 

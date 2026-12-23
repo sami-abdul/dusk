@@ -7,8 +7,9 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { refusalText, useBrowserAlerts, type BrowserAlertState } from '@/hooks/useBrowserAlerts';
-import { alertsApi, failureText, holdsAlertPatch } from '@/lib/alerts-api';
-import { api, ApiError } from '@/lib/api';
+import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { alertsApi, holdsAlertPatch } from '@/lib/alerts-api';
+import { api, ApiError, failureText } from '@/lib/api';
 import type { DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -35,9 +36,15 @@ function zoneClock(zone: string, at: Date): string | null {
   }
 }
 
+/** Cities that browsers still name as they were called when the list of zones was made. */
+const CITIES_NOW: Record<string, string> = {
+  Calcutta: 'Kolkata', Katmandu: 'Kathmandu', Kiev: 'Kyiv', Rangoon: 'Yangon', Saigon: 'Ho Chi Minh City',
+};
+
 /** The city a zone is named after, such as `Buenos Aires`. */
 function zoneCity(zone: string): string {
-  return zone.split('/').pop()!.replace(/_/g, ' ');
+  const city = zone.split('/').pop()!.replace(/_/g, ' ');
+  return CITIES_NOW[city] ?? city;
 }
 
 /** The browser's own zone, or null when it names none. */
@@ -114,12 +121,14 @@ export function TimeField({ label, value, onSave, dataAttr }: {
  */
 export function AlertsSection({
   pushStatus,
+  alerts,
   onSnapshot,
 }: {
   pushStatus: DashboardSnapshot['pushStatus'];
+  alerts?: RenewedAlerts;
   onSnapshot: (snap: DashboardSnapshot) => void;
 }) {
-  const browser = useBrowserAlerts(pushStatus, onSnapshot);
+  const browser = useBrowserAlerts(pushStatus, alerts);
   const { getConfirmation, setConfirmation } = useActionFeedback({ confirmTtlMs: 2500 });
   /** Changes on their way to the server. They show at once and give way to the server's answer. */
   const [pending, setPending] = useState<{ id: number; patch: AlertSettingsPatch }[]>([]);
@@ -215,7 +224,7 @@ export function AlertsSection({
           title="In this browser"
           text={
             <span data-alert-state={browser.state}>
-              {STATE_TEXT[browser.state]}
+              {browser.stopped ? 'Alerts stopped coming to this browser. Turn them on again.' : STATE_TEXT[browser.state]}
               {others > 0 && ` ${others === 1 ? 'One other browser gets' : `${others} other browsers get`} alerts${on ? ' too' : ''}.`}
             </span>
           }
@@ -305,6 +314,8 @@ function QuietHours({ settings, onSave }: {
 }) {
   const { enabled, start, end, timezone } = settings.quietHours;
   const here = browserZone();
+  /** Whoever sets these hours means the clock on their own wall, so its zone is saved with every change. */
+  const save = (patch: NonNullable<AlertSettingsPatch['quietHours']>) => onSave(here ? { ...patch, timezone: here } : patch);
   const now = new Date();
   const elsewhere = timezone && here && zoneClock(timezone, now) !== zoneClock(here, now) ? timezone : null;
   return (
@@ -322,20 +333,20 @@ function QuietHours({ settings, onSave }: {
           checked={enabled}
           label="Quiet hours"
           dataAttr="quiet-hours"
-          onChange={(next) => onSave({ enabled: next })}
+          onChange={(next) => save({ enabled: next })}
         />
       }
     >
       {enabled && (
         <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-2 text-[13px] text-[var(--ink-secondary)]">
           <span aria-hidden>From</span>
-          <TimeField label="Quiet hours start" value={start} dataAttr="start" onSave={(next) => onSave({ start: next })} />
+          <TimeField label="Quiet hours start" value={start} dataAttr="start" onSave={(next) => save({ start: next })} />
           <span aria-hidden>to</span>
-          <TimeField label="Quiet hours end" value={end} dataAttr="end" onSave={(next) => onSave({ end: next })} />
+          <TimeField label="Quiet hours end" value={end} dataAttr="end" onSave={(next) => save({ end: next })} />
           {elsewhere && (
             <span data-quiet-zone className="flex flex-wrap items-center gap-2">
               {zoneCity(elsewhere)} time
-              <Button type="button" size="compact" variant="tertiary" onClick={() => onSave({ timezone: here })}>
+              <Button type="button" size="compact" variant="tertiary" onClick={() => save({})}>
                 Use {zoneCity(here!)} time
               </Button>
             </span>

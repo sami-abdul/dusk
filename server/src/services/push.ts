@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
 import { BRAND, brandLink } from '@dusk/shared/brand';
-import type { AlertRefusal, AlertSettings, TestAlertResult } from '@dusk/shared/types';
+import type { AlertRefusal, AlertSettings, QuietHoursConfig, TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
+import { isQuietAt } from '../onboarding/quiet-hours.js';
+import type { LetInAs } from '../own-devices.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
 /**
@@ -75,22 +77,19 @@ export function alertRefusal(endpoint: string, err: unknown, at = new Date()): A
   return { service, answer, at: at.toISOString() };
 }
 
+/** Cards that only list something of a tool, such as a pull request or an issue. No agent waits for an answer to one. */
+const LISTED_KINDS: readonly InboxCard['kind'][] = ['linked_item', 'tracker_triage'];
+
+/** Whether a card may alert now. What an agent asks always may, whatever words are in it. */
 export function isTier1PushWorthy(
   card: InboxCard,
   nowDate: Date,
-  quietHoursPkt: { start: number; end: number }
+  quietHours: QuietHoursConfig
 ): { shouldSend: boolean; reason: string } {
   if (card.status !== 'open') {
     return { shouldSend: false, reason: 'not_open' };
   }
-  const tier1Kinds: InboxCard['kind'][] = [
-    'decision',
-    'auth_grant',
-    'connector_alert',
-    'outbound_draft',
-    'failed_run',
-  ];
-  if (!tier1Kinds.includes(card.kind)) {
+  if (LISTED_KINDS.includes(card.kind)) {
     return { shouldSend: false, reason: 'non_tier1_kind' };
   }
   if (card.priority === 'low') {
@@ -111,25 +110,20 @@ export function isTier1PushWorthy(
     }
   }
 
-  // Quiet hours in Asia/Karachi (UTC+5), to the minute, where Urgent overrides quiet hours
-  const pktHour = (((nowDate.getUTCHours() + 5) % 24) * 60 + nowDate.getUTCMinutes()) / 60;
-  const inQuiet =
-    quietHoursPkt.start > quietHoursPkt.end
-      ? pktHour >= quietHoursPkt.start || pktHour < quietHoursPkt.end
-      : pktHour >= quietHoursPkt.start && pktHour < quietHoursPkt.end;
-
-  if (inQuiet && card.priority !== 'urgent') {
+  if (card.priority !== 'urgent' && isQuietAt(quietHours, nowDate)) {
     return { shouldSend: false, reason: 'quiet_hours' };
   }
   return { shouldSend: true, reason: 'tier1_alert' };
 }
+
+/** The key of a card's own alert in the push log. A card whose ask changed is a new alert. */
+export const pushKey = (card: Pick<InboxCard, 'fingerprint' | 'askCreatedAt'>) => `${card.fingerprint}:${card.askCreatedAt}`;
 
 /**
  * One key per T3 ask, whichever path brought it: this device's card store or a paired machine's
  * stream. An ask alerts once, even when this device is paired with itself.
  */
 export function askPushAlias(card: InboxCard, localEnvironmentId: string): string | null {
-  if (card.kind !== 'decision' && card.kind !== 'failed_run') return null;
   const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
   if (env?.signIn) return null;
   const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
@@ -139,16 +133,42 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
   return environmentId && threadId && askId ? `t3-ask:${environmentId}:${threadId}:${askId}` : null;
 }
 
+/**
+ * Every key a card's alert takes in the push log. A card alerts only while none of them is taken. A
+ * failed run takes one by its ID, so it alerts once, whether T3's list or the agent's report on the
+ * run is seen first.
+ */
+function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
+  const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
+  const run = env?.runId ? `t3-run:${env.environmentId}:${env.threadId}:${env.runId}` : null;
+  return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
+}
+
+/** The rule in front of the API, asked again about a browser it let in before. */
+export interface AlertAccess {
+  /** Whether it would still be let in, by what is known now. Null while nothing is. */
+  still(mark: LetInAs): boolean | null;
+  /** Finds out again when that is old. After it, `still` knows. */
+  recheck(): Promise<void>;
+}
+
+/** Since when an ask about a pull request, a merge or a deploy alerts. Earlier versions left those out. */
+const REVIEWS_ALERT_SINCE_KEY = 'alerts_for_reviews_since';
+
 export class PushService {
   private keys: VapidKeys | null = null;
   /** The last alert each browser's push service refused, until one gets through. */
   private readonly refusals = new Map<string, AlertRefusal>();
+  private readonly reviewsAlertSince: string;
 
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
-    private readonly dataDir: string | null
+    private readonly dataDir: string | null,
+    private readonly access: AlertAccess
   ) {
+    this.reviewsAlertSince = store.getMeta(REVIEWS_ALERT_SINCE_KEY) ?? new Date().toISOString();
+    store.setMeta(REVIEWS_ALERT_SINCE_KEY, this.reviewsAlertSince);
     this.initVapid();
   }
 
@@ -180,6 +200,26 @@ export class PushService {
     return null;
   }
 
+  /** When only an urgent card alerts: the hours this copy started with, until the person saves their own. */
+  protected quietHours(): QuietHoursConfig {
+    return this.config.quietHours;
+  }
+
+  /** The browsers that alerts go to: the ones that would still be let in. One not asked about yet counts. */
+  private devices() {
+    return this.store.listPushSubscriptions()
+      .filter(({ letInAs }) => letInAs && this.access.still(letInAs) !== false);
+  }
+
+  get deviceCount(): number {
+    return this.devices().length;
+  }
+
+  /** Finds out again who would be let in, when there is a browser to ask about. */
+  async recheck(): Promise<void> {
+    if (this.store.listPushSubscriptions().some(({ letInAs }) => letInAs)) await this.access.recheck();
+  }
+
   /** The newest refusal of any browser's push service, or null while every alert gets through. */
   lastRefusal(): AlertRefusal | null {
     return [...this.refusals.values()].sort((a, b) => b.at.localeCompare(a.at))[0] ?? null;
@@ -187,7 +227,7 @@ export class PushService {
 
   /** Whether this browser gets alerts, and why the last one did not reach it. */
   browserStatus(endpoint: string): { known: boolean; refusal: AlertRefusal | null } {
-    const known = this.store.listPushSubscriptions().some((sub) => sub.endpoint === endpoint);
+    const known = this.devices().some((sub) => sub.endpoint === endpoint);
     return { known, refusal: known ? this.refusals.get(endpoint) ?? null : null };
   }
 
@@ -228,41 +268,43 @@ export class PushService {
 
   /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
   private browsersFor(card: InboxCard) {
-    const browsers = this.store.listPushSubscriptions();
+    const browsers = this.devices();
     // A machine's sign-in card names the day the machine was added, not the day it was signed out.
     if ((card.metadata?.environment as Partial<EnvironmentSource> | undefined)?.signIn) return browsers;
-    return browsers.filter((sub) => !(Date.parse(card.askCreatedAt) < Date.parse(sub.createdAt)));
-  }
-
-  /** Under which names an alert counts as sent. */
-  private alertKeys(card: InboxCard): string[] {
-    const alias = askPushAlias(card, this.config.t3EnvironmentId);
-    return [`${card.fingerprint}:${card.askCreatedAt}`, ...(alias ? [alias] : [])];
+    const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
+    // What waits from before its kind alerted is an old card too, so an update does not ring for all of them.
+    if (card.kind === 'pr_review' && cameBefore(this.reviewsAlertSince)) return [];
+    return browsers.filter((sub) => !cameBefore(sub.createdAt));
   }
 
   /** Counts these cards as alerted without an alert, because the person has them in view already. */
   skip(cards: readonly InboxCard[]): void {
-    for (const card of cards) this.store.claimPush(this.alertKeys(card), card.id);
+    for (const card of cards) this.store.claimPush(alertKeys(card, this.config.t3EnvironmentId), card.id);
   }
 
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
     if (!this.keys) return false;
-    if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
-    if (this.alertKeys(card).some((key) => this.store.hasPushBeenSent(key))) return false;
+    if (!isTier1PushWorthy(card, nowDate, this.quietHours()).shouldSend) return false;
+    if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
     return this.browsersFor(card).length > 0;
   }
 
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
     if (!this.keys) return false;
-    const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
+    const verdict = isTier1PushWorthy(card, nowDate, this.quietHours());
     if (!verdict.shouldSend) return false;
 
-    // The same ask can reach the inbox from this device's store and from its paired stream, at the
-    // same moment. The keys are claimed before the first await, so only one of them sends.
-    const keys = this.alertKeys(card);
+    // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
+    // with a later sync, also if that changes while this one waits.
+    const keys = alertKeys(card, this.config.t3EnvironmentId);
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
+    const reachedNobody = this.browsersFor(card).length === 0;
+    await this.recheck();
+    if (reachedNobody) return false;
 
+    // The same ask can reach the inbox from this device's store and from its paired stream, at the
+    // same moment. Only one of them gets the claim.
     const subs = this.browsersFor(card);
     if (subs.length === 0) return false;
     if (!this.store.claimPush(keys, card.id)) return false;
@@ -284,9 +326,9 @@ export class PushService {
 
   /** Sends a test to one browser, or to every browser when none is named. */
   async sendTest(endpoint?: string): Promise<TestAlertResult> {
-    const subs = this.keys
-      ? this.store.listPushSubscriptions().filter((sub) => endpoint === undefined || sub.endpoint === endpoint)
-      : [];
+    if (!this.keys) return { sent: 0, failed: 0, refusal: null };
+    await this.recheck();
+    const subs = this.devices().filter((sub) => endpoint === undefined || sub.endpoint === endpoint);
     const payload = JSON.stringify({
       title: `Test alert from ${BRAND.name}`,
       body: 'Alerts work in this browser. A card that needs you looks like this.',
