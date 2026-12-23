@@ -20,10 +20,10 @@ export function NotLetIn({ login, onRetry }: { login: string | null; onRetry: ()
         <>
           <p className="mt-3">
             This device is signed in to Tailscale as{' '}
-            <strong className="font-medium break-all text-[var(--ink)]">{login}</strong>. If this {BRAND.name} is yours, let
+            <strong className="font-medium break-words text-[var(--ink)]">{login}</strong>. If this {BRAND.name} is yours, let
             that login in. Add this line to workspaces.json on the computer it runs on, then restart {BRAND.name}:
           </p>
-          <code className="mt-2 block rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 font-mono text-[12px] break-all text-[var(--ink)]">
+          <code className="mt-2 block rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 font-mono text-[12px] break-words text-[var(--ink)]">
             {`"tailscaleUsers": [${JSON.stringify(login)}]`}
           </code>
         </>
