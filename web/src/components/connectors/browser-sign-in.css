@@ -8,5 +8,5 @@
 .sign-in-paste { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; width: 100%; }
 .sign-in-paste > label { flex: 1 1 200px; }
 @media (pointer: coarse) {
-  .sign-in-paste .onb-input { min-height: 44px; }
+  .sign-in-paste .onb-input, .onb-link:is([data-onb-no-return], [data-onb-use-key]) { min-height: 44px; }
 }

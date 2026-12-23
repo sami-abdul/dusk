@@ -164,7 +164,7 @@ describe('Connectors OAuth sign-in window', () => {
       await settle();
     });
     expect(overviewCalls()).toBe(1);
-    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(toast.success).mock.calls).toEqual([['Linear connected']]);
   });
 
   it('accepts an opener message only from its own origin', async () => {

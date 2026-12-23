@@ -205,6 +205,8 @@ export function ConnectorsView({
   onOpenHealth,
 }: ConnectorsViewProps) {
   const [overview, setOverview] = useState<ConnectorsOverviewResponse | null>(initialOverview);
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
   const [loading, setLoading] = useState(initialOverview === null);
   const [error, setError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
@@ -293,15 +295,14 @@ export function ConnectorsView({
     if (typeof window === 'undefined') return;
     const seen = new Set<string>();
     const complete = (data: unknown) => {
-      const message = data as { type?: unknown; nonce?: unknown } | null;
+      const message = data as { type?: unknown; nonce?: unknown; connectorId?: unknown } | null;
       if (!message || message.type !== OAUTH_COMPLETE_MESSAGE_TYPE) return;
       if (typeof message.nonce === 'string') {
         if (seen.has(message.nonce)) return;
         seen.add(message.nonce);
       }
-      toast.success('Connector authenticated', {
-        description: 'Encrypted OAuth session saved locally.',
-      });
+      const tool = overviewRef.current?.connectors.find((connector) => connector.id === message.connectorId);
+      toast.success(tool ? `${tool.name} connected` : 'Connected');
       void refreshOverview();
     };
     const onMessage = (event: MessageEvent) => {
@@ -678,22 +679,6 @@ export function ConnectorsView({
                   )}
                 </div>
               )}
-              {setup && (connectOpen === connector.id || signInAtOnce) && (
-                <ConnectPanel
-                  id={`connect-panel-${connector.id}`}
-                  service={setup}
-                  values={connectValues[connector.id] ?? {}}
-                  onValues={(next) => setConnectValues((prev) => ({ ...prev, [connector.id]: next }))}
-                  busy={rowBusy}
-                  error={connectError[connector.id] ?? null}
-                  onConnect={(request) => void handleConnectWith(connector, request)}
-                  onSignIn={() => void handleConnect(connector)}
-                  onSignedIn={() => {
-                    setConnectOpen(null);
-                    void refreshOverview();
-                  }}
-                />
-              )}
               {connector.probe.error && (
                 <p className="mt-1.5 text-[11.5px] text-[var(--u-urgent-ink)]">
                   {connector.probe.error}
@@ -757,6 +742,25 @@ export function ConnectorsView({
             )}
           </div>
         </div>
+        {/* Below the row, so a phone gives it the whole width. */}
+        {setup && (connectOpen === connector.id || signInAtOnce) && (
+          <div className="sm:max-w-xl sm:pl-11">
+            <ConnectPanel
+              id={`connect-panel-${connector.id}`}
+              service={setup}
+              values={connectValues[connector.id] ?? {}}
+              onValues={(next) => setConnectValues((prev) => ({ ...prev, [connector.id]: next }))}
+              busy={rowBusy}
+              error={connectError[connector.id] ?? null}
+              onConnect={(request) => void handleConnectWith(connector, request)}
+              onSignIn={() => void handleConnect(connector)}
+              onSignedIn={() => {
+                setConnectOpen(null);
+                void refreshOverview();
+              }}
+            />
+          </div>
+        )}
       </div>
     );
   };
