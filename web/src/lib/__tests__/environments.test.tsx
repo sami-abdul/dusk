@@ -243,7 +243,7 @@ describe('Connections', () => {
   });
 
   const askCard = (source: Partial<Source> = {}, change: object = {}) => ({
-    id: '@workstation-alpha/shared/first-ask', title: 'Review', summary: 'Choose a colour', body: 'Choose a colour',
+    id: '@workstation-alpha/shared/first-ask', title: 'Colours of the sh', threadTitle: 'Colours of the shop', summary: 'Choose a colour', body: 'Choose a colour',
     threadLink: 't3-thread://v2/workstation-alpha/shared', status: 'open' as const, priority: 'high' as const, askMessageId: 'second-ask',
     updatedAt: '2026-12-01T09:00:00.000Z', snoozedUntil: null, resolutionNote: null, metadata: { environment: {
       environmentId: 'workstation-alpha', threadId: 'shared', askId: 'second-ask', environmentName: 'Studio', linkOut: 'web', ...source } },
@@ -253,6 +253,7 @@ describe('Connections', () => {
     const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
     expect(detail({})).toContain('Review reply');
     expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');
+    expect(detail({})).toContain('>Colours of the shop</h2>');
     expect(detail({ stale: true })).toContain('Out of date');
     expect(detail({ stale: true })).not.toContain('<textarea');
     expect(detail({ request: true })).not.toContain('<textarea');
