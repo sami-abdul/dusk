@@ -43,29 +43,41 @@ export function hasWhatsAppMedia(text: string): boolean {
   return false;
 }
 
-/** The System Settings pane that lists Full Disk Access. */
+/**
+ * System Settings at Full Disk Access, on macOS 13 and later. From macOS 27.3 it can open one page
+ * too high, at Privacy & Security, so a step that uses it also names the page to press.
+ */
 export const FULL_DISK_ACCESS_SETTINGS_URL =
-  'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';
+  'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles';
 
 export const WHATSAPP_MAC_STATES = [
   'not_mac',
   'not_installed',
+  /** The app is on the Mac, but it has no chats file yet. WhatsApp makes that when the person signs in. */
+  'not_opened',
   'not_connected',
+  /** macOS holds the read while its own question is on the screen. */
+  'asking',
   'needs_full_disk_access',
+  'busy',
   'schema_mismatch',
   'unreadable',
   'ready',
 ] as const;
 export type WhatsAppMacState = (typeof WHATSAPP_MAC_STATES)[number];
 
-/** What the user grants Full Disk Access to, and where. */
+/** The program macOS gives Full Disk Access to, and how this version of macOS goes about it. */
 export interface FullDiskAccessHelp {
-  /** The app macOS asks about: a terminal, or the Node.js program when Dusk runs as a service. */
-  appName: string;
-  /** The program that runs the server, for a background service. */
-  executablePath: string;
+  /** Its name in macOS's list: an app such as Terminal, or a bare program such as `node`. */
+  name: string;
+  /** The app or the file to add with the plus button. */
+  path: string;
+  kind: 'app' | 'program';
   settingsUrl: string;
-  steps: string[];
+  /** From 27.3 macOS asks the user to confirm each part of the permission. True when the version is unknown. */
+  confirms: boolean;
+  /** macOS 26.1 and 26.2 leave a bare program out of the list, although it counts. */
+  unlisted: boolean;
 }
 
 export interface WhatsAppSelection {
@@ -77,11 +89,10 @@ export interface WhatsAppSelection {
 /** `GET /api/whatsapp`. */
 export interface WhatsAppStatusResponse {
   state: WhatsAppMacState;
-  /** One plain sentence for the state. */
-  message: string;
   connected: boolean;
   connectedAt: string | null;
   selection: WhatsAppSelection;
+  /** For `needs_full_disk_access` and `asking`. */
   fullDiskAccess: FullDiskAccessHelp | null;
   /** For `schema_mismatch`: the tables and columns this WhatsApp version lacks. */
   missing: string[];
@@ -91,7 +102,10 @@ export interface WhatsAppStatusResponse {
 export interface WhatsAppChat {
   /** WhatsApp's own chat ID (its JID). */
   id: string;
+  /** What WhatsApp shows for the chat: the saved name, else the number, else the name they gave themselves. */
   name: string;
+  /** The name a person gave themselves, for a chat shown by its number. Marked with `~`, as in WhatsApp. */
+  alias: string | null;
   kind: 'person' | 'group';
   lastMessageAt: string | null;
   archived: boolean;

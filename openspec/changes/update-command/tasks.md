@@ -16,8 +16,8 @@
 
 ## 4. Notices
 
-- [ ] 4.1 Check each licence at its source and write `NOTICES.md`
-- [ ] 4.2 "About" in Settings
+- [x] 4.1 Check each licence at its source and write `NOTICES.md`
+- [x] 4.2 "About" in Settings
 
 ## 5. README
 

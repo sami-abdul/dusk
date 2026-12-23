@@ -52,7 +52,7 @@ describe('A closed run\'s placeholder and reads older than its report, Codex R10
       host: { id: ENV, name: 'Studio', kind: 'desktop', activeRoute: 'tailnet', linkOut: null, enabled: true, addedAt: at(0) },
       status: 'online',
     } as unknown as T3HostAdapter;
-    const aggregate = new EnvironmentAggregator(config, asks);
+    const aggregate = new EnvironmentAggregator(config, asks, store);
     aggregate.attach(adapter);
     const row: ShellThread = {
       id: THREAD, title: 'Build a layout', status: 'failed', providerInstanceId: 'provider', modelSelection: { model: 'model-1' },

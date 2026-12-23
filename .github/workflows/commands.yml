@@ -17,6 +17,7 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - scripts/**
+      - server/src/build-info.ts
       - server/src/restart.ts
       - server/src/start*.ts
 
