@@ -30,11 +30,22 @@ const get = async (url, options) => {
 
 /** The newest version of a kind: `latest` is the one T3 gives everybody, `nightly` the one it tries out. */
 async function newest(kind) {
-  const found = await patiently(async () => (kind === 'latest'
-    ? /\/tag\/v([^/]+)$/.exec((await get(`${RELEASES}/latest`, { redirect: 'manual' })).headers.get('location') ?? '')
-    : /\/releases\/tag\/v([\w.]+-nightly\.[\w.]+)"/.exec(await (await get(`${RELEASES}.atom`)).text())));
-  if (!found) throw new Error(`T3's list of releases names no ${kind} one.`);
-  return found[1];
+  if (kind === 'latest') {
+    const to = await patiently(async () => (await get(`${RELEASES}/latest`, { redirect: 'manual' })).headers.get('location'));
+    const found = /\/tag\/v([^/]+)$/.exec(to ?? '');
+    if (found) return found[1];
+  } else {
+    // A page of the list has ten entries, and T3's builds for phones can fill more than one of them.
+    for (let after = '', pages = 0; pages < 20; pages++) {
+      const list = await patiently(async () => (await get(`${RELEASES}.atom${after}`)).text());
+      const tags = [...list.matchAll(/\/releases\/tag\/([^"]+)"/g)].map(([, tag]) => tag);
+      const found = tags.find((tag) => /^v[\w.]+-nightly\.[\w.]+$/.test(tag));
+      if (found) return found.slice(1);
+      if (!tags.length) break;
+      after = `?after=${tags.at(-1)}`;
+    }
+  }
+  throw new Error(`T3's list of releases names no ${kind} one.`);
 }
 
 /**
@@ -52,6 +63,11 @@ export async function fetchT3(wanted, folder) {
   const sum = sums.split('\n').map((line) => line.trim().split(/\s+/)).find(([, file]) => file === name)?.[0];
   if (!sum) throw new Error(`T3 ${version} has no program for this kind of computer.`);
   fs.mkdirSync(folder, { recursive: true });
+  // What a download left that was stopped halfway. One that still runs is younger.
+  for (const name of fs.readdirSync(folder).filter((one) => one.startsWith('.fetch-'))) {
+    const old = path.join(folder, name);
+    if (Date.now() - (fs.statSync(old, { throwIfNoEntry: false })?.mtimeMs ?? 0) > 3_600_000) fs.rmSync(old, { recursive: true, force: true });
+  }
   const half = fs.mkdtempSync(path.join(folder, '.fetch-'));
   try {
     const archive = path.join(half, name);

@@ -15,6 +15,7 @@ const { Scene } = await load('t3-check/lib/scene.mjs');
 const { Watch } = await load('t3-check/lib/watch.mjs');
 const { JOBS, lines, setups, verdict } = await load('t3-check/lib/jobs.mjs');
 const { openAlert, subscription } = await load('t3-rig/lib/alerts.mjs');
+const { fetchT3 } = await load('t3-rig/lib/fetch.mjs');
 
 /** A rig with one thread, "Paint the door" on Studio, that Dusk shows as `shown` says. */
 async function oneThread(shows = 'card') {
@@ -217,6 +218,34 @@ describe('the check on a computer', () => {
   it('refuses what would make a point say more than was checked', () => {
     expect(check('stay', '--minutes', '4m')).toMatchObject({ status: 2, stderr: expect.stringContaining('--minutes takes a number') });
     expect(check('connect,update')).toMatchObject({ status: 2, stderr: expect.stringContaining('has to come first') });
+  });
+
+  it('does not pass as skipped when the setting has a mistake in it', () => {
+    const env = { ...process.env, T3_RIG_PROGRAM: '/no/such/t3' };
+    expect(spawnSync(process.execPath, [path.join(scripts, 't3-check/check.mjs')], { encoding: 'utf8', env }))
+      .toMatchObject({ status: 2, stderr: 'T3_RIG_PROGRAM names no T3 program: /no/such/t3\n' });
+  });
+});
+
+describe('the download of T3', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-fetch-'));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  it('finds the newest nightly also behind a page that is full of builds for phones', async () => {
+    // It is there already, so nothing is downloaded.
+    fs.mkdirSync(path.join(folder, '0.1.18-nightly.20261221.6587'));
+    fs.writeFileSync(path.join(folder, '0.1.18-nightly.20261221.6587', 't3'), '');
+    const list = (tags: string[]) => new Response(tags.map((tag) => `<link href="https://github.com/pingdotgg/t3code/releases/tag/${tag}"/>`).join(''));
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      asked.push(url.slice(url.indexOf('.atom')));
+      return url.endsWith('?after=mobile-ios-build%2F2') ? list(['v0.1.18-nightly.20261221.6587', 'v0.1.18-nightly.20261221.6574']) : list(['mobile-ios-build%2F1', 'mobile-ios-build%2F2']);
+    });
+    expect(await fetchT3('nightly', folder)).toBe('0.1.18-nightly.20261221.6587');
+    expect(asked).toEqual(['.atom', '.atom?after=mobile-ios-build%2F2']);
   });
 });
 

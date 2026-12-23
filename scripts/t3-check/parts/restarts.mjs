@@ -2,7 +2,7 @@
 import { APP } from '../../lib/product.mjs';
 import { ROUTES, sleep } from '../../t3-rig/lib/rig.mjs';
 import { begin } from '../lib/begin.mjs';
-import { seconds } from '../lib/scene.mjs';
+import { ROUND, seconds } from '../lib/scene.mjs';
 import { Watch } from '../lib/watch.mjs';
 
 export const title = 'Threads and cards stay through restarts';
@@ -65,7 +65,7 @@ export async function run({ report, scene }) {
     return `the ask made while it was away came ${took.toFixed(1)} s after the machine was back`;
   });
   await report.point('Every ask alerted once through all of this', async () => {
-    await scene.alerted();
+    await scene.alerted(undefined, { more: ROUND });
     watch.nothingWentAway();
     return `${asks.length} new asks, ${scene.rig.alerts().length} alerts`;
   });

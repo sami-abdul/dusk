@@ -16,7 +16,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { Report } from '../mac-check/lib/report.mjs';
 import { fetchT3 } from '../t3-rig/lib/fetch.mjs';
-import { KEPT, NO_PROGRAM, ROUTES, Rig, allPrograms, duskBuild, ensureImage, label, program } from '../t3-rig/lib/rig.mjs';
+import { KEPT, NO_PROGRAM, ROUTES, Rig, allPrograms, duskBuild, ensureImage, label, program, programs } from '../t3-rig/lib/rig.mjs';
 import { Scene, seconds } from './lib/scene.mjs';
 
 const known = fs.readdirSync(path.join(import.meta.dirname, 'parts')).map((file) => path.basename(file, '.mjs'));
@@ -35,6 +35,10 @@ if (!names.length || names.some((one) => !known.includes(one))) {
 const minutes = Number(opt.minutes);
 if (!(minutes > 0)) {
   console.error('--minutes takes a number, such as 4.');
+  process.exit(2);
+}
+if (process.env.T3_RIG_PROGRAM && !programs().length) {
+  console.error(`T3_RIG_PROGRAM names no T3 program: ${process.env.T3_RIG_PROGRAM}`);
   process.exit(2);
 }
 const [newest, second = newest] = allPrograms();
@@ -56,9 +60,13 @@ const say = (text) => console.log(`          ${text}`);
 /** The version of T3 with this name, downloaded when it is not here. */
 const t3 = async (wanted, other) => (['latest', 'nightly'].includes(wanted) ? fetchT3(wanted, KEPT) : (wanted ? program(wanted) : other).version);
 
+/** Takes the rig down, once: Docker refuses a second removal while the first runs, and the rest would stay. */
+let going;
+const down = () => (going ??= rig.down().catch((error) => console.error(error.message)));
+
 // Stopped by hand it takes its rig along, which nobody would look for.
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.once(signal, () => (opt.keep ? Promise.resolve() : rig.down().catch((error) => console.error(error.message))).then(() => process.exit(130)));
+  process.once(signal, () => (opt.keep ? Promise.resolve() : down()).then(() => process.exit(130)));
 }
 
 let dusk;
@@ -99,7 +107,7 @@ try {
     if (fs.existsSync(log)) fs.copyFileSync(log, path.join(out, `${name === 'dusk' ? 'dusk' : `t3-${machine}`}.log`));
   }
   if (opt.keep) say(`The rig is still up: node scripts/t3-rig/rig.mjs status --rig ${rig.name}`);
-  else await rig.down().catch((error) => console.error(error.message));
+  else await down();
 }
 const { points, failed } = report;
 console.log(`\n${points.filter((one) => one.state === 'ok').length} of ${points.length} points are ok, ${failed.length} failed. Everything is in ${out}`);

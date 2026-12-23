@@ -2,15 +2,12 @@
 import { APP } from '../../lib/product.mjs';
 import { Skip, check } from '../../mac-check/lib/report.mjs';
 import { label, sleep } from '../../t3-rig/lib/rig.mjs';
-import { seconds } from '../lib/scene.mjs';
+import { ROUND, seconds } from '../lib/scene.mjs';
 
 export const title = `An update of ${APP}`;
 
 /** The version whose data is updated: main of 23 December 2026, from before threads and cards of linked machines were kept. */
 export const before = '01e999566c4a22775159195d0416ef1dd4878dea';
-
-/** Dusk sends every alert that is due twice a minute, the first time half a minute after its start. */
-const ROUND = 35;
 
 export async function run({ report, rig, scene, dusk }) {
   const closed = { 'Sign the lease': 'done', 'Book the train': 'snoozed' };
@@ -66,7 +63,7 @@ export async function run({ report, rig, scene, dusk }) {
   await report.point('A new ask on each machine alerts once', async () => {
     const names = ['Clean the windows', 'Wash the van'];
     await Promise.all([scene.newAsk('laptop', names[0]), scene.newAsk('studio', names[1])]);
-    const took = await scene.alerted(names);
+    const took = await scene.alerted(names, { more: ROUND });
     return `${took.toFixed(1)} s after their cards came`;
   }, { needs: runs });
 }

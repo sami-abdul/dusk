@@ -1007,6 +1007,7 @@ export async function duskBuild(source, say = () => undefined) {
   const repo = process.env.T3_RIG_REPO ?? process.cwd();
   const find = () => exec('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${source}^{commit}`]).then((r) => r.stdout.trim(), () => null);
   let commit = await find();
+  let why = '';
   // The checkout of one of GitHub's machines has a single commit. Another one comes by its full name,
   // one at a time, as git refuses a second such fetch while the first one runs.
   if (!commit && /^[0-9a-f]{40}$/.test(source)) {
@@ -1014,9 +1015,12 @@ export async function duskBuild(source, say = () => undefined) {
       // In a full checkout a fetch of one commit alone would cut off the history behind it for good.
       const shallow = (await exec('git', ['-C', repo, 'rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true';
       await exec('git', ['-C', repo, 'fetch', '-q', ...(shallow ? ['--depth', '1'] : []), 'origin', source]);
-    }).then(find, () => null);
+    }).then(find, (error) => {
+      why = ` Fetching it failed: ${(error.stderr || error.message).trim().slice(-500)}`;
+      return null;
+    });
   }
-  if (!commit) throw new RigError(`${source} is neither a folder nor a commit of the repository in ${repo}.`);
+  if (!commit) throw new RigError(`${source} is neither a folder nor a commit of the repository in ${repo}.${why}`);
   const folder = path.join(STATE, 'builds', commit);
   await locked(`build-${commit.slice(0, 12)}`, async () => {
     if (fs.existsSync(path.join(folder, '.built'))) return;

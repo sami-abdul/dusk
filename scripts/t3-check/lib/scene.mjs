@@ -8,6 +8,11 @@ import { ROUTES, label, sleep } from '../../t3-rig/lib/rig.mjs';
 const of = (id) => (one) => one.threadId === id || [one.threadId, one.threadLink].some((name) => name?.endsWith(`/${id}`));
 const times = (count) => (count === 0 ? 'is not there' : count === 1 ? 'is there' : `is there ${count} times`);
 const list = (faults) => `${faults.slice(0, 12).join('\n')}${faults.length > 12 ? `\nand ${faults.length - 12} more` : ''}`;
+/**
+ * Dusk looks for alerts that are due twice a minute, the first time half a minute after its start, and
+ * the look takes it a moment. After this many seconds it has looked once more.
+ */
+export const ROUND = 35;
 export const seconds = (from) => (Date.now() - from) / 1000;
 
 export class Scene {
@@ -292,12 +297,15 @@ export class Scene {
     return [...faults, ...stray.map((one) => `${one.at.slice(11, 19)} an alert that belongs to no thread: "${one.title}"`)];
   }
 
-  /** Waits until everything that has to alert did, and a little longer for one alert too many. Returns the seconds. */
-  async alerted(titles, within = 30) {
+  /**
+   * Waits until everything that has to alert did, and `more` seconds longer for one alert too many: a
+   * `ROUND` where nothing looks at the alerts again. Returns the seconds without those.
+   */
+  async alerted(titles, { within = ROUND + 10, more = 2 } = {}) {
     const from = Date.now();
     while (this.alertFaults(titles).length && seconds(from) < within) await sleep(300);
     const took = seconds(from);
-    await sleep(2000);
+    await sleep(more * 1000);
     const faults = this.alertFaults(titles);
     check(!faults.length, list(faults));
     return took;
