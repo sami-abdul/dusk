@@ -6,7 +6,7 @@ import type { Store } from '../db.js';
 import { arrayOf, objectSchema, prompt, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck } from '../services/automation-llm.js';
 import type { CommsItem, CommsMessage, CommsOpenPoint, CommsSummary } from '../types.js';
 import { clipAsk, messageKey, openWith, type AboutDeps, type FoundPoint, type Side } from './about.js';
-import type { PersonDetails, StoredRow } from './people.js';
+import { withoutSlackMarks, type PersonDetails, type StoredRow } from './people.js';
 
 /** What goes out about one person at most: the newest messages of the conversations that wait. */
 const MESSAGES_OF_ONE = 24;
@@ -96,21 +96,44 @@ Say only what the messages say. When a message names a day, such as "by Friday",
 const DAY_WORDS = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
 /** A link that does not begin with "https://" can hold a key as well. */
-const BARE_LINK_RE = /\b(?:[a-z][a-z\d+.-]{0,30}:\/\/|www\.)\S+|(?<![\p{L}\d.-])(?:[\p{L}\d-]+\.)+\p{L}{2,}(?::\d+)?[/?#]\S+/giu;
+const BARE_LINKS = [
+  // app://…, www.…
+  /\b(?:[a-z][a-z\d+.-]{0,30}:\/\/|www\.)\S+/gi,
+  // northwind.example/…, 192.0.2.7/…, nas:5000/…
+  /(?<![\p{L}\d.-])(?:(?:[\p{L}\d-]+\.)+\p{L}{2,}|(?:\d{1,3}\.){3}\d{1,3}|[a-z][a-z\d-]*(?=:\d\d))(?::\d+)?[/?#]\S+/giu,
+  // …?name=value
+  /(?<![\w.~:/%@+-])[\w.~:/%@+-]*[?&#][\w.~%-]+=\S+/g,
+];
 /** A text as it may go out. Cut it after this: half a key does not look like one. */
-const sendable = (text: string) => withoutLinksAndKeys(text).replace(BARE_LINK_RE, '[link]');
+const sendable = (text: string) => BARE_LINKS.reduce((left, link) => left.replace(link, '[link]'), withoutLinksAndKeys(text));
 /** A sender without a name goes by their number or address. That stays here. */
 const NO_NAME_RE = /\S@\S|(?:\d\D{0,2}){5}/;
 
-/** A link, a site, an address or a long number. In an answer it is real only when it went out too. */
-const EXACT_RE = /(?:[a-z][a-z\d+.-]{0,30}:\/\/|www\.)\S+|[\p{L}\d._%+-]+@[\p{L}\d.-]+\.\p{L}{2,}|(?:[\p{L}\d-]+\.)+\p{L}{2,}(?:[/?#]\S+)?|\d(?:[ ().-]?\d){8,}/giu;
-const spelled = (text: string) => text.toLowerCase().replace(/[^\p{L}\d@/:]/gu, '');
+/** A site or an address. "Next.js" looks like one too. */
+const SITE_RE = /(?:[\p{L}\d._%+-]+@)?(?:[\p{L}\d-]+\.)+\p{L}{2,}/gu;
+/** A number long enough to call or to pay to, however it is written. */
+const NUMBER_RE = /\d(?:[\s()./\u2010-\u2015-]{0,3}\d){8,}/g;
+const wordsOf = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim()} `;
+/** "+49 (0)170 …" and "0170 …" are one number. */
+const digitsOf = (text: string) => text.replace(/\(0\)|\D/g, '').replace(/^0+/, '');
+
+/** Tells whether a text names a link, or a site, an address or a long number that `sent` does not have. */
+function madeUpBeside(sent: string): (text: string) => boolean {
+  const words = wordsOf(sent);
+  const numbers = (sent.match(NUMBER_RE) ?? []).map(digitsOf);
+  // Digits of another script cannot be compared.
+  const hasOtherDigits = /(?!\d)\p{Nd}/u.test(sent);
+  // Whole words, so "Northwind company" does not make "northwind.co" real. "next js" and "nextjs" do for "Next.js".
+  const isSiteKnown = (site: string) => [site, site.replaceAll('.', '')].some((spelling) => words.includes(wordsOf(spelling)));
+  const isNumberKnown = (number: string) => hasOtherDigits || numbers.some((known) => known.includes(digitsOf(number)));
+  return (text) => sendable(text) !== text || !(text.match(SITE_RE) ?? []).every(isSiteKnown) || !(text.match(NUMBER_RE) ?? []).every(isNumberKnown);
+}
 
 const pointsSchema = z.array(z.object({ text: z.string(), messages: z.array(z.number()), covers: z.array(z.string()) }).strict());
 const jsonPoints = arrayOf(objectSchema({ text: stringSchema, messages: arrayOf({ type: 'integer' }), covers: arrayOf(stringSchema) }));
 type Answer = { summary: string; needNothing: string[] } & Record<Side, z.infer<typeof pointsSchema>>;
 
-const oneLine = (text: string, max: number) => clipLine(text.replace(/\s*—\s*/g, ', '), max);
+const oneLine = (text: string, max: number) => clipLine(clipLine(text, Infinity).replace(/ ?— ?/g, ', '), max);
 
 /** The question to a plan about one person's messages, and what its answer has to look like. `open` is what Dusk found itself. */
 function questionAbout({ chats, isGroup, state }: Covered, team: string[], open: Record<Side, readonly FoundPoint[]>) {
@@ -138,15 +161,16 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
       }),
     };
   });
-  const sent = spelled(conversations.flatMap(({ subject, messages }) => [subject ?? '', ...messages.flatMap(({ name, text }) => [name ?? '', text])]).join(' '));
-  const isMadeUp = (text: string) => (text.match(EXACT_RE) ?? []).some((exact) => !sent.includes(spelled(exact)));
-
   const numberOf = new Map(numbered.map(({ itemId, message }, index) => [messageKey(itemId, message.id), index + 1]));
   // What was found in another message, such as your question in a mail, does not go out and stays listed.
   const offered = (['waitingOnYou', 'waitingOnThem'] as const).flatMap((side) =>
     open[side].filter(({ sources }) => sources.every((key) => numberOf.has(key))).map((point) => ({ ...point, side })));
   const found = offered.map(({ itemId, messageId, whole }, index) =>
     ({ id: `f${index + 1}`, message: numberOf.get(messageKey(itemId, messageId ?? '')), text: clipAsk(sendable(whole), POINT_CHARS) }));
+  const isMadeUp = madeUpBeside([
+    ...conversations.flatMap(({ subject, messages }) => [subject ?? '', ...messages.flatMap(({ name, text }) => [name ?? '', text])]),
+    ...found.map(({ text }) => text),
+  ].join(' | '));
   /** The found points that an answer names and may take off the list. */
   const named = (ids: string[], mayTake: (point: typeof offered[number]) => boolean) =>
     offered.filter((point, at) => ids.includes(found[at].id) && mayTake(point)).map(({ id }) => id);
@@ -167,7 +191,9 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
     prompt: prompt(INSTRUCTION, { group: isGroup, conversations, found }),
     schema: objectSchema({ summary: stringSchema, waitingOnYou: jsonPoints, waitingOnThem: jsonPoints, needNothing: arrayOf(stringSchema) }),
     validator: z.object({ summary: z.string().trim().min(1), waitingOnYou: pointsSchema, waitingOnThem: pointsSchema, needNothing: z.array(z.string()) }).strict()
-      .refine(({ summary, waitingOnYou, waitingOnThem }) => ![summary, ...[...waitingOnYou, ...waitingOnThem].map(({ text }) => text)].some(isMadeUp)),
+      // As they are shown, so a very long answer costs no time.
+      .refine(({ summary }) => !isMadeUp(oneLine(summary, TEXT_CHARS)))
+      .refine(({ waitingOnYou, waitingOnThem }) => ![...waitingOnYou, ...waitingOnThem].some(({ text }) => isMadeUp(oneLine(text, POINT_CHARS)))),
     toSummary(answer: Answer, madeBy: string, now: number): KeptSummary {
       const [onYou, onThem] = [toPoints('waitingOnYou', answer), toPoints('waitingOnThem', answer)];
       return {
@@ -276,9 +302,13 @@ export interface Plan {
 export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit, signal }: Plan): Promise<{ summary: string; error?: string }> {
   const { store, people, summaries, linkedWork, hiddenWorkspaces } = comms;
   const start = Date.now();
+  const itemOf = (itemId: string) => {
+    const item = store.getCommsById(itemId);
+    return item && withoutSlackMarks(item);
+  };
   const look = (personId: string) => {
     const details = people.detailsOf(personId);
-    const covered = details && coveredBy(details, linkedWork.callsOf(details), (itemId) => store.getCommsById(itemId));
+    const covered = details && coveredBy(details, linkedWork.callsOf(details), itemOf);
     return covered ? { details, covered } : null;
   };
   const waiting = people.list([], 0).flatMap(({ id }) => look(id) ?? []);

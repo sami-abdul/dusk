@@ -1,4 +1,4 @@
-import { commsCallDay, commsItemIdOf, groupCommsRows, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
+import { commsCallDay, commsItemIdOf, groupCommsRows, normalizeChannelGroup, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
 import { isWaitingOnOperator } from '@dusk/shared/sorting';
 import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
@@ -36,6 +36,15 @@ interface WorkspaceRows {
 export type PersonDetails = { person: CommsPerson; own: StoredRow[] } & WorkspaceRows;
 
 const isOpen = ({ next }: CommsPersonConversation) => next === 'you' || next === 'draft';
+
+/**
+ * A message marked as internal was said among colleagues, not to the person. In Slack every message
+ * is, and the other side is a colleague too, so there the mark says nothing.
+ */
+export function withoutSlackMarks(item: CommsItem): CommsItem {
+  if (normalizeChannelGroup(item.channel) !== 'Slack') return item;
+  return { ...item, messages: item.messages?.map(({ external: _internal, ...message }) => message) };
+}
 
 /** A call was on the day in the name of its file, and before the file was written. */
 function latestCallTime(item: CommsItem): number {
@@ -93,7 +102,8 @@ export class CommsPeople {
     return this.config.workspaces.find((workspace) => workspace.id === workspaceId)?.teamMemberNames ?? [];
   }
 
-  private read(order: number, item: CommsItem): StoredRow {
+  private read(order: number, stored: CommsItem): StoredRow {
+    const item = withoutSlackMarks(stored);
     const team = this.teamOf(item.workspace);
     const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
     const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
@@ -114,7 +124,8 @@ export class CommsPeople {
       firstAt,
       theirsAt,
       yoursAt,
-      lastContact: row.kind === 'call' ? latestCallTime(item) : Math.max(...[firstAt, theirsAt, yoursAt].map((at) => Date.parse(at ?? '') || 0)),
+      // Also what your team wrote to them.
+      lastContact: row.kind === 'call' ? latestCallTime(item) : Math.max(...[firstAt, said.at(-1)?.sentAt, yoursAt].map((at) => Date.parse(at ?? '') || 0)),
       threadId: row.kind === 'draft' ? item.threadId : null,
       open,
     };

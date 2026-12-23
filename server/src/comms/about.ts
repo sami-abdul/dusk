@@ -8,7 +8,7 @@ import type {
   CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary, RuntimeConfig,
 } from '../types.js';
 import type { LinkedWork } from './linked-work.js';
-import type { CommsPeople, PersonDetails, StoredRow } from './people.js';
+import { withoutSlackMarks, type CommsPeople, type PersonDetails, type StoredRow } from './people.js';
 import type { CommsSummaries, KeptSummary } from './summaries.js';
 
 /** Of someone with a long history, what is open and the newest conversations are read. */
@@ -113,17 +113,19 @@ function withFound({ dealtWith, ...summary }: KeptSummary, found: Record<Side, F
 
 const quoted = (text: string) => `“${clipAsk(text, QUOTE_CHARS)}”`;
 
+/** `listed` is how much waits for the operator, and `only` their own words when it is one thing. */
 function statusOf(
-  person: CommsPerson, onYou: FoundPoint[], listed: number, onThem: FoundPoint[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
+  person: CommsPerson, listed: number, only: FoundPoint | undefined, onThem: FoundPoint[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
 ): CommsAbout['status'] {
   const isGroup = person.kind === 'group';
   if (person.next === 'you') {
-    const [first] = onYou;
     const drafted = draft ? ' A draft is ready.' : '';
     const answered = wroteSince ? 'You wrote since, but this is still open.' : 'You have not answered.';
-    const line = !first ? `They wrote. ${answered}`
-      : listed === 1 ? `${first.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(first.text)) ? 'asked' : 'wrote'}: ${quoted(first.text)} ${answered}`
-      : `${listed > 9 ? 'Many' : listed} things${isGroup ? ' in this chat' : ''} wait for you.`;
+    const where = isGroup ? ' in this chat' : '';
+    const line = listed === 0 ? `They wrote. ${answered}`
+      : only ? `${only.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(only.text)) ? 'asked' : 'wrote'}: ${quoted(only.text)} ${answered}`
+      : listed === 1 ? `One thing${where} waits for you.`
+      : `${listed > 9 ? 'Many' : listed} things${where} wait for you.`;
     return { line: line + drafted, since: person.waitingSince, tone: 'attention' };
   }
   if (person.next === 'draft') {
@@ -183,7 +185,7 @@ export function openWith({ person, own }: PersonDetails, { store, people, config
   const waiting = chats.filter(({ next }) => next === 'you').slice(0, READ_OPEN);
   const ids = [...waiting, ...chats.slice(0, READ_RECENT), ...drafts, talkWith(person)].map(({ itemId }) => itemId);
   const items = new Map<string, CommsItem>();
-  for (const { item } of store.readCommsInOrder(new Set(ids))) items.set(item.id, item);
+  for (const { item } of store.readCommsInOrder(new Set(ids))) items.set(item.id, withoutSlackMarks(item));
 
   const isSomeoneElse = teamOrMachine(team);
   const isTheirs = (message: CommsMessage) => !message.isOperator && message.external !== false && !isSomeoneElse(message.sender);
@@ -219,15 +221,20 @@ export function aboutPerson(id: string, { store, people, summaries, linkedWork, 
   const kept = summaries.about(found, calls, (itemId) => items.get(itemId));
   const summary = kept && withFound(kept, { waitingOnYou: onYou, waitingOnThem: onThem });
 
-  // The page lists the points of the summary when there is one, so the status counts those.
-  const listed = (summary?.waitingOnYou ?? onYou).length;
+  // The page lists the points of the summary when there is one, so the status line speaks of those.
+  const listed = summary?.waitingOnYou ?? onYou;
+  const [first] = listed;
+  // A plan's point is in its own words. Theirs are in the point that was found in the same message.
+  const only = listed.length === 1
+    ? onYou.find(({ id }) => id === first.id) ?? onYou.find(({ sources }) => sources.includes(messageKey(first.itemId, first.messageId ?? '')))
+    : undefined;
   // Also on another channel, or with a draft confirmed as sent that the chat does not show yet.
-  const askedAt = listed === 1 ? ms(onYou[0]?.at) : 0;
+  const askedAt = ms(only?.at);
   const wroteSince = askedAt > 0 && own.some(({ yoursAt }) => ms(yoursAt) > askedAt);
 
   return {
     personId: person.id,
-    status: statusOf(person, onYou, listed, onThem, draft, items.get(talkWith(person).itemId), wroteSince),
+    status: statusOf(person, listed.length, only, onThem, draft, items.get(talkWith(person).itemId), wroteSince),
     facts: factsOf(person, own, isGroup ? [...items.values()] : [], isTheirs),
     waitingOnYou: onYou.map(shown),
     waitingOnThem: onThem.map(shown),

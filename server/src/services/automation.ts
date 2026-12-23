@@ -314,7 +314,10 @@ export class AutomationService {
     this.state.updatedAt = new Date().toISOString();
     if (plan) this.savePicks();
     else this.save();
-    return this.settings;
+    const { settings } = this;
+    // What a plan wrote about people stays only while the person lets one write it.
+    if (!configured(settings) || !settings.tasks.some(({ id, enabled: on }) => id === 'summarize_comms' && on)) this.comms?.summaries.keepOnly([]);
+    return settings;
   }
 
   /** The person's current pick: the plan they picked under the T3 profile on disk now. */

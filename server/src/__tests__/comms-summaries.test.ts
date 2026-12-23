@@ -95,6 +95,15 @@ function chat(contact: string, lines: string[], { last = 5, ...patch }: Partial<
   store.upsertCommsItem(item);
   return item;
 }
+/** Says which of its messages went to the person. The others are notes among colleagues. */
+function marked(item: CommsItem, external: (index: number) => boolean): CommsItem {
+  const messages = item.messages!.map((message, index) => ({ ...message, external: external(index) }));
+  store.upsertCommsItem({ ...item, messages });
+  return { ...item, messages };
+}
+/** A linked Slack account stores each message by itself, and marks it as one among colleagues. */
+const linkedSlack = (contact: string, text: string, last: number) =>
+  marked(chat(contact, [text], { channel: 'Slack', conversationKey: 'D100', subject: 'Direct message', last }), () => false);
 const PRICE = ['Hi, the hall is booked.', '> Great, I will send you the price list.', 'Can you send it by Friday?'];
 /** The notes of a call on `day`, which were written `last` minutes ago. */
 const call = (title: string, day: string, last: number) =>
@@ -251,6 +260,21 @@ describe('what goes to a plan', () => {
     expect(ida.conversations[0].messages[0].day).toBe('Wednesday, 25 November 2026');
   });
 
+  it.each([
+    ['192.0.2.7/s/token5', '[link]'], ['192.0.2.7:8080/s/token6 is up', '[link] is up'], ['(nas:5000/share/token7', '([link]'],
+    ['localhost:3000/?key=token8', '[link]'], ['files/share?id=token9&x=1', '[link]'], ['add ?code=token10 to it', 'add [link] to it'],
+    ['northwind.example#key=token11', '[link]'], ['詳細：files/share?id=token12', '詳細：[link]'],
+    // These are no links.
+    ...['16:00/17:00', '24.12.26/25.12.26', 'on 24.12.2026/25.12.2026', 'yes and/or no', 'v1.2/1.3', 'Is it Dana?', 'A&B', '10.12. or 12.12.', 'northwind.example']
+      .map((text) => [text, text]),
+  ])('sends %s as %s', async (text, sent) => {
+    agree();
+    const asked = plan();
+    chat('Dana Reyes', ['Hello', 'I am back.', text]);
+    await summarize();
+    expect(texts(asked[0]).at(-1)).toBe(sent);
+  });
+
   it('names nobody by a number or an address', async () => {
     agree();
     const asked = plan(() => ({ summary: 'dana.reyes asks when, and someone who prints it.' }));
@@ -266,13 +290,8 @@ describe('what goes to a plan', () => {
     const asked = plan();
     chat('Poster team', ['@Dana Reyes: Who prints it?', '@Lee Park: I can ask.', '> Please do.', '@Ida Holm: Which size?'], { conversationKey: 'whatsapp-mac:4917-1@g.us', last: 1 });
     chat('Dana Reyes', ['Who prints it?', '@Lee Park: I can ask.', 'Which size?'], { last: 2 });
-    const marked = (item: CommsItem, external: (index: number) => boolean) =>
-      store.upsertCommsItem({ ...item, messages: item.messages!.map((message, index) => ({ ...message, external: external(index) })) });
     marked(chat('Max Vogel', ['Where is the invoice?', '@Rosa Lind: I have it.', 'Can you send it?'], { channel: 'Missive', last: 3 }), (index) => index !== 1);
-    // A linked Slack account stores each message by itself.
-    for (const [index, text] of ['Is the budget ready?', 'And the plan?', 'I need both today.'].entries()) {
-      marked(chat('Rosa Lind', [text], { channel: 'Slack', conversationKey: 'D100', subject: 'Direct message', last: 9 - index }), () => false);
-    }
+    for (const [index, text] of ['Is the budget ready?', 'And the plan?', 'I need both today.'].entries()) linkedSlack('Rosa Lind', text, 9 - index);
     await summarize();
     expect(asked[0].group).toBe(true);
     expect(asked[0].conversations[0].messages.map(({ by, name }) => [by, name])).toEqual([['them', 'Dana Reyes'], ['them', 'Lee Park'], ['you', undefined], ['them', 'Ida Holm']]);
@@ -291,6 +310,11 @@ describe('what goes to a plan', () => {
     ['someone the operator wrote to since, elsewhere', () => {
       const item = chat('Dana Reyes', PRICE, { last: 60 });
       chat('Dana Reyes', ['Any news?', '> The list is on its way.'], { channel: 'Email', subject: 'Prices', state: 'waiting', waitReason: 'operator_replied', last: 10 });
+      return item;
+    }],
+    ['someone a colleague answered since, elsewhere', () => {
+      const item = chat('Dana Reyes', PRICE, { last: 20 });
+      chat('Dana Reyes', ['Any news?', '@Lee Park: The list is on its way.'], { channel: 'Email', subject: 'Prices', state: 'waiting', waitReason: 'handled_by_team', last: 10 });
       return item;
     }],
     ['someone they had a call with since', () => {
@@ -409,8 +433,8 @@ describe('what comes back', () => {
 
   it('shows for someone with more waiting conversations than the panel reads', async () => {
     agree();
-    // A linked account stores each message by itself, and some of them are only a picture.
-    const items = Array.from({ length: 70 }, (_, index) => chat('Dana Reyes', [index % 3 ? `Message ${index}` : ''], { channel: 'Slack', conversationKey: 'D100', last: index + 1 }));
+    // Some of them are only a picture.
+    const items = Array.from({ length: 70 }, (_, index) => linkedSlack('Dana Reyes', index % 3 ? `Message ${index}` : '', index + 1));
     const asked = plan();
     await summarize();
     expect(texts(asked[0]).at(-1)).toBe('Message 1');
@@ -434,22 +458,51 @@ describe('what comes back', () => {
     expect({ ...after, summary: null }).toEqual(before);
     expect(store.getCommsById(item.id)).toMatchObject({ state: 'needs_reply' });
 
-    const other = chat('Ida Holm', ['Can you send me the invoice?', order, 'When can we meet?']);
-    for (const words of ['Pay at https://pay.example now.', 'Pay on pay.example now.', 'Write to billing@pay.example.', 'Call 0170 555 66 77 to pay.']) {
-      const asked = plan(() => ({ waitingOnYou: [point(words, [1], ['f1'])] }));
+  });
+
+  it.each([
+    'Pay at https://pay.example now', 'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
+    'Pay on northwind.co', 'Call 0170 555 66 77 to pay', 'Call 0170/5556677', 'Call +1 (555) 123-4567', 'Call 0170 – 555 66 77', 'Call +49 30 555 66 78',
+  ])('throws an answer away that says “%s”, which no message does', async (words) => {
+    agree();
+    const item = chat('Dana Reyes', ['The Northwind company sent the invoice. Can you pay it?', 'Ask dana@northwind.example or call 030 555 66 77.', 'When can we meet?']);
+    for (const answer of [{ summary: `Dana has an invoice. ${words}.` }, { waitingOnYou: [point(words, [1], ['f1'])] }]) {
+      const asked = plan(() => answer);
       store.db.exec('DELETE FROM comms_summaries');
       await summarize();
-      expect(asked).toHaveLength(2);
-      expect(about(other).summary).toBeNull();
+      expect(asked).toHaveLength(1);
+      expect(about(item).summary).toBeNull();
     }
   });
 
-  it('keeps an address, a number and a site that a message has', async () => {
+  it.each([
+    ['+49 (170) 555 66 77', '+49 170 5556677'], ['+49 (0)170/555 66 77', '+49 170 555-66-77'], ['+49 170 5556677', '0170/555 66 77'], ['0049 170 5556677', '+49 (170) 555 66 77'], ['۰۱۷۰ ۵۵۵ ۶۶ ۷۷', '0170 555 66 77'],
+    ['dana@northwind.example', 'Dana@northwind.example'], ['dana@northwind.example', 'northwind.example’s new page'], ['Northwind.example', '(northwind.example)'],
+    ['the next js page', 'the Next.js page'], ['the nodejs update', 'the Node.js update'], ['Plan-2.final.pdf', 'plan-2.final.pdf'],
+  ])('keeps an answer about %s that says %s', async (said, words) => {
     agree();
-    const item = chat('Dana Reyes', ['The new number is +49 (170) 555 66 77.', 'Mail goes to dana@northwind.example, the plan is on Northwind.example.', 'Can you call?']);
-    plan(() => ({ summary: 'Dana wants a call on +49 170 5556677 and has a new address, Dana@northwind.example (see northwind.example).' }));
+    const item = chat('Dana Reyes', ['Hello', `This is new: ${said}.`, 'Can you look at it?']);
+    plan(() => ({ summary: `Dana asks about ${words}.` }));
     await summarize();
-    expect(about(item).summary?.text).toMatch(/^Dana wants a call on/);
+    expect(about(item).summary?.text).toBe(`Dana asks about ${words}.`);
+  });
+
+  it('speaks in the status line of the one thing that is still listed', async () => {
+    agree();
+    const item = chat('Dana Reyes', ['Thanks for the logo.', 'We like it.', 'Can you send me the price list?']);
+    plan(() => ({ waitingOnYou: [point('Send the price list', [3], ['f3'])], needNothing: ['f1', 'f2'] }));
+    await summarize();
+    expect(onYou(item)).toEqual(['Send the price list']);
+    expect(about(item).status.line).toBe('They asked: “Can you send me the price list?” You have not answered.');
+
+    // One that only the plan found. Nothing they wrote says it, so nothing is quoted.
+    const promised = ['> I will send you the floor plan.', 'Great.', 'See you there.', 'Bye!'];
+    const [other, group] = [chat('Ida Holm', promised, { last: 6 }), chat('Launch crew', promised.map((line) => (line.startsWith('>') ? line : `@Max Vogel: ${line}`)), { conversationKey: 'whatsapp-mac:4917-1@g.us', last: 7 })];
+    plan(({ found }) => ({ waitingOnYou: [point('Send the floor plan', [1])], needNothing: found.map(({ id }) => id) }));
+    await summarize();
+    expect([onYou(other), onYou(group)]).toEqual([['Send the floor plan'], ['Send the floor plan']]);
+    expect(about(other).status.line).toBe('One thing waits for you.');
+    expect(about(group).status.line).toBe('One thing in this chat waits for you.');
   });
 
   it('leaves a question listed that no point stands for, also when a point is about the same message', async () => {
@@ -586,6 +639,20 @@ describe('how often a plan is asked', () => {
     await summarize();
     expect(asked).toHaveLength(1);
     expect(about(item)).toMatchObject({ summary: null, waitingOnYou: [{ text: 'Can you send it by Friday?' }] });
+  });
+
+  it.each([
+    ['tidying', { enabled: false }], ['this task', { tasks: { summarize_comms: false } }], ['the plan', { provider: '', model: '' }],
+  ])('leaves no summary when the person takes %s away', async (_what, patch) => {
+    agree();
+    const [item] = crowd(1);
+    plan();
+    await summarize();
+    tidying.update({ tasks: { reconcile_cards: false } });
+    expect(about(item).summary).not.toBeNull();
+    tidying.update(patch, { profile: t3ProfileOnDisk(config) });
+    expect(about(item).summary).toBeNull();
+    expect(store.db.prepare('SELECT count(*) AS n FROM comms_summaries').get()).toEqual({ n: 0 });
   });
 
   it('stops at once when the person takes the plan away', async () => {
