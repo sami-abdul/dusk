@@ -437,7 +437,8 @@ export function InboxView({
     selectedCardId || jumpRequest ? null : peekChunkReloadCardId()
   );
   const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
-    const card = snapshot.cards.find((c) => c.id === (selectedCardId ?? reloadedCardId));
+    // Back from another view the tab stays as it was, also when the open card was closed meanwhile.
+    const card = snapshot.cards.find((c) => c.id === (jumpRequest ? selectedCardId : reloadedCardId));
     if (card) return tabOf(card);
     const { tab } = recallList();
     return tab === 'later' || tab === 'closed' ? tab : 'open';
@@ -653,19 +654,31 @@ export function InboxView({
 
   // The tab follows the open card when something outside the queue leads to it, such as a link, a
   // notification, the command palette or Workstreams, and when the card comes back to Open in front
-  // of the person: they reopened it, or its time has come.
+  // of the person: they reopened it, or its time has come. Not while they tick cards, which another
+  // tab would clear.
   const chosenCard = snapshot.cards.find((c) => c.id === selectedCardId);
-  if (chosenCard && tabOf(chosenCard) !== statusTab && (jumpRequest || (cardShown && chosenCard.status === 'open'))) {
+  if (
+    chosenCard &&
+    tabOf(chosenCard) !== statusTab &&
+    (jumpRequest || (cardShown && !selectMode && chosenCard.status === 'open'))
+  ) {
     setStatusTab(tabOf(chosenCard));
   }
 
   const placeKey = `${statusTab}|${workspaceFilter}`;
+  // Back in a workspace, its own open card counts, also when the list holds the one opened elsewhere.
+  const shownWorkspaceRef = useRef(workspaceFilter);
+  const backInWorkspace =
+    !jumpRequest && shownWorkspaceRef.current !== workspaceFilter && listPlaces.has(placeKey);
+  useEffect(() => {
+    shownWorkspaceRef.current = workspaceFilter;
+  }, [workspaceFilter]);
   const activeCard = missingJumpCardId
     ? null
     : openCardFor({
         listed: filteredCards,
         tab: statusScopedCards,
-        chosenId: selectedCardId ?? reloadedCardId,
+        chosenId: backInWorkspace ? null : (selectedCardId ?? reloadedCardId),
         place: listPlaces.get(placeKey),
         replacementFor: (gone, place) => findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });

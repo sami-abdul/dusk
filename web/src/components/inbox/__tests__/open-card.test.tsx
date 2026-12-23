@@ -36,10 +36,10 @@ let page: {
 let nonce = 0;
 
 /** The part of the app around the Inbox: what is chosen, the workspace and links that open a card. */
-function Page({ list, workspace: first }: { list: InboxCard[]; workspace: string }) {
+function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace: string; chosen: string | null }) {
   const [snapshot, setSnapshot] = useState(() => snapshotOf(list));
   const [workspace, setWorkspace] = useState(first);
-  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [selectedCardId, setSelectedCardId] = useState(chosen);
   const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(null);
   page = {
     receive: (next) => setSnapshot(snapshotOf(next)),
@@ -57,11 +57,11 @@ function Page({ list, workspace: first }: { list: InboxCard[]; workspace: string
   return null;
 }
 
-async function mount(list: InboxCard[], workspace = 'all') {
+async function mount(list: InboxCard[], workspace = 'all', chosen: string | null = null) {
   root = createRoot({
     nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
   } as unknown as HTMLElement);
-  await act(async () => root!.render(<Page list={list} workspace={workspace} />));
+  await act(async () => root!.render(<Page list={list} workspace={workspace} chosen={chosen} />));
 }
 
 async function unmount() {
@@ -74,6 +74,13 @@ async function reload(list: InboxCard[]) {
   await unmount();
   listPlaces.clear();
   await mount(list);
+}
+
+/** Another view and back: the app still knows the chosen card, and the lists their places. */
+async function returnFromAnotherView(list: InboxCard[]) {
+  const chosen = queue().activeCardId;
+  await unmount();
+  await mount(list, 'all', chosen);
 }
 
 function find<P>(type: (props: P) => unknown, node: ReactNode): P | null {
@@ -168,6 +175,16 @@ describe('which card opens', () => {
     await press('a');
     await act(async () => page.setWorkspace(WS.shop));
     expect(openCard()).toBe('d');
+    // The list of all workspaces holds that card too, and still opens its own.
+    await act(async () => page.setWorkspace('all'));
+    expect(openCard()).toBe('b');
+  });
+
+  it('stays in Open when the open card was done while another view was on the screen', async () => {
+    await mount(five);
+    await press('b');
+    await returnFromAnotherView(change(five, 'done', 'b'));
+    expect([queue().statusTab, openCard()]).toEqual(['open', 'c']);
   });
 
   it('leaves the open card alone while a filter is typed, and goes to the next hit when it is done', async () => {
@@ -192,6 +209,15 @@ describe('a card that comes back to Open', () => {
     await receive(change(list, 'open', 'y'));
     expect(queue().statusTab).toBe('open');
     expect(openCard()).toBe('y');
+  });
+
+  it('leaves the list where it is while cards are being ticked', async () => {
+    await mount(list);
+    await tab('closed');
+    await act(async () => queue().onToggleSelectMode());
+    await act(async () => queue().onToggleSelected('y'));
+    await receive(change(list, 'open', 'x'));
+    expect([queue().statusTab, queue().selectMode, queue().selectedCount]).toEqual(['closed', true, 1]);
   });
 
   it('leaves a phone that shows the list where it is', async () => {

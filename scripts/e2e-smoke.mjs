@@ -989,6 +989,8 @@ async function main() {
       await cdp.click('[data-show-all-contexts]', 'Show all contexts');
       await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all contexts brings every one back');
       await waitBadge('inbox', alpha + beta + 1);
+      // A wide window shows the list next to the card. A phone would show the card that the reload above brought back.
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('inbox');
       await until(QUEUE_ON_SCREEN, 'the queue is back');
     });

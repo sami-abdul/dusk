@@ -256,6 +256,8 @@ function QueueList({
   cards,
   sections,
   activeCardId,
+  hidden,
+  selectMode,
   row,
 }: {
   /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
@@ -264,34 +266,62 @@ function QueueList({
   cards: InboxCard[];
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
+  /** On a phone the open card stands in front of the list. */
+  hidden: boolean;
+  selectMode: boolean;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const shownRef = useRef(false);
+  const openRowInViewRef = useRef(false);
+
+  const openRow = () =>
+    Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-queue-row]') ?? []).find(
+      (el) => el.getAttribute('data-card-id') === activeCardId
+    );
+  /** Where the open row stands once it has come to rest, not where it is while it glides. */
+  const openRowInView = () => {
+    const row = openRow();
+    if (!row || !listRef.current || !scrollerRef.current) return false;
+    const view = scrollerRef.current.getBoundingClientRect();
+    const top = listRef.current.getBoundingClientRect().top + row.offsetTop;
+    return top >= view.top && top + row.offsetHeight <= view.bottom;
+  };
 
   const keepPlace = () => {
     const scroller = scrollerRef.current;
     // Behind an open card on a phone the list has no size, and no position to keep.
-    if (placeKey && scroller?.clientHeight) {
-      listScrolls.set(placeKey, { top: scroller.scrollTop, openId: activeCardId });
-    }
+    if (!scroller?.clientHeight) return;
+    openRowInViewRef.current = openRowInView();
+    if (placeKey) listScrolls.set(placeKey, { top: scroller.scrollTop, openId: activeCardId });
   };
 
   // The list stands where the person left it, and moves only to show the row of another open card,
-  // or of the open card when a new priority gives it another place.
+  // or of the open card when a new priority gives it another place. While cards are being ticked it
+  // stays still: a jump, or the focus on another row, would tick the wrong one.
   const openPriority = cards.find((card) => card.id === activeCardId)?.priority;
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
-    if (!scroller) return;
+    // Behind an open card on a phone nothing can scroll. This runs again once the list shows.
+    if (!scroller?.clientHeight) return;
     const left = placeKey ? listScrolls.get(placeKey) : undefined;
     if (!shownRef.current && left) scroller.scrollTop = left.top;
     const anotherCard = shownRef.current || (placeKey !== null && left?.openId !== activeCardId);
-    if (activeCardId && anotherCard) revealQueueRow(activeCardId, scroller);
+    if (activeCardId && anotherCard && !selectMode) revealQueueRow(activeCardId, scroller);
     shownRef.current = true;
     keepPlace();
-  }, [activeCardId, openPriority]);
+  }, [activeCardId, openPriority, hidden]);
+
+  // Cards that come in above, such as after Undo, push the open row down. When it was in view it stays
+  // in view. When the person had scrolled away from it, the list stays where it is.
+  const order = cards.map((card) => card.id).join('|');
+  useLayoutEffect(() => {
+    if (!scrollerRef.current?.clientHeight) return;
+    if (openRowInViewRef.current && !selectMode && !openRowInView()) openRow()?.scrollIntoView({ block: 'nearest' });
+    keepPlace();
+  }, [order]);
 
   let rowIndex = 0;
   const panel = TAB_ORDER.indexOf(statusTab);
@@ -611,6 +641,8 @@ export function InboxQueue({
           cards={cards}
           sections={sections}
           activeCardId={activeCardId}
+          hidden={hiddenOnMobile}
+          selectMode={selectMode}
           row={row}
         />
       </LayoutGroup>

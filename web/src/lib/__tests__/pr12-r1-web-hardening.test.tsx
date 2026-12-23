@@ -4088,6 +4088,10 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     clickReload!();
     expect(manualReloadSpy).toHaveBeenCalledTimes(1);
     expect(entries.get(CHUNK_RELOAD_CARD_STORAGE_KEY)).toBe(reportingCard.id);
+    // Outside the Inbox no card is on the screen, and the one kept from there stays
+    setActiveChunkRecoveryCardId(null);
+    clickReload!();
+    expect(entries.get(CHUNK_RELOAD_CARD_STORAGE_KEY)).toBe(reportingCard.id);
 
     // 6. Snoozed/closed card restoration switches statusTab automatically so the card is visible
     const snoozedCard = makeCard({

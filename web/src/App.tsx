@@ -286,10 +286,10 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
     viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
   );
-  // A link's `?view=`, `?tab=` and `?card=` are read once. Left in the address, they would override every
-  // later choice, such as a connector suggestion opening Settings on Connectors, or the card open at a reload.
+  // A link's `?view=` and `?tab=` are read once. Left in the address, they would override every later
+  // choice, such as a connector suggestion opening Settings on Connectors.
   useEffect(() => {
-    const href = withoutParams(window.location.href, ['view', 'tab', 'card']);
+    const href = withoutParams(window.location.href, ['view', 'tab']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
@@ -333,6 +333,13 @@ export function App() {
     const id = new URLSearchParams(window.location.search).get('card');
     return id ? { cardId: id, nonce: 1 } : null;
   });
+  // A link's `?card=` stays until the Inbox has opened that card, so a reload during a slow start still
+  // leads to it. After that it would override the card that is open at a later reload.
+  useEffect(() => {
+    if (jumpRequest) return;
+    const href = withoutParams(window.location.href, ['card']);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  }, [jumpRequest]);
   const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
   const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
     null
