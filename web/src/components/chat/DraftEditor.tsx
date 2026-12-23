@@ -1,6 +1,8 @@
 import { useRef } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { fieldTouchClass } from '@/lib/type-scale';
+import { cn } from '@/lib/utils';
 
 /**
  * The body of a "Draft, not sent" bubble: the outgoing text, editable in place. Edits stay in
@@ -30,7 +32,7 @@ export function DraftEditor({
         aria-label={label}
         data-draft-editor
         rows={3}
-        className="block w-full resize-none bg-transparent text-[14px] leading-[21px] text-[var(--ink)] outline-none"
+        className={cn('block w-full resize-none bg-transparent text-[14px] leading-[21px] text-[var(--ink)] outline-none', fieldTouchClass)}
       />
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
         <span>Edits stay here until you copy the draft.</span>

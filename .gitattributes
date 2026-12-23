@@ -1,0 +1,2 @@
+# `git archive` writes the version into this file, on the pages of the repository too.
+scripts/lib/version.txt export-subst

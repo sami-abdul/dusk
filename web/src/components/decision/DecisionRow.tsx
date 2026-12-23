@@ -4,6 +4,7 @@ import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import type { DecisionChoice } from '@/lib/api';
+import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
 import {
   CHOICE_LABELS,
@@ -70,7 +71,11 @@ function GrowingInput({
           event.currentTarget.blur();
         }
       }}
-      className="mt-2 block w-full resize-none rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[13px] leading-[19px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60"
+      className={cn(
+        'mt-2 block w-full resize-none rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[13px] leading-[19px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60',
+        // An iPhone zooms the page for a field under 16px
+        fieldTouchClass
+      )}
     />
   );
 }
@@ -86,6 +91,8 @@ export interface DecisionRowProps {
   staleReason?: RowStaleReason;
   /** The card has several items, so each shows its number. */
   multi: boolean;
+  /** Buttons at the size of a thumb, for a phone. */
+  roomy?: boolean;
   /** The row the keyboard is on. */
   active: boolean;
   disabled: boolean;
@@ -105,7 +112,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, staleReason = null, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   if (!pending && row.answered) {
@@ -116,7 +123,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           onClick={onReopen}
           disabled={disabled}
           aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. Change the answer`}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none"
+          className={cn(
+            'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
+            roomy ? 'min-h-11 py-2.5' : 'py-1.5'
+          )}
         >
           <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]">
             <Check size={10} strokeWidth={3.2} aria-hidden />
@@ -128,7 +138,13 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
             {answerSummary(row.answered)}
           </span>
-          <span className="shrink-0 text-[11px] text-[var(--brand-ink)] opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100">
+          <span
+            className={cn(
+              'shrink-0 text-[var(--brand-ink)]',
+              // A finger cannot hover, so on a phone the word is always there
+              roomy ? 'text-[12px]' : 'text-[11px] opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
+            )}
+          >
             Change
           </span>
         </button>
@@ -208,14 +224,15 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           )}
 
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 @2xl:max-w-[52%] @2xl:justify-end">
+          <div className={cn('flex shrink-0 flex-wrap items-center @2xl:max-w-[52%] @2xl:justify-end', roomy ? 'gap-2' : 'gap-1.5')}>
             {choices.map((choice) => {
               const selected = draft.choice === choice;
               return (
                 <Button
                   key={choice}
                   type="button"
-                  size="compact"
+                  size={roomy ? 'default' : 'compact'}
+                  className={roomy ? 'h-11 px-3.5' : undefined}
                   variant={selected ? 'primary' : 'tertiary'}
                   aria-pressed={selected}
                   data-choice-button={choice}
@@ -229,7 +246,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               );
             })}
             {row.answered && !stale && (
-              <Button type="button" size="compact" variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
+              <Button type="button" size={roomy ? 'default' : 'compact'} className={roomy ? 'h-11' : undefined} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
                 Keep my answer
               </Button>
             )}
@@ -255,20 +272,21 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             >
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 {staleReason === 'default_changed' ? (
-                  "The agent's proposed default changed — review before sending."
+                  "The agent's default changed. Review it before sending."
                 ) : staleReason === 'ask_changed' ? (
-                  'This question changed since you drafted your answer — review before sending.'
+                  'This question changed since you wrote your answer. Review it before sending.'
                 ) : row.answered ? (
                   <>
                     Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.
                   </>
                 ) : (
-                  'Another tab deferred or updated this item — review the latest state before sending.'
+                  'This item changed in another tab. Review it before sending.'
                 )}
               </span>
               <Button
                 type="button"
-                size="compact"
+                size={roomy ? 'default' : 'compact'}
+                className={roomy ? 'h-11' : undefined}
                 variant="secondary"
                 data-review-latest-decision
                 disabled={disabled}

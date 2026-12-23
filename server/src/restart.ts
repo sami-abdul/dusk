@@ -13,7 +13,7 @@ import { isExecutableFile } from './config.js';
  *
  * The server closes in order and then replaces itself with a new copy of the command it was started
  * with. The process ID, the terminal and the environment stay, so this works the same from
- * `pnpm start`, under launchd and under systemd, and a service manager never sees it end.
+ * a terminal, under launchd and under systemd, and a service manager never sees it end.
  */
 
 /** How long an orderly close may take before the new copy starts anyway. */
@@ -99,6 +99,18 @@ function asNewAsThis(file: string): boolean {
 
 const quote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
 
+/** Whether a build is going on there or was cut off. Its first step says so in the stamp, and its last one replaces that. */
+function isHalfBuilt(startFile: string): boolean {
+  try {
+    // The start file that an update puts there runs a version of its own, whatever a build by hand left.
+    if (fs.readFileSync(startFile, 'utf8').startsWith('// launcher:')) return false;
+    return (JSON.parse(fs.readFileSync(path.join(path.dirname(startFile), 'build.json'), 'utf8')) as { unfinished?: boolean }).unfinished === true;
+  } catch {
+    // An old build has no stamp.
+    return false;
+  }
+}
+
 /** The service that keeps this process running, or `null` when it ends with its terminal. */
 function serviceOf(p: RestartProcess): { name: string; restart: string } | null {
   if (p.env.SYSTEMD_EXEC_PID === String(p.pid)) {
@@ -118,16 +130,18 @@ function serviceOf(p: RestartProcess): { name: string; restart: string } | null 
 
 export function createRestarter(options: RestarterOptions): Restarter {
   const p: RestartProcess = { ...currentProcess(), ...options.process };
-  const { root, closeLimitMs = CLOSE_LIMIT_MS } = options;
+  const { root: code, closeLimitMs = CLOSE_LIMIT_MS } = options;
   const bootId = crypto.randomUUID();
   const service = serviceOf(p);
-  const startFile = path.resolve(p.argv[0] ?? '');
-  // Only a start file of this checkout. A script that embeds the server must not be run again.
+  const startedFrom = path.resolve(p.argv[0] ?? '');
+  // An update puts each version in `.versions/<name>` of the folder a person knows. The start file
+  // there runs the version in place, which can be a newer one than this.
+  const isVersion = path.basename(path.dirname(code)) === '.versions';
+  const root = isVersion ? path.resolve(code, '..', '..') : code;
+  const startFile = isVersion ? path.join(root, path.relative(code, startedFrom)) : startedFrom;
+  // Only a start file of this copy. A script that embeds the server must not be run again.
   const ours = realPath(startFile).startsWith(path.join(realPath(root), 'server') + path.sep);
-  // `pnpm build` takes its stamp away until it is done, so without it the files there are half a build.
-  const stamp = path.join(path.dirname(startFile), 'build.json');
-  const stamped = fs.existsSync(stamp);
-  const isBuilt = () => fs.existsSync(startFile) && (!stamped || fs.existsSync(stamp));
+  const isBuilt = () => fs.existsSync(startFile) && !isHalfBuilt(startFile);
   let running: Promise<void> | null = null;
 
   /** The Node.js that runs this copy, or one on PATH that can when an update removed it. */
@@ -150,10 +164,11 @@ export function createRestarter(options: RestarterOptions): Restarter {
   function command(node: string | null): string {
     const built = isBuilt();
     if (service && built && node) return service.restart;
+    if (isVersion && !built) return `cd ${quote(root)} && sh scripts/install.sh`;
     // Its own service file still fits, and `keep-running.sh` refuses one that was written by hand.
     if (service && ours && node) return `cd ${quote(root)} && pnpm build && ${service.restart}`;
     const name = !service || service.name === DEFAULT_SERVICE ? '' : ` --name ${quote(service.name)}`;
-    const start = service ? `scripts/keep-running.sh install${name}` : 'pnpm start';
+    const start = service ? `scripts/keep-running.sh install${name}` : 'sh scripts/start.sh';
     return `cd ${quote(root)} && ${built || !ours ? '' : 'pnpm build && '}${start}`;
   }
 
@@ -180,7 +195,7 @@ export function createRestarter(options: RestarterOptions): Restarter {
     // A job's name is inherited by all it starts. Once launchd has adopted this process, the new copy
     // would take that job for itself, so it gets the name of a program started from a terminal.
     const env = p.platform === 'darwin' && !service ? { ...p.env, XPC_SERVICE_NAME: '0' } : p.env;
-    p.execve!(node, [node, ...p.execArgv, ...p.argv], env);
+    p.execve!(node, [node, ...p.execArgv, startFile, ...p.argv.slice(1)], env);
   }
 
   return {
