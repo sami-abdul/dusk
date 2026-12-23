@@ -16,6 +16,7 @@
 - [x] 2.5 Drafts from finished messages only, buried only by a message written after them
 - [x] 2.6 A draft without a source message is found in T3 by its text
 - [x] 2.7 A draft ends where the agent closes its message, and stored drafts lose those lines without coming back
+- [x] 2.8 A newer draft with the same ask shows on an open card, also when the older one was answered before a sync read it
 
 ## 3. For the screens
 

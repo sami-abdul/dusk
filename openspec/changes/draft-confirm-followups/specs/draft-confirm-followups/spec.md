@@ -69,7 +69,7 @@ A draft the operator was asked about, or whose note was not sent or got no answe
 - **THEN** the server asks, and the answer sends
 
 ### Requirement: A Draft And Its Card Move Together
-When the operator archives a draft in Comms, the Inbox card that shows it SHALL close, unless that card asks for something else as well. When the operator marks that card done or hides it, alone or in a batch, the draft SHALL be archived. When the card is opened again or the action is undone, the draft SHALL come back. A confirmed draft SHALL stay confirmed. Another draft of the same message SHALL NOT change.
+When the operator archives a draft in Comms, the Inbox card that shows it SHALL close, unless that card asks for something else as well. When the operator marks that card done or hides it, alone or in a batch, the draft SHALL be archived. When the card is opened again or the action is undone, the draft SHALL come back. A confirmed draft SHALL stay confirmed. Another draft of the same message SHALL NOT change. A newer draft SHALL show on an open card, also when it has the same ask and the agent wrote it before the operator answered the older one.
 
 #### Scenario: Archived in Comms
 - **WHEN** the operator archives a draft in Comms
@@ -82,6 +82,10 @@ When the operator archives a draft in Comms, the Inbox card that shows it SHALL 
 #### Scenario: Done and Undo
 - **WHEN** the operator marks a draft's card done and presses Undo
 - **THEN** the draft is archived and then waits again
+
+#### Scenario: A newer draft the server had not read yet
+- **WHEN** the agent writes a newer draft with the same ask, and the operator confirms or archives the older one before the next sync
+- **THEN** the newer draft waits in Comms and on an open card
 
 ### Requirement: Done Counts For The Draft It Answers
 A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not confirmed or sent back, and its card. It SHALL close the other asks and the drafts that had a note. A DONE that answers any other message SHALL close them all, as before.

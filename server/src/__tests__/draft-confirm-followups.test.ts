@@ -843,6 +843,46 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect([state(wa), state(em)]).toEqual(['pending_review', 'approved']);
   });
 
+  describe('and a newer draft with the same ask gets a card of its own', () => {
+    const NEWER = draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is booked for Friday and Saturday.');
+    const waits = async () => {
+      await sync();
+      await sync();
+      return drafts().map((d) => [d.sourceMessageId, cardOf(d.id)?.status]);
+    };
+
+    it.each<[string, (id: string) => ReturnType<typeof act>]>([
+      ['confirmed in Comms', async (id) => confirm(id, { sendAnyway: (await confirm(id)).json().laterActivity.messageId })],
+      ['confirmed on its card', async (id) =>
+        confirmOnCard(id, { sendAnyway: (await confirmOnCard(id)).json().laterActivity.messageId })],
+      ['archived in Comms', (id) => act(id, { action: 'archive' })],
+      ['marked done on its card', (id) => post(`/api/cards/${encodeURIComponent(cardOf(id).id)}/status`, { status: 'done' })],
+    ])('when the older one is %s before a sync reads the newer', async (_how, close) => {
+      say('m-1', 'assistant', DANA);
+      const [first] = await start();
+      say('m-2', 'assistant', NEWER);
+      expect((await close(first.id)).statusCode).toBe(200);
+      expect(await waits()).toEqual([[shaped('m-2'), 'open']]);
+    });
+
+    it.each(NOTES.filter(([name]) => name !== 'a change'))('when %s of the older one lost its answer before the newer was written', async (_name, send) => {
+      say('m-1', 'assistant', DANA);
+      const [first] = await start();
+      const card = cardOf(first.id).id;
+      const t3 = connect();
+      t3.next = 'answer lost';
+      expect((await send(first.id)).statusCode).toBe(504);
+      const at = Date.now() + 5;
+      say('m-2', 'assistant', NEWER, { at: new Date(at).toISOString() });
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(at));
+      expect((await send(first.id, { confirmNotDelivered: true })).statusCode).toBe(200);
+      expect(inT3()).toHaveLength(1);
+      // Closed as of when the agent was told, so whatever it asked since then is new.
+      expect(Date.parse(server.store.getCardById(card)!.resolvedAt!)).toBeLessThan(at);
+      expect(await waits()).toEqual([[shaped('m-2'), 'open']]);
+    });
+  });
+
   it('leaves an archived draft archived when only the snooze of its open card is undone', async () => {
     say('m-em', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the full plan for Friday.',
       '1. Send the Email draft to Dana Reyes 2. Pick the menu for the evening'));

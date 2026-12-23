@@ -7604,9 +7604,10 @@ async function readT3History(
         const inputAskMs = Date.parse(card.askCreatedAt);
         const existingAskMs = Date.parse(meta.askCreatedAt);
         const resolvedMs = meta.resolvedAt ? Date.parse(meta.resolvedAt) : NaN;
+        // The same rule as in `upsertCard`: a later draft is an ask of its own.
         const isFreshEpisode =
           Number.isFinite(inputAskMs) &&
-          (meta.resolutionNote === 'pr_closed'
+          (meta.resolutionNote === 'pr_closed' || card.metadata.draftId
             ? Boolean(card.askMessageId) &&
               card.askMessageId !== (meta.askMessageId ?? null) &&
               Number.isFinite(existingAskMs) &&
