@@ -6,10 +6,10 @@ const LABEL_ID = 'onb-origins';
 /** One line for each machine of the scan: its name, and how many threads came from it or why none did. */
 export function MachineLines({ machines, waited = false }: { machines: readonly ScanMachine[]; waited?: boolean }) {
   return (
-    <div className="onb-origins">
+    // A line and the hints below change on their own while a machine is sending, so a change is read out.
+    <div className="onb-origins" aria-live="polite">
       <div className="onb-section-label" id={LABEL_ID}>Machines</div>
-      {/* A machine that is still sending changes its line on its own, so the change is read out. */}
-      <ul role="list" aria-labelledby={LABEL_ID} aria-live="polite">
+      <ul role="list" aria-labelledby={LABEL_ID}>
         {machines.map((machine) => (
           <li key={machine.id} className="onb-origin" data-onb-origin={machine.id} data-state={waited && machine.state === 'sending' ? 'late' : machine.state}>
             <span className="onb-origin-dot" aria-hidden="true" />

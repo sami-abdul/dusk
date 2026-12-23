@@ -151,7 +151,7 @@ export function ImportPreviewStep({
         </div>
 
         <div className="onb-float-body">
-          {reading && <div className="onb-skeleton my-2" style={{ height: 76 }} aria-label="Scanning T3" />}
+          {reading && <div className="onb-skeleton my-2" style={{ height: 76 }} role="status" aria-label="Scanning T3" />}
 
           {scan.status === 'error' && (
             <div className="flex flex-col items-start gap-2 py-3">

@@ -144,6 +144,12 @@ describe('the plans T3 has by itself', () => {
       expect(plansWhile({ ...pick, effort: null }, { ...codex, ...away })[0].models.at(-1)).toMatchObject({ id: 'gpt-5.6-mini', efforts: [] });
     }
     expect(JSON.stringify(plansWhile({ ...pick, providerInstanceId: 'claudeAgent' }, { ...codex, ...signedOut }))).not.toContain('gpt-5.6-mini');
+    // A guessed model that only lacks the picked level keeps its name, its place and its other levels.
+    const [guess] = plans({ ...codex, ...signedOut })[0].models;
+    expect(guess.efforts.length).toBeGreaterThan(1);
+    expect(plansWhile({ ...pick, model: guess.id, effort: 'minimal' }, { ...codex, ...signedOut })[0].models[0]).toEqual({
+      ...guess, efforts: [...guess.efforts, { value: 'minimal', label: 'Minimal' }],
+    });
     // A plan T3 names the models of has those and no other.
     expect(plansWhile({ ...pick, model: 'gpt-older' }, codex)[0].models.map((m) => m.id)).toEqual(['gpt-5.6', 'gpt-5.6-mini']);
   });

@@ -126,12 +126,15 @@ function tidyingModel(model: ProviderCatalogEntry['models'][number]): TidyingMod
 
 /**
  * T3 names no models for a plan that is off or signed out, so those on its card are a guess. The model
- * and level tidying runs on are not gone because of that, and the card keeps them.
+ * and level tidying runs on are not gone because of that, and the card keeps them. A guessed model that
+ * only lacks the level keeps its name and its other levels.
  */
 function keepPicked(models: TidyingModel[], driver: string, { model, effort }: MaintenanceModelConfig): TidyingModel[] {
-  if (models.some((m) => m.id === model && (effort === null || m.efforts.some((e) => e.value === effort)))) return models;
-  const efforts = effort === null ? [] : [{ value: effort, label: formatOptionValueLabel(driver, effort) }];
-  return [...models.filter((m) => m.id !== model), { id: model, label: model, efforts, recommendedEffort: effort }];
+  const level = effort === null ? [] : [{ value: effort, label: formatOptionValueLabel(driver, effort) }];
+  const known = models.find((m) => m.id === model);
+  if (!known) return [...models, { id: model, label: model, efforts: level, recommendedEffort: effort }];
+  if (effort === null || known.efforts.some((e) => e.value === effort)) return models;
+  return models.map((m) => (m === known ? { ...m, efforts: [...m.efforts, ...level], recommendedEffort: m.recommendedEffort ?? effort } : m));
 }
 
 /**
