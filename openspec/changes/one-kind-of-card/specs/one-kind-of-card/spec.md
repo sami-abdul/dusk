@@ -66,7 +66,7 @@ An answer given in Dusk SHALL go to the thread and the ask the card shows, over 
 
 #### Scenario: Machine asleep
 - **WHEN** a person answers a card whose machine cannot be reached
-- **THEN** the card says that the machine cannot be reached and that the answer was not sent, and the answer stays there to edit, remove or send
+- **THEN** the card says that the machine cannot be reached and that the answer was not sent, the answer stays there to edit or remove, and it goes out once the machine is back if the same ask is still open
 
 #### Scenario: Ask older than the messages T3 lists
 - **WHEN** a thread has gone on so long that T3 no longer lists the message with the open ask

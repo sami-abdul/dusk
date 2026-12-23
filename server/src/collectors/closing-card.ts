@@ -10,7 +10,9 @@ import {
 
 /**
  * The card that an agent's closing lines make. Every reader of a thread words its cards here, so the
- * same message gives the same kind, choices, default, deadline and fingerprint wherever it was read.
+ * same parsed lines give the same kind, choices, default, deadline and fingerprint. What
+ * `parseClosingBlock` reads also depends on the message before and on the time a reader gives it, so
+ * one ask read in two ways is matched by its message first.
  */
 
 const KIND_SEVERITY: Record<CardKind, number> = {
@@ -96,7 +98,10 @@ export interface ClosingAskSource {
   buriedTurns: number;
 }
 
-/** The open card of an ask. What only one reader knows goes in `metadata`, which that reader adds. */
+/**
+ * The open card of an ask. The reader adds `metadata`: the lines of the first of `ask.drafts`, and
+ * what only that reader knows.
+ */
 export function closingCard(
   ask: ClosingAsk,
   source: ClosingAskSource

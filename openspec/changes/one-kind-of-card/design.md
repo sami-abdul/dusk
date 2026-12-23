@@ -30,7 +30,7 @@ Rejected: a second table for what a person did to a linked ask. Every route, lis
 
 ## This computer, with and without the history reader
 
-The reader can be absent, fail for an hour and come back. Both readers name a thread of this computer by its plain T3 ID, so both give one ask the same fingerprint and find the same row. The row keeps its ID, and with it typed text, Done, Snooze, Hide and priority.
+The reader can be absent, fail for an hour and come back. Both readers name a thread of this computer by its plain T3 ID, and a row is found by the message it came from before it is found by its words. The words alone are not enough: the link may not have the message before, and a deadline such as "today" depends on the time a reader takes for the message. The row keeps its ID, and with it typed text, Done, Snooze, Hide and priority.
 
 - While the reader works, it keeps the rows of this computer. It also knows pull requests, lanes and several open asks in one thread.
 - While it does not, the link keeps them.
@@ -59,7 +59,7 @@ The card says one of three things: sent, not sent, or not known yet. "Not known 
 
 | | What the card says and offers |
 | --- | --- |
-| Machine asleep or off | that the machine cannot be reached and since when. Typed text stays. Done, Snooze and Hide work. An answer that could not leave stays under the card as not sent |
+| Machine asleep or off | that the machine cannot be reached and since when. Typed text stays. Done, Snooze and Hide work. An answer that could not leave stays under the card as not sent. It goes out when the machine is back and the same ask is still open, and can be changed or removed until then |
 | Link that may only read | that this link may read but not answer, and a button to Connections. The rest works |
 | T3 too old to be asked for the words | that the question is in T3, with a button that opens the thread there |
 | Model, lane and file choices | shown only where they work |
