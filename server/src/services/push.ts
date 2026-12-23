@@ -5,7 +5,6 @@ import { BRAND, brandLink } from '@dusk/shared/brand';
 import type { AlertRefusal, AlertSettings, QuietHoursConfig, TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
-import { askedAt } from '../onboarding/store.js';
 import type { LetInAs } from '../own-devices.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
@@ -280,9 +279,7 @@ export class PushService {
 
   /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
   private browsersFor(card: InboxCard) {
-    const asked = askedAt(card);
-    if (asked === null) return this.devices();
-    const cameBefore = (time: string) => asked < Date.parse(time);
+    const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
     // What was left out until the update stays so while it waits, or all of it rings at once.
     const beforeUpdate = cameBefore(this.nobodyLeftOutSince);
     if (beforeUpdate && card.kind === 'pr_review') return [];

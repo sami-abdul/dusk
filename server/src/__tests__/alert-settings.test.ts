@@ -330,12 +330,10 @@ describe('changing alerts in Settings', () => {
     const push = new OnboardingAwarePushService(store, config, null, ANYBODY, { committedPreferences: () => chosen });
     const failed = card({ kind: 'failed_run', askCreatedAt: '2026-01-15T13:00:00.000Z' });
     const next = { ...failed, askMessageId: 'ask-2', askCreatedAt: '2026-01-15T14:00:00.000Z' };
-    // A computer added in that time may still ask to sign in: such a card names the day it was added.
-    const signIn = { ...failed, kind: 'connector_alert' as const, metadata: { environment: { signIn: true } } };
     chosen.alerts.urgentFailures = true;
     vi.setSystemTime(new Date('2026-01-15T13:30:00Z'));
     push.choicesChanged();
-    expect([failed, next, signIn].map((one) => push.wouldNotify(one))).toEqual([false, true, true]);
+    expect([failed, next].map((one) => push.wouldNotify(one))).toEqual([false, true]);
     store.close();
   });
 
@@ -411,15 +409,12 @@ describe('alerts of one browser', () => {
     const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
     signUpIn(store, PHONE, '2026-01-16T12:00:00Z');
 
-    const asked = (at: string, over: Partial<InboxCard> = {}) => card({ id: at, fingerprint: at, askMessageId: at, askCreatedAt: `${at}:00.000Z`, ...over });
+    const asked = (at: string) => card({ id: at, fingerprint: at, askMessageId: at, askCreatedAt: `${at}:00.000Z` });
     expect(push.wouldNotify(asked('2026-01-15T11:59'))).toBe(false);
     for (const at of ['2026-01-15T11:59', '2026-01-15T12:01', '2026-01-16T12:01']) await push.notifyForCard(asked(at));
-    // A machine's sign-in card names the day the machine was added.
-    await push.notifyForCard(asked('2025-12-01T09:00', { kind: 'auth_grant', metadata: { environment: { signIn: true } } }));
     expect(sent.mock.calls.map(([sub, body]) => [JSON.parse(String(body)).cardId, sub.endpoint])).toEqual([
       ['2026-01-15T12:01', LAPTOP],
       ['2026-01-16T12:01', LAPTOP], ['2026-01-16T12:01', PHONE],
-      ['2025-12-01T09:00', LAPTOP], ['2025-12-01T09:00', PHONE],
     ]);
     store.close();
   });

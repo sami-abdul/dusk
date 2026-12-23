@@ -78,7 +78,6 @@ Settings SHALL show whether this browser gets alerts, from the browser's own per
 #### Scenario: Cards that wait already
 - **WHEN** a person turns alerts on in a browser while twenty cards wait
 - **THEN** none of the twenty alerts that browser, and the next card does
-- **AND** a linked computer that waits for a new sign-in alerts it all the same, because nothing comes from there until then
 
 #### Scenario: An iPhone signed up before the update
 - **WHEN** this version starts for the first time, and an iPhone signed up with an earlier one, whose alerts Apple refused

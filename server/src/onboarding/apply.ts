@@ -9,7 +9,7 @@ import {
   type OnboardingPreferences,
   type QuietHoursConfig,
 } from './types.js';
-import { alertAllows, alertSwitch, askedAt, type OnboardingStore } from './store.js';
+import { alertAllows, alertSwitch, type OnboardingStore } from './store.js';
 import { quietHoursChosen, serverTimeZone } from './quiet-hours.js';
 
 /**
@@ -87,9 +87,9 @@ export class OnboardingAwarePushService extends PushService {
    * again. What was due before still does, such as once the quiet hours end.
    */
   private askedWhileOff(card: InboxCard): boolean {
-    const asked = askedAt(card);
+    const asked = Date.parse(card.askCreatedAt);
     const times = this.switchedAt[alertSwitch(card.kind)] ?? [];
-    return asked !== null && times.filter((time) => Date.parse(time) <= asked).length % 2 === 1;
+    return times.filter((time) => Date.parse(time) <= asked).length % 2 === 1;
   }
 
   override alertSettings(): AlertSettings {
