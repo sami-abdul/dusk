@@ -9,8 +9,8 @@ import {
   type OnboardingPreferences,
   type QuietHoursConfig,
 } from './types.js';
-import { alertAllows, type OnboardingStore } from './store.js';
-import { serverTimeZone } from './quiet-hours.js';
+import { alertAllows, alertSwitch, type OnboardingStore } from './store.js';
+import { quietHoursChosen, serverTimeZone } from './quiet-hours.js';
 
 /**
  * The automation settings patch for a maintenance choice. No choice leaves the settings alone, and
@@ -28,6 +28,10 @@ export function applyPersonZone(preferences: OnboardingPreferences | null): void
   setPersonTimeZone(preferences?.quietHours.timezone ?? null);
 }
 
+/** The quiet hours that count: the person's own, else the ones this copy started with. */
+const quietHoursInForce = (config: Pick<RuntimeConfig, 'quietHours'>, preferences: OnboardingPreferences | null) =>
+  preferences && quietHoursChosen(preferences.quietHours) ? preferences.quietHours : config.quietHours;
+
 /** A time field knows no `24:00`, which ends the whole day of a settings file. */
 const fieldTime = (clock: string) => (clock === '24:00' ? '23:59' : clock);
 
@@ -39,13 +43,16 @@ export function alertSettingsInForce(
   config: Pick<RuntimeConfig, 'quietHours'>,
   preferences: OnboardingPreferences | null
 ): AlertSettings {
-  const { enabled, start, end, timezone } = preferences?.quietHours ?? config.quietHours;
+  const { enabled, start, end, timezone } = quietHoursInForce(config, preferences);
   const { humanBlockingAsks, urgentFailures } = (preferences ?? defaultOnboardingPreferences()).alerts;
   return {
     quietHours: { enabled, start: fieldTime(start), end: fieldTime(end), timezone: timezone ?? serverTimeZone() },
     alerts: { humanBlockingAsks, urgentFailures },
   };
 }
+
+/** Since when each kind of alert that is off has been off. */
+const OFF_SINCE_KEY = 'alerts_off_since';
 
 /** Push delivery that honours what the person saved in setup or Settings: which cards alert, and when none do. */
 export class OnboardingAwarePushService extends PushService {
@@ -57,6 +64,23 @@ export class OnboardingAwarePushService extends PushService {
     private readonly onboarding: Pick<OnboardingStore, 'committedPreferences'>
   ) {
     super(store, runtimeConfig, dataDir, access);
+    // Nobody knows since when a kind is off that was turned off before this was kept.
+    if (store.getMeta(OFF_SINCE_KEY) === null) this.choicesChanged([], new Date(0));
+  }
+
+  /**
+   * To call when the person's choices changed, with the cards in the inbox. What came while its kind
+   * was off never alerts. What was due before that still does, such as once the quiet hours end.
+   */
+  choicesChanged(cards: readonly InboxCard[], now = new Date()): void {
+    const { alerts } = this.alertSettings();
+    const offSince = JSON.parse(this.store.getMeta(OFF_SINCE_KEY) ?? '{}') as Record<string, string | undefined>;
+    this.skip(cards.filter(({ kind, askCreatedAt }) => {
+      const since = offSince[alertSwitch(kind)];
+      return since !== undefined && alertAllows(alerts, kind) && Date.parse(askCreatedAt) >= Date.parse(since);
+    }));
+    const off = Object.entries(alerts).filter(([, on]) => !on).map(([name]) => [name, offSince[name] ?? now.toISOString()]);
+    this.store.setMeta(OFF_SINCE_KEY, JSON.stringify(Object.fromEntries(off)));
   }
 
   override alertSettings(): AlertSettings {
@@ -64,7 +88,7 @@ export class OnboardingAwarePushService extends PushService {
   }
 
   protected override quietHours(): QuietHoursConfig {
-    return this.onboarding.committedPreferences()?.quietHours ?? super.quietHours();
+    return quietHoursInForce(this.runtimeConfig, this.onboarding.committedPreferences());
   }
 
   private allows(card: InboxCard): boolean {

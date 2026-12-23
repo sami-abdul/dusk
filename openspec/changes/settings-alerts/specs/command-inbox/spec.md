@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Alerts Are Changed In Settings
-Settings SHALL show and change when Dusk may alert the person: which kinds of card alert, and quiet hours with their start, end and on or off. A change SHALL count for the next alert without a restart, SHALL survive one, and SHALL show in every open window. It SHALL also work when setup was skipped. Changing one choice SHALL leave the others as they are.
+Settings SHALL show and change when Dusk may alert the person: which kinds of card alert, and quiet hours with their start, end and on or off. A change SHALL count for the next alert without a restart, SHALL survive one, and SHALL show in every open window. It SHALL also work when setup was skipped. Changing one choice SHALL leave the others as they are. When a change cannot be saved, the row it was made in SHALL say so and why, with a button that tries again and saves everything in that row that was not saved.
 
 #### Scenario: Quiet hours changed after setup
 - **WHEN** a person sets quiet hours to 23:15 until 06:45 in Settings
@@ -11,6 +11,7 @@ Settings SHALL show and change when Dusk may alert the person: which kinds of ca
 #### Scenario: Setup was skipped
 - **WHEN** a person skipped setup and turns off alerts for failed runs in Settings
 - **THEN** a failed run sends no alert and a question still does
+- **AND** quiet hours that nobody chose keep their times and their zone, and setup opened later still takes the zone of its browser
 
 #### Scenario: A kind turned off
 - **WHEN** a person turns off "Questions, approvals and sign-ins"
@@ -19,6 +20,15 @@ Settings SHALL show and change when Dusk may alert the person: which kinds of ca
 #### Scenario: A kind turned on again
 - **WHEN** a person turns alerts for failed runs on after two runs failed while they were off
 - **THEN** those two send no alert and the next failed run does
+
+#### Scenario: A kind turned off and on during the quiet hours
+- **WHEN** a question waits for the end of the quiet hours, and the person turns questions off and on again
+- **THEN** that question alerts when the quiet hours end, and one asked while questions were off does not
+
+#### Scenario: Dusk does not answer
+- **WHEN** a person changes both quiet hour times and turns off alerts for failed runs while Dusk does not answer
+- **THEN** both rows show what is saved, and say that the change was not saved
+- **AND** once Dusk is back, "Try again" in the row of the quiet hours saves both times
 
 ### Requirement: Quiet Hours Follow The Clock Of Whoever Set Them
 Quiet hours SHALL be kept with the time zone, by name, of the browser they were changed in, and every change of them in Settings SHALL save it. They SHALL start and end at the minute the person saved, on the clock of that zone, also after that clock changes for summer time. Hours that no person has set SHALL follow the server's own zone. Hours in a settings file, and hours an earlier version saved without a zone, SHALL keep the Pakistan times they had. Equal start and end times SHALL mean no quiet hours, and Settings SHALL say so.
@@ -60,6 +70,7 @@ Settings SHALL show whether this browser gets alerts, from the browser's own per
 #### Scenario: Turned off
 - **WHEN** a person turns alerts off in one browser
 - **THEN** that browser gets no further alert and the person's other browsers still do
+- **AND** it stays off on the next visit, also when the browser could not drop its sign-up, and another window of it says that alerts are off
 
 #### Scenario: Cards that wait already
 - **WHEN** a person turns alerts on in a browser while twenty cards wait

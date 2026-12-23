@@ -87,6 +87,12 @@ export function quietHoursFromFile({ start, end }: { start: number; end: number 
   return { enabled: true, start: clock(start), end: clock(end), timezone: EARLIER_QUIET_ZONE };
 }
 
+/** Whether a person set these hours. Nobody did while they are setup's own and name no zone. */
+export function quietHoursChosen(quiet: QuietHoursConfig): boolean {
+  const { enabled, start, end } = defaultOnboardingPreferences().quietHours;
+  return quiet.timezone !== null || quiet.enabled !== enabled || quiet.start !== start || quiet.end !== end;
+}
+
 /** The quiet hours as hours of Pakistan time today, for a page of an earlier version. */
 export function quietHoursToPkt(quiet: QuietHoursConfig, at = new Date()): { start: number; end: number } {
   if (!quiet.enabled || quiet.start === quiet.end) return { start: 0, end: 0 };

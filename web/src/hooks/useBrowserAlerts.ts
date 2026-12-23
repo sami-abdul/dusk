@@ -3,7 +3,7 @@ import { BRAND, type AlertRefusal } from '@dusk/shared';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { alertsApi } from '@/lib/alerts-api';
 import { failureText } from '@/lib/api';
-import { giveSignUp, keyBytes, madeWithKey, signUp } from '@/lib/browser-push';
+import { alertsTurnedOff, giveSignUp, keyBytes, madeWithKey, rememberTurnedOff, signUp } from '@/lib/browser-push';
 import type { DashboardSnapshot } from '@/lib/types';
 
 /** Whether this browser gets alerts, or why it cannot. */
@@ -51,7 +51,7 @@ async function readState(publicKey: string | null): Promise<BrowserAlerts> {
   const { known, refusal } = madeWithKey(sub, publicKey)
     ? await alertsApi.status(sub.endpoint)
     : { known: false, refusal: null };
-  return { state: known ? 'on' : 'off', stopped: !known, refusal };
+  return { state: known ? 'on' : 'off', stopped: !known && !alertsTurnedOff(), refusal };
 }
 
 export type AlertMessage = { tone: 'ok' | 'high'; text: string };
@@ -126,10 +126,12 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
       await navigator.serviceWorker.ready;
       // A sign-up that is still here gets no alerts, so a new one takes its place.
       await (await registration.pushManager.getSubscription())?.unsubscribe().catch(() => false);
-      await giveSignUp(await registration.pushManager.subscribe({
+      const sub = await registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: keyBytes(vapidPublicKey),
-      }));
+      });
+      rememberTurnedOff(false);
+      await giveSignUp(sub);
       renewed?.settled();
       return null;
     }, 'Could not turn alerts on.');
@@ -137,11 +139,20 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const turnOff = () =>
     run('off', async () => {
       const sub = await signUp();
-      // Nothing may sign this browser up again behind the person's back.
+      // Nothing may sign this browser up again behind the person's back, also not on the next visit.
       renewed?.settled();
-      // The server first: when it does not answer, nothing has changed.
-      if (sub) await alertsApi.unsubscribe(sub.endpoint);
-      await sub?.unsubscribe();
+      if (!sub) return null;
+      rememberTurnedOff(true);
+      try {
+        await alertsApi.unsubscribe(sub.endpoint);
+      } catch (err) {
+        // The answer can get lost after the server heard it, so ask before saying that nothing changed.
+        if ((await alertsApi.status(sub.endpoint).catch(() => null))?.known !== false) {
+          rememberTurnedOff(false);
+          throw err;
+        }
+      }
+      await sub.unsubscribe().catch(() => false);
       return null;
     }, 'Could not turn alerts off.');
 

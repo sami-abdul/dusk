@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { consentFor, mergePreferences as mergeDraft, onboardingStepNumber } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
-import { EARLIER_QUIET_ZONE } from './quiet-hours.js';
+import { EARLIER_QUIET_ZONE, quietHoursChosen } from './quiet-hours.js';
 import {
   ONBOARDING_STEP_COUNT,
   alertPreferencesSchema,
@@ -158,9 +158,14 @@ export function mergePreferences(
   return onboardingPreferencesSchema.parse(mergeDraft(base, patch));
 }
 
-/** Whether the switch for a card of this kind is on: one for failures, one for whatever waits for the person. */
+/** The switch for a card of this kind: one for failures, one for whatever waits for the person. */
+export function alertSwitch(kind: CardKind): keyof AlertSettings['alerts'] {
+  return kind === 'failed_run' || kind === 'connector_alert' ? 'urgentFailures' : 'humanBlockingAsks';
+}
+
+/** Whether the switch for a card of this kind is on. */
 export function alertAllows(alerts: AlertSettings['alerts'], kind: CardKind): boolean {
-  return kind === 'failed_run' || kind === 'connector_alert' ? alerts.urgentFailures : alerts.humanBlockingAsks;
+  return alerts[alertSwitch(kind)];
 }
 
 // No 0/O, 1/I/L: the code is read off a screen and typed on a phone.
@@ -466,19 +471,19 @@ export class OnboardingStore {
 
   /**
    * Saves what Settings changed about alerts, which counts at once. The draft takes it too, so setup
-   * opened later shows what is in force. `inForce` is what someone who never finished setup has.
+   * opened later shows what is in force. Quiet hours nobody chose stay open until a change names
+   * them, and that change builds on the ones the person was `shown`.
    */
-  saveAlerts(patch: AlertSettingsPatch, inForce: AlertSettings): OnboardingPreferences {
+  saveAlerts(patch: AlertSettingsPatch, shown: AlertSettings): OnboardingPreferences {
     return this.store.transaction(() => {
       const current = this.read();
-      const committed = mergePreferences(
-        current.committedPreferences ?? mergePreferences(defaultOnboardingPreferences(), inForce),
-        patch
-      );
+      const before = current.committedPreferences ?? defaultOnboardingPreferences();
+      const open = !quietHoursChosen(before.quietHours);
+      const committed = mergePreferences(patch.quietHours && open ? { ...before, quietHours: shown.quietHours } : before, patch);
       const { quietHours, alerts } = committed;
       this.write({
         ...current,
-        preferences: { ...current.preferences, quietHours, alerts },
+        preferences: { ...current.preferences, alerts, ...(patch.quietHours ? { quietHours } : {}) },
         committedPreferences: committed,
       });
       return committed;

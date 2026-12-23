@@ -238,6 +238,16 @@ describe('A browser with alerts that opens the page', () => {
     expect(http).toHaveBeenCalledTimes(times);
   });
 
+  it('leaves alone a subscription that outlived turning alerts off', async () => {
+    browser(made(251, 255));
+    vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'command-inbox-alerts-off' ? '1' : null) });
+    const page = open();
+    await page(KEY);
+    await wait(HOUR);
+    expect(page.alerts().renewing).toBe(false);
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it('asks the server nothing in a browser without alerts', async () => {
     const closed = { getRegistration: async () => { throw new Error('Site data is blocked'); } };
     for (const navigator of [{ serviceWorker: { getRegistration: async () => undefined } }, { serviceWorker: closed }, {}]) {

@@ -1,11 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Store } from './db.js';
-import { alertSettingsInForce, applyPersonZone } from './onboarding/apply.js';
-import { alertAllows, type OnboardingStore } from './onboarding/store.js';
+import { alertSettingsInForce, applyPersonZone, type OnboardingAwarePushService } from './onboarding/apply.js';
+import type { OnboardingStore } from './onboarding/store.js';
 import { alertSettingsPatchSchema } from './onboarding/types.js';
 import type { LetInAs } from './own-devices.js';
-import { isValidPushEndpoint, type PushService } from './services/push.js';
+import { isValidPushEndpoint } from './services/push.js';
 import type { SyncEngine } from './sync.js';
 import type { RuntimeConfig } from './types.js';
 
@@ -13,7 +13,7 @@ export interface AlertRouteDeps {
   store: Store;
   config: RuntimeConfig;
   onboarding: OnboardingStore;
-  push: PushService;
+  push: OnboardingAwarePushService;
   /** Who a request is let in as. A browser that signs up keeps it, so the same rule can be asked again. */
   letInAs: (req: FastifyRequest) => Promise<LetInAs | null>;
   sync: Pick<SyncEngine, 'announce' | 'emitSnapshot'>;
@@ -31,12 +31,9 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
 
   app.patch('/api/alerts', async (req) => {
     const patch = alertSettingsPatchSchema.parse(req.body);
-    const before = alertSettingsInForce(config, onboarding.committedPreferences());
-    const saved = onboarding.saveAlerts(patch, before);
-    applyPersonZone(saved);
+    applyPersonZone(onboarding.saveAlerts(patch, alertSettingsInForce(config, onboarding.committedPreferences())));
     const snapshot = sync.emitSnapshot();
-    // What came while its kind was off waits in the inbox. Only what comes next alerts.
-    push.skip(snapshot.cards.filter(({ kind }) => !alertAllows(before.alerts, kind) && alertAllows(saved.alerts, kind)));
+    push.choicesChanged(snapshot.cards);
     return { ok: true, snapshot };
   });
 

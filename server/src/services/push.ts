@@ -162,7 +162,7 @@ export class PushService {
   private readonly reviewsAlertSince: string;
 
   constructor(
-    private readonly store: Store,
+    protected readonly store: Store,
     private readonly config: RuntimeConfig,
     private readonly dataDir: string | null,
     private readonly access: AlertAccess

@@ -21,6 +21,27 @@ export function madeWithKey(sub: Pick<PushSubscription, 'options'>, publicKey: s
   return mine.length === theirs.length && mine.every((byte, i) => byte === theirs[i]);
 }
 
+/** Kept in this browser while the person has alerts turned off here. */
+const TURNED_OFF_KEY = 'command-inbox-alerts-off';
+
+/** Whether the person turned alerts off here. A sign-up the browser could not drop counts for nothing then. */
+export function alertsTurnedOff(): boolean {
+  try {
+    return localStorage.getItem(TURNED_OFF_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function rememberTurnedOff(off: boolean): void {
+  try {
+    if (off) localStorage.setItem(TURNED_OFF_KEY, '1');
+    else localStorage.removeItem(TURNED_OFF_KEY);
+  } catch {
+    // This browser keeps nothing. Alerts are off all the same once its sign-up is gone.
+  }
+}
+
 export async function signUp(): Promise<PushSubscription | null> {
   const registration = await navigator.serviceWorker?.getRegistration();
   return (await registration?.pushManager?.getSubscription()) ?? null;

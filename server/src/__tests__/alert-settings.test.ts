@@ -10,7 +10,7 @@ import { createApp } from '../index.js';
 import { alertSettingsInForce, OnboardingAwarePushService } from '../onboarding/apply.js';
 import { isQuietAt, quietHoursFromFile } from '../onboarding/quiet-hours.js';
 import { THIS_COMPUTER } from '../own-devices.js';
-import { setPersonTimeZone } from '../person-time.js';
+import { personToday, setPersonTimeZone } from '../person-time.js';
 import { ALERT_CONTACT, alertRefusal, PushService } from '../services/push.js';
 import type { CardKind, InboxCard, QuietHoursConfig, RuntimeConfig } from '../types.js';
 
@@ -51,13 +51,14 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function start(dbPath = ':memory:'): Promise<Server> {
+const FILE_HOURS: QuietHoursConfig = { enabled: true, start: '22:00', end: '07:00', timezone: 'Asia/Karachi' };
+async function start(dbPath = ':memory:', quietHours = FILE_HOURS): Promise<Server> {
   server = await createApp({
     disableTimer: true, dbPath, uploadsDir: path.join(dir, 'uploads'), onboardingAutoStart: false,
     configOverride: {
       t3DataDir: dir, t3HistoryBin: path.join(dir, 'missing-reader'), t3CliBin: path.join(dir, 'missing-cli'), vaultDir: dir,
       apiToken: null, workspaces: [], operatorNames: ['Operator'], excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [],
-      quietHours: { enabled: true, start: '22:00', end: '07:00', timezone: 'Asia/Karachi' },
+      quietHours,
     },
   });
   return server;
@@ -67,6 +68,18 @@ const send = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) 
 const pushStatus = async () => (await send('GET', '/api/snapshot')).json().pushStatus;
 const signUp = (endpoint: string) => send('POST', '/api/push/subscribe', { endpoint, keys: { p256dh: 'key', auth: 'auth' } });
 const took = { statusCode: 201, body: '', headers: {} };
+/** A card that is asked for now, and the ones that alerted so far. */
+const add = (id: string, kind: CardKind) => server!.store.upsertCard({
+  ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt: new Date().toISOString() }),
+  workspace: 'work', basePriority: 'normal', score: 50, body: id, recommendedDefault: null, defaultDeadlinePkt: null,
+  reversibleDefault: false, items: [], threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null,
+  buriedTurns: 0, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
+});
+const alertedAfterSync = async (sent: { mock: { calls: unknown[][] } }, count: number) => {
+  await server!.sync.syncNow();
+  await vi.waitFor(() => expect(sent.mock.calls).toHaveLength(count));
+  return sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId).sort();
+};
 
 /** The minutes of a night at which `quiet` begins and ends, each as the last minute before and the first one after. */
 const edges = (quiet: QuietHoursConfig, begins: string, ends: string) => [begins, ends].flatMap((at) =>
@@ -215,41 +228,93 @@ describe('changing alerts in Settings', () => {
     expect(settings).toEqual({ quietHours: before.quietHours, alerts: { humanBlockingAsks: true, urgentFailures: false } });
     const { state } = (await send('GET', '/api/onboarding/state')).json();
     expect(state.status).toBe('skipped');
-    // Setup opened again shows what is in force.
-    expect(state.preferences).toMatchObject(settings);
+    // Setup opened again shows what is in force, and takes the zone of its browser.
+    expect(state.preferences).toMatchObject({ alerts: settings.alerts, quietHours: { timezone: null } });
+  });
+
+  it('leaves quiet hours that nobody chose as they are, until the person changes them', async () => {
+    vi.stubEnv('TZ', 'UTC');
+    await start(':memory:', quietHoursFromFile({ start: 0, end: 24 }));
+    vi.setSystemTime(new Date('2026-01-15T00:00:00Z'));
+    await signUp(LAPTOP);
+    await send('PATCH', '/api/alerts', { alerts: { urgentFailures: false } });
+    // The last minute of the day in Karachi, which is quiet too, though a time field cannot say so.
+    vi.setSystemTime(new Date('2026-01-15T18:59:30Z'));
+    expect(server!.push.wouldNotify(card({ askCreatedAt: new Date().toISOString() }))).toBe(false);
+    // Their days still start by the clock of this server. In Karachi it is the 16th already.
+    expect(personToday(new Date('2026-01-15T19:30:00Z'))).toBe('2026-01-15');
+    const { settings } = (await send('PATCH', '/api/alerts', { quietHours: { end: '20:00', timezone: 'Europe/Berlin' } })).json().snapshot.pushStatus;
+    expect(settings.quietHours).toEqual({ enabled: true, start: '00:00', end: '20:00', timezone: 'Europe/Berlin' });
   });
 
   it('keeps every other choice of setup', async () => {
     await start();
     const plan = { providerInstanceId: 'slot', model: 'small-model', effort: 'low' };
     await send('POST', '/api/onboarding/complete', {
-      preferences: { maintenanceModel: plan, maintenanceConsent: { plan, profile: 'local' }, alerts: { routineAgentTurnsMuted: true } },
+      preferences: {
+        maintenanceModel: plan, maintenanceConsent: { plan, profile: 'local' }, alerts: { routineAgentTurnsMuted: true },
+        // Setup names the zone of its browser.
+        quietHours: { timezone: 'Europe/Berlin' },
+      },
     });
     const before = (await send('GET', '/api/onboarding/state')).json().state.committedPreferences;
     await send('PATCH', '/api/alerts', { quietHours: { enabled: false } });
     const after = (await send('GET', '/api/onboarding/state')).json().state.committedPreferences;
-    expect(after).toEqual({ ...before, quietHours: { ...before.quietHours, enabled: false, timezone: after.quietHours.timezone } });
+    expect(after).toEqual({ ...before, quietHours: { ...before.quietHours, enabled: false } });
   });
 
   it('alerts only for what comes next when a kind is turned on again', async () => {
     await start();
     await signUp(LAPTOP);
     const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
-    const add = (id: string, kind: InboxCard['kind']) => server!.store.upsertCard({
-      ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt: new Date().toISOString() }),
-      workspace: 'work', basePriority: 'normal', score: 50, body: id, recommendedDefault: null, defaultDeadlinePkt: null,
-      reversibleDefault: false, items: [], threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null,
-      buriedTurns: 0, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
-    });
     const quiet = { quietHours: { enabled: false } };
     await send('PATCH', '/api/alerts', { ...quiet, alerts: { urgentFailures: false } });
     add('failed-while-off', 'failed_run');
     add('question', 'decision');
     await send('PATCH', '/api/alerts', { alerts: { urgentFailures: true } });
     add('failed-later', 'failed_run');
-    await server!.sync.syncNow();
-    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
-    expect(sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId).sort()).toEqual(['failed-later', 'question']);
+    expect(await alertedAfterSync(sent, 2)).toEqual(['failed-later', 'question']);
+  });
+
+  it.each([
+    ['in Settings', (on: boolean) => send('PATCH', '/api/alerts', { alerts: { humanBlockingAsks: on } })],
+    ['in setup', async (on: boolean) => send('POST', '/api/onboarding/complete', {
+      expectedVersion: (await send('GET', '/api/onboarding/state')).json().state.version, preferences: { alerts: { humanBlockingAsks: on } },
+    })],
+  ])('still alerts for what waited for the end of the quiet hours when a kind is turned off and on %s', async (_where, turn) => {
+    await start();
+    const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
+    const at = (iso: string) => vi.setSystemTime(new Date(iso));
+    // Half past ten in the evening in Karachi.
+    at('2026-01-15T17:30:00Z');
+    await signUp(LAPTOP);
+    add('waited', 'decision');
+    at('2026-01-15T18:00:00Z');
+    expect((await turn(false)).statusCode).toBe(200);
+    at('2026-01-15T18:10:00Z');
+    add('while-off', 'decision');
+    at('2026-01-15T18:20:00Z');
+    expect((await turn(true)).statusCode).toBe(200);
+    at('2026-01-15T18:30:00Z');
+    add('later', 'decision');
+    // Seven in the morning.
+    at('2026-01-16T02:00:00Z');
+    expect(await alertedAfterSync(sent, 2)).toEqual(['later', 'waited']);
+  });
+
+  it('leaves out all that waits when an earlier version turned the kind off', () => {
+    const store = new Store(':memory:');
+    const chosen = defaultOnboardingPreferences();
+    chosen.alerts.urgentFailures = false;
+    signUpIn(store, LAPTOP, '2026-01-15T12:00:00Z');
+    const config = { quietHours: NEVER_QUIET, t3EnvironmentId: 'here' } as RuntimeConfig;
+    const push = new OnboardingAwarePushService(store, config, null, ANYBODY, { committedPreferences: () => chosen });
+    const failed = card({ kind: 'failed_run', askCreatedAt: '2026-01-15T13:00:00.000Z' });
+    const next = { ...failed, askMessageId: 'ask-2', askCreatedAt: '2026-01-15T14:00:00.000Z' };
+    chosen.alerts.urgentFailures = true;
+    push.choicesChanged([failed]);
+    expect([failed, next].map((one) => push.wouldNotify(one))).toEqual([false, true]);
+    store.close();
   });
 
   it('refuses what it does not know', async () => {

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, RefreshCw, Send } from 'lucide-react';
-import { BRAND, mergeAlertSettings, type AlertSettings, type AlertSettingsPatch } from '@dusk/shared';
+import { BRAND, combinePatches, mergeAlertSettings, type AlertSettings, type AlertSettingsPatch } from '@dusk/shared';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { ToneBadge } from '@/components/ToneBadge';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { Button } from '@/components/ui/button';
+import { Button, type ButtonProps } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { refusalText, useBrowserAlerts, type BrowserAlertState } from '@/hooks/useBrowserAlerts';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
@@ -56,25 +56,40 @@ function browserZone(): string | null {
   }
 }
 
-function Row({ title, id, text, control, children }: {
+/** A button in a row, tall enough for a finger on a touch screen. */
+function RowButton(props: ButtonProps) {
+  return <Button type="button" size="compact" variant="secondary" className="pointer-coarse:h-11" {...props} />;
+}
+
+function Row({ title, text, control, failure, onRetry, children }: {
   title: string;
-  id?: string;
-  text?: ReactNode;
+  text: ReactNode;
   control: ReactNode;
+  /** Why the last change here was not saved. It stands in the row, so it is in view where the change was made. */
+  failure?: string;
+  onRetry?: () => void;
   children?: ReactNode;
 }) {
   return (
     <div className="px-5 py-3.5">
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <h3 id={id} className="text-[13.5px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 560' }}>
+          <h3 className="text-[13.5px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 560' }}>
             {title}
           </h3>
-          {text && <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{text}</p>}
+          <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{text}</p>
         </div>
         {control}
       </div>
       {children}
+      {failure && (
+        <div role="alert" data-alerts-error className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 text-[12.5px] leading-[18px] text-[var(--u-high-ink)]">
+          <span className="min-w-0">{failure}</span>
+          <RowButton leadingIcon={RefreshCw} onClick={onRetry}>
+            Try again
+          </RowButton>
+        </div>
+      )}
     </div>
   );
 }
@@ -115,6 +130,9 @@ export function TimeField({ label, value, onSave, dataAttr }: {
   );
 }
 
+/** The rows whose choices the server holds. */
+type SavedRow = 'asks' | 'failures' | 'quiet';
+
 /**
  * When Dusk may alert the person: in this browser or not, about what, and not at which hours. The
  * server holds it all, so a change counts for the next alert and shows in every open window.
@@ -131,8 +149,10 @@ export function AlertsSection({
   const browser = useBrowserAlerts(pushStatus, alerts);
   const { getConfirmation, setConfirmation } = useActionFeedback({ confirmTtlMs: 2500 });
   /** Changes on their way to the server. They show at once and give way to the server's answer. */
-  const [pending, setPending] = useState<{ id: number; patch: AlertSettingsPatch }[]>([]);
-  const [failure, setFailure] = useState<{ patch: AlertSettingsPatch; message: string } | null>(null);
+  const [pending, setPending] = useState<{ id: number; row: SavedRow; patch: AlertSettingsPatch }[]>([]);
+  const [failures, setFailures] = useState<Partial<Record<SavedRow, string>>>({});
+  /** What could not be saved in a row. It goes along with the next change there, so no choice gets lost. */
+  const unsaved = useRef<Partial<Record<SavedRow, AlertSettingsPatch>>>({});
   const lastId = useRef(0);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const mounted = useRef(false);
@@ -143,32 +163,35 @@ export function AlertsSection({
     };
   }, []);
 
-  const save = async (patch: AlertSettingsPatch) => {
+  const save = (row: SavedRow, change: AlertSettingsPatch = {}) => {
     const id = ++lastId.current;
-    setFailure(null);
-    setPending((list) => [...list, { id, patch }]);
+    const wanted = () => combinePatches(unsaved.current[row] ?? {}, change);
+    setPending((list) => [...list, { id, row, patch: wanted() }]);
     // One after the other, so an earlier choice never lands on top of a later one.
-    const saved = queue.current.then(() => alertsApi.update(patch));
-    queue.current = saved.catch(() => undefined);
-    try {
-      onSnapshot((await saved).snapshot);
-      setConfirmation('saved', 'Saved');
-    } catch (err) {
-      // An answer can get lost after the change was saved, so ask the server before reporting a failure.
-      const refused = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
-      const latest = refused ? null : await api.getSnapshot().catch(() => null);
-      if (latest) onSnapshot(latest);
-      if (holdsAlertPatch(latest?.pushStatus.settings, patch)) {
-        setConfirmation('saved', 'Saved');
-      } else {
-        const message = `Could not save. ${failureText(err)}`;
-        if (mounted.current) setFailure({ patch, message });
-        else toast.error(message);
+    queue.current = queue.current.then(async () => {
+      const patch = wanted();
+      let failure: string | undefined;
+      try {
+        onSnapshot((await alertsApi.update(patch)).snapshot);
+      } catch (err) {
+        // An answer can get lost after the change was saved, so ask the server before reporting a failure.
+        const refused = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
+        const latest = refused ? null : await api.getSnapshot().catch(() => null);
+        if (latest) onSnapshot(latest);
+        if (!holdsAlertPatch(latest?.pushStatus.settings, patch)) failure = `Could not save. ${failureText(err)}`;
       }
-    } finally {
-      setPending((list) => list.filter((change) => change.id !== id));
-    }
+      unsaved.current[row] = failure ? patch : undefined;
+      setPending((list) => list.filter((one) => one.id !== id));
+      setFailures((shown) => ({ ...shown, [row]: failure }));
+      if (!failure) setConfirmation('saved', 'Saved');
+      else if (!mounted.current) toast.error(failure);
+    });
   };
+  /** What a row shows when its last change was not saved, and none is on its way. */
+  const outcome = (row: SavedRow) => ({
+    failure: pending.some((change) => change.row === row) ? undefined : failures[row],
+    onRetry: () => save(row),
+  });
 
   const settings: AlertSettings | null = pushStatus.settings
     ? pending.reduce((shown, change) => mergeAlertSettings(shown, change.patch), pushStatus.settings)
@@ -198,26 +221,13 @@ export function AlertsSection({
           </p>
         </div>
         <span role="status" className="shrink-0">
-          {saved && !failure && (
+          {saved && !Object.values(failures).some(Boolean) && (
             <ToneBadge tone="ok" icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}>
               {saved.label}
             </ToneBadge>
           )}
         </span>
       </div>
-
-      {failure && (
-        <div
-          role="alert"
-          data-alerts-error
-          className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] px-5 py-3 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)]"
-        >
-          <span className="min-w-0">{failure.message}</span>
-          <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} onClick={() => void save(failure.patch)}>
-            Try again
-          </Button>
-        </div>
-      )}
 
       <div className="divide-y divide-[var(--hairline)] border-t border-[var(--hairline)]">
         <Row
@@ -230,9 +240,9 @@ export function AlertsSection({
           }
           control={
             browser.state === 'unknown' ? (
-              <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} onClick={() => void browser.check()}>
+              <RowButton leadingIcon={RefreshCw} onClick={() => void browser.check()}>
                 Check again
-              </Button>
+              </RowButton>
             ) : (
               <ToggleSwitch
                 checked={browser.busy === 'on' || (on && browser.busy !== 'off')}
@@ -248,17 +258,14 @@ export function AlertsSection({
           {(on || message) && (
             <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
               {on && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="secondary"
+                <RowButton
                   leadingIcon={Send}
                   data-send-test-alert
                   loading={browser.busy === 'test'}
                   onClick={() => void browser.sendTest()}
                 >
                   Send a test
-                </Button>
+                </RowButton>
               )}
               <p
                 role="status"
@@ -284,9 +291,10 @@ export function AlertsSection({
                   checked={settings.alerts.humanBlockingAsks}
                   label="Alerts for questions, approvals and sign-ins"
                   dataAttr="alert-asks"
-                  onChange={(next) => void save({ alerts: { humanBlockingAsks: next } })}
+                  onChange={(next) => save('asks', { alerts: { humanBlockingAsks: next } })}
                 />
               }
+              {...outcome('asks')}
             />
             <Row
               title="Failed runs and broken connections"
@@ -296,11 +304,12 @@ export function AlertsSection({
                   checked={settings.alerts.urgentFailures}
                   label="Alerts for failed runs and broken connections"
                   dataAttr="alert-failures"
-                  onChange={(next) => void save({ alerts: { urgentFailures: next } })}
+                  onChange={(next) => save('failures', { alerts: { urgentFailures: next } })}
                 />
               }
+              {...outcome('failures')}
             />
-            <QuietHours settings={settings} onSave={(quietHours) => void save({ quietHours })} />
+            <QuietHours settings={settings} onSave={(quietHours) => save('quiet', { quietHours })} {...outcome('quiet')} />
           </>
         )}
       </div>
@@ -308,9 +317,11 @@ export function AlertsSection({
   );
 }
 
-function QuietHours({ settings, onSave }: {
+function QuietHours({ settings, onSave, failure, onRetry }: {
   settings: AlertSettings;
   onSave: (patch: NonNullable<AlertSettingsPatch['quietHours']>) => void;
+  failure?: string;
+  onRetry: () => void;
 }) {
   const { enabled, start, end, timezone } = settings.quietHours;
   const here = browserZone();
@@ -336,19 +347,25 @@ function QuietHours({ settings, onSave }: {
           onChange={(next) => save({ enabled: next })}
         />
       }
+      failure={failure}
+      onRetry={onRetry}
     >
       {enabled && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-2 text-[13px] text-[var(--ink-secondary)]">
-          <span aria-hidden>From</span>
-          <TimeField label="Quiet hours start" value={start} dataAttr="start" onSave={(next) => save({ start: next })} />
-          <span aria-hidden>to</span>
-          <TimeField label="Quiet hours end" value={end} dataAttr="end" onSave={(next) => save({ end: next })} />
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
+          <span className="flex items-center gap-2">
+            <span aria-hidden>From</span>
+            <TimeField label="Quiet hours start" value={start} dataAttr="start" onSave={(next) => save({ start: next })} />
+          </span>
+          <span className="flex items-center gap-2">
+            <span aria-hidden>to</span>
+            <TimeField label="Quiet hours end" value={end} dataAttr="end" onSave={(next) => save({ end: next })} />
+          </span>
           {elsewhere && (
             <span data-quiet-zone className="flex flex-wrap items-center gap-2">
               {zoneCity(elsewhere)} time
-              <Button type="button" size="compact" variant="tertiary" onClick={() => save({})}>
+              <RowButton variant="tertiary" onClick={() => save({})}>
                 Use {zoneCity(here!)} time
-              </Button>
+              </RowButton>
             </span>
           )}
         </div>

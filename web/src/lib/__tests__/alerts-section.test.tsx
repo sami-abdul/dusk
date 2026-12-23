@@ -6,7 +6,7 @@ import { BRAND, mergeAlertSettings, type AlertRefusal, type AlertSettings } from
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
 import { VoiceSection } from '@/components/settings/VoiceSection';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { madeWithKey } from '@/lib/browser-push';
+import { alertsTurnedOff, madeWithKey } from '@/lib/browser-push';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -76,6 +76,12 @@ beforeEach(() => {
   const registration = { pushManager: { getSubscription: async () => browser.sub, subscribe } };
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('Notification', notification);
+  const kept = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  });
   vi.stubGlobal('navigator', {
     userAgent: 'Test', platform: 'Test', maxTouchPoints: 0,
     serviceWorker: { getRegistration: async () => registration, register: async () => registration, ready: Promise.resolve(registration) },
@@ -204,8 +210,29 @@ describe('alerts in this browser', () => {
     answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await flip('browser-alerts', false);
     expect(browser.sub!.unsubscribe).not.toHaveBeenCalled();
-    expect(isOn('browser-alerts')).toBe(true);
+    expect([isOn('browser-alerts'), alertsTurnedOff()]).toEqual([true, false]);
     expect(text()).toContain(`Could not turn alerts off. ${BRAND.name} did not answer.`);
+
+    // Heard, though the answer was lost.
+    const real = answer.getMockImplementation()!;
+    answer.mockImplementationOnce(async (url, body) => { await real(url, body); throw new TypeError('Failed to fetch'); });
+    await flip('browser-alerts', false);
+    expect([isOn('browser-alerts'), alertsTurnedOff()]).toEqual([false, true]);
+    expect(text()).not.toContain('Could not turn alerts off.');
+  });
+
+  it('is off, and says so, when the browser does not drop its sign-up', async () => {
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    browser.sub!.unsubscribe.mockRejectedValueOnce(new Error('AbortError'));
+    signedUp.add(HERE);
+    await mount();
+    await flip('browser-alerts', false);
+    expect(browser.sub).not.toBeNull();
+    expect(isOn('browser-alerts')).toBe(false);
+    expect(text()).toContain('Off. Nothing appears in this browser.');
+    expect(text()).not.toMatch(/Alerts stopped|Could not/);
+    await flip('browser-alerts', true);
+    expect([isOn('browser-alerts'), alertsTurnedOff()]).toEqual([true, false]);
   });
 
   it.each<[string, () => void, string]>([
@@ -351,6 +378,32 @@ describe('what alerts the person, and when', () => {
     expect(text()).toContain(`Could not save. ${BRAND.name} did not answer.`);
     await press('Try again');
     expect(isOn('alert-asks')).toBe(true);
+    expect(markup()).not.toContain('data-alerts-error');
+  });
+
+  it('says in its own row what was not saved, and loses no choice', async () => {
+    await mount();
+    const real = answer.getMockImplementation()!;
+    answer.mockRejectedValue(new TypeError('Failed to fetch'));
+    const setTime = (dataAttr: string, time: string) =>
+      act(async () => (control('dataAttr', dataAttr)!.onSave as (next: string) => void)(time));
+    await setTime('start', '23:05');
+    await setTime('end', '06:40');
+    await flip('alert-failures', false);
+    expect(control('dataAttr', 'start')).toMatchObject({ value: '22:30' });
+    const failures = () => ['Questions, approvals and sign-ins', 'Failed runs and broken connections', 'Quiet hours']
+      .map((title) => control('title', title)!.failure);
+    const message = `Could not save. ${BRAND.name} did not answer.`;
+    expect(failures()).toEqual([undefined, message, message]);
+
+    answer.mockImplementation(real);
+    calls.length = 0;
+    await flip('quiet-hours', false);
+    // Everything in that row, and nothing of another one.
+    expect(sent('/api/alerts')).toEqual([{ quietHours: { start: '23:05', end: '06:40', enabled: false, timezone: here } }]);
+    expect(failures()).toEqual([undefined, message, undefined]);
+    await press('Try again');
+    expect(sent('/api/alerts')[1]).toEqual({ alerts: { urgentFailures: false } });
     expect(markup()).not.toContain('data-alerts-error');
   });
 

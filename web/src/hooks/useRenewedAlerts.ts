@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { giveSignUp, madeWithKey, signUp } from '@/lib/browser-push';
+import { alertsTurnedOff, giveSignUp, madeWithKey, signUp } from '@/lib/browser-push';
 
 /** The waits before each further try to give a sign-up again. */
 const TRY_AGAIN_MS = [2_000, 10_000, 60_000];
@@ -27,7 +27,7 @@ function renewSignUp(vapidPublicKey: string, tried: () => void): () => void {
     try {
       const sub = await signUp();
       // One made for another key gets no alert, however often it is given. Turning alerts on makes a new one.
-      if (sub && madeWithKey(sub, vapidPublicKey)) await giveSignUp(sub, own.signal);
+      if (sub && !alertsTurnedOff() && madeWithKey(sub, vapidPublicKey)) await giveSignUp(sub, own.signal);
       done = true;
     } catch {
       // Tried again below.
