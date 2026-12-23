@@ -19,7 +19,7 @@ import { faults, share, shortText, withSecondTry } from './answer.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-checks-'));
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'checks-'));
 
 const [folder, ...rest] = process.argv.slice(2);
 const parts = rest.join(' ').split(' ').filter(Boolean);
@@ -43,7 +43,7 @@ fs.rmSync(scratch, { recursive: true, force: true });
 function command(script) {
   const { code, output } = quietly('pnpm', ['run', script], root);
   if (code === 0) return { ok: true };
-  const details = output.split('\n').filter((line) => /error|ERR_/i.test(line)).slice(0, 10).map((line) => shortText(line, root));
+  const details = output.split('\n').filter((line) => /error|ERR_/i.test(line)).slice(0, 10).map((line) => shortText(inside(line)));
   return { ok: false, trouble: `pnpm ${script} failed`, details };
 }
 
@@ -62,7 +62,7 @@ function testPackage(part) {
     fs.rmSync(report, { force: true });
     const flags = ['--silent', `--reporter=${path.join(here, 'reporter.mjs')}`, ...(alone ? ['--no-file-parallelism'] : [])];
     const { code, output } = quietly(vitest, ['run', ...flags, ...files.map((file) => path.join(root, file))], cwd, { CHECKS_REPORT: report });
-    const why = `vitest ended with code ${code} and named no test: ${shortText(output.match(/^.*(Error|No test).*$/m)?.[0] ?? 'no reason given', root)}`;
+    const why = `vitest ended with code ${code} and named no test: ${shortText(inside(output.match(/^.*(Error|No test).*$/m)?.[0] ?? 'no reason given'))}`;
     if (!fs.existsSync(report)) return { faults: [], ran: [], tests: 0, slowFiles: [], slowTests: [], trouble: why };
     const seen = JSON.parse(fs.readFileSync(report, 'utf8'));
     const found = faults(seen, root);
@@ -98,6 +98,11 @@ function quietly(program, args, cwd, env = {}) {
 
 function relative(file) {
   return path.relative(root, file);
+}
+
+/** A text without the folder of the checkout. */
+function inside(text) {
+  return text.replaceAll(`${root}/`, '');
 }
 
 function print(result) {

@@ -78,6 +78,13 @@ describe('the answer for a commit', () => {
     expect(answer).toMatchObject({ ok: true, line: '3 tests passed, 1 of them on the second try', secondTry: [fault('a')] });
   });
 
+  it('keeps slashes and leaves out emoji, which GitHub refuses in a status', () => {
+    const failed = [fault('a', 'GET /api/cards takes a "Yes 👍"')];
+    const answer = decide([...everything().slice(0, 3), { part: 'server', ok: false, failed }]);
+    expect(answer.line).toBe('1 test failed: GET /api/cards takes a "Yes ?"; packages/shared: did not finish');
+    expect(answer.failed).toEqual(failed);
+  });
+
   it('fits in a commit status', () => {
     const parts = everything().map((result) => ({ ...result, ok: false, trouble: 'x'.repeat(50) }));
     expect(decide([...parts, { part: 'more', ok: false, failed: [fault('a', 'x'.repeat(300))] }]).line).toHaveLength(140);
@@ -104,12 +111,24 @@ describe('a second try', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it('is not given when the tests could not run, and counts as failed when it cannot run itself', () => {
-    const broken = vi.fn().mockReturnValue({ faults: [], trouble: 'no report' });
-    expect(withSecondTry(['a'], broken).trouble).toBe('no report');
-    expect(broken).toHaveBeenCalledTimes(1);
-    const later = vi.fn().mockReturnValueOnce({ faults: [fault('a')] }).mockReturnValueOnce({ faults: [], trouble: 'no report' });
-    expect(withSecondTry(['a'], later)).toMatchObject({ trouble: 'no report', secondTry: [] });
+  it('is not given when the tests could not run', () => {
+    const run = vi.fn().mockReturnValue({ faults: [], trouble: 'no report' });
+    expect(withSecondTry(['a'], run).trouble).toBe('no report');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('that cannot run keeps the names from the first one', () => {
+    const run = vi.fn().mockReturnValueOnce({ faults: [fault('a')] }).mockReturnValueOnce({ faults: [], trouble: 'no report' });
+    expect(withSecondTry(['a'], run)).toEqual({ faults: [fault('a')], trouble: 'second try: no report', secondTry: [] });
+  });
+
+  it('never clears an error that names no file', () => {
+    const run = vi.fn().mockReturnValueOnce({ faults: [fault('', 'stray'), fault('a')] }).mockReturnValueOnce({ faults: [] });
+    expect(withSecondTry(['a', 'b'], run)).toMatchObject({ faults: [fault('', 'stray')], secondTry: [fault('a')] });
+    expect(run.mock.calls[1]).toEqual([['a'], true]);
+    const only = vi.fn().mockReturnValue({ faults: [fault('', 'stray')] });
+    expect(withSecondTry(['a'], only)).toMatchObject({ faults: [fault('', 'stray')], secondTry: [] });
+    expect(only).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -131,11 +150,15 @@ describe('what went wrong in a test run', () => {
     expect(names(entry({ setup: [{ name: '', message: 'Cannot find x', stack: '' }] }))).toEqual(['(the whole file): Cannot find x']);
     expect(names(entry({}))).toEqual(['(the whole file): failed without a message']);
     expect(names({ files: [], stray: [{ file, message: 'nobody caught this', stack: '' }] })).toEqual(['(outside any test): nobody caught this']);
+    expect(faults({ files: [], stray: [{ message: 'a worker ended' }] }, '/work/dusk')).toEqual([
+      { file: '', where: '(unknown file)', name: '(outside any test)', message: 'a worker ended' },
+    ]);
   });
 
-  it('is one short line', () => {
-    expect(shortText('\u001b[31mfirst\u001b[39m in /work/dusk/web/a.ts\nsecond', '/work/dusk')).toBe('first in web/a.ts');
-    expect(shortText('y'.repeat(500), '/work/dusk')).toHaveLength(200);
+  it('is one short line without the folder of the machine', () => {
+    const message = `\u001b[31mfirst\u001b[39m in /work/dusk/web/a.ts and /work/dusk/web/b.ts\nsecond`;
+    expect(faults(entry({ tests: [{ name: 'x', state: 'failed', message, stack: '' }] }), '/work/dusk')[0].message).toBe('first in web/a.ts and web/b.ts');
+    expect(shortText('y'.repeat(500))).toHaveLength(200);
   });
 });
 

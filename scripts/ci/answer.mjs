@@ -23,13 +23,9 @@ export function share(files, index, count) {
   return shares[index - 1].files;
 }
 
-/** The first line of a text without colours, without the folder of the checkout, and cut to a length. */
-export function shortText(text, root, length = 200) {
-  const line = String(text)
-    .replace(/\u001b\[[0-9;]*m/g, '')
-    .replaceAll(`${root}/`, '')
-    .trim()
-    .split('\n')[0];
+/** The first line of a text without colours, cut to a length. */
+export function shortText(text, length = 200) {
+  const line = String(text).replace(/\u001b\[[0-9;]*m/g, '').trim().split('\n')[0];
   return line.length > length ? `${line.slice(0, length - 1)}…` : line;
 }
 
@@ -39,10 +35,11 @@ export function shortText(text, root, length = 200) {
  */
 export function faults(report, root) {
   const found = [];
+  const inside = (text) => text.replaceAll(`${root}/`, '');
   const add = (file, name, { message, stack }) => {
     const line = stack?.split(`${file}:`)[1]?.match(/^\d+/)?.[0];
-    const short = file.replace(`${root}/`, '');
-    found.push({ file: short, where: line ? `${short}:${line}` : short, name, message: shortText(message || 'no message', root) });
+    const short = inside(file);
+    found.push({ file: short, where: line ? `${short}:${line}` : short || '(unknown file)', name, message: shortText(inside(message || 'no message')) });
   };
   for (const { file, passed, tests, setup } of report.files) {
     const before = found.length;
@@ -53,29 +50,26 @@ export function faults(report, root) {
     for (const suite of setup) add(file, suite.name ? `${suite.name} (setup or cleanup)` : '(the whole file)', suite);
     if (!passed && found.length === before) add(file, '(the whole file)', { message: 'failed without a message' });
   }
-  for (const error of report.stray) add(error.file ?? '(unknown file)', '(outside any test)', error);
+  for (const error of report.stray) add(error.file ?? '', '(outside any test)', error);
   return found;
 }
 
 /**
  * Runs test files, then the ones with a fault once more, one at a time: some tests have a time limit,
- * and a slow machine misses it. What fails twice has failed.
+ * and a slow machine misses it. What fails twice has failed, and so has an error that names no file,
+ * since nothing can be run again to clear it.
  *
- * `run(files, alone)` returns `{ faults, trouble, ... }`. `trouble` means the tests could not be run at
- * all, or ended badly without naming a file, so there is nothing to try again.
+ * `run(files, alone)` returns `{ faults, trouble, ... }`. `trouble` says why the tests could not be run.
  */
 export function withSecondTry(files, run) {
   const first = run(files, false);
-  const again = [...new Set(first.faults.map((fault) => fault.file))];
+  const again = [...new Set(first.faults.map((fault) => fault.file))].filter(Boolean);
   if (first.trouble || again.length === 0 || again.length > SECOND_TRY_LIMIT) return { ...first, secondTry: [] };
   const second = run(again, true);
-  const same = (a) => (b) => a.file === b.file && a.name === b.name;
-  return {
-    ...first,
-    faults: second.faults,
-    trouble: second.trouble,
-    secondTry: second.trouble ? [] : first.faults.filter((fault) => !second.faults.some(same(fault))),
-  };
+  if (second.trouble) return { ...first, trouble: `second try: ${second.trouble}`, secondTry: [] };
+  const faults = [...first.faults.filter((fault) => !fault.file), ...second.faults];
+  const failed = (one) => faults.some((fault) => fault.file === one.file && fault.name === one.name);
+  return { ...first, faults, secondTry: first.faults.filter((fault) => !failed(fault)) };
 }
 
 /**
@@ -112,8 +106,9 @@ function statusLine({ ok, trouble, failed, secondTry, tests }) {
     parts.push(`${count(tests, 'test')} passed`);
     if (secondTry.length > 0) parts.push(`${secondTry.length} of them on the second try`);
   } else {
-    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${shortText(failed[0].name, '', 60)}`);
+    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${shortText(failed[0].name, 60)}`);
     parts.push(...trouble);
   }
-  return shortText(parts.join(ok ? ', ' : '; '), '', STATUS_LENGTH);
+  // GitHub refuses a status with an emoji in it.
+  return shortText(parts.join(ok ? ', ' : '; ').replace(/[\u{10000}-\u{10ffff}]/gu, '?'), STATUS_LENGTH);
 }

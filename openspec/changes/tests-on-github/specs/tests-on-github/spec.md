@@ -24,14 +24,14 @@ While the repository is public, each push to a branch SHALL run the type check, 
 - **THEN** the older run is cancelled and publishes no pass
 
 ### Requirement: No Mail While Work Is Under Way
-A run SHALL end as successful when a test, the type check or the build fails, so GitHub sends the owner no mail about a failed run, until the repository variable `DUSK_RED_RUNS` is `true`.
+A run SHALL end as successful when a test, the type check or the build fails, so GitHub sends the owner no mail about a failed run, until the repository variable `FAILED_TESTS_FAIL_THE_RUN` is `true`.
 
 #### Scenario: A broken test, setting off
-- **WHEN** a test fails and `DUSK_RED_RUNS` is not `true`
+- **WHEN** a test fails and `FAILED_TESTS_FAIL_THE_RUN` is not `true`
 - **THEN** the commit status is red and the run ends as successful
 
 #### Scenario: A broken test, setting on
-- **WHEN** a test fails and `DUSK_RED_RUNS` is `true`
+- **WHEN** a test fails and `FAILED_TESTS_FAIL_THE_RUN` is `true`
 - **THEN** the commit status is red and the run ends as failed
 
 ### Requirement: Nothing To Gain For Others
