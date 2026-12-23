@@ -60,19 +60,28 @@ describe('the command palette', () => {
 
   it.each([
     ['new thread', 'act_new_workstream'],
-    ['start a new', 'act_new_workstream'],
+    ['start new thread', 'act_new_workstream'],
+    ['Start a new thread', 'act_new_workstream'],
     ['launch', 'act_new_workstream'],
-    ['Activity log', 'act_history'],
-    ['audit log', 'act_history'],
-    ['sync all', 'act_sync'],
-    ['sync now', 'act_sync'],
-    ['refresh', 'act_sync'],
-    ['cleanup settings', 'act_settings'],
+    ['activity log', 'act_history'],
+    ['activity history', 'act_history'],
+    ['sync all connectors & threads', 'act_sync'],
+    ['refresh now', 'act_sync'],
+    ['automation cleanup', 'act_settings'],
+    ['automation & cleanup', 'act_settings'],
     ['issues', 'nav_workstreams'],
+    // Enter takes the first line, so a sync must not stand above what these look for.
+    ['thread', 'act_new_workstream'],
   ])('finds a command by "%s"', async (words, id) => {
     await open([site]);
     await typeWords(words);
     expect(Object.keys(shown())).toEqual([id]);
+  });
+
+  it.each(['threads', 'connectors', '&', 'invoice'])('finds no command by "%s"', async (words) => {
+    await open([site]);
+    await typeWords(words);
+    expect(shown()).toEqual({});
   });
 
   it('describes a sync without a tool that only some computers have', async () => {

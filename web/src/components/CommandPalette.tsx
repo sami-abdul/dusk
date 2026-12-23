@@ -24,6 +24,7 @@ import type { DashboardSnapshot, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 interface PaletteResult {
   id: string;
@@ -152,13 +153,19 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     const out: PaletteResult[] = [];
 
-    /** A command is found by the words it shows, and by a few others for the same thing. */
-    const command = (others: string, item: PaletteResult) => {
-      if (!q || `${item.label} ${others}`.toLowerCase().includes(q)) out.push(item);
+    const typed = wordsOf(q);
+    /**
+     * A command is found by its keys, and by the other words of its name next to one of them. A word that
+     * only stands in the name, such as "threads" in the sync, does not put it above a thread.
+     */
+    const command = (keys: string, item: PaletteResult) => {
+      const has = (text: string, word: string) => wordsOf(text).some((one) => one.startsWith(word));
+      const named = typed.every((word) => has(`${item.label} ${keys}`, word)) && typed.some((word) => has(keys, word));
+      if (!q || named) out.push(item);
     };
 
     // Actions
-    command('sync now refresh now', {
+    command('sync refresh now', {
       id: 'act_sync',
       group: 'Action',
       label: 'Sync all connectors & threads now',
@@ -171,7 +178,7 @@ export function CommandPalette({
     });
 
     if (q) {
-      command('plane linear issues reviews', {
+      command('workstreams plane linear issues reviews', {
         id: 'nav_workstreams',
         group: 'Navigation',
         label: 'Workstreams',
@@ -187,7 +194,7 @@ export function CommandPalette({
     // A new thread needs a project, and only T3's history reader names them. Most computers have none.
     const projects = snapshot.projects?.length ?? 0;
     if (onNewWorkstream && projects > 0) {
-      command('launch thread', {
+      command('new start launch thread', {
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
@@ -201,7 +208,7 @@ export function CommandPalette({
     }
 
     if (onOpenActivity) {
-      command('history audit log', {
+      command('activity history audit log', {
         id: 'act_history',
         group: 'Action',
         label: 'Open recent activity log',
@@ -214,7 +221,7 @@ export function CommandPalette({
       });
     }
 
-    command('reconcile schedule', {
+    command('settings automation cleanup reconcile schedule', {
       id: 'act_settings',
       group: 'Navigation',
       label: 'Automation & cleanup settings',
