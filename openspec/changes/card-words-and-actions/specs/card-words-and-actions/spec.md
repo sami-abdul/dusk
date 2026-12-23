@@ -1,0 +1,127 @@
+## ADDED Requirements
+
+### Requirement: Every Card Follows One Table
+The web app SHALL take the name of a card's kind, who asks, the name of its link and the actions it offers from one table by kind of card. A card SHALL offer an action only when that action does what it says for that card. A card no agent can read an answer for SHALL have no answer rows and no reply box.
+
+#### Scenario: Open question
+- **WHEN** an agent asks a question without a default
+- **THEN** the card offers "Answer" and "Not now", and no button to approve, take or override a default
+
+#### Scenario: One question with a default
+- **WHEN** a card holds one question whose default can be undone
+- **THEN** one button takes the default, and it sends at once
+
+#### Scenario: Sign-in an agent needs
+- **WHEN** an agent asks the person to sign in somewhere
+- **THEN** the card offers "I did it", "Answer" and "Not now", and nothing to approve
+
+#### Scenario: Item from GitHub
+- **WHEN** a card comes from a linked GitHub account
+- **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no reply box
+
+### Requirement: Nothing Is Claimed That Did Not Happen
+A notice or a closed card SHALL say "sent" only when a message went to an agent, and SHALL NOT call a card answered or completed because the person moved it away. Done on a card an agent waits on SHALL say that the agent was not told.
+
+#### Scenario: Done on a question
+- **WHEN** the person presses Done on a question of an agent
+- **THEN** the card moves to Closed, nothing is sent, and the notice says that the agent was not told
+
+### Requirement: Deadlines Come From The Agent
+A deadline SHALL come from the agent's default or from a stated deadline in the ask. A time that is part of a question SHALL NOT become a deadline. When both lines hold a time, a stated deadline in the ask SHALL win over a mere time in the default, and the default SHALL win over any other time in the ask.
+
+#### Scenario: Now inside a question
+- **WHEN** an agent asks "Round the tax once on the order total, or on every line as the shop does now?" with the default "once on the order total, at 22:05"
+- **THEN** the card is due at 22:05 and does not say "Now"
+
+#### Scenario: A weekly time inside a question
+- **WHEN** an agent asks "Send this report to the team every Monday at 09:00?" with the default "yes, starting next Monday"
+- **THEN** the card has no deadline
+
+#### Scenario: A stated deadline
+- **WHEN** an agent asks "Can you approve the budget by 18:00?"
+- **THEN** the card is due at 18:00
+
+### Requirement: Times Without A Zone Are The Person's Own
+A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved. A time with a zone SHALL keep it.
+
+#### Scenario: A person in Berlin
+- **WHEN** the server runs in Berlin and an agent writes "by 18:00"
+- **THEN** the card is due at 18:00 in Berlin
+
+### Requirement: The Reason To Wait Is Kept
+When an agent gives a reason for having no default, the card SHALL show it.
+
+#### Scenario: Wait, because
+- **WHEN** an agent's default line reads "wait, because the old prices stay in search results for days"
+- **THEN** the question says that the agent waits, and why
+
+### Requirement: Alerts Stay Until Their Cause Is Gone
+An alert about a plan, an account or a reader SHALL say what stopped, since when and what that means for the person, SHALL have one button that leads to the repair, and SHALL close when the cause is gone and only then. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer. Its words SHALL NOT change while its cause stays the same.
+
+#### Scenario: Plan signed out
+- **WHEN** the Gemini plan is signed out
+- **THEN** the card reads "Sign in to Gemini", says since when, and stays until the plan works again
+
+#### Scenario: The bar over the app
+- **WHEN** the Gemini plan is signed out
+- **THEN** the bar over the app says that Gemini is signed out, in plain words, and leads to the same repair
+
+### Requirement: Tracker Changes Can Be Undone
+Close and Tomorrow on a tracker item SHALL wait a few seconds with an Undo before they reach the tracker, and SHALL be sent when the person leaves the card or the page first. While the card is open its rows SHALL keep their places, and each changed row SHALL say what happened to it. A change the tracker refused SHALL say so and offer to try again.
+
+#### Scenario: Undo a close
+- **WHEN** the person presses Close on an item and then Undo within the wait
+- **THEN** nothing reaches the tracker and the row is as it was
+
+#### Scenario: A quick second press
+- **WHEN** the person presses Tomorrow on one item and then Close on the next
+- **THEN** no row has moved between the two presses, and each press acts on the item it was made on
+
+### Requirement: Hiding Once Is The Normal Choice
+Hide SHALL hide the one card. A rule that hides later cards SHALL be made only in a second step that names what it hides. The same SHALL hold for a priority that applies to later cards.
+
+#### Scenario: Hide with two keys
+- **WHEN** the person presses X and then Enter
+- **THEN** that card is hidden and no rule exists
+
+### Requirement: Rules Are Named And Can Be Overruled
+A card hidden by a rule SHALL name the rule in words and SHALL offer to remove it. A card the person reopened SHALL stay open, whatever rules match it.
+
+#### Scenario: Reopen a card a rule hid
+- **WHEN** the person reopens a card that a rule hid and the next syncs run
+- **THEN** the card stays open and the rule keeps hiding other cards
+
+### Requirement: A Question Put Off Stays
+A question answered with "Not now" SHALL stay open when the agent later says that it is done. It SHALL close when the person answers it, closes it or answers in T3, or when the agent asks something in its place.
+
+#### Scenario: Third of three questions put off
+- **WHEN** the person answers two questions, puts off the third, and the agent goes on and says DONE
+- **THEN** the card stays open with the third question
+
+### Requirement: A Closed Card Keeps Its Question
+A closed card SHALL show what was asked and what the person answered.
+
+#### Scenario: All answered
+- **WHEN** the last question of a card is answered
+- **THEN** Closed lists the card under its question, and the open card shows the question with the answer
+
+### Requirement: A Changed Draft Is Reported With Its Words
+When the person confirms that they sent a draft and had changed its text, the message to the agent SHALL carry the words that were sent.
+
+#### Scenario: Edited before sending
+- **WHEN** the person edits a draft, copies it, sends it and confirms
+- **THEN** the agent reads the edited words
+
+### Requirement: The One Who Asks Is Named
+A message of an agent SHALL show the agent's name and logo. A card from an account SHALL show that account's name and logo. An agent's closing lines SHALL NOT show raw.
+
+#### Scenario: Older message of an agent
+- **WHEN** a conversation holds an older message that ends with "DONE", "Needs operator: none" and "Default: none"
+- **THEN** the message shows without those lines
+
+### Requirement: An Inbox Without T3 Says So
+When no T3 is connected, an empty Inbox SHALL say that nothing can arrive yet and lead to connecting one.
+
+#### Scenario: Setup skipped
+- **WHEN** a person skips setup and no T3 is connected
+- **THEN** the empty Inbox offers to connect T3 and does not say that they are caught up
