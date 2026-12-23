@@ -10,7 +10,7 @@ updates itself and deletes older versions, also while a rig runs on one.
 
 ## Two-minute start
 
-You need Docker, Node 24, pnpm and T3's program for Linux.
+You need Docker 28 or newer, Node 24, pnpm and T3's program for Linux.
 
 ```sh
 export T3_RIG=my-rig                                # a name of your own

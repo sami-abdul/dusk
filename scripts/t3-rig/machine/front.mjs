@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { Transform } from 'node:stream';
+import { Transform, pipeline } from 'node:stream';
 
 const { t3Port, doorAddress, duskPort } = JSON.parse(process.env.RIG_FRONT);
 
@@ -21,13 +21,18 @@ setInterval(() => {
     limit = 0;
   }
 }, 300);
+/** When the line is free again. All connections share it, so the limit is the machine's and not each one's. */
+let free = 0;
 const slowLine = () => new Transform({
   async transform(chunk, _encoding, done) {
     for (let at = 0; at < chunk.length;) {
       const piece = chunk.subarray(at, at + (limit ? Math.max(256, limit * 100) : chunk.length));
       this.push(piece);
       at += piece.length;
-      if (limit) await new Promise((resolve) => setTimeout(resolve, piece.length / limit));
+      if (limit) {
+        free = Math.max(Date.now(), free) + piece.length / limit;
+        await new Promise((resolve) => setTimeout(resolve, free - Date.now()));
+      }
     }
     done();
   },
@@ -39,10 +44,13 @@ function pass(req, res) {
     headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host ?? '', 'x-forwarded-for': req.socket.remoteAddress ?? '' },
   }, (answer) => {
     res.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
-    answer.pipe(slowLine()).pipe(res);
+    // Ends the client's connection too when T3 stops halfway through an answer.
+    pipeline(answer, slowLine(), res, () => undefined);
   });
   // T3 is stopped or starting: the proxies in front of a real T3 answer 502 then.
   upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+  // The client went away: T3 must not go on answering it.
+  res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });
   req.pipe(upstream);
 }
 

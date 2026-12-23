@@ -145,6 +145,9 @@ export async function addMany(rig, machine, count, say = () => undefined) {
   }
   say(`Filling ${machine} with ${count} threads`);
   await rig.stopT3(machine);
-  await rig.exec(machine, ['node', '--disable-warning=ExperimentalWarning', '/rig/many.mjs', JSON.stringify({ count, families, titles: TITLES })]);
-  await rig.startT3(machine);
+  try {
+    await rig.exec(machine, ['node', '--disable-warning=ExperimentalWarning', '/rig/many.mjs', JSON.stringify({ count, families, titles: TITLES })]);
+  } finally {
+    await rig.startT3(machine);
+  }
 }

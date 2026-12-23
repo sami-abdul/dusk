@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { BRAND } from '../../../packages/shared/src/brand.ts';
 import { T3Client } from './t3.mjs';
 
 const exec = promisify(execFile);
@@ -79,7 +80,8 @@ export function programs(setting = process.env.T3_RIG_PROGRAM) {
     for (const file of files) {
       if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
       const parent = path.basename(path.dirname(path.resolve(file)));
-      const version = /^\d+\.\d+\.\d+/.test(parent) ? parent : `file-${createHash('sha256').update(path.resolve(file)).digest('hex').slice(0, 8)}`;
+      // A file that names no version gets a name of its own, which its copy in the rig's folder keeps.
+      const version = /^(\d+\.\d+\.\d+|file-[0-9a-f]{8}$)/.test(parent) ? parent : `file-${createHash('sha256').update(path.resolve(file)).digest('hex').slice(0, 8)}`;
       if (!found.has(version)) found.set(version, { version, file: path.resolve(file) });
     }
   }
@@ -211,6 +213,8 @@ export class Rig {
     const count = machines ?? (fs.existsSync(this.file) ? this.machines.length : 2);
     if (!(count >= 2 && count <= MACHINES.length)) throw new RigError(`A rig has 2 to ${MACHINES.length} machines.`);
     const names = MACHINES.slice(0, count);
+    const version = await docker(['version', '--format', '{{.Server.Version}}']);
+    if (Number.parseInt(version, 10) < 28) throw new RigError(`The rig needs Docker 28 or newer to keep its machines away from this host. This is ${version}.`);
     const wanted = Object.fromEntries(names.map((machine) => [machine, keep(program(t3[machine]))]));
     const image = await ensureImage(say);
     await locked('slots', async () => {
@@ -249,7 +253,8 @@ export class Rig {
   async #network(which) {
     const name = this.network(which);
     if (await docker(['network', 'ls', '-q', '--filter', `name=^${name}$`])) return;
-    await docker(['network', 'create', '--internal', '--label', `dusk.t3rig=${this.name}`, '--subnet', this.subnet(which), name]);
+    // `isolated`, new in Docker 28, gives the host no address on it. Without that a machine reaches the host's own programs there.
+    await docker(['network', 'create', '--internal', '-o', 'com.docker.network.bridge.gateway_mode_ipv4=isolated', '--label', `dusk.t3rig=${this.name}`, '--subnet', this.subnet(which), name]);
   }
 
   #prepareHome(machine) {
@@ -461,7 +466,7 @@ export class Rig {
   }
 
   /** A pairing code of a machine, as `t3 pair` gives a person there. */
-  async code(machine, { ttl = '5m', label: name = 'Dusk', route = 'tailscale' } = {}) {
+  async code(machine, { ttl = '5m', label: name = BRAND.name, route = 'tailscale' } = {}) {
     return JSON.parse(await this.t3(machine, ['auth', 'pairing', 'create', '--ttl', ttl, '--label', name, '--base-url', this.address(machine, route).url, '--json']));
   }
 
@@ -510,7 +515,7 @@ export class Rig {
       COMMAND_INBOX_PORT: String(this.info.ports.dusk),
       ...(this.info.insecureLan ? { COMMAND_INBOX_ALLOW_INSECURE_LAN: '1' } : {}),
     });
-    await this.#answers(`${this.duskUrl}/api/health`, 60, 'Dusk', 'laptop', 'dusk');
+    await this.#answers(`${this.duskUrl}/api/health`, 60, BRAND.name, 'laptop', 'dusk');
   }
 
   stopDusk() { return this.#stop('laptop', 'dusk'); }
@@ -528,7 +533,7 @@ export class Rig {
     } catch {
       data = text;
     }
-    if (!answer.ok) throw Object.assign(new RigError(`Dusk answered ${answer.status} to ${method} ${route}: ${text.slice(0, 400)}`), { status: answer.status, data });
+    if (!answer.ok) throw Object.assign(new RigError(`${BRAND.name} answered ${answer.status} to ${method} ${route}: ${text.slice(0, 400)}`), { status: answer.status, data });
     return data;
   }
 
@@ -541,7 +546,7 @@ export class Rig {
       if (environments.find((one) => one.id === environmentId)?.status === 'online') return environmentId;
       await sleep(250);
     }
-    throw new RigError(`Dusk did not show ${label(machine)} as online within ${seconds} seconds.`);
+    throw new RigError(`${BRAND.name} did not show ${label(machine)} as online within ${seconds} seconds.`);
   }
 
   /** Finishes Dusk's setup the way its page does: setup ends, this machine pairs, then the linked ones. */
@@ -589,8 +594,10 @@ export class Rig {
     if (containers.length) await docker(['rm', '-f', ...containers]);
     const networks = (await docker(['network', 'ls', '-q', ...mine])).split('\n').filter(Boolean);
     if (networks.length) await docker(['network', 'rm', ...networks]);
-    if (keep) this.save({ stopped: true });
-    else fs.rmSync(this.dir, { recursive: true, force: true });
+    if (keep) {
+      // A rig that never was, such as a mistyped name, must not get a file.
+      if (fs.existsSync(this.file)) this.save({ stopped: true });
+    } else fs.rmSync(this.dir, { recursive: true, force: true });
     this.cached = undefined;
   }
 
@@ -815,7 +822,7 @@ export async function duskBuild(source, say = () => undefined) {
   const folder = path.join(STATE, 'builds', commit);
   await locked(`build-${commit.slice(0, 12)}`, async () => {
     if (fs.existsSync(path.join(folder, '.built'))) return;
-    say(`Building Dusk at ${commit.slice(0, 9)}. This happens once for each commit.`);
+    say(`Building ${BRAND.name} at ${commit.slice(0, 9)}. This happens once for each commit.`);
     fs.rmSync(folder, { recursive: true, force: true });
     fs.mkdirSync(folder, { recursive: true });
     await run('sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', repo, commit, folder]);

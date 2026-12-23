@@ -2,17 +2,18 @@
 // The rig's commands. `node scripts/t3-rig/rig.mjs help` lists them, README.md explains them.
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import { BRAND } from '../../packages/shared/src/brand.ts';
 import { addContent, addMany, closing } from './lib/content.mjs';
-import { MACHINES, ROUTES, Rig, RigError, label, programs } from './lib/rig.mjs';
+import { MACHINES, ROUTES, Rig, RigError, duskBuild, label, programs } from './lib/rig.mjs';
 
-const HELP = `Real, linked T3 servers in containers, "Laptop" and "Studio", with Dusk on Laptop.
+const HELP = `Real, linked T3 servers in containers, "Laptop" and "Studio", with ${BRAND.name} on Laptop.
 
 Name your rig with --rig <name>, or once with: export T3_RIG=<name>
 Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions.
 
   up [--dusk <folder or commit>] [--ready] [--machines 3] [--t3 studio=0.1.17]
      [--no-dusk] [--no-content] [--no-reader] [--allow-insecure-lan]
-                              --ready finishes Dusk's setup and pairs every machine
+                              --ready finishes ${BRAND.name}'s setup and pairs every machine
   ready                       the same, on a rig that runs
   status                      addresses, versions and what is cut
   list                        every rig on this host
@@ -47,10 +48,10 @@ Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions.
                               a pairing code and link, as T3 prints them there
   unlink <machine>            removes the machine in Laptop's T3
   link <machine>
-  stop <machine|dusk>         ends T3 on that machine, or Dusk
+  stop <machine|dusk>         ends T3 on that machine, or ${BRAND.name}
   start <machine|dusk>
   restart <machine|dusk>
-  dusk <folder or commit>     puts another Dusk in the rig; its data stays
+  dusk <folder or commit>     puts another ${BRAND.name} in the rig; its data stays
 
   t3 <machine> <args>         T3's own command on that machine
   sh <machine>                a shell on that machine
@@ -58,9 +59,13 @@ Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions.
 
 A thread is named by its ID or by a part of its title.`;
 
-// Everything after `t3 <machine>` belongs to T3's own command.
+// Everything after `t3 <machine>` belongs to T3's own command. The rig's name may stand before either word.
 const argv = process.argv.slice(2);
-const own = argv[0] === 't3' ? argv.splice(2).filter((one, i) => i > 0 || one !== '--') : [];
+const word = (at) => {
+  while (argv[at]?.startsWith('--')) at += argv[at] === '--rig' ? 2 : 1;
+  return at;
+};
+const own = argv[word(0)] === 't3' ? argv.splice(word(word(0) + 1) + 1).filter((one, i) => i > 0 || one !== '--') : [];
 const { values: opt, positionals } = parseArgs({
   args: argv, allowPositionals: true,
   options: {
@@ -97,7 +102,7 @@ async function status(rig) {
   const { t3, cut, dusk, insecureLan, reader } = rig.info;
   out(`Rig ${rig.name}`);
   const up = await rig.running('laptop', 'dusk');
-  out(`  Dusk    ${rig.duskUrl}  ${dusk ? `${dusk}, ${up ? 'running' : 'stopped'}` : 'not installed'}${insecureLan ? ', plain http to a private address allowed' : ''}`);
+  out(`  ${BRAND.name.padEnd(6)}  ${rig.duskUrl}  ${dusk ? `${dusk}, ${up ? 'running' : 'stopped'}` : 'not installed'}${insecureLan ? ', plain http to a private address allowed' : ''}`);
   out(`          T3's history reader: ${reader ? 'installed' : 'none, as on a stranger\'s machine'}`);
   for (const one of rig.machines) {
     const running = await rig.running(one, 't3');
@@ -112,7 +117,7 @@ const commands = {
   list: () => {
     for (const name of Rig.names()) {
       const { ports, t3, dusk } = new Rig(name).info;
-      out(`${name.padEnd(16)} Dusk http://127.0.0.1:${ports.dusk}  ${dusk ?? 'none'}  T3 ${Object.entries(t3).map(([one, { version }]) => `${one} ${version}`).join(', ')}`);
+      out(`${name.padEnd(16)} ${BRAND.name} http://127.0.0.1:${ports.dusk}  ${dusk ?? 'none'}  T3 ${Object.entries(t3).map(([one, { version }]) => `${one} ${version}`).join(', ')}`);
     }
   },
   versions: () => programs().forEach((one) => out(`${one.version}  ${one.file}`)),
@@ -214,6 +219,8 @@ const commands = {
   restart: async (rig, name) => { await commands.stop(rig, name); await commands.start(rig, name); },
   dusk: async (rig, source) => {
     if (!source) throw new RigError('Name a built folder or a commit.');
+    // First, so a wrong name or a failed build leaves the one that runs alone.
+    await duskBuild(source, out);
     await rig.stopDusk();
     await rig.installDusk(source, out);
     await rig.startDusk();
