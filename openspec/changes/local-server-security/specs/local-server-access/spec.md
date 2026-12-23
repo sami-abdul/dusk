@@ -18,3 +18,8 @@ When an access token is set, the server SHALL decide whether a request needs it 
 
 - **WHEN** a request without the token asks for the health route, signs in with the right token, or redeems a phone's pairing code
 - **THEN** the route answers as before
+
+#### Scenario: A tool's sign-in callback without the token
+
+- **WHEN** a request without the token reaches a tool's sign-in callback
+- **THEN** it completes only with the one-time cookie and state that the signed-in start gave, and the server answers 401 to any other
