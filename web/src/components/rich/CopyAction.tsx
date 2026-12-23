@@ -89,7 +89,7 @@ export function CopyAction({
         }}
         leadingIcon={copied ? Check : failed ? AlertCircle : Copy}
         className={cn(
-          'max-w-full shrink-0 px-2',
+          'max-w-full shrink-0 px-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2',
           copied && '[&_svg]:text-[var(--ok-ink)]',
           failed && 'text-[var(--u-urgent-ink)] [&_svg]:text-[var(--u-urgent-ink)]'
         )}

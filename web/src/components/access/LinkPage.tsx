@@ -63,7 +63,7 @@ export function LinkPage({ code }: { code: string }) {
                   <button
                     type="button"
                     onClick={dropLinkCode}
-                    className="cursor-pointer font-medium text-[var(--brand-ink)] underline underline-offset-2 outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                    className="relative cursor-pointer font-medium text-[var(--brand-ink)] underline underline-offset-2 outline-none pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3 focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
                   >
                     open {BRAND.name}
                   </button>

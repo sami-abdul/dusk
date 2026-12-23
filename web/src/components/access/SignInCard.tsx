@@ -2,7 +2,6 @@ import { useId, useRef, useState, type CSSProperties, type ReactNode } from 'rea
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
-import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { accessApi, failedWords, looksLikeCode, newTryId } from '@/lib/access-api';
 import { thisDevice } from '@/lib/this-device';
 
@@ -36,7 +35,6 @@ export function CodeForm({ token, sweep, onTry, onSignedIn }: {
   onSignedIn: () => void;
 }) {
   const id = useId();
-  const phone = usePhoneLayout();
   const [typed, setTyped] = useState('');
   const [failed, setFailed] = useState<string | null>(null);
   const tried = useRef({ text: '', tryId: '' });
@@ -86,7 +84,7 @@ export function CodeForm({ token, sweep, onTry, onSignedIn }: {
       {failed && <p id={`${id}-failed`} role="alert" className="mt-2 text-[var(--u-urgent-ink)]">{failed}</p>}
       <GlassActionButton
         type="button"
-        size={phone ? 'lg' : 'md'}
+        size="lg"
         onAction={signIn}
         sweep={sweep ? { from: 'center', colors: sweep, change: onSignedIn } : false}
         pendingLabel="Signing in"

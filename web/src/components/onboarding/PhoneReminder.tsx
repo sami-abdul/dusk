@@ -40,7 +40,13 @@ export function PhoneDialog({ onClose }: { onClose: () => void }) {
           <h2 id="onb-phone-title" className="text-[15px] font-semibold">
             {BRAND.name} on your phone
           </h2>
-          <button type="button" className="onb-icon-btn" aria-label="Close" data-onb-phone-close onClick={onClose}>
+          <button
+            type="button"
+            className="onb-icon-btn relative pointer-coarse:after:absolute pointer-coarse:after:-inset-[11px]"
+            aria-label="Close"
+            data-onb-phone-close
+            onClick={onClose}
+          >
             <X aria-hidden="true" />
           </button>
         </div>
