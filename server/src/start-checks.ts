@@ -1,0 +1,179 @@
+/**
+ * The known reasons a start fails, each as one line that says what to do, and the note of where this
+ * copy runs. Nothing here opens the inbox, so a start that cannot work leaves it alone: a second copy
+ * would otherwise sync, and could alert, before it failed on the port.
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BRAND } from '@dusk/shared/brand';
+import type { RuntimeConfig } from './types.js';
+
+/** Where the inbox and everything else the server keeps is: the `data` folder of this copy. */
+export const DATA_DIR = fileURLToPath(new URL('../../data', import.meta.url));
+
+/** A start that cannot go on, with a message made for the person who started it. */
+export class StartProblem extends Error {}
+
+export type Address = Pick<RuntimeConfig, 'host' | 'port'>;
+
+/** Where a browser on this computer reaches an address the server listens on. */
+export function localUrl({ host, port }: Address): string {
+  const bare = host.trim().replace(/^\[|\]$/g, '');
+  const reachable = bare === '0.0.0.0' ? '127.0.0.1' : bare === '::' ? '::1' : bare;
+  return `http://${reachable.includes(':') ? `[${reachable}]` : reachable}:${port}`;
+}
+
+function addressOf(url: string): Address {
+  const { hostname, port } = new URL(url);
+  return { host: hostname.replace(/^\[|\]$/g, ''), port: Number(port) || 80 };
+}
+
+// ---- The note of where this copy runs ----
+
+/** What `running.json` holds next to the inbox while the server runs. */
+export interface Running {
+  pid: number;
+  url: string;
+  /** The build that runs, or null when it runs from its source. */
+  build: string | null;
+}
+
+const runningFile = (dataDir: string) => path.join(dataDir, 'running.json');
+
+export function noteRunning(dataDir: string, running: Running): void {
+  const file = runningFile(dataDir);
+  try {
+    // Written aside and renamed, so a reader never sees half of it.
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(running), { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+  } catch (err) {
+    console.warn('[start] could not note where the server runs:', err);
+  }
+}
+
+/** The copy that noted itself in this folder and still lives, or null. */
+export function readRunning(dataDir: string): Running | null {
+  try {
+    const note = JSON.parse(fs.readFileSync(runningFile(dataDir), 'utf8')) as Running;
+    return Number.isInteger(note.pid) && typeof note.url === 'string' && isAlive(note.pid) ? note : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Takes the note away on a clean stop, unless another copy wrote one since. */
+export function forgetRunning(dataDir: string): void {
+  if (readRunning(dataDir)?.pid === process.pid) fs.rmSync(runningFile(dataDir), { force: true });
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // A process of another user exists too.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+// ---- What stands in the way of a start ----
+
+/** Why the server cannot start here, as one line, or null when nothing known stands in the way. */
+export async function startProblem(config: Address, dataDir = DATA_DIR): Promise<string | null> {
+  const running = readRunning(dataDir);
+  if (running && (await isUp(running))) return `${BRAND.name} is already running. Open ${running.url} in your browser.`;
+  if (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535) {
+    return 'The port is not a number from 1 to 65535. Fix COMMAND_INBOX_PORT, or "port" in workspaces.json.';
+  }
+  const refused = await listenError(config);
+  if (refused) return explainStartError(refused, config, dataDir);
+  try {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    fs.accessSync(dataDir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+  } catch (err) {
+    return explainStartError(err, config, dataDir);
+  }
+  return null;
+}
+
+/** One line for an error a start ran into, or null when it is not a known one. */
+export async function explainStartError(err: unknown, config: Address, dataDir = DATA_DIR): Promise<string | null> {
+  if (err instanceof StartProblem) return err.message;
+  const { code, errcode, syscall } = (err ?? {}) as { code?: unknown; errcode?: unknown; syscall?: unknown };
+  if (code === 'EADDRINUSE') return portInUse(config);
+  if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND') {
+    return `This computer has no address ${config.host}. Fix COMMAND_INBOX_HOST, or "host" in workspaces.json, or remove it to use 127.0.0.1.`;
+  }
+  if (code === 'EACCES' && syscall === 'listen') {
+    return `Port ${config.port} needs administrator rights. Pick one above 1023 with COMMAND_INBOX_PORT, or "port" in workspaces.json.`;
+  }
+  // SQLite's own codes, without their details: 8 read-only, 11 corrupt, 13 full, 14 cannot open, 26 not a database.
+  const sqlite = code === 'ERR_SQLITE_ERROR' && typeof errcode === 'number' ? errcode & 0xff : null;
+  if (code === 'ENOSPC' || sqlite === 13) return `The disk is full. Make room, then start ${BRAND.name} again.`;
+  if (['EACCES', 'EPERM', 'EROFS'].includes(String(code)) || sqlite === 8 || sqlite === 14) {
+    return `${BRAND.name} cannot write to its data folder. If another user owns it, run: sudo chown -R "$(id -un)" "${dataDir}"`;
+  }
+  if (sqlite === 11 || sqlite === 26) {
+    return `The inbox in ${dataDir} is damaged and cannot be opened. Move that folder aside, and ${BRAND.name} starts with an empty one.`;
+  }
+  if (code === 'ERR_MODULE_NOT_FOUND') {
+    return `A part of ${BRAND.name} is missing. Run pnpm install and pnpm build, then start it again.`;
+  }
+  return null;
+}
+
+/** Whether the noted copy still holds its address, also while it is too busy to answer. */
+async function isUp({ url }: Running): Promise<boolean> {
+  return (await listenError(addressOf(url)))?.code === 'EADDRINUSE' || answersAt(url);
+}
+
+async function portInUse(config: Address): Promise<string> {
+  if (await answersAt(localUrl(config))) {
+    return `${BRAND.name} is already running, from another folder. Open ${localUrl(config)}, or stop that copy first.`;
+  }
+  let free = config.port + 1;
+  while (free < config.port + 20 && (await listenError({ ...config, port: free }))) free++;
+  return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} pnpm start`;
+}
+
+/** The error from listening there, or null when the port is free. */
+function listenError({ host, port }: Address): Promise<NodeJS.ErrnoException | null> {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', resolve);
+    probe.listen({ host, port }, () => probe.close(() => resolve(null)));
+  });
+}
+
+/** Whether this product answers at an address: its health answer has a shape no other program sends. */
+function answersAt(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const { host, port } = addressOf(url);
+    const request = http.get(
+      {
+        host, port, path: '/api/health', signal: AbortSignal.timeout(2000),
+        // The server answers to this name whatever address it listens on.
+        headers: { host: `127.0.0.1:${port}` },
+      },
+      (response) => {
+        let body = '';
+        response.setEncoding('utf8').on('data', (part: string) => {
+          body += part;
+          if (body.length > 10_000) request.destroy();
+        });
+        response.on('error', () => resolve(false)).on('end', () => {
+          try {
+            const health = JSON.parse(body) as { ok?: unknown; syncedAt?: unknown; authRequired?: unknown } | null;
+            resolve(health?.ok === true && typeof health.syncedAt === 'string' && typeof health.authRequired === 'boolean');
+          } catch {
+            resolve(false);
+          }
+        });
+      },
+    );
+    request.on('error', () => resolve(false));
+  });
+}

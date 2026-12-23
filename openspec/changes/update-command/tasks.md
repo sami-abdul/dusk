@@ -1,8 +1,8 @@
 ## 1. Start and plans
 
 - [x] 1.1 Each T3 profile keeps its own tidying plan
-- [ ] 1.2 `pnpm start` runs a parent that restarts the server on request and names each known fault in one line
-- [ ] 1.3 The server notes where it runs, and the health answer names its build
+- [x] 1.2 `pnpm start` runs a parent that restarts the server on request and names each known fault in one line
+- [x] 1.3 The server notes where it runs, and the health answer names its build
 
 ## 2. Install and update
 
