@@ -1,5 +1,5 @@
 import { computeNativeQuestionsHash } from '@dusk/shared';
-import type { DashboardSnapshot } from './types';
+import type { CommsItem, DashboardSnapshot } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
 export { computeNativeQuestionsHash, sha256Hex, simpleTextHash } from '@dusk/shared';
@@ -176,6 +176,10 @@ function collectScopedDraftKeys(prefix: string): string[] {
   return [...keys];
 }
 
+/** A changed draft gets a new ID. This one stays the same over all drafts for one person on one channel. */
+export const typedSlotOf = (item: Pick<CommsItem, 'threadId' | 'contact' | 'channel'>): string =>
+  [item.threadId ?? '', item.contact, item.channel].map((part) => part.trim().toLowerCase().replace(/\s+/g, ' ')).join('|');
+
 /** Only follow a known record across a retired workspace boundary. Never merge live scopes. */
 export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next: DashboardSnapshot): void {
   const active = new Set(next.workspaces.map((ws) => ws.id));
@@ -203,9 +207,13 @@ export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next
   for (const old of previous.comms) {
     const item = comms.get(old.id);
     if (!item || active.has(old.workspace) || !active.has(item.workspace) || old.threadId !== item.threadId) continue;
-    for (const kind of ['comms-draft', 'comms-revision']) {
+    for (const kind of ['comms-draft', 'comms-revision', 'comms-reply', 'comms-reply-opened']) {
       moveScopedDraft(scopedDraftKey(old.workspace, kind, old.id), scopedDraftKey(item.workspace, kind, item.id));
     }
+    moveScopedDraft(
+      scopedDraftKey(old.workspace, 'comms-typed', typedSlotOf(old)),
+      scopedDraftKey(item.workspace, 'comms-typed', typedSlotOf(item))
+    );
   }
 }
 
