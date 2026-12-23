@@ -108,6 +108,11 @@ button.env-detail:hover strong { color: var(--brand-ink); }
 }
 .env-dialog::backdrop { background: rgb(var(--overlay) / 28%); }
 .env-dialog p:not([role="alert"]) { color: var(--ink-secondary); text-wrap: pretty; }
+/* Every button is tall enough for a thumb */
+@media (pointer: coarse) {
+  .env-view button:not([role="tab"], .env-detail) { min-height: 44px; }
+  .env-icon { width: 44px; }
+}
 @container (max-width: 640px) {
   .env-wide { display: none; }
   .env-narrow { display: block; }

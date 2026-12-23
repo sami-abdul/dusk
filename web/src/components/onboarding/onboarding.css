@@ -1200,3 +1200,10 @@
 .onb-connect-foot { flex-wrap: wrap; }
 .onb-connect-foot > * { min-width: 0; max-width: 100%; }
 .onb-connect-foot > .onb-btn { margin-left: auto; }
+/* Every button is tall enough for a thumb, and a field does not zoom the page */
+@media (pointer: coarse) {
+  :is(.onb-machines, .onb-connect-foot) :is(.onb-btn, .onb-link), [data-onb-pair-toggle],
+  .onb-pair-panel :is(.onb-btn, .onb-input, .onb-segment > button) { min-height: 44px; }
+  .onb-pair-panel .onb-segment > button { padding-inline: 16px; }
+  .onb-pair-panel .onb-input { font-size: 16px; }
+}
