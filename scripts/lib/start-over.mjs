@@ -76,7 +76,7 @@ async function startOver(p, given) {
     'Your settings stay as they are, and nothing changes in T3 Code.', '');
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const { before, settings, at } = await toTheEnd(() => exchange(p, runner, copy));
-  say('', `${APP} ${copy ? 'has the inbox of that copy' : 'has an empty inbox'} now. ${at?.url ? `Open ${at.url} in your browser.` : 'Start it with: sh scripts/start.sh'}`);
+  say('', `${APP} ${copy ? 'has the inbox of that copy' : 'has an empty inbox'} now. ${at?.url ? `Open ${at.url} in your browser, or reload its page there.` : 'Start it with: sh scripts/start.sh'}`);
   if (settings.length) say(`Your settings from that copy are back in ${settings.join(' and ')}`);
   else if (copy && path.dirname(copy) !== p.backups && settingsIn(copy).length) say(`The settings on this computer stay as they are. Those of the copy are in ${copy}`);
   say(`The inbox from before is in ${before}`, `To take it back, run: sh scripts/start-over.sh --with ${path.basename(before)}`);
