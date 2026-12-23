@@ -3,6 +3,7 @@ import { ExternalLink } from 'lucide-react';
 import { BRAND } from '@dusk/shared/brand';
 import type { WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { CommandToRun } from '@/components/restart/StartByHand';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { WhatsAppApi } from '@/lib/whatsapp-api';
@@ -86,6 +87,7 @@ export function WhatsAppPanel({
         <h3 ref={head} tabIndex={-1}>{title}</h3>
         {words?.lines.map((line) => <p key={line}><Words>{line}</Words></p>)}
       </div>
+      {words?.command && <div className="wa-act"><CommandToRun command={words.command} /></div>}
 
       {wa.problem && <p role="alert" className="wa-problem" data-whatsapp-problem>{wa.problem}</p>}
 

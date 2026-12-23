@@ -32,6 +32,8 @@ export interface StateWords {
   title: string;
   /** One idea in each. */
   lines: string[];
+  /** What the last line says to run in a terminal. */
+  command?: string;
   /** The one thing to press. Null when the step is on the Mac's own screen, or is to wait. */
   next: NextStep | null;
 }
@@ -97,7 +99,12 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
     case 'schema_mismatch':
       return {
         title: `${dusk} does not know this version of WhatsApp yet`,
-        lines: [`WhatsApp keeps its chats in a new way, so ${dusk} read nothing.`, `Update ${dusk}, then come back here.`, ...kept],
+        lines: [
+          `WhatsApp keeps its chats in a new way, so ${dusk} read nothing.`,
+          ...kept,
+          `To update ${dusk}, open a terminal in its folder${here ? '' : ` on ${mac}`} and run this:`,
+        ],
+        command: 'sh scripts/update.sh',
         next: CHECK,
       };
     case 'unreadable':
