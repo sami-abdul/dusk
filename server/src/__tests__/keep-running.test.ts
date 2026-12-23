@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,8 +17,7 @@ afterEach(() => {
  * so no real service manager is ever reached.
  */
 function scratch(built = true) {
-  // The real path, since macOS names its temp folder through a link and the script follows links.
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'keep-running-')));
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'keep-running-'));
   cleanup.push(dir);
   const checkout = path.join(dir, 'check out');
   mkdirSync(path.join(checkout, 'scripts'), { recursive: true });
