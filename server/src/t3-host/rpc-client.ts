@@ -56,7 +56,7 @@ const READ_AGAIN_MS = [5_000, 15_000];
 const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** How many heartbeats in a row may bring nothing of a first list before it is given up. About a minute. */
 const QUIET_BEATS = 5;
-/** Answers to heartbeats alone bring less than this between two of them. */
+/** Answers to heartbeats, and what a relay sends of its own to keep a line open, bring less than this in one beat. */
 const PONG_BYTES = 100;
 /** How long a request waits for an answer. */
 const ANSWER_MS = 8_000;
@@ -208,7 +208,7 @@ export class RpcClient {
           this.counted += arrived;
           this.moving = arrived > PONG_BYTES;
           this.quiet = this.moving ? 0 : this.quiet + 1;
-          if (this.ready ? !this.pong && !arrived : this.quiet >= QUIET_BEATS) return lost();
+          if (this.ready ? !this.pong && !this.moving : this.quiet >= QUIET_BEATS) return lost();
           this.pong = false;
           this.send({ _tag: 'Ping' });
         }, heartbeatMs).unref();

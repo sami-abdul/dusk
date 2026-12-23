@@ -217,6 +217,8 @@ async function anotherMachine(id = 'studio') {
     updated: (row: Listed, sequence = ++state.sequence) => ({ kind: 'thread.updated', sequence, location: 'active', thread: row }),
     /** Sends an event on one thread's live stream, when Dusk still has it open. */
     live: (threadId: string, type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } }),
+    /** What keeps a connection open and says nothing about T3. */
+    ping: () => socket!.ping(),
     drop: () => socket!.terminate(),
   };
 }
@@ -1089,10 +1091,13 @@ describe('The first list of a machine', () => {
     }
     await pass();
     expect(states).toEqual(['up']);
-    // Without an answer and without anything else, it ends.
+    // Without an answer and without anything else, it ends. A relay between the two may still send a Ping of its own.
     t3.sendSlowly(6, t3.updated(t3.rows.get('colour')!));
-    await pass();
-    await pass();
+    expect(states).toEqual(['up']);
+    for (let i = 0; i < 2; i++) {
+      t3.ping();
+      await pass();
+    }
     expect(states).toEqual(['up', 'lost']);
   }, 20_000);
 });

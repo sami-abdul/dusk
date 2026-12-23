@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Long Thread List Gets Its Time
-The server SHALL ask T3 to leave idle agent-made threads and older settled threads out of its thread list. It SHALL keep a new connection whose thread list is still arriving, however long that takes, and SHALL give up on it only when nothing but answers to its own Pings arrived for a minute. After that it SHALL connect again as after any lost connection. A machine SHALL count as connecting during its first try, and whenever something of its list arrived in the last seconds. After a lost connection it SHALL stay offline until then. An open connection SHALL end when a Ping is not answered and nothing else arrived since.
+The server SHALL ask T3 to leave idle agent-made threads and older settled threads out of its thread list. It SHALL keep a new connection whose thread list is still arriving, however long that takes, and SHALL give up on it only when nothing but answers to its own Pings arrived for a minute. After that it SHALL connect again as after any lost connection. A machine SHALL count as connecting during its first try, and whenever something of its list arrived in the last seconds. After a lost connection it SHALL stay offline until then. An open connection SHALL end when a Ping is not answered and nothing arrived since, or only what a relay sends of its own to keep a line open.
 
 #### Scenario: Slow line
 - **WHEN** a machine's thread list takes forty seconds to arrive
@@ -22,6 +22,10 @@ The server SHALL ask T3 to leave idle agent-made threads and older settled threa
 #### Scenario: T3 that takes long to put its list together
 - **WHEN** a machine was offline, and T3 there takes the connection and sends nothing for half a minute
 - **THEN** the machine stays offline until its list begins to arrive, and the server does not start over
+
+#### Scenario: Relay that outlives the machine
+- **WHEN** T3 no longer answers on an open connection, and a relay on the way keeps that connection open
+- **THEN** the connection ends after the next Ping without an answer, and the machine counts as lost
 
 ### Requirement: A Slow Line Is Not an Offline Machine
 A check of the address in use that gets no answer SHALL change nothing while the connection brought something since the check began, or while it waits for its first thread list. A check that T3 answers with a refusal SHALL count whatever the connection brings. The read of a thread a person opened and a reply SHALL wait up to about half a minute for T3's answer, and the read of a thread nobody opened up to two minutes, as long as the line brings something. Each SHALL end after eight seconds in which it brought nothing.
