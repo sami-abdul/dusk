@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { machineClusterId, type ScanMachine } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { restartWithToast } from '@/components/restart/restart-toast';
@@ -1327,6 +1328,81 @@ describe('the setup flow', () => {
     expect(step(flow)).toBe(2);
     await wait(25_000);
     expect(scans()).toBe(atFour + 2);
+  });
+
+  describe('while a second machine is still sending its threads', () => {
+    const machine = (name: string, threads: number, state: ScanMachine['state'] = 'read'): ScanMachine =>
+      ({ id: `env-${name}`, name, thisDevice: name === 'Laptop', threads, state });
+    const early = scanResult({ machines: [machine('Laptop', 15), machine('Studio', 0, 'sending')] });
+    const both = scanResult({
+      machines: [machine('Laptop', 15), machine('Studio', 4)],
+      clusters: [...early.clusters, { id: machineClusterId('ws:studio'), label: 'Studio', suggestedLabel: 'Studio', threadCount: 4, buriedAskCount: 0, projectCount: 0, mergedFrom: [] }],
+    });
+    const scans = () => sent('POST /api/onboarding/scan-preview').length;
+    const preview = (flow: Mounted) => byType(flow.view(), ImportPreviewStep);
+    const wait = async (ms: number) => {
+      for (let t = 0; t < ms; t += 500) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    };
+    const mountImport = async (answers: (() => Response)[], last: () => Response) => {
+      vi.useFakeTimers();
+      route({
+        'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+        'POST /api/onboarding/scan-preview': () => (answers.shift() ?? last)(),
+      });
+      const flow = await mountRun(stateDto({ status: 'in_progress', currentStep: 3 }));
+      await settle();
+      return flow;
+    };
+
+    it('shows the others and brings its threads in by itself, whatever was renamed or failed meanwhile', async () => {
+      const flow = await mountImport([
+        () => reply({ ok: true, preview: early }), () => reply({ ok: false, error: 'busy' }, 503), () => reply({ ok: true, preview: early }),
+      ], () => reply({ ok: true, preview: both }));
+      expect(flow.markup()).toContain('Payments API');
+      expect(flow.markup()).toContain('Still sending its threads');
+      await call(preview(flow).onPrefsChange, { workspaceOverrides: [{ clusterId: 'ws:payments-api', label: 'Payments Core' }] });
+
+      // A read of setup's own that fails takes nothing away and says nothing.
+      await wait(CONNECTING_RESCAN_MS);
+      expect(scans()).toBe(2);
+      expect(preview(flow).scan).toMatchObject({ status: 'ready', error: null });
+      for (const kept of ['Payments Core', 'Still sending its threads']) expect(flow.markup()).toContain(kept);
+
+      await wait(CONNECTING_RESCAN_MS * 2);
+      expect(scans()).toBe(4);
+      const html = flow.markup();
+      expect(html).toContain('4 threads');
+      expect(html).not.toContain('Still sending');
+      expect(html).toContain('Payments Core');
+      expect(html).not.toContain('Payments API');
+      // Everything is here, so nothing more is read.
+      await wait(CONNECTING_RESCAN_MS * 5);
+      expect(scans()).toBe(4);
+    });
+
+    it('stops after a minute, keeps what it has and says that one can go on', async () => {
+      const flow = await mountImport([], () => reply({ ok: true, preview: early }));
+      await wait(CONNECTING_RESCAN_FOR_MS + 5_000);
+      const ended = scans();
+      expect(ended).toBeGreaterThan(30);
+      const html = flow.markup();
+      for (const kept of ['Payments API', '15 threads', 'Threads not here yet', 'You can go on. The threads of Studio come in by themselves.', 'Scan again']) expect(html).toContain(kept);
+      for (const gone of ['Still sending', CONNECTING_GAVE_UP, 'aria-busy="true"']) expect(html).not.toContain(gone);
+      await wait(20_000);
+      expect(scans()).toBe(ended);
+
+      // The person scans again: one more minute, in which the line says that they are coming.
+      await call(preview(flow).onRescan);
+      await wait(CONNECTING_RESCAN_MS);
+      expect(scans()).toBe(ended + 2);
+      expect(flow.markup()).toContain('Still sending its threads');
+      expect(flow.markup()).not.toContain('You can go on');
+      // The plans on the next screen come from this computer's T3, so another machine is not waited for there.
+      await call(preview(flow).onContinue);
+      expect(step(flow)).toBe(4);
+      await wait(20_000);
+      expect(scans()).toBe(ended + 2);
+    });
   });
 
   it('jumps back through the step dashes but not ahead', async () => {

@@ -112,11 +112,15 @@ A plan and the agreement to it SHALL be saved and merged as one. When another wi
 - **THEN** this window returns to the tidying step with plan A picked, and one press records it again
 
 ### Requirement: Import Names Each Machine
-With more than one machine, the import step SHALL list each one with its name and how many threads came from it, or that it is still sending them, offline, turned off or needs pairing again. For machines that are away and brought no threads, one line SHALL say what brings them in. With one machine the step SHALL show such a list only while that machine's threads are not read. The step SHALL show no number of buried asks when nobody could count them.
+With more than one machine, the import step SHALL list each one with its name and how many threads came from it, or that it is still sending them, offline, turned off or needs pairing again. For machines that are away and brought no threads, one line SHALL say what brings them in. With one machine the step SHALL show such a list only while that machine's threads are not read. A line that says a machine is still sending SHALL change by itself once its threads are here. When setup stops waiting for them, the line SHALL say that they are not here yet, and the step SHALL say that the person can go on and that they come in by themselves. A read that setup starts by itself and that fails SHALL take no thread and no workspace off the step. The step SHALL show no number of buried asks when nobody could count them.
 
 #### Scenario: Second machine still sending
 - **WHEN** two machines are connected and the second has not sent its threads yet
 - **THEN** the step shows the first with its number of threads and the second as still sending them
+
+#### Scenario: Second machine takes longer than setup waits
+- **WHEN** the second machine has still sent nothing after a minute
+- **THEN** its line says that its threads are not here yet, the workspaces stay, and the step says that the person can go on
 
 #### Scenario: One machine
 - **WHEN** only this device is connected and its threads are read

@@ -14,19 +14,34 @@ export interface ScanState {
   error: string | null;
   /** The last read failed, so `result` is what the one before it found, if there was one. */
   stale?: boolean;
+  /** Setup read again for a minute and a machine is still sending. Only the person scans again now. */
+  waited?: boolean;
 }
 
 export const idleScan: ScanState = { status: 'idle', result: null, error: null };
+
+/**
+ * Whether threads are on their way, so the open screen reads T3 again by itself. With `ownOnly` those of
+ * another machine do not count while there are threads to show.
+ */
+export function waitsForThreads({ status, result, waited }: ScanState, ownOnly = false): boolean {
+  if (status !== 'ready' || waited || !result) return false;
+  return Boolean(result.connecting) || result.machines.some((machine) => machine.state === 'sending' && (!ownOnly || machine.thisDevice));
+}
 
 /** One machine that was read needs no list: every thread on the screen is its own. */
 export function showsMachines(machines: readonly ScanMachine[]): boolean {
   return machines.length > 1 || machines.some((machine) => machine.state !== 'read');
 }
 
-/** What stands beside a machine's name: how many threads came from it, and why there are none or may be more. */
-export function machineText({ state, threads }: ScanMachine): string {
+/**
+ * What stands beside a machine's name: how many threads came from it, and why there are none or may be
+ * more. Once setup no longer waits for its threads (`waited`), it does not say that they are coming.
+ */
+export function machineText({ state, threads }: ScanMachine, waited = false): string {
   const none: Record<ScanMachineState, string> = {
-    read: 'No threads yet', sending: 'Still sending its threads', offline: 'Offline', signed_out: 'Needs pairing again', off: 'Turned off',
+    read: 'No threads yet', sending: waited ? 'Threads not here yet' : 'Still sending its threads', offline: 'Offline',
+    signed_out: 'Needs pairing again', off: 'Turned off',
   };
   if (threads === 0) return none[state];
   const some: Record<ScanMachineState, string> = {
@@ -35,14 +50,15 @@ export function machineText({ state, threads }: ScanMachine): string {
   return `${threads} ${threads === 1 ? 'thread' : 'threads'}${some[state]}`;
 }
 
-/** What brings in the threads of the machines that are away and sent none, one line for each reason. */
-export function machineHints(machines: readonly ScanMachine[]): string[] {
+/** What brings in the threads of the machines that sent none, one line for each reason. */
+export function machineHints(machines: readonly ScanMachine[], waited = false): string[] {
   const hint = (state: ScanMachineState, words: (names: string, one: boolean) => string): string[] => {
     const names = machines.filter((machine) => machine.state === state && machine.threads === 0).map((machine) => machine.name);
     if (!names.length) return [];
     return [words(names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`, names.length === 1)];
   };
   return [
+    ...(waited ? hint('sending', (names) => `You can go on. The threads of ${names} come in by themselves.`) : []),
     ...hint('offline', (names, one) => `The threads of ${names} come in once ${one ? 'it is' : 'they are'} back online.`),
     ...hint('signed_out', (names, one) => `Go back and pair ${names} again to bring in ${one ? 'its' : 'their'} threads.`),
     ...hint('off', (names, one) => `Turn on ${names} in Settings, Connections, to bring in ${one ? 'its' : 'their'} threads.`),

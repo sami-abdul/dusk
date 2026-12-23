@@ -40,6 +40,7 @@ import {
   renameCluster,
   showsMachines,
   splitCluster,
+  waitsForThreads,
   type ScanState,
 } from '../import-plan';
 import { clockValue, formatCountdown, qrPath } from '../mobile-pair';
@@ -151,6 +152,41 @@ describe('the machines of a scan', () => {
       '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs pairing again', '12 threads, turned off now',
     ]);
     expect(machineText(machine('Studio', 'read', 1))).toBe('1 thread');
+    // Nobody looks any more, so nothing says that the threads are coming in.
+    expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state), true))).toEqual([
+      'No threads yet', 'Threads not here yet', 'Offline', 'Needs pairing again', 'Turned off',
+    ]);
+  });
+
+  it('waits only for threads that are on their way, and on the tidying step only for this computer\'s own', () => {
+    const scan = (machines: ScanMachine[], more: Partial<ScanState> = {}, connecting?: true): ScanState =>
+      ({ status: 'ready', result: scanResult({ machines, ...(connecting ? { connecting } : {}) }), error: null, ...more });
+    const laptop = { ...machine('Laptop', 'read', 3), thisDevice: true };
+    const sending = [laptop, machine('Studio', 'sending')];
+    expect(waitsForThreads(scan(sending))).toBe(true);
+    expect(waitsForThreads(scan(sending), true)).toBe(false);
+    expect(waitsForThreads(scan([{ ...laptop, state: 'sending' }, machine('Studio', 'read', 2)]), true)).toBe(true);
+    // No thread at all is here yet: both screens wait, whichever machine it is.
+    expect(waitsForThreads(scan([machine('Studio', 'offline')], {}, true), true)).toBe(true);
+    for (const state of ['read', 'offline', 'signed_out', 'off'] as const) expect(waitsForThreads(scan([laptop, machine('Studio', state)])), state).toBe(false);
+    expect(waitsForThreads(scan(sending, { waited: true }))).toBe(false);
+    for (const status of ['idle', 'loading', 'error'] as const) expect(waitsForThreads(scan(sending, { status })), status).toBe(false);
+  });
+
+  it('keeps the threads on the screen when a read of its own fails, and says so when the person asked for it', () => {
+    const shown = { ...initialFlowState(defaultOnboardingPreferences(), 3), scan: { status: 'ready', result: scanResult({ machines: [machine('Laptop', 'read', 3), machine('Studio', 'sending')] }), error: null } as ScanState };
+    const quiet = flowReducer(shown, { type: 'scan-failed', error: 'down', quiet: true });
+    expect(quiet.scan).toEqual(shown.scan);
+    // A new object, which is what the next read follows.
+    expect(quiet.scan).not.toBe(shown.scan);
+    expect(flowReducer(shown, { type: 'scan-failed', error: 'down' }).scan).toMatchObject({ status: 'error', error: 'down', stale: true });
+    // While no thread is here there is nothing to keep.
+    const none = { ...shown, scan: { ...shown.scan, result: scanResult({ connecting: true }) } };
+    expect(flowReducer(none, { type: 'scan-failed', error: 'down', quiet: true }).scan).toMatchObject({ status: 'error', error: 'down' });
+    // Scanning again starts over.
+    const waited = flowReducer(shown, { type: 'scan-waited' });
+    expect(waited.scan).toEqual({ ...shown.scan, waited: true });
+    expect(flowReducer(waited, { type: 'scan-start' }).scan.waited).toBeUndefined();
   });
 
   it('lists the machines when there is more than one, or when the only one was not read', () => {
@@ -172,6 +208,10 @@ describe('the machines of a scan', () => {
     ]);
     expect(machineHints(['Studio', 'Attic', 'Kitchen'].map((name) => machine(name, 'offline')))).toEqual([
       'The threads of Studio, Attic and Kitchen come in once they are back online.',
+    ]);
+    expect(machineHints([machine('Laptop', 'read', 3), machine('Studio', 'sending'), machine('Kitchen', 'offline')], true)).toEqual([
+      'You can go on. The threads of Studio come in by themselves.',
+      'The threads of Kitchen come in once it is back online.',
     ]);
     expect(machineHints(['Studio', 'Attic'].map((name) => machine(name, 'off')))).toEqual([
       'Turn on Studio and Attic in Settings, Connections, to bring in their threads.',

@@ -173,7 +173,7 @@ export function ImportPreviewStep({
                   <Led tone="sky" label="Workspaces" value={String(clusters.length)} sub={clusterSummary(clusters)} on={bars(clusters.length)} />
                 </div>
               )}
-              {showsMachines(result.machines) && <MachineLines machines={result.machines} />}
+              {showsMachines(result.machines) && <MachineLines machines={result.machines} waited={scan.waited} />}
               {result.notes.map((note) => (
                 <p key={note} className="onb-note mb-2" data-onb-scan-note>
                   {note}
