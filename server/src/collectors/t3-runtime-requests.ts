@@ -423,8 +423,8 @@ const missingRequestReads = new Map<string, number>();
 /**
  * Closes cards whose request finished, whose thread was archived or deleted, or whose request row is
  * gone from T3, as a revert leaves it. A row counts as gone once two by-ID reads in a row miss it, so a
- * database rebuilt or replaced for a moment does not close every request; a card closed this way opens
- * again when T3 lists the same request as active. Absence from the list of open requests can mean a failed read
+ * database rebuilt or replaced for a moment does not close every request; a card closed this way returns
+ * to the state it had when T3 lists the same request as active. Absence from the list of open requests can mean a failed read
  * or a pagination race, so each one is confirmed by ID first; a row missing from a read by ID that
  * worked is gone. Returns true when a lookup failed or a first miss waits for its second read, so the
  * caller reads again on its next tick.
@@ -485,9 +485,11 @@ export async function resolveFinishedRuntimeRequests(
       const fresh = store.getCardById(card.id);
       if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== card.threadId ||
           record(fresh.metadata.t3RuntimeRequest).turnItemId !== id) continue;
+      // T3 may list the same request again, and the card then returns to the state it had.
+      const before = { status: fresh.status, snoozedUntil: fresh.snoozedUntil, note: fresh.resolutionNote };
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,
-        t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status },
+        t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status, ...(status === 'removed' ? { before } : {}) },
       });
       store.updateCardStatus(card.id, 'done', { resolutionNote: `t3_request_${status}` });
     }

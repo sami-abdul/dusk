@@ -1,0 +1,114 @@
+## ADDED Requirements
+
+### Requirement: One Card for Every Machine
+An ask from a paired machine SHALL be a card in the same store, worded by the same builder and shown by the same page as an ask the local history reader found. The card SHALL carry the same title, choices, default, deadline, kind, priority and draft lines for the same text. Only the machine's name SHALL tell a person where the card came from.
+
+#### Scenario: Same text on two machines
+- **WHEN** a thread on this computer and a thread on another machine end with the same closing block
+- **THEN** both cards show the same choices, default, deadline, kind and priority
+
+#### Scenario: Computer without the history reader
+- **WHEN** Dusk runs on a computer without the history reader and its own T3 is paired
+- **THEN** the cards of this computer offer the same choices and buttons as with the reader
+
+#### Scenario: Ask closed in T3
+- **WHEN** a person answers in T3, or a later closing block replaces the ask
+- **THEN** the card closes and appears in Closed with the reason
+
+#### Scenario: Machine reached by two routes
+- **WHEN** one machine is reached by a second route, or paired again after it was removed
+- **THEN** there is one card for each ask
+
+#### Scenario: Removed machine
+- **WHEN** a person removes a machine that has open and snoozed cards
+- **THEN** the cards leave the list and Closed says that the machine was removed
+
+### Requirement: The History Reader May Come and Go
+An ask of this computer SHALL stay one card while the history reader stops, comes back and stops again. Done, Snooze, Hide, priority and typed text SHALL stay with it, and it SHALL NOT alert a second time.
+
+#### Scenario: Reader stops for an hour
+- **WHEN** this computer is paired, its history reader stops, and T3 still lists the ask
+- **THEN** the card stays with the same ID, a finished one stays in Closed, and no alert goes out
+
+#### Scenario: Reader comes back
+- **WHEN** a card was filed over the link and the history reader then files the same ask
+- **THEN** there is one card with the same ID and what the person did to it
+
+### Requirement: What a Person Does to a Card Stays
+Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and with Select, whatever machine it came from and whether that machine can be reached. News from the machine about the same ask SHALL NOT undo them. A new ask on the thread SHALL show.
+
+#### Scenario: Done on a linked card
+- **WHEN** a person marks a linked card done and the machine sends the same ask again, also after a restart
+- **THEN** the card stays in Closed
+
+#### Scenario: Undo
+- **WHEN** a person marks linked cards done with Select and presses Undo
+- **THEN** each card is back as it was
+
+#### Scenario: Snoozed card and a repeated question
+- **WHEN** a person snoozes a linked card and the agent then asks the same question in a new message
+- **THEN** there is one card, still snoozed
+
+#### Scenario: New question
+- **WHEN** a person marks a linked card done and the thread later asks something else
+- **THEN** a card for the new ask shows and alerts once
+
+### Requirement: An Answer Reaches Its Ask Once
+An answer given in Dusk SHALL go to the thread and the ask the card shows, over that machine's own way. It SHALL be sent once, also when the browser asks a second time, and SHALL be refused with the reason when the ask changed, was answered or closed in T3 meanwhile. Text a person typed SHALL stay until the answer is sent.
+
+#### Scenario: Second try of the same answer
+- **WHEN** the connection drops while an answer is on its way
+- **THEN** the card says that it is not known yet whether the answer arrived and offers to send it again, and after that T3 holds the message once and the card says it was sent
+
+#### Scenario: Ask changed meanwhile
+- **WHEN** the thread asked something newer before the answer left
+- **THEN** nothing is sent, the card says that the ask changed, and the typed text stays
+
+#### Scenario: Machine asleep
+- **WHEN** a person answers a card whose machine cannot be reached
+- **THEN** the card says that the machine cannot be reached and that the answer was not sent, the answer stays there to edit or remove, and it goes out once the machine is back if the same ask is still open
+
+#### Scenario: Ask older than the messages T3 lists
+- **WHEN** a thread has gone on so long that T3 no longer lists the message with the open ask
+- **THEN** the card can still be answered
+
+#### Scenario: Link that may only read
+- **WHEN** the link to the machine may read but not write
+- **THEN** the card says so before a person types, and names where to change it
+
+### Requirement: Questions and Approvals Are Answered in Dusk
+A question or an approval that T3 waits on SHALL show what is asked with the choices T3 offers, and SHALL be answered in Dusk over a paired link, on this computer too. The card SHALL NOT call the thread working while it waits for the person. When Dusk cannot read what is asked or cannot answer, the card SHALL say so and open the thread in T3.
+
+#### Scenario: Question with choices
+- **WHEN** an agent on a paired machine asks a question with choices
+- **THEN** the card shows the question and each choice, and the chosen answer reaches the agent as T3's own page would send it
+
+#### Scenario: Approval
+- **WHEN** an agent waits for permission to run a command
+- **THEN** the card shows the command and T3's choices, and the agent goes on or stops as the person chose
+
+#### Scenario: Answered in T3 first
+- **WHEN** the request was answered in T3 before the person pressed a choice
+- **THEN** nothing is sent and the card closes with that reason
+
+### Requirement: A Failed Run Says So
+A run that failed SHALL make one card that says that the run failed and the reason T3 gives, on every machine.
+
+#### Scenario: Failure with a reason
+- **WHEN** a run on a paired machine fails and T3 gives a reason
+- **THEN** the card says that the run failed and shows the reason
+
+#### Scenario: Failed closing block
+- **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED
+- **THEN** the thread has one card that says what failed
+
+#### Scenario: Failed run that ends with an ask
+- **WHEN** a run fails and its last message asks the person for something
+- **THEN** the turn has one card, with the ask, that also says that the run failed
+
+### Requirement: Updating Keeps the Cards
+The first start of a version with one store SHALL file each open ask of a paired machine once, under the ID its card had. It SHALL NOT file an ask that closed before, change a card of this computer, or alert again for an ask that alerted.
+
+#### Scenario: Update with open and closed asks
+- **WHEN** an install with open, answered and alerted asks of paired machines starts the new version and starts again
+- **THEN** each open ask is one open card, no answered ask shows, and no alert goes out
