@@ -154,14 +154,17 @@ export function CommandPalette({
     const out: PaletteResult[] = [];
 
     const typed = wordsOf(q);
+    const mentioned: PaletteResult[] = [];
     /**
-     * A command is found by its keys, and by the other words of its name next to one of them. A word that
-     * only stands in the name, such as "threads" in the sync, does not put it above a thread.
+     * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
+     * that only mentions a typed word, as the sync does "threads", stands below the cards and threads.
      */
     const command = (keys: string, item: PaletteResult) => {
-      const has = (text: string, word: string) => wordsOf(text).some((one) => one.startsWith(word));
-      const named = typed.every((word) => has(`${item.label} ${keys}`, word)) && typed.some((word) => has(keys, word));
-      if (!q || named) out.push(item);
+      const allBegin = (text: string) =>
+        typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
+      if (q && !typed.length) return;
+      if (allBegin(keys)) out.push(item);
+      else if (allBegin(`${item.label} ${keys}`)) mentioned.push(item);
     };
 
     // Actions
@@ -194,7 +197,7 @@ export function CommandPalette({
     // A new thread needs a project, and only T3's history reader names them. Most computers have none.
     const projects = snapshot.projects?.length ?? 0;
     if (onNewWorkstream && projects > 0) {
-      command('new start launch thread', {
+      command('new start create launch threads workstream', {
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
@@ -355,7 +358,7 @@ export function CommandPalette({
       }
     }
 
-    return out.slice(0, 14);
+    return [...out.slice(0, 14 - mentioned.length), ...mentioned];
   }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   const resolvedIndex = useMemo(() => {

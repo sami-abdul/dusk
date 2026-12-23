@@ -19,10 +19,11 @@ const typeWords = (value: string) => act(async () => {
   (inside(tree).find((props) => props.role === 'combobox')!.onChange as (e: object) => void)({ target: { value } });
 });
 
-async function open(projects: DashboardSnapshot['projects']) {
+async function open(projects: DashboardSnapshot['projects'], threads: string[] = []) {
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
-    projects, cards: [], workstreams: [], comms: [], health: [], trackers: [], recentAudit: [],
+    workstreams: threads.map((title) => ({ id: title, title, workspace: 'work' })),
+    projects, cards: [], comms: [], health: [], trackers: [], recentAudit: [],
   } as unknown as DashboardSnapshot;
   function Harness() {
     tree = CommandPalette({
@@ -63,22 +64,35 @@ describe('the command palette', () => {
     ['start new thread', 'act_new_workstream'],
     ['Start a new thread', 'act_new_workstream'],
     ['launch', 'act_new_workstream'],
+    ['new threads', 'act_new_workstream'],
+    ['new workstream', 'act_new_workstream'],
     ['activity log', 'act_history'],
     ['activity history', 'act_history'],
+    ['open recent', 'act_history'],
     ['sync all connectors & threads', 'act_sync'],
     ['refresh now', 'act_sync'],
     ['automation cleanup', 'act_settings'],
     ['automation & cleanup', 'act_settings'],
     ['issues', 'nav_workstreams'],
-    // Enter takes the first line, so a sync must not stand above what these look for.
-    ['thread', 'act_new_workstream'],
+    ['connectors', 'act_sync'],
   ])('finds a command by "%s"', async (words, id) => {
     await open([site]);
     await typeWords(words);
     expect(Object.keys(shown())).toEqual([id]);
   });
 
-  it.each(['threads', 'connectors', '&', 'invoice'])('finds no command by "%s"', async (words) => {
+  // Enter takes the first line.
+  it.each([
+    ['thread', ['act_new_workstream', 'Repair the threads', 'act_sync']],
+    ['thread n', ['act_new_workstream', 'act_sync']],
+    ['connectors', ['Check the connectors', 'act_sync']],
+  ])('puts a command that only mentions "%s" below what the words stand for', async (words, ids) => {
+    await open([site], ['Repair the threads', 'Check the connectors']);
+    await typeWords(words);
+    expect(Object.keys(shown())).toEqual(ids);
+  });
+
+  it.each(['&', 'invoice'])('finds no command by "%s"', async (words) => {
     await open([site]);
     await typeWords(words);
     expect(shown()).toEqual({});
