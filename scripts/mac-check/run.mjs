@@ -38,12 +38,14 @@ let parts = /^parts=(.*)$/m.exec(plan)[1].split(',');
 
 /** Starts one run, waits until it has ended and saves what its parts left. */
 async function once(names, round) {
+  const newest = () => run('gh', ['run', 'list', '--workflow', 'mac.yml', '--branch', branch, '--event', 'workflow_dispatch', '--limit', '1', '--json', 'databaseId', '--jq', '.[0].databaseId']);
+  const before = newest();
   const said = run('gh', ['workflow', 'run', 'mac.yml', '--ref', branch, '-f', `parts=${names.join(',')}`, '-f', `mac=${values.mac}`]);
   let id = /\/runs\/(\d+)/.exec(said)?.[1];
   while (!id) {
-    // An older GitHub CLI does not say which run it started.
+    // An older GitHub CLI does not say which run it started, and GitHub lists it a moment later.
     await sleep(5);
-    id = run('gh', ['run', 'list', '--workflow', 'mac.yml', '--branch', branch, '--event', 'workflow_dispatch', '--limit', '1', '--json', 'databaseId', '--jq', '.[0].databaseId']);
+    if (newest() !== before) id = newest();
   }
   console.log(`Started: ${run('gh', ['run', 'view', id, '--json', 'url', '--jq', '.url'])}`);
   const told = new Map();

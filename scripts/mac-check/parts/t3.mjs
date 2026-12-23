@@ -161,7 +161,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.waitForTimeout(1500);
     await shot('5-paired');
     const now = await machine();
-    return `online after ${(seconds ?? (Date.now() - from) / 1000).toFixed(1)} s, as "${now.label}", over ${now.routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}\n${await words()}`;
+    return `online after ${(seconds ?? (Date.now() - from) / 1000).toFixed(1)} s, as "${now.name}", over ${now.routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}\n${await words()}`;
   }, { needs: [open, 'The folders T3 made, against what the README names'] });
   const paired = 'Dusk finds T3 and pairs by itself';
 
