@@ -247,7 +247,7 @@ export function AlertsSection({
           text={
             <span data-alert-state={browser.state}>
               {browser.stopped ? 'Alerts stopped coming to this browser. Turn them on again.' : STATE_TEXT[browser.state]}
-              {others > 0 && ` ${others === 1 ? 'One other browser gets' : `${others} other browsers get`} alerts${on ? ' too' : ''}.`}
+              {others > 0 && !browser.stopped && ` ${others === 1 ? 'One other browser gets' : `${others} other browsers get`} alerts${on ? ' too' : ''}.`}
             </span>
           }
           control={
@@ -365,11 +365,11 @@ function QuietHours({ settings, onSave, failure, onRetry }: {
       {enabled && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
           <span className="flex items-center gap-2">
-            <span aria-hidden>From</span>
+            <span aria-hidden className="max-sm:w-8">From</span>
             <TimeField label="Quiet hours start" value={start} dataAttr="start" onSave={(next) => save({ start: next })} />
           </span>
           <span className="flex items-center gap-2">
-            <span aria-hidden>to</span>
+            <span aria-hidden className="max-sm:w-8">to</span>
             <TimeField label="Quiet hours end" value={end} dataAttr="end" onSave={(next) => save({ end: next })} />
           </span>
           {elsewhere && (

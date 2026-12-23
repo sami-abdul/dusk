@@ -13,6 +13,7 @@ import type { DashboardSnapshot } from '@/lib/types';
 const KEY = 'BPk-7_x9';
 const keyBytes = (key: string) => Uint8Array.from(Buffer.from(key, 'base64url')).buffer;
 const HERE = 'https://web.push.apple.com/this-browser';
+const EARLIER = 'https://web.push.apple.com/this-browser-before';
 const REFUSED: AlertRefusal = { service: 'Apple', answer: '403 BadJwtToken', at: '2026-01-01T00:00:00Z' };
 
 /** What the server holds. Requests change it, as they do there. */
@@ -22,10 +23,10 @@ let refusal: AlertRefusal | null;
 /** What this browser holds. */
 let browser: { sub: ReturnType<typeof signUpOf> | null; permission: string; answer: string };
 
-const signUpOf = (key: string) => ({
-  endpoint: HERE,
+const signUpOf = (key: string, endpoint = HERE) => ({
+  endpoint,
   options: { applicationServerKey: keyBytes(key) },
-  toJSON: () => ({ endpoint: HERE, keys: { p256dh: 'p', auth: 'a' } }),
+  toJSON: () => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } }),
   unsubscribe: vi.fn(async () => { browser.sub = null; return true; }),
 });
 const snapshot = () => ({
@@ -174,20 +175,23 @@ describe('alerts in this browser', () => {
   });
 
   it.each([
-    ['made with another key', 'BPk-older', () => signedUp.add(HERE)],
+    ['made with another key', 'BPk-older', () => signedUp.add(EARLIER)],
     ['the server no longer has', KEY, () => {}],
   ])('says that alerts stopped for a sign-up %s, and replaces it', async (_why, key, happen) => {
-    const earlier = signUpOf(key);
+    const earlier = signUpOf(key, EARLIER);
     browser = { ...browser, sub: earlier, permission: 'granted' };
     happen();
     await mount();
     expect(isOn('browser-alerts')).toBe(false);
     expect(text()).toContain('Alerts stopped coming to this browser. Turn them on again.');
+    // The one the server still counts is this browser itself.
+    expect(text()).not.toContain('other browser');
     await flip('browser-alerts', true);
     expect(earlier.unsubscribe).toHaveBeenCalled();
     expect(renewed.settled).toHaveBeenCalled();
     expect(isOn('browser-alerts')).toBe(true);
-    expect(text()).not.toContain('Alerts stopped');
+    expect(text()).not.toMatch(/Alerts stopped|other browser/);
+    expect([...signedUp]).toEqual([HERE]);
     expect(madeWithKey(browser.sub as unknown as PushSubscription, KEY)).toBe(true);
     expect(madeWithKey(earlier as unknown as PushSubscription, KEY)).toBe(key === KEY);
     expect(madeWithKey({ options: {} } as unknown as PushSubscription, KEY)).toBe(true);

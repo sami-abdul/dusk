@@ -124,8 +124,12 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
       }
       const registration = await navigator.serviceWorker.register('/sw.js');
       await navigator.serviceWorker.ready;
-      // A sign-up that is still here gets no alerts, so a new one takes its place.
-      await (await registration.pushManager.getSubscription())?.unsubscribe().catch(() => false);
+      // A sign-up that is still here gets no alerts, so a new one takes its place, also on the server.
+      const earlier = await registration.pushManager.getSubscription();
+      if (earlier) {
+        await alertsApi.unsubscribe(earlier.endpoint).catch(() => null);
+        await earlier.unsubscribe().catch(() => false);
+      }
       const sub = await registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: keyBytes(vapidPublicKey),
