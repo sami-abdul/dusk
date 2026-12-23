@@ -13,7 +13,7 @@ import type { RuntimeConfig } from '../types.js';
 import { failedRunOf, runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
-import { RpcClient, type PeerLink } from './rpc-client.js';
+import { RpcClient, offline, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { describe, target, verifySession, type Target } from './transport.js';
 import type { EnvironmentView, LinkedEnvironment } from '@dusk/shared/types';
@@ -333,13 +333,13 @@ export class T3HostAdapter {
     if (this.status === 'compatibility' && await checkThreadExclusionStatus(this.config, id) === 'allowed') {
       return (await getThreadTimelineMessagesWithMeta(this.config, id))?.messages ?? [];
     }
-    if (!this.connected || !this.client) throw new HostError('The machine is offline.', 503);
+    if (!this.connected || !this.client) throw offline();
     return (await this.client.timeline(id)).messages;
   }
 
   /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */
   async holds(id: string, messageId: string): Promise<boolean> {
-    if (!this.client?.ready || !this.connected) throw new HostError('The machine is offline.', 503);
+    if (!this.client?.ready || !this.connected) throw offline();
     return holdsMessage(await this.client.timeline(id), messageId);
   }
 
@@ -358,7 +358,7 @@ export class T3HostAdapter {
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
     const changed = () => new HostError('The thread changed. Review the latest message in T3.', 409);
     const client = this.client;
-    if (!client?.ready || !this.connected) throw new HostError('The machine is offline.', 503);
+    if (!client?.ready || !this.connected) throw offline();
     const live = await client.timeline(data.threadId);
     if (holdsMessage(live, messageId)) return { messageId };
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)

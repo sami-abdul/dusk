@@ -2155,7 +2155,8 @@ export async function createApp(opts?: {
       if (retry === 'blocked') return reply;
       if (retry) {
         finalMessage = retry.message;
-        unclearTries.delete(req);
+        // Only the person's own look at the thread settles that the earlier try did not arrive.
+        if (!earlier) unclearTries.delete(req);
       }
       let hadPriorUncertainReceipt = false;
       if (confirmReceiptInfo?.status === 'uncertain') {

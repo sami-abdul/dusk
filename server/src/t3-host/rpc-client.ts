@@ -46,7 +46,8 @@ const detail = z.object({
   kind: z.string(), projection: projection.optional(),
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(),
 });
-const offline = () => new HostError('The T3 connection closed. Check the thread before retrying.', 503);
+/** T3 cannot be asked now, so nothing was read or sent. */
+export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
 // `peerLinks.list` adds addresses and a status to what `peerLinks.names` gives. Access, dates and
 // errors are not read.
@@ -508,7 +509,7 @@ export class RpcClient {
       return { messageId, sequence: result.sequence };
     } catch (error) {
       if (error instanceof HostError && error.status === 502) throw error;
-      throw new UnknownOutcome('T3 did not answer. Check the thread before retrying.', 503);
+      throw new UnknownOutcome('T3 did not answer, so it is not known whether your message arrived.', 503);
     }
   }
 }

@@ -563,6 +563,19 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(t3.answers()).toEqual(['Use blue']);
   });
 
+  it('says that it may have arrived when T3 refuses it the second time, because a slow T3 can still write the first', async () => {
+    const { t3, inbox, reply, decide } = await laptop({ items: [item('Pick a colour', 'use blue')] });
+    for (const send of [() => reply('Use blue', 'r-1'), () => decide(0, 'd-1')]) {
+      t3.state.next = 'slow';
+      await send();
+      await inbox.online();
+      t3.state.next = 'refused';
+      const refused = await send();
+      expect(refused).toMatchObject({ status: 502, mayHaveArrived: true });
+      expect(refused.repeat).toBeUndefined();
+    }
+  });
+
   it('asks for the same answer again while T3 is off, and does not know yet whether an earlier try arrived', async () => {
     const { t3, inbox, reply } = await laptop();
     t3.state.next = 'answer lost';
@@ -572,7 +585,7 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
     // One that never went out.
     const other = await reply('Use green', 'r-2');
-    expect(other).toMatchObject({ status: 503, repeat: true, dispatchFailedBeforeDelivery: true });
+    expect(other).toMatchObject({ status: 503, repeat: true, dispatchFailedBeforeDelivery: true, error: 'T3 is not answering right now.' });
     expect(other.mayHaveArrived).toBeUndefined();
     await t3.start();
     await inbox.online();
