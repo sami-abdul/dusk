@@ -1,8 +1,11 @@
 import { isPendingDraft, isWaitingOnOperator } from '@dusk/shared';
 import type { CommsItem, CommsWaitReason } from './types';
 
-// Who counts as waiting is a shared rule: the server count and the badge have to agree.
-export { countWaitingOnOperator, isPendingDraft, isWaitingOnOperator } from '@dusk/shared';
+// Who counts as waiting, and who is one person, are shared rules: the server and the page have to agree.
+export {
+  countCommsPeople, countWaitingOnOperator, findCommsPerson, groupCommsPeople, isPendingDraft, isWaitingOnOperator,
+  normalizeChannelGroup, type CommsChannelGroup,
+} from '@dusk/shared';
 
 export const WAIT_REASON_LABELS: Record<CommsWaitReason, string> = {
   operator_replied: 'You replied last',
@@ -49,16 +52,4 @@ export function commsSubjectLine(item: Pick<CommsItem, 'subject' | 'contact'>): 
 /** The preview without the mail address that follows a sender's name. */
 export function commsPreviewLine(item: Pick<CommsItem, 'preview'>): string {
   return item.preview.replace(/\s*<[^<>\s]+@[^<>\s]+>/g, '').trim();
-}
-
-export type CommsChannelGroup = 'WhatsApp' | 'Missive' | 'Email' | 'Slack' | 'Calls' | 'Other';
-
-export function normalizeChannelGroup(channel: string): CommsChannelGroup {
-  const low = channel.toLowerCase();
-  if (low === 'slack') return 'Slack';
-  if (low.includes('whatsapp')) return 'WhatsApp';
-  if (low.includes('missive')) return 'Missive';
-  if (low.includes('outlook') || low.includes('mail') || low.includes('zoho') || low.includes('gmail')) return 'Email';
-  if (low.includes('call') || low.includes('fathom')) return 'Calls';
-  return 'Other';
 }
