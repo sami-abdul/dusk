@@ -74,6 +74,10 @@ describe('the button that opens the list', () => {
     ['claude-slot-2', ['claude-slot-1', 'Home'], 'slot-2'],
     ['Claude Max (US East)', ['Claude Pro', 'Claude Max (US West)'], '(US East)'],
     ['Claude dana-work@northwind.example', ['Claude dana-home@northwind.example'], 'dana-work@northwind.example'],
+    ['Claude Work', ['Claude'], 'Work'],
+    ['claude-work', ['claude'], 'work'],
+    ['Claude - Work', ['Claude Home'], 'Work'],
+    ['Claude 2', ['Claude 1'], '2'],
     // Words that also stand in the name of another plan are not enough by themselves.
     ['Claude Max Work', ['Claude Max Home', 'Claude Pro Work'], 'Max Work'],
     ['Claude Work', ['Claude Home', 'Work'], 'Claude Work'],
@@ -81,6 +85,7 @@ describe('the button that opens the list', () => {
     ['Claude Code 2', ['Claude Code'], 'Code 2'],
     // Nothing is left out where the first word differs, or where nothing else would be left.
     ['Studio Claude', ['Home Claude'], 'Studio Claude'],
+    ['Claudette Work', ['Claude Home'], 'Claudette Work'],
     ['Claude', ['Claude Work'], 'Claude'],
     ['Claude', ['Claude'], 'Claude'],
   ])('shortens %s beside %j to %s', (name, others, short) => {

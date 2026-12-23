@@ -391,17 +391,18 @@ const CANNOT_SERVE: Partial<Record<ProviderCatalogStatus, string>> = { limited: 
  * beside "Claude Home". The logo says the rest. Words that another plan has too do not stand alone.
  */
 export function shortPlanName(name: string, others: string[]): string {
+  const plans = others.map((other) => other.toLowerCase());
   // An id such as "claude-slot-2" has no spaces to cut at.
   const words = name.match(/^[\w-]+$/.test(name) ? /[^_-]+[_-]*/g : /\S+\s*/g) ?? [];
-  const plans = others.map((other) => other.toLowerCase());
+  const cuts = words.slice(1).map((_, i) => [words.slice(0, i + 1), words.slice(i + 1)].map((part) => part.join(''))).reverse();
   const count = (text: string, brackets: RegExp) => text.match(brackets)?.length ?? 0;
-  for (let from = words.length - 1; from > 0; from -= 1) {
-    const start = words.slice(0, from).join('').toLowerCase();
-    const end = words.slice(from).join('');
-    const whole = end.length > 2 && count(end, /[([]/g) === count(end, /[)\]]/g);
-    if (whole && plans.some((plan) => plan.startsWith(start)) && !plans.some((plan) => plan.includes(end.toLowerCase()))) return end;
-  }
-  return name;
+  const endings = cuts.filter(([start, end]) => {
+    const shared = start.toLowerCase().replace(/[\s_-]+$/, '');
+    return /^[\p{L}\p{N}([]/u.test(end) && count(end, /[([]/g) === count(end, /[)\]]/g)
+      && plans.some((plan) => plan.startsWith(shared) && !/^[\p{L}\p{N}]/u.test(plan.slice(shared.length)))
+      && !plans.some((plan) => plan.includes(end.toLowerCase()));
+  }).map(([, end]) => end);
+  return endings.find((end) => end.length > 2) ?? endings[0] ?? name;
 }
 
 /** In a full row this chip gives way before the lane beside it, so neither slides under the send button. */
