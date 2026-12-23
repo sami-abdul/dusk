@@ -637,7 +637,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       sending.add(key);
       try {
         // The stored ask names its run in its content alone, never through its own ID.
-        const result = await adapter.dispatch(data, { ...ask, humanAt: state.row.latestUserAuthoredMessageAt });
+        const result = await adapter.dispatch(data, ask);
         deps.store.finishClientRequest(reservation, 'confirmed');
         aggregate.answered(ask.id);
         publish(adapter.host.id);

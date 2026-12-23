@@ -37,6 +37,9 @@ export const said = (id: string, role: Said['role'], text: string, minute: numbe
   id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
 });
 
+/** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
+export const later = () => new Promise((resolve) => setTimeout(resolve, 150));
+
 /** A thread as T3 lists it: no message bodies, and every time it knows. */
 export type Listed = Record<string, unknown> & { id: string; title: string };
 export const listed = (id: string, title: string, extra: Record<string, unknown> = {}): Listed => ({
@@ -108,7 +111,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
   const details = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: 1, threads: [],
     archivedThreads: [], projects: [project('project-1', 'website', true)] }, resolvedRepositoryIdentityRoots: ['/work/website'] });
   const projection = (threadId: string) => ({
-    thread: rows.get(threadId), messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
+    // Only the list says when a person last wrote.
+    thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
+    messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
     runs: [{ id: `run:${threadId}:1`, status: state.runs.get(threadId) ?? rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
   });
   sockets.on('connection', (client) => {

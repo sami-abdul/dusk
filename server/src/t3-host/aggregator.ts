@@ -178,7 +178,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
 }
 
 /** The card's `metadata.environment`, as the shared `EnvironmentSource` describes it. */
-function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'request' | 'signIn' | 'askId'> {
+function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'request' | 'signIn' | 'askId' | 'runId'> {
   const { host, status } = adapter;
   return { environmentId: host.id, environmentName: host.name, environmentKind: host.kind,
     activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut };

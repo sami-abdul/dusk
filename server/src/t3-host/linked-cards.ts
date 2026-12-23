@@ -245,7 +245,7 @@ export class LinkedCards {
   private giveBack(card: InboxCard, ask: StoredAsk): null {
     const source = linkedSource(card);
     if (source?.askId !== ask.askId) return null;
-    const its = { ...source, askId: card.askMessageId! };
+    const its = { ...source, askId: card.askMessageId!, runId: undefined };
     const metadata = { ...card.metadata, environment: its };
     this.store.updateCardMetadata(card.id, metadata);
     const report = this.asks.get(shownAsk(its));
@@ -282,6 +282,7 @@ export class LinkedCards {
     const environment: LinkedSource = {
       environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
       threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request',
+      ...(content.runId ? { runId: content.runId } : {}),
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
