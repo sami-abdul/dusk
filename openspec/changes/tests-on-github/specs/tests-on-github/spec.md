@@ -31,6 +31,17 @@ While the repository is public, each push to a branch SHALL run the type check, 
 - **WHEN** a branch gets another push while its tests run
 - **THEN** the older run is cancelled and publishes no pass
 
+### Requirement: A Change To The Commands Is Tried Before It Lands
+While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes them, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes them SHALL land only when they passed.
+
+#### Scenario: Main is merged into the branch
+- **WHEN** a branch changes a command and gets a merge with main that brings nothing new for the commands
+- **THEN** GitHub starts no run by itself, a request starts one, and its answer is on the merge commit
+
+#### Scenario: A change somewhere else
+- **WHEN** a push changes nothing the commands are made of
+- **THEN** there is no `dusk/commands` status, and nobody waits for one
+
 ### Requirement: No Mail While Work Is Under Way
 A run SHALL end as successful when a test, the type check or the build fails, so GitHub sends the owner no mail about a failed run, until the repository variable `FAILED_TESTS_FAIL_THE_RUN` is `true`.
 

@@ -6,6 +6,9 @@
 name: commands
 
 on:
+  # GitHub compares a push only with the push before it. So merging main into a branch that changes a
+  # command mostly starts nothing here, and whoever merges asks: gh workflow run commands.yml --ref <branch>
+  workflow_dispatch:
   push:
     branches: ['**']
     paths:
