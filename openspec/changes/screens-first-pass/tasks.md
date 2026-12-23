@@ -1,7 +1,7 @@
 ## 1. New thread window
 
 - [x] 1.1 Closing the window keeps the draft, in every way of closing it
-- [x] 1.2 One line with a Clear button while there is text, and Close in place of Cancel
+- [x] 1.2 A Clear text button with Undo while there is text, and Close in place of Cancel
 
 ## 2. Rules
 

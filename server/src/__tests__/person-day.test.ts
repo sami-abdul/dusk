@@ -186,7 +186,7 @@ describe('due today and overdue', () => {
     );
     setPersonTimeZone('Europe/Berlin');
     at(EVENING_IN_BERLIN);
-    expect((await read()).items[0]).toMatchObject({ reason: 'Due' });
+    expect((await read()).items[0]).toMatchObject({ reason: 'Due', urgent: false, dueAt: '2026-12-23T22:59:00.000Z' });
     at('2026-12-23T23:01:00.000Z');
     expect((await read()).items[0]).toMatchObject({ reason: 'Overdue' });
   });

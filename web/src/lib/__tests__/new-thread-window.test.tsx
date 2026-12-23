@@ -17,19 +17,20 @@ vi.mock('@/hooks/useVoiceRecorder', () => ({
 }));
 
 const snapshot = {
-  workspaces: [{ id: 'work', label: 'Work' }],
+  workspaces: [{ id: 'work', label: 'Work' }, { id: 'home', label: 'Home' }],
   projects: [
     { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null },
     { id: 'p-app', title: 'Northwind app', workspace: 'work', defaultProvider: null, defaultModel: null },
   ],
   subscriptions: [],
-  voiceStatus: { available: false, model: '' },
+  voiceStatus: { available: true, model: '' },
 } as unknown as DashboardSnapshot;
 
 type Props = Record<string, unknown> & { children?: ReactNode };
 let root: Root;
 let tree: ReactNode;
 let setOpen: (open: boolean) => void;
+let setFilter: (workspace: string) => void;
 let keys: Set<(event: { key: string; preventDefault(): void }) => void>;
 
 function find(match: (props: Props, type: unknown) => boolean, node: ReactNode = tree): Props | undefined {
@@ -64,14 +65,16 @@ beforeEach(async () => {
     removeEventListener: (_name: string, listener: never) => { keys.delete(listener); },
   });
   vi.spyOn(toast, 'success').mockReturnValue('ok');
-  clearNewWorkstreamDraft('all');
+  for (const workspace of ['all', 'work', 'home']) clearNewWorkstreamDraft(workspace);
   clearPendingWorkstreamLaunch();
   resetNewWorkstreamLaunchTrackerForTest();
 
   function Harness() {
     const [open, change] = useState(true);
+    const [workspaceFilter, filter] = useState('all');
     setOpen = change;
-    tree = NewWorkstreamModal({ open, snapshot, workspaceFilter: 'all', onClose: () => change(false), onSnapshot: () => {} });
+    setFilter = filter;
+    tree = NewWorkstreamModal({ open, snapshot, workspaceFilter, onClose: () => change(false), onSnapshot: () => {} });
     return null;
   }
   root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
@@ -135,6 +138,61 @@ describe('the new thread window', () => {
     await act(async () => undo());
     expect(field('nw-message')?.value).toBe('Build the winter sale page.\n\nAnd a banner.');
     expect(field('nw-title')?.value).toBe('Winter sale');
+  });
+
+  it('Undo keeps a title typed since, and leaves out text that is being sent', async () => {
+    const notices = vi.spyOn(toast, 'info');
+    const undo = () => act(async () => (notices.mock.lastCall![1] as unknown as { action: { onAction: () => void } }).action.onAction());
+    await type('nw-message', 'Build the winter sale page.');
+    await press(button('Clear text'));
+    await type('nw-title', 'Spring sale');
+    await undo();
+    expect(field('nw-title')?.value).toBe('Spring sale');
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+
+    await press(button('Clear text'));
+    await type('nw-title', 'Banner');
+    await undo();
+    expect(field('nw-title')?.value).toBe('Spring sale');
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.\n\nBanner');
+
+    let started = (_result: Awaited<ReturnType<typeof pr11Api.startThreadWithEffort>>) => {};
+    vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((resolve) => { started = resolve; }));
+    await press(button('Clear text'));
+    await type('nw-message', 'Fix the footer.');
+    await act(async () => { (find((_p, tag) => tag === 'form')!.onSubmit as (e: object) => void)({ preventDefault() {} }); });
+    await undo();
+    await act(async () => started({ ok: true, threadId: 'th-1', threadLink: null, snapshot }));
+    await reopen();
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.\n\nBanner');
+  });
+
+  it('files the words of a recording where it started, with the choices made there', async () => {
+    const dictate = () => press(find((p, tag) => tag === 'button' && Children.toArray(p.children as ReactNode).includes('Dictate')));
+    await type('nw-project', 'p-app');
+    await dictate();
+    await press(button('Close'));
+    await act(async () => setFilter('home'));
+    await act(async () => voice.say('Use the blue banner.'));
+    await reopen();
+    expect(field('nw-message')?.value).toBe('');
+
+    await press(button('Close'));
+    await act(async () => setFilter('all'));
+    await reopen();
+    expect(field('nw-message')?.value).toBe('Use the blue banner.');
+    expect(field('nw-project')?.value).toBe('p-app');
+
+    await dictate();
+    await press(button('Close'));
+    await act(async () => setFilter('home'));
+    await reopen();
+    await act(async () => voice.say('And a footer.'));
+    expect(field('nw-message')?.value).toBe('');
+    await press(button('Close'));
+    await act(async () => setFilter('all'));
+    await reopen();
+    expect(field('nw-message')?.value).toBe('Use the blue banner. And a footer.');
   });
 
   it('keeps the words of a recording that the closing of the window ended', async () => {

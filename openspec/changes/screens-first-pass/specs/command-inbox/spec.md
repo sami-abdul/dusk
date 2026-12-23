@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Unsent Text Of The New Thread Window Is Kept
-Closing the new thread window SHALL keep the brief, title, project, plan and branch a person entered, and the next opening in the same workspace SHALL show them. Only starting the thread, Clear, or emptying the fields SHALL remove them.
+Closing the new thread window SHALL keep the brief and the title a person typed, with the project, plan and branch chosen for them, and the next opening in the same workspace SHALL show them. Choices made without any text are not kept. Only starting the thread, Clear text, or emptying the fields SHALL remove them.
 
 #### Scenario: Closed with Escape
 - **WHEN** a person types a brief, presses Escape and opens the window again
 - **THEN** the brief and the other choices are there
 
-#### Scenario: Clear
-- **WHEN** a person presses Clear in the window
+#### Scenario: Clear text
+- **WHEN** a person presses Clear text in the window
 - **THEN** the brief and the title are empty, and stay empty the next time the window opens
 
 #### Scenario: The thread started

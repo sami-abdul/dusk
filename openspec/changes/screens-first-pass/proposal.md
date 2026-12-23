@@ -8,7 +8,7 @@ Three things on the screens outside the Inbox lose work or say something untrue.
 
 ## What Changes
 
-- Closing the new thread window keeps its text, project, plan and branch. The next opening shows them again. The window says so while there is text, with a Clear button beside it. The button that closes the window is called Close. A thread that starts still clears the text.
+- Closing the new thread window keeps its text, with the project, plan and branch chosen for it. The next opening shows them again. While there is text, a Clear text button empties the title and the brief, and its notice offers Undo. The button that closes the window is called Close. A thread that starts still clears the text.
 - A request without a body no longer says it carries JSON, so rules can be deleted and the undo of a hide removes its rule.
 - A due date is a day where the person lives: the zone saved with their quiet hours, else the server's own zone. A due date ends at the end of that day. This covers Linear, Plane and Jira items, and the card that lists due items. A new zone counts from the next read, without a restart.
 

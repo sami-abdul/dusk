@@ -829,10 +829,19 @@ export function NewWorkstreamModal({
       action: {
         label: 'Undo',
         onAction: () => {
-          // Text typed since then stays, below the text that comes back.
-          const since = readNewWorkstreamDraft(scope)?.message.trim();
+          // Text typed since then stays: a title where none comes back, the rest below the brief.
+          // Text already on its way to T3 is not unsent, so it is left out.
+          const launching = readPendingWorkstreamLaunch()?.payload.workspace === scope;
+          const since = launching ? null : readNewWorkstreamDraft(scope);
+          const hadTitle = Boolean(cleared.title.trim());
           writeNewWorkstreamDraft(
-            { ...cleared, message: [cleared.message, since].filter(Boolean).join('\n\n') },
+            {
+              ...cleared,
+              title: hadTitle ? cleared.title : since?.title ?? '',
+              message: [cleared.message, hadTitle && since?.title.trim(), since?.message.trim()]
+                .filter(Boolean)
+                .join('\n\n'),
+            },
             scope
           );
           if (openRef.current && draftScopeRef.current === scope) showState(readHydratedModalState(scope));
@@ -874,18 +883,31 @@ export function NewWorkstreamModal({
     showState(readHydratedModalState(scopeToRestore));
   };
 
+  // The workspace and the opening a recording started in. Its words belong there, wherever the
+  // person has gone by the time they are transcribed.
+  const voiceStartRef = useRef<{ scope: string; session: number } | null>(null);
   const voice = useVoiceRecorder((transcript) => {
     if (submitting || uncertainLaunch) return;
-    if (openRef.current) {
+    const { scope, session } = voiceStartRef.current ?? {
+      scope: draftScopeRef.current,
+      session: openSessionRef.current,
+    };
+    if (openRef.current && draftScopeRef.current === scope) {
       hasUnsentWorkRef.current = true;
       setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
       setTimeout(() => promptRef.current?.focus(), 30);
     } else {
       // The window was closed while it listened: the words join the text kept for the next opening.
-      const scope = draftScopeRef.current;
+      // With no text kept, the form still holds the choices made there until the window opens again.
+      const formIsTheirs = openSessionRef.current <= session + 1;
       const kept = readNewWorkstreamDraft(scope) ?? {
-        workspace: scope, projectId: defaultProjectId, title: '', message: '',
-        useWorktree: false, worktreeRef: 'main', branchName: '', uncertainLaunch: null,
+        workspace: scope, title: '', message: '', uncertainLaunch: null,
+        ...(formIsTheirs
+          ? {
+              projectId: projectId || (draftScopeRef.current === scope ? defaultProjectId : ''),
+              selectedSub, model, effort, effortOptionId, useWorktree, worktreeRef, branchName,
+            }
+          : { projectId: '', useWorktree: false, worktreeRef: 'main', branchName: '' }),
       };
       writeNewWorkstreamDraft({ ...kept, message: kept.message ? `${kept.message} ${transcript}` : transcript }, scope);
     }
@@ -1420,7 +1442,11 @@ export function NewWorkstreamModal({
                         {snapshot.voiceStatus.available && (
                           <button
                             type="button"
-                            onClick={() => (voice.recording ? voice.stop() : void voice.start())}
+                            onClick={() => {
+                              if (voice.recording) return voice.stop();
+                              voiceStartRef.current = { scope: draftScopeRef.current, session: openSessionRef.current };
+                              void voice.start();
+                            }}
                             disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}
                             className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                               voice.recording
