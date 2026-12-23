@@ -4,10 +4,11 @@ The repository has no checks on GitHub. Every full test run happens on one share
 
 ## What Changes
 
-- `.github/workflows/tests.yml` runs the type check, every test and the build for each push, on Linux with the Node and pnpm versions the README names, and answers in under four minutes.
+- `.github/workflows/tests.yml` runs the type check, every test, the build and `pnpm test:ui` for each push, on Linux with the Node and pnpm versions the README names, and answers in under four minutes.
 - The answer is a commit status named `dusk/tests` on exactly the pushed commit, with the failing tests by name in a small file next to the run.
 - A failing test gives a red status and a run that still ends as successful, because GitHub mails the owner when a run fails. One repository variable turns that into a normal red run.
 - `.github/workflows/versions.yml` checks once a day, and on demand, the oldest and the newest Node, pnpm 10, 11 and 12, and an install from `git archive` into a folder with a space in its name.
+- The scripts that open Chrome or a made-up inbox leave no process and no folder behind, however they end.
 
 ## Capabilities
 

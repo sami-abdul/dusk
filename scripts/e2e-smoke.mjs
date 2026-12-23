@@ -9,6 +9,8 @@
  * run never calls /api/sync.
  *
  *   pnpm build && pnpm test:ui
+ *
+ * When E2E_FAILED_PICTURE names a file, a failing run puts a picture of the page there.
  */
 
 import assert from 'node:assert/strict';
@@ -59,7 +61,12 @@ async function main() {
   };
   const section = async (name, run) => {
     const started = Date.now();
-    await run();
+    try {
+      await run();
+    } catch (err) {
+      console.log(`FAILED  ${name}`);
+      throw err;
+    }
     flows += 1;
     console.log(`ok  ${name} (${Date.now() - started} ms)`);
   };
@@ -1000,6 +1007,8 @@ async function main() {
     equal(browser.consoleErrors, [], 'no console errors');
     console.log(`E2E_UI_SMOKE_PASSED (${checks} checks in ${flows} flows)`);
   } catch (err) {
+    const picture = process.env.E2E_FAILED_PICTURE;
+    if (picture) await cdp.screenshot(picture).catch(() => {});
     if (browser.pageErrors.length) console.error('Page errors:', browser.pageErrors);
     if (browser.consoleErrors.length) console.error('Console errors:', browser.consoleErrors);
     throw err;

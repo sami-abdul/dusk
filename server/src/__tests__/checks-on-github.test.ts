@@ -6,12 +6,25 @@ import { describe, expect, it, vi } from 'vitest';
 /* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const { faults, onEach, share, shortText, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const { faults, onEach, share, shortText, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
 const decide = (results: object[]) => rules.decide(results, ['types', 'build', 'packages/shared', 'server', 'web']);
 
 const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
 const everything = () => [passed('types'), passed('build'), passed('web', ['w']), passed('packages/shared', ['p']), passed('server:1/2', ['a', 'b'])];
 const fault = (file: string, name = 'does it') => ({ file, where: `${file}:1`, name, message: 'no' });
+
+describe('a failed look at the app in a browser', () => {
+  it('names the flow and the check that failed', () => {
+    const output = 'ok  inbox (812 ms)\nFAILED  comms on a phone\nPage errors: []\nE2E_UI_SMOKE_FAILED: Error: Timed out: the list\n    at waitFor (x.mjs:1)\n';
+    expect(uiFaults(output, 'ui.mjs')).toEqual([
+      { file: 'ui.mjs', where: 'ui.mjs', name: 'the app in a browser > comms on a phone', message: 'Error: Timed out: the list' },
+    ]);
+  });
+
+  it('is a failure too when it never came to a flow', () => {
+    expect(uiFaults('Error: Headless Chrome binary not found', 'ui.mjs')).toMatchObject([{ file: 'ui.mjs', message: 'no message' }]);
+  });
+});
 
 describe('the shares of a package', () => {
   const files = Array.from({ length: 23 }, (_, i) => ({ file: `f${i}`, size: (i * 37) % 90 }));

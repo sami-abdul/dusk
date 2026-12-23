@@ -54,6 +54,13 @@ export function faults(report, root) {
   return found;
 }
 
+/** What went wrong in a failed run of scripts/e2e-smoke.mjs, from what it printed. */
+export function uiFaults(output, file) {
+  const name = output.match(/^FAILED +(.+)$/m)?.[1] ?? '(outside any flow)';
+  const message = output.match(/^E2E_UI_SMOKE_FAILED: (.+)$/m)?.[1] ?? 'no message';
+  return [{ file, where: file, name: `the app in a browser > ${name}`, message: shortText(message) }];
+}
+
 /**
  * Runs test files, then the ones with a fault once more, one at a time: some tests have a time limit,
  * and a slow machine misses it. What fails twice has failed, and so has an error that names no file,

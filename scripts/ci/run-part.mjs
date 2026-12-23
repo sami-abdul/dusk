@@ -5,9 +5,10 @@
  *   [MACHINE=<name>] node scripts/ci/run-part.mjs <folder> <part> [<part> ...]
  *
  * A part is `types`, `build`, a package with tests (`packages/shared`, `web`, `server`), a share of a
- * package's test files, such as `server:1/2`, or `install` and `start`, the commands of the README. Ends
- * with 1 when a part failed, after running them all. Only a failed install ends it at once. MACHINE is
- * the name in front of every result, for when several machines run the same parts.
+ * package's test files, such as `server:1/2`, `ui`, the look at the built app in a real browser, or
+ * `install` and `start`, the commands of the README. Ends with 1 when a part failed, after running them
+ * all. Only a failed install ends it at once. MACHINE is the name in front of every result, for when
+ * several machines run the same parts.
  *
  * The log on GitHub is public. It gets test names, counts and short error messages. What the program
  * under test prints goes to a file on the machine and stays there.
@@ -19,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { faults, share, shortText, withSecondTry } from './answer.mjs';
+import { faults, share, shortText, uiFaults, withSecondTry } from './answer.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -34,7 +35,7 @@ if (!folder || parts.length === 0) {
 }
 fs.mkdirSync(folder, { recursive: true });
 
-const commands = { types: () => command('typecheck'), build: () => command('build'), install, start };
+const commands = { types: () => command('typecheck'), build: () => command('build'), install, start, ui };
 for (const part of parts) {
   const started = Date.now();
   const result = { part: MACHINE ? `${MACHINE} ${part}` : part, ...await (commands[part]?.() ?? testPackage(part)) };
@@ -50,7 +51,8 @@ fs.rmSync(scratch, { recursive: true, force: true });
 /** `pnpm install` as a person types it. On a machine for tests pnpm is stricter, unless CI is `false`. */
 function install() {
   const { code, output } = quietly('pnpm', ['install'], root, { CI: 'false' });
-  const versions = `Node ${process.version} and pnpm ${quietly('pnpm', ['--version'], root).output.trim()}`;
+  // pnpm 11 warns about a setting for pnpm 12 before it says its version.
+  const versions = `Node ${process.version} and pnpm ${quietly('pnpm', ['--version'], root).output.trim().split('\n').at(-1)}`;
   return code === 0 ? { ok: true, details: [versions] } : { ok: false, trouble: 'pnpm install failed', details: [versions, ...errorsIn(output)] };
 }
 
@@ -101,6 +103,18 @@ function freePort() {
 function command(script) {
   const { code, output } = quietly('pnpm', ['run', script], root);
   return code === 0 ? { ok: true } : { ok: false, trouble: `pnpm ${script} failed`, details: errorsIn(output) };
+}
+
+/** `pnpm test:ui`. It gets a second try, as a test file does, and leaves a picture of where it failed. */
+function ui() {
+  const file = 'scripts/e2e-smoke.mjs';
+  let tries = 0;
+  const { faults: failed, secondTry } = withSecondTry([file], () => {
+    const picture = path.resolve(folder, `screen-where-try-${++tries}-failed.png`);
+    const { code, output } = quietly('pnpm', ['run', 'test:ui'], root, { E2E_FAILED_PICTURE: picture });
+    return { faults: code === 0 ? [] : uiFaults(inside(output), file) };
+  });
+  return { ok: failed.length === 0, failed, secondTry };
 }
 
 function errorsIn(output) {
