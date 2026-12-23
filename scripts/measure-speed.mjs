@@ -88,19 +88,25 @@ async function startServer(settingsFile, home) {
   });
   const started = performance.now();
   await new Promise((resolve, reject) => {
-    child.once('exit', (code) => reject(new Error(`The server stopped with ${code}. See ${path.join(home, 'server.log')}`)));
+    waiting.set('start', { resolve, reject });
     child.on('message', (message) => { if (message.ready) resolve(); });
+    child.once('exit', (code, signal) => {
+      const lines = fs.readFileSync(path.join(home, 'server.log'), 'utf8').trim().split('\n').slice(-20).join('\n');
+      for (const wait of waiting.values()) wait.reject(new Error(`The server stopped with ${code ?? signal}:\n${lines}`));
+      waiting.clear();
+    });
   });
-  child.removeAllListeners('exit');
+  waiting.delete('start');
   return {
     pid: child.pid, startMs: performance.now() - started,
     ask: (name, args) => new Promise((resolve, reject) => {
+      if (child.exitCode !== null || child.signalCode) return reject(new Error('The server is not running'));
       const id = ++next;
       waiting.set(id, { resolve, reject });
       child.send({ id, name, args });
     }),
     async stop() {
-      if (child.exitCode !== null) return;
+      if (child.exitCode !== null || child.signalCode) return;
       const gone = once(child, 'exit');
       child.send({ id: ++next, name: 'stop' });
       await Promise.race([gone, sleep(8000)]);
@@ -137,18 +143,25 @@ function listen(baseUrl, { stall = false } = {}) {
 }
 
 async function main() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-speed-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-speed-'));
   const cleanups = [];
+  // Ctrl+C and a stop from outside end what was started too, and keep the numbers so far.
+  let signal = null;
+  const stopped = new Promise((resolve) => {
+    for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => { signal = name; resolve(); });
+  });
   try {
-    await run(dir, cleanups);
+    await Promise.race([run(dir, cleanups, () => signal), stopped]);
   } finally {
     for (const clean of cleanups.reverse()) await clean();
     fs.rmSync(dir, { recursive: true, force: true });
     if (options.out) fs.writeFileSync(options.out, JSON.stringify(results, null, 2));
   }
+  // What was being measured may still wait for something that is gone now.
+  if (signal) process.exit(options.serve ? 0 : 1);
 }
 
-async function run(dir, cleanups) {
+async function run(dir, cleanups, stopped) {
   const now = Date.now();
   const inbox = makeThreads(now);
   const home = path.join(dir, 'home');
@@ -258,10 +271,7 @@ async function run(dir, cleanups) {
 
   if (options.serve) {
     console.log(`Open ${baseUrl}. Agents are at work on ${LARGE.running} threads. Stop with Ctrl+C.`);
-    let stop = false;
-    process.once('SIGINT', () => { stop = true; });
-    process.once('SIGTERM', () => { stop = true; });
-    while (!stop) await work(5);
+    while (!stopped()) await work(5);
     return;
   }
 
@@ -296,7 +306,7 @@ async function run(dir, cleanups) {
     });
     page.close();
   }
-  if (STRETCHES.has('page')) await measurePage(baseUrl, work, server);
+  if (STRETCHES.has('page')) await measurePage(baseUrl, work, server, cleanups);
   if (STRETCHES.has('day')) await measureDay(baseUrl, server, standIn, work);
   note('memory at the end, MB', { now: mb(residentBytes(server.pid).now), peak: mb(residentBytes(server.pid).peak) });
 }
@@ -323,8 +333,15 @@ const PAGE_PROBE = `(() => {
   seen.observe(document, { childList: true, subtree: true });
 })()`;
 
-async function measurePage(baseUrl, work, server) {
+async function measurePage(baseUrl, work, server, cleanups) {
   const browser = await openBrowser();
+  let open = true;
+  const close = async () => {
+    if (!open) return;
+    open = false;
+    await browser.close();
+  };
+  cleanups.push(close);
   const { cdp } = browser;
   const js = (expression) => cdp.evalJs(expression);
   try {
@@ -428,7 +445,7 @@ async function measurePage(baseUrl, work, server) {
     await running;
     note('page errors', browser.pageErrors.length);
   } finally {
-    await browser.close();
+    await close();
   }
 }
 

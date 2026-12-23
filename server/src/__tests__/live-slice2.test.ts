@@ -14,6 +14,7 @@ import * as trackers from '../collectors/trackers.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
 import type { RuntimeConfig, TimelineUpdatedEvent } from '../types.js';
+import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: vi.fn(async () => ({
@@ -164,6 +165,7 @@ function bumpDbMtime(offsetMs = 2000) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readFixturesInProcess();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-slice2-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('config.json'));
   fs.writeFileSync(file('config.json'), JSON.stringify({ t3EnvironmentId: 'local', t3DataDir: dir }));

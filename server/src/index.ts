@@ -1694,7 +1694,7 @@ export async function createApp(opts?: {
   if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
     setTimeout(() => {
       if (automation.settings.provider) return;
-      void automation.choosePlan().then(() => sync.emitSnapshot()).catch(() => {});
+      void automation.choosePlan().then(() => sync.announce()).catch(() => {});
     }, UPGRADE_PICK_DELAY_MS).unref();
   }
   let automationInterval: NodeJS.Timeout | undefined;
@@ -1733,7 +1733,7 @@ export async function createApp(opts?: {
       // The page's plans are out of date: offer again from the profile T3 uses now, before replying,
       // so the page's next read of the settings carries that offer.
       await automation.choosePlan().catch(() => {});
-      sync.emitSnapshot();
+      sync.announce();
       return reply.code(409).send({ ok: false, error: error.message, settings: automation.settings });
     }
   });
@@ -1781,9 +1781,9 @@ export async function createApp(opts?: {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
         void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
-          .then(() => sync.emitSnapshot()).catch(() => {});
+          .then(() => sync.announce()).catch(() => {});
       }
-      sync.emitSnapshot();
+      sync.announce();
     },
   });
 
@@ -4179,7 +4179,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.syncNow(false).catch(() => undefined);
+      sync.syncInBackground('with the account now in use');
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -4215,20 +4215,23 @@ export async function createApp(opts?: {
       priorityOverride: body.priorityOverride ?? null,
       active: true,
     });
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   app.patch('/api/rules/:id', async (req) => {
     const { id } = req.params as { id: string };
     const body = z.object({ active: z.boolean() }).parse(req.body);
     store.toggleRule(id, body.active);
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   app.delete('/api/rules/:id', async (req) => {
     const { id } = req.params as { id: string };
     store.deleteRule(id);
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   // ---- Push Notifications (Tier-1 VAPID) ----
@@ -4421,7 +4424,7 @@ export async function createApp(opts?: {
     // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       if (connectorId !== 'linear' && connectorId !== 'plane') return;
-      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a tracker disconnect failed'));
+      sync.syncInBackground('after a tracker disconnect');
       trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
     },
     setup: {
@@ -4511,7 +4514,7 @@ export async function createApp(opts?: {
   if (!opts?.disableTimer) {
     pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
     lastUploadPruneMs = Date.now();
-    void sync.syncNow(false).catch((err) => console.warn('[sync] initial sync failed:', err));
+    sync.syncInBackground('at start');
     syncInterval = setInterval(() => {
       if (Date.now() - lastUploadPruneMs >= 3600_000) {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
