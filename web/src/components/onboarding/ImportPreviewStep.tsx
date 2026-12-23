@@ -161,6 +161,8 @@ export function ImportPreviewStep({
               </button>
             </div>
           )}
+          {/* No thread came within a minute. The machines still say why. */}
+          {scan.status === 'error' && scan.waited && scan.result && <MachineLines machines={scan.result.machines} waited />}
 
           {result && (
             <>

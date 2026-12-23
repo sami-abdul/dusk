@@ -1292,6 +1292,9 @@ describe('the setup flow', () => {
     expect(ended).toContain('No threads were read. Nothing is changed.');
     expect(ended).toMatch(/data-onb-retry[^>]*>.*Scan again<\/button>/);
     for (const busy of ['aria-busy="true"', 'Scanning T3', 'Still sending', 'Reading your T3 threads']) expect(ended).not.toContain(busy);
+    // The machine keeps its line, which says why there is nothing to show.
+    expect(ended).toContain('Threads not here yet');
+    expect(ended).toContain('You can go on. The threads of build-host come in by themselves.');
     const afterEnd = scans();
     await wait(10_000);
     expect(scans()).toBe(afterEnd);

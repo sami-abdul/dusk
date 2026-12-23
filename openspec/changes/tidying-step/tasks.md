@@ -19,7 +19,7 @@
 
 ## 3. Machines on the import step
 
-- [ ] 3.1 One line per machine with its threads or why none came in, shown with more than one machine
+- [x] 3.1 One line per machine with its threads or why none came in, shown with more than one machine
 
 ## 4. Checks
 

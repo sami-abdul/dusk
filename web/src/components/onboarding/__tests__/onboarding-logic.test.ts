@@ -292,7 +292,7 @@ describe('flow state', () => {
     expect(state.scan).toMatchObject({ status: 'ready', error: null });
     // Only the threads never came: what was read stands.
     expect(flowReducer(state, { type: 'scan-failed', error: 'late', threadsOnly: true }).scan)
-      .toEqual({ status: 'error', result: scanResult(), error: 'late', stale: false });
+      .toEqual({ status: 'error', result: scanResult(), error: 'late', waited: true });
     // A read that failed leaves what the one before it found, marked as that, until the next one.
     state = flowReducer(state, { type: 'scan-failed', error: 'down' });
     expect(state.scan).toEqual({ status: 'error', result: scanResult(), error: 'down', stale: true });

@@ -122,6 +122,10 @@ With more than one machine, the import step SHALL list each one with its name an
 - **WHEN** the second machine has still sent nothing after a minute
 - **THEN** its line says that its threads are not here yet, the workspaces stay, and the step says that the person can go on
 
+#### Scenario: No thread at all after a minute
+- **WHEN** no machine has sent a thread after a minute
+- **THEN** the step says so and offers to scan again, and each machine keeps its line with the reason
+
 #### Scenario: One machine
 - **WHEN** only this device is connected and its threads are read
 - **THEN** the step shows its threads and workspaces and no list of machines

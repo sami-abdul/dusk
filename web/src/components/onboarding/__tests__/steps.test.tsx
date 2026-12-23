@@ -150,6 +150,19 @@ describe('screen 3: import preview', () => {
       expect(html).not.toContain('You opened');
     });
 
+    it('still says why when no thread came within a minute, and lists none after a read that failed', async () => {
+      const machines = [{ ...laptop, threads: 0, state: 'sending' as const }, { ...studio, threads: 0, state: 'offline' as const }];
+      const over: ScanState = { status: 'error', result: scanResult({ connecting: true, clusters: [], machines }), error: 'late', waited: true };
+      const html = (await mountImport(over)).screen.markup();
+      expect(html).toContain('late');
+      expect(lines(html)).toEqual(['Laptop This device Threads not here yet', 'Studio Offline']);
+      expect(html).toContain('You can go on. The threads of Laptop come in by themselves.');
+      expect(html).toContain('The threads of Studio come in once it is back online.');
+      expect(html).not.toContain('onb-skeleton');
+      const failed = (await mountImport({ ...over, waited: undefined, stale: true })).screen.markup();
+      expect(failed).not.toContain('onb-origin');
+    });
+
     it('shows no number of buried asks that nobody counted', async () => {
       const row = (label: string) => ({ id: machineClusterId(`ws:${label}`), label, suggestedLabel: label, threadCount: 3, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
       const totals = { ...scanResult().totals, buriedAsks: null };

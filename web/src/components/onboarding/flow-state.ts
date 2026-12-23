@@ -174,7 +174,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'scan-failed':
       // The new object is what the next quiet read follows.
       if (action.quiet && state.scan.status === 'ready' && !state.scan.result?.connecting) return { ...state, scan: { ...state.scan } };
-      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, stale: !action.threadsOnly } };
+      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, ...(action.threadsOnly ? { waited: true } : { stale: true }) } };
     case 'scan-waited':
       return { ...state, scan: { ...state.scan, waited: true } };
     case 'finish-start':
