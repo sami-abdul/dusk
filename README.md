@@ -213,6 +213,10 @@ A run with a failing test still ends as successful, because GitHub mails the own
 
 Once a day the newest commit of `main` is installed, built, tested and started with Node 24.0.0 and the newest Node, with pnpm 10, 11 and 12, and from an archive in a folder with a space in its name. The answer is the commit status `dusk/versions`. `gh workflow run versions.yml` does it now, in about a quarter of an hour.
 
+### Dusk on a real Mac
+
+`pnpm check:mac` tries your pushed branch on clean Macs at GitHub and answers as the commit status `dusk/mac`. It types the commands of this README, keeps Dusk running and runs every test there. The [guide](scripts/mac-check/README.md) names the parts.
+
 ## Settings
 
 Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each file is looked up on its own, in this order:
