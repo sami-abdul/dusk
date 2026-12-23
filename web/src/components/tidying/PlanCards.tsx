@@ -48,10 +48,14 @@ export function PlanCards({
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
     // Only on a card: the arrow keys of the model lists stay their own.
-    if (!step || pickable.length === 0 || (event.target as Element).getAttribute('role') !== 'radio') return;
+    const from = shown.findIndex((plan) => plan.providerInstanceId === (event.target as Element).getAttribute('data-plan'));
+    if (!step || from < 0) return;
     event.preventDefault();
-    const from = pickable.findIndex((plan) => cards.current.get(plan.providerInstanceId) === event.target);
-    const next = pickable[(from + step + pickable.length) % pickable.length];
+    const after = shown.slice(from + 1);
+    const before = shown.slice(0, from);
+    const ahead = step > 0 ? [...after, ...before] : [...before.reverse(), ...after.reverse()];
+    const next = ahead.find((plan) => pickable.includes(plan));
+    if (!next) return;
     choose(next);
     cards.current.get(next.providerInstanceId)?.focus();
   };

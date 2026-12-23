@@ -103,7 +103,7 @@ export function TidyingStep({
               <p>
                 {offer.kind === 'none'
                   ? `${BRAND.name} runs this on a Claude or Codex plan you use in T3. Add one or sign in to one there, then press Check again.`
-                  : `${offer.why ?? 'The list did not arrive.'} Press Check again in a moment.`}
+                  : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
               </p>
               <button type="button" className="onb-btn" data-size="xs" data-onb-check-again onClick={onCheckAgain}>
                 <RefreshCw aria-hidden="true" /> Check again

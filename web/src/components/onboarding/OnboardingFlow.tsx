@@ -260,7 +260,10 @@ export function OnboardingFlow({
     },
     [queue]
   );
-  const next = useCallback(() => go(flowRef.current.step + 1), [go]);
+  // A screen moves on or back from itself only. While it animates out it still takes clicks, and the
+  // second click of a double-click there must not skip the screen that is on its way in.
+  const next = useCallback((from: number) => void (flowRef.current.step === from && go(from + 1)), [go]);
+  const back = useCallback((from: number) => void (flowRef.current.step === from && go(from - 1)), [go]);
   // Leaving the tidying step by its button or Enter is the person's answer: the plan the button names,
   // or going on without one where there is none to pick. `tidyingAnswer` decides which, from the plans
   // on screen, for the button and for this. The consent names that plan and the T3 profile it was
@@ -318,7 +321,7 @@ export function OnboardingFlow({
     return stop;
   }, [planShownKey]);
   const leaveTidying = useCallback(() => {
-    const answer = tidyingAnswer(flowRef.current);
+    const answer = flowRef.current.step === TIDYING_STEP ? tidyingAnswer(flowRef.current) : null;
     if (!answer) return;
     const foot = tidyingFootInView();
     // Not on the page yet: nothing has been seen, so nothing is recorded and the step stays.
@@ -335,7 +338,6 @@ export function OnboardingFlow({
     dispatch({ type: 'tidying-settled', later: answer.kind === 'later' });
     go(TIDYING_STEP + 1);
   }, [go, updatePrefs]);
-  const back = useCallback(() => go(flowRef.current.step - 1), [go]);
 
   const loadScanRef = useRef<(refresh?: boolean, quiet?: boolean) => Promise<void>>(async () => undefined);
   const loadScan = useCallback(
@@ -344,12 +346,13 @@ export function OnboardingFlow({
       if (!quiet) dispatch({ type: 'scan-start' });
       try {
         // Raw clusters: renames and merges apply here, so they show at once and can be undone.
-        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh, freshPlans });
+        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh, ...(freshPlans ? { freshPlans } : {}) });
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-done', result });
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;
-        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
+        // A quiet read is one the person did not ask for: when it fails, the plans read before it stand.
+        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.'), keepResult: quiet });
       }
     },
     []
@@ -556,20 +559,21 @@ export function OnboardingFlow({
       if (flowRef.current.step !== TIDYING_STEP || done.current || finishing.current) return;
       const key = tidyingAnswer(flowRef.current)?.key ?? null;
       if (key === null) return;
-      // Off screen: a press that would answer only brings the foot into view, and the clock starts
-      // there. Enter in a field, on another control, with a modifier or mid-composition belongs to
-      // that control; Enter on the main button itself reveals through its click.
+      // Only a press that would give the answer is held back: one on the step's own button, or on no
+      // control at all. Enter on a card, in a list, with a modifier or mid-composition is left alone.
+      const onButton = Boolean((event.target as Partial<Element> | null)?.closest?.('[data-onb-continue]'));
+      const { typing, onControl } = describeTarget(event.target);
+      const modifier = event.metaKey || event.ctrlKey || event.altKey;
+      if (!onButton && (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next')) return;
       const foot = tidyingFootInView();
-      if (foot && (!foot.mounted || (!foot.inView && !footWontFit.current))) {
-        const { typing, onControl } = describeTarget(event.target);
-        const modifier = event.metaKey || event.ctrlKey || event.altKey;
-        if (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next') return;
-        // Not on the page yet, as while the last step animates out: refuse and record nothing, so the
-        // clock starts only once the plan is really on screen. Any press after that starts it too.
-        if (!foot.mounted) {
-          seenPlan.current = null;
-          return refuse();
-        }
+      // Not on the page yet, as while the last step animates out: refuse and record nothing, so the
+      // clock starts only once the plan is really on screen. Any press after that starts it too.
+      if (foot && !foot.mounted) {
+        seenPlan.current = null;
+        return refuse();
+      }
+      // Off screen: the press only brings the foot into view, and the clock starts there.
+      if (foot && !foot.inView && !footWontFit.current) {
         footWontFit.current = !foot.reveal();
         seenPlan.current = { key, since: performance.now() };
         return refuse();
@@ -601,7 +605,7 @@ export function OnboardingFlow({
   let screen: ReactNode;
   switch (flow.step) {
     case 1:
-      screen = <SampleInboxStep demo={demo} touch={touch} onContinue={next} />;
+      screen = <SampleInboxStep demo={demo} touch={touch} onContinue={() => next(1)} />;
       break;
     case 2:
       screen = (
@@ -620,7 +624,7 @@ export function OnboardingFlow({
           touch={touch}
           onContinue={() => void leaveConnect()}
           onRetryConnect={() => void leaveConnect(true)}
-          onBack={back}
+          onBack={() => back(2)}
         />
       );
       break;
@@ -632,8 +636,8 @@ export function OnboardingFlow({
           onPrefsChange={updatePrefs}
           onRescan={readAgain}
           touch={touch}
-          onContinue={next}
-          onBack={back}
+          onContinue={() => next(3)}
+          onBack={() => back(3)}
         />
       );
       break;
@@ -645,7 +649,7 @@ export function OnboardingFlow({
           onPick={(pick) => dispatch({ type: 'pick', pick })}
           onCheckAgain={readAgain}
           onContinue={leaveTidying}
-          onBack={back}
+          onBack={() => back(TIDYING_STEP)}
         />
       );
       break;
@@ -654,8 +658,8 @@ export function OnboardingFlow({
         <ConnectorsStep
           mode={mode}
           touch={touch}
-          onContinue={next}
-          onBack={back}
+          onContinue={() => next(5)}
+          onBack={() => back(5)}
         />
       );
       break;
@@ -669,7 +673,7 @@ export function OnboardingFlow({
           finishing={flow.finishing}
           finishError={flow.finishError}
           onFinish={() => void finish()}
-          onBack={back}
+          onBack={() => back(6)}
         />
       );
   }

@@ -11,6 +11,7 @@ import {
   toggleEnvironment,
 } from '../environments';
 import {
+  canOpen,
   clampStep,
   enterOnPlan,
   flowKeyIntent,
@@ -21,20 +22,21 @@ import {
   rebasePatch,
   PLAN_SEEN_MS,
   startStep,
+  takeNewer,
+  tidyingAnswer,
+  tidyingOffer,
+  TIDYING_STEP,
   withTimeZone,
+  type FlowState,
 } from '../flow-state';
 import {
-  candidateChoice,
   cleanClusterLabel,
   clusterSummary,
+  idleScan,
   mergeCluster,
-  quotaBadge,
-  rankCandidates,
   renameCluster,
-  sameChoice,
   splitCluster,
-  withEffort,
-  withModel,
+  type ScanState,
 } from '../import-plan';
 import { clockValue, formatCountdown, qrPath } from '../mobile-pair';
 import { isOnboardingState } from '../onboarding-api';
@@ -43,11 +45,13 @@ import {
   combinePatches,
   defaultOnboardingPreferences,
   mergePreferences,
+  type MaintenanceModelConfig,
+  type OnboardingPreferences,
   type OnboardingStatePatch,
   type WorkspaceClusterOverride,
 } from '../onboarding-types';
 import { initialMode, previewRequested, withoutPreviewParam } from '../useOnboardingController';
-import { candidates, scanResult, stateDto } from './fixtures';
+import { candidates, claudePick, codexPick, scanResult, stateDto } from './fixtures';
 
 const clusters = scanResult().clusters;
 
@@ -132,42 +136,6 @@ describe('machine workspace choices saved before the upgrade', () => {
   });
 });
 
-describe('maintenance model choice', () => {
-  it('builds a choice from a candidate and compares choices', () => {
-    const choice = candidateChoice(candidates[0]);
-    expect(choice).toEqual({ providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' });
-    expect(sameChoice(choice, { ...choice })).toBe(true);
-    expect(sameChoice(choice, withEffort(choice, 'medium'))).toBe(false);
-    expect(sameChoice(null, null)).toBe(true);
-    expect(sameChoice(choice, null)).toBe(false);
-    expect(withModel(choice, 'model-large')).toMatchObject({ model: 'model-large' });
-  });
-
-  it('labels the room left, or says plainly why there is no number', () => {
-    expect(quotaBadge(candidates[0])).toEqual({ tone: 'ok', text: '82% left' });
-    expect(quotaBadge(candidates[1])).toEqual({ tone: 'high', text: '12% left' });
-    const out = { ...candidates[1], quota: { ...candidates[1].quota, headroomPct: 0, exhausted: true, healthy: false } };
-    expect(quotaBadge(out)).toEqual({ tone: 'urgent', text: 'Out of room' });
-    const access = { ...candidates[0], quota: { ...candidates[0].quota, headroomPct: null, source: null, note: 'T3 needs usage access' } };
-    expect(quotaBadge(access)).toEqual({ tone: undefined, text: 'T3 needs usage access' });
-    const signedOut = { ...candidates[0], quota: { ...candidates[0].quota, headroomPct: null, healthy: false, note: 'Signed out in T3' } };
-    expect(quotaBadge(signedOut)).toEqual({ tone: 'urgent', text: 'Signed out in T3' });
-    // Never "Quota unknown", and never out of room without a number.
-    const blind = { ...candidates[0], quota: { ...candidates[0].quota, headroomPct: null, source: null, note: null } };
-    expect(quotaBadge(blind).text).toBe('Room not shown');
-  });
-
-  it('lists the smart default first and keeps the server order after it', () => {
-    const make = (id: string) => ({ ...candidates[0], providerInstanceId: id });
-    const list = [make('top'), make('mid'), make('pick'), make('low')];
-    const ids = (xs: { providerInstanceId: string }[]) => xs.map((c) => c.providerInstanceId);
-    expect(ids(rankCandidates(list, { providerInstanceId: 'pick', model: 'model-mini', effort: null }))).toEqual(['pick', 'top', 'mid', 'low']);
-    expect(ids(rankCandidates(list, null))).toEqual(['top', 'mid', 'pick', 'low']);
-    expect(ids(list)).toEqual(['top', 'mid', 'pick', 'low']);
-  });
-
-});
-
 describe('environments map', () => {
   const local = localEnvironment({ localT3Detected: true, hostLabel: 'build-host' });
 
@@ -222,24 +190,24 @@ describe('flow state', () => {
     expect(state).toMatchObject({ step: 3, direction: 1, furthest: 3 });
     state = flowReducer(state, { type: 'go', step: 2 });
     expect(state).toMatchObject({ step: 2, direction: -1, furthest: 3 });
-    expect(flowReducer(state, { type: 'go', step: 99 }).step).toBe(5);
+    expect(flowReducer(state, { type: 'go', step: 99 }).step).toBe(6);
     expect(clampStep(0)).toBe(1);
     expect(clampStep(Number.NaN)).toBe(1);
   });
 
   it('holds still while saving', () => {
-    const saving = flowReducer(initialFlowState(defaultOnboardingPreferences(), 5), { type: 'finish-start' });
-    expect(flowReducer(saving, { type: 'go', step: 4 })).toBe(saving);
+    const saving = flowReducer(initialFlowState(defaultOnboardingPreferences(), 6), { type: 'finish-start' });
+    expect(flowReducer(saving, { type: 'go', step: 5 })).toBe(saving);
     const failed = flowReducer(saving, { type: 'finish-failed', error: 'nope' });
     expect(failed).toMatchObject({ finishing: false, finishError: 'nope' });
-    expect(flowReducer(failed, { type: 'go', step: 4 }).finishError).toBeNull();
+    expect(flowReducer(failed, { type: 'go', step: 5 }).finishError).toBeNull();
   });
 
   it('resumes a first run where it stopped, and replays from the start', () => {
     const inProgress = stateDto({ status: 'in_progress', currentStep: 4 });
     expect(startStep(inProgress, true)).toBe(4);
     expect(startStep(inProgress, false)).toBe(1);
-    expect(startStep(stateDto({ status: 'completed', currentStep: 5 }), true)).toBe(1);
+    expect(startStep(stateDto({ status: 'completed', currentStep: 6 }), true)).toBe(1);
     expect(startStep(null, true)).toBe(1);
   });
 
@@ -249,6 +217,9 @@ describe('flow state', () => {
     expect(state.scan.status).toBe('loading');
     state = flowReducer(state, { type: 'scan-done', result: scanResult() });
     expect(state.scan).toMatchObject({ status: 'ready', error: null });
+    // Only the threads never came, or a read of setup's own failed: what was read before stands.
+    expect(flowReducer(state, { type: 'scan-failed', error: 'late', keepResult: true }).scan)
+      .toEqual({ status: 'error', result: scanResult(), error: 'late' });
     state = flowReducer(state, { type: 'scan-failed', error: 'down' });
     expect(state.scan).toEqual({ status: 'error', result: null, error: 'down' });
   });
@@ -283,6 +254,119 @@ describe('flow state', () => {
   });
 });
 
+/** Choices that agree to a plan, as pressing the tidying step's button records them. */
+const agreeing = (plan: MaintenanceModelConfig, profile = 'env-A'): OnboardingPreferences =>
+  ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile } });
+const ready = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
+const noPlans = (notes: string[] = []) => ready({ maintenance: { candidates: [], inUse: null, profile: 'env-A', notes } });
+const failed: ScanState = { status: 'error', result: null, error: 'down' };
+
+describe('the tidying step', () => {
+  it('sits right after the import', () => {
+    expect(TIDYING_STEP).toBe(4);
+  });
+
+  it('offers the plans, says there are none, or says they could not be read', () => {
+    expect(tidyingOffer(idleScan)).toEqual({ kind: 'reading' });
+    expect(tidyingOffer({ ...idleScan, status: 'loading' })).toEqual({ kind: 'reading' });
+    // A new read hides the old list, so nobody picks from a list about to change.
+    expect(tidyingOffer({ status: 'loading', result: scanResult(), error: null })).toEqual({ kind: 'reading' });
+    expect(tidyingOffer(ready())).toEqual({ kind: 'plans', plans: scanResult().maintenance });
+    expect(tidyingOffer(noPlans())).toEqual({ kind: 'none' });
+    expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.' });
+    expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null });
+    // Setup gave up waiting for a machine's threads. The plans it read stand.
+    expect(tidyingOffer({ status: 'error', result: scanResult(), error: 'late' })).toMatchObject({ kind: 'plans' });
+  });
+
+  it('has no answer until a plan on the list is picked, and then agrees to exactly that one', () => {
+    const prefs = defaultOnboardingPreferences();
+    expect(tidyingAnswer({ scan: ready(), pick: null, prefs })).toBeNull();
+    expect(tidyingAnswer({ scan: ready(), pick: { ...codexPick, model: 'retired-model' }, prefs })).toBeNull();
+    expect(tidyingAnswer({ scan: idleScan, pick: codexPick, prefs })).toBeNull();
+    expect(tidyingAnswer({ scan: ready(), pick: codexPick, prefs })).toEqual({
+      kind: 'agree', key: JSON.stringify({ plan: codexPick, profile: 'env-A' }), plan: candidates[0], consent: { plan: codexPick, profile: 'env-A' },
+    });
+  });
+
+  it('goes on without a plan only while none is listed, and keeps an agreed plan when the list cannot be read', () => {
+    const prefs = defaultOnboardingPreferences();
+    expect(tidyingAnswer({ scan: noPlans(), pick: null, prefs })).toEqual({ kind: 'later', key: 'later' });
+    expect(tidyingAnswer({ scan: failed, pick: null, prefs })).toEqual({ kind: 'later', key: 'later' });
+    expect(tidyingAnswer({ scan: failed, pick: codexPick, prefs: agreeing(codexPick) })).toEqual({ kind: 'keep', key: 'keep' });
+    // T3 answered, and the plan is not there any more.
+    expect(tidyingAnswer({ scan: noPlans(), pick: codexPick, prefs: agreeing(codexPick) })).toEqual({ kind: 'later', key: 'later' });
+  });
+
+  it('shows a plan as picked on opening only in a setup picked up in the middle that agreed to it', () => {
+    const agreed = agreeing(codexPick);
+    expect(initialFlowState(agreed, 4, true)).toMatchObject({ pick: codexPick, later: false });
+    // A new run and a replay start with nothing picked, whatever was agreed before.
+    expect(initialFlowState(agreed)).toMatchObject({ pick: null, later: false });
+    // A plan saved without the person's agreement is not theirs.
+    expect(initialFlowState({ ...agreed, maintenanceConsent: null }, 4, true).pick).toBeNull();
+    // Past the step without a plan: it went on because there was none.
+    expect(initialFlowState(defaultOnboardingPreferences(), 5, true).later).toBe(true);
+    expect(initialFlowState(defaultOnboardingPreferences(), 4, true).later).toBe(false);
+  });
+
+  it('keeps the dashes from leading past it until its button was pressed for what it shows', () => {
+    const at = (patch: Partial<FlowState>): FlowState =>
+      ({ ...initialFlowState(defaultOnboardingPreferences(), 4), furthest: 6, scan: ready(), ...patch });
+    expect(canOpen(at({}), 3)).toBe(true);
+    expect(canOpen(at({}), 5)).toBe(false);
+    expect(canOpen(at({ pick: codexPick }), 5)).toBe(false);
+    const agreed = { prefs: agreeing(codexPick), pick: codexPick };
+    expect(canOpen(at(agreed), 5)).toBe(true);
+    expect(canOpen(at({ ...agreed, furthest: 4 }), 5)).toBe(false);
+    // Another card picked since, or the plan listed under another T3 profile now.
+    expect(canOpen(at({ ...agreed, pick: claudePick }), 5)).toBe(false);
+    expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), 5)).toBe(false);
+    // Another window's plan stands until this window's button is pressed.
+    expect(canOpen(at({ ...agreed, elsewhere: 'codex-main' }), 5)).toBe(false);
+    // From before the step too, while the list is read again.
+    expect(canOpen(at({ ...agreed, step: 2, scan: { ...idleScan, status: 'loading' } }), 6)).toBe(true);
+    // With no plan to pick, only after going on without one.
+    expect(canOpen(at({ scan: noPlans() }), 5)).toBe(false);
+    expect(canOpen(at({ scan: noPlans(), later: true }), 5)).toBe(true);
+    // Past the step, every screen reached is open.
+    expect(canOpen(at({ step: 5 }), 6)).toBe(true);
+  });
+});
+
+describe('a plan another window agreed to', () => {
+  const at = (step: number, patch: Partial<FlowState> = {}): FlowState => ({ ...initialFlowState(defaultOnboardingPreferences(), step), scan: ready(), ...patch });
+  const theirs = { maintenanceModel: claudePick, maintenanceConsent: { plan: claudePick, profile: 'env-A' } };
+
+  it('shows as picked where this window has agreed to none, and leaves the person on their screen', () => {
+    expect(takeNewer(at(3), theirs)).toMatchObject({ step: 3, pick: claudePick, elsewhere: 'claude-side', prefs: theirs });
+    // This window went on without a plan. Theirs counts now, so it need not go back.
+    expect(takeNewer(at(5, { later: true }), theirs)).toMatchObject({ step: 5, pick: claudePick, prefs: theirs });
+  });
+
+  it('leaves a card this window has picked and not agreed to yet', () => {
+    expect(takeNewer(at(4, { pick: codexPick }), theirs)).toMatchObject({ step: 4, pick: codexPick, elsewhere: 'claude-side' });
+  });
+
+  it('takes a window that agreed to a different plan back to the step, so the person sees which one counts', () => {
+    const ours = { prefs: agreeing(codexPick), pick: codexPick };
+    expect(takeNewer(at(6, ours), theirs)).toMatchObject({ step: 4, direction: -1, pick: claudePick, elsewhere: 'claude-side', prefs: theirs });
+    // The same plan on both sides changes nothing.
+    const same = takeNewer(at(6, ours), { maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } });
+    expect(same).toMatchObject({ step: 6, pick: codexPick, elsewhere: null });
+  });
+
+  it('is forgotten once this window answers', () => {
+    const back = takeNewer(at(6, { prefs: agreeing(codexPick), pick: codexPick }), theirs);
+    expect(flowReducer(back, { type: 'tidying-settled', later: false }).elsewhere).toBeNull();
+  });
+
+  it('brings in the other choices without touching the pick', () => {
+    expect(takeNewer(at(4, { pick: codexPick }), { alerts: { urgentFailures: false } }))
+      .toMatchObject({ step: 4, pick: codexPick, elsewhere: null, prefs: { alerts: { urgentFailures: false } } });
+  });
+});
+
 describe('a draft save refused because another window saved first', () => {
   const prefs = defaultOnboardingPreferences();
   const base = stateDto({ status: 'in_progress', currentStep: 3, version: 4 });
@@ -314,6 +398,18 @@ describe('a draft save refused because another window saved first', () => {
     const moved = { ...current, currentStep: 5 };
     expect(rebasePatch({ currentStep: 4, alerts: { urgentFailures: true } }, base, moved)).toEqual({});
     expect(rebasePatch({ currentStep: 4, mobileNudgeDismissed: true }, undefined, current)).toEqual({});
+  });
+
+  it('treats the plan and the agreement to it as one choice', () => {
+    const agreed = { ...current, preferences: { ...prefs, maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } } };
+    // The other window agreed to the plan this window had saved without agreement: both come along.
+    const read = { ...base, preferences: { ...prefs, maintenanceModel: codexPick } };
+    expect(newerChoices(read, agreed)).toEqual({ maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } });
+    // Theirs is newer, so neither half of this window's own answer is sent on top of it.
+    const mine = { maintenanceModel: claudePick, maintenanceConsent: { plan: claudePick, profile: 'env-A' }, currentStep: 5 };
+    expect(rebasePatch(mine, read, agreed)).toEqual({ currentStep: 5 });
+    // Nothing changed there: this window's answer goes out whole.
+    expect(rebasePatch(mine, read, { ...read, version: 5 })).toEqual(mine);
   });
 
   it('never lets this window\'s consent attach to a plan another window picked', () => {
@@ -375,7 +471,7 @@ describe('Enter on a plan that may not have been seen yet', () => {
     expect(enterOnPlan({ key: a, since: 0 }, b, 5000)).toEqual({ pass: false, seen: { key: b, since: 5000 } });
   });
 
-  it('with no plan on offer, Enter passes as before', () => {
+  it('with no answer to give, Enter passes and nothing happens', () => {
     expect(enterOnPlan(null, null, 0)).toEqual({ pass: true, seen: null });
   });
 });

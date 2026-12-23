@@ -162,11 +162,12 @@ export async function press(
   return { prevented: event.defaultPrevented };
 }
 
-/** A fake element for event targets: `closest` answers from a fixed list of matching selectors. */
-export function target(kind: 'button' | 'input' | 'none'): { closest: (selector: string) => unknown } {
+/** A fake element for event targets: `closest` answers from a fixed list of matching selectors. `main` is a step's own button. */
+export function target(kind: 'button' | 'main' | 'input' | 'none'): { closest: (selector: string) => unknown } {
   return {
     closest: (selector: string) => {
-      if (kind === 'button' && selector.includes('button')) return {};
+      if (kind === 'main' && selector === '[data-onb-continue]') return {};
+      if ((kind === 'button' || kind === 'main') && selector.includes('button')) return {};
       if (kind === 'input' && selector.includes('input')) return {};
       return null;
     },

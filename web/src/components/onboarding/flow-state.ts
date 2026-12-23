@@ -45,7 +45,7 @@ export type FlowAction =
   | { type: 'tidying-settled'; later: boolean }
   | { type: 'scan-start' }
   | { type: 'scan-done'; result: ScanPreviewResult }
-  /** `keepResult` when only the threads never came: the plans that scan read still stand. */
+  /** `keepResult` when only the threads never came, or a read of setup's own failed: the plans read before still stand. */
   | { type: 'scan-failed'; error: string; keepResult?: boolean }
   | { type: 'finish-start' }
   | { type: 'finish-failed'; error: string };

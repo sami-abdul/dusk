@@ -223,7 +223,7 @@ export class MaintenancePlanner {
     try {
       providers = await this.deps.getCatalog(fresh);
     } catch {
-      notes.push('T3 did not send its list of plans.');
+      notes.push('T3 did not send its list of plans. Press Check again in a moment.');
     }
     let subscriptions: SubscriptionStatus[] = [];
     try {

@@ -104,12 +104,14 @@ async function main() {
     await browser.navigate(`${synthetic.baseUrl}/?view=settings`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-replay]'))`, 'setup replay button');
     await cdp.click('[data-onb-replay]', 'replay setup');
-    for (let step = 1; step < 4; step++) {
+    for (let step = 1; step < 5; step++) {
       await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '${step}'`, `setup step ${step}`);
       await sleep(900);
+      // Step 4 goes on once a plan is picked. A host without one has no card to pick.
+      if (step === 4) await cdp.evalJs(`document.querySelector('[data-plan]')?.click()`);
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
-    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '4'`, 'setup step 4');
+    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '5'`, 'setup step 5');
     await shot('setup-tools-light');
     // After the machine check, with GitHub's ways to connect open
     if (await cdp.evalJs(`Boolean(document.querySelector('[data-onb-run-check]'))`)) {
