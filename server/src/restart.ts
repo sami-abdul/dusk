@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BRAND } from '@dusk/shared/brand';
 import type { RestartStatusResponse } from '@dusk/shared/restart';
 import type { FastifyInstance } from 'fastify';
+import { folderOf, quote } from './build-info.js';
 import { isExecutableFile } from './config.js';
 
 /**
@@ -97,8 +98,6 @@ function asNewAsThis(file: string): boolean {
   }
 }
 
-const quote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
-
 /** Whether a build is going on there or was cut off. Its first step says so in the stamp, and its last one replaces that. */
 function isHalfBuilt(startFile: string): boolean {
   try {
@@ -134,10 +133,9 @@ export function createRestarter(options: RestarterOptions): Restarter {
   const bootId = crypto.randomUUID();
   const service = serviceOf(p);
   const startedFrom = path.resolve(p.argv[0] ?? '');
-  // An update puts each version in `.versions/<name>` of the folder a person knows. The start file
-  // there runs the version in place, which can be a newer one than this.
-  const isVersion = path.basename(path.dirname(code)) === '.versions';
-  const root = isVersion ? path.resolve(code, '..', '..') : code;
+  // The start file in the folder a person knows runs the version in place, which can be a newer one than this.
+  const root = folderOf(code);
+  const isVersion = root !== code;
   const startFile = isVersion ? path.join(root, path.relative(code, startedFrom)) : startedFrom;
   // Only a start file of this copy. A script that embeds the server must not be run again.
   const ours = realPath(startFile).startsWith(path.join(realPath(root), 'server') + path.sep);

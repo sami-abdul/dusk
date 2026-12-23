@@ -301,31 +301,9 @@ export function isPendingDraft(item: Pick<CommsItem, 'direction' | 'state'>): bo
   return item.direction === 'outbound_draft' && item.state === 'pending_review';
 }
 
-/** People waiting on the operator in the snapshot rows, scoped to a workspace filter. */
-export function countWaitingOnOperator(
-  comms: Pick<CommsItem, 'direction' | 'state' | 'workspace'>[],
-  workspaceFilter: string
-): number {
-  return comms.filter(
-    (c) => (workspaceFilter === 'all' || c.workspace === workspaceFilter) && isWaitingOnOperator(c)
-  ).length;
-}
-
 // ---- Navigation badges ----
 
 export type BadgeTone = 'crimson' | 'amber' | 'cobalt';
-
-export interface RailBadge {
-  count: number;
-  tone: BadgeTone;
-}
-
-export interface RailBadges {
-  inbox: RailBadge;
-  workstreams: RailBadge;
-  comms: RailBadge;
-  health: RailBadge;
-}
 
 export type HealthSeverity = 'urgent' | 'high' | 'ok';
 
@@ -488,70 +466,3 @@ export function isSnapshotStale(
   if (!Number.isFinite(ms) || ms <= 0) return true;
   return nowMs - ms > thresholdMs;
 }
-
-/**
- * Pure, single source of truth for the left-rail attention badges and tab title.
- * Every number matches the exact actionable item count in its view for `workspaceFilter`:
- * - inbox: open cards in workspace (crimson if any urgent priority, amber if any due < 24h, else cobalt)
- * - workstreams: streams in workspace with status needs_you or failed (crimson if failed, else amber)
- * - comms: people waiting on a reply, and nothing else: inbound conversations in state needs_reply.
- * - health: exact count of issues visible on the Health banner: broken connectors + signed-out
- *   accounts + degraded connectors + unknown connectors (crimson when any broken/signed-out,
- *   amber when only degraded/unknown, 0 when all confirmed ok & signed in).
- */
-export function computeRailBadges(
-  snapshot: DashboardSnapshot | null,
-  workspaceFilter: string,
-  nowMs = Date.now()
-): RailBadges {
-  if (!snapshot) {
-    return {
-      inbox: { count: 0, tone: 'cobalt' },
-      workstreams: { count: 0, tone: 'amber' },
-      comms: { count: 0, tone: 'cobalt' },
-      health: { count: 0, tone: 'amber' },
-    };
-  }
-
-  const inWs = (ws: string) => workspaceFilter === 'all' || ws === workspaceFilter;
-
-  // 1. Needs you
-  const openCards = snapshot.cards.filter((c) => c.status === 'open' && inWs(c.workspace));
-  const hasUrgent = openCards.some((c) => c.priority === 'urgent');
-  const hasDueSoon = openCards.some((c) => {
-    const dueMs = getNearestDueMs(c, nowMs);
-    return dueMs !== null && dueMs - nowMs <= 24 * 3600 * 1000;
-  });
-  const inboxTone: BadgeTone = hasUrgent ? 'crimson' : hasDueSoon ? 'amber' : 'cobalt';
-
-  // 2. Workstreams
-  const attentionStreams = snapshot.workstreams.filter(
-    (w) => inWs(w.workspace) && (w.status === 'needs_you' || w.status === 'failed')
-  );
-  const wsTone: BadgeTone = attentionStreams.some((w) => w.status === 'failed')
-    ? 'crimson'
-    : 'amber';
-
-  // 3. Comms (prefer full-table server counts so snapshot row limits never undercount)
-  let commsCount = 0;
-  if (snapshot.counts.commsActionableByWorkspace) {
-    for (const [ws, n] of Object.entries(snapshot.counts.commsActionableByWorkspace)) {
-      if (inWs(ws)) commsCount += n;
-    }
-  } else {
-    commsCount = countWaitingOnOperator(snapshot.comms, workspaceFilter);
-  }
-
-  // 4. Health (global: exact parity with Health view banner)
-  const healthSummary = getActionableHealthSummary(snapshot);
-
-  return {
-    inbox: { count: openCards.length, tone: inboxTone },
-    workstreams: { count: attentionStreams.length, tone: wsTone },
-    comms: { count: commsCount, tone: 'cobalt' },
-    health: { count: healthSummary.count, tone: healthSummary.tone },
-  };
-}
-
-/** Alias kept for callers referencing view badges by name. */
-export const computeViewBadges = computeRailBadges;

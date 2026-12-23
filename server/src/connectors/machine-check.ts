@@ -6,7 +6,7 @@ import {
 } from '@dusk/shared/types';
 import { BRAND } from '@dusk/shared/brand';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
-import { ghSignIn, type GhSignIn } from '../adapters/gh-cli.js';
+import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import {
   apiKeyService, apiKeyVerdict, ApiKeyInputError, matchService, readApiKeyValues,
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
@@ -19,8 +19,9 @@ import type { EncryptedTokenStore } from './token-store.js';
 
 /**
  * The list of tools: the scan of this computer, where each tool stands, and connecting one on the
- * spot. The scan keeps names, logins and which tool each MCP entry points at, in memory only. Keys
- * are checked with one read request before they are stored.
+ * spot. The scan waits for the person's yes, which is stored. It sends nothing, and it keeps names,
+ * logins and which tool each MCP entry points at, in memory only. Keys are checked with one read
+ * request before they are stored.
  */
 
 export interface ConnectorSetupDeps {
@@ -32,7 +33,10 @@ export interface ConnectorSetupDeps {
   settingsFileHasKey?: (serviceId: 'linear' | 'plane') => boolean;
   /** Whether Dusk can read with that key as it is. Plane also needs an address and a workspace. */
   settingsFileUsable?: (serviceId: 'linear' | 'plane') => boolean;
+  /** Asks GitHub whether the GitHub CLI's sign-in works. A stand-in for it stands in for `ghAccount` too. */
   ghSignIn?: () => Promise<GhSignIn>;
+  /** The GitHub CLI's sign-in by its own settings, which is all the scan looks at. */
+  ghAccount?: () => Promise<GhSignIn>;
   readAgentFiles?: () => AgentMcpFile[];
   /** What came in from a connected tool, or `refused` when it turned down the key Dusk reads with. */
   read?: (connectorId: string) => ToolIntake | 'refused' | null;
@@ -49,6 +53,14 @@ export class ConnectorSetupError extends Error {
 /** Connections that keep no token in Dusk's store. */
 export const TOKENLESS_AUTH_MODES: ReadonlySet<ConnectorAuthMode> = new Set(['gh_cli', 'settings_file']);
 
+/**
+ * The account a stored label names. Some sign-in answers name none, and the store then keeps the
+ * tool's name of that day with "OAuth" behind it, which says nothing about the account.
+ */
+export function accountName(label: string | null, authMode: ConnectorAuthMode | null): string | null {
+  return authMode === 'local_demo' || (authMode === 'oauth_pkce' && label?.endsWith(' OAuth')) ? null : label;
+}
+
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;
 type SettingsFileService = (typeof SETTINGS_FILE_SERVICES)[number];
 const isSettingsFileService = (id: string): id is SettingsFileService => (SETTINGS_FILE_SERVICES as readonly string[]).includes(id);
@@ -59,7 +71,7 @@ const SCAN_FRESH_MS = 5 * 60_000;
 
 /** The last scan. The login and the apps reach a page only through the tools they belong to. */
 interface Scan extends MachineCheckResult {
-  ghLogin: string | null;
+  gh: GhSignIn;
   /** The agent apps that use each tool, by its id. */
   usedBy: ReadonlyMap<string, readonly string[]>;
 }
@@ -73,9 +85,14 @@ const thisComputer = (): DuskComputer => ({
 function ghResult(gh: GhSignIn): MachineCheckSourceResult {
   const place = { source: 'gh_cli', label: 'GitHub CLI' } as const;
   if (gh.login) return { ...place, state: 'found', summary: `Signed in as ${gh.login}` };
+  if (gh.unnamed) return { ...place, state: 'found', summary: 'Signed in with a token' };
   if (gh.unknown) return { ...place, state: 'failed', summary: 'Did not answer' };
+  if (gh.refused) return { ...place, state: 'none', summary: 'GitHub no longer accepts its sign-in' };
   return { ...place, state: 'none', summary: gh.installed ? 'Not signed in' : 'Not installed' };
 }
+
+/** An answer that cannot be read is not a sign-out. */
+const NO_ANSWER: GhSignIn = { installed: true, login: null, unknown: true };
 
 const toolName = (id: string) => getConnectorCatalogEntry(id)?.name ?? id;
 
@@ -91,6 +108,8 @@ function agentWords(file: AgentMcpFile, tools: string[], others: number): Pick<M
 
 export class ConnectorSetup {
   private last: Scan | null = null;
+  /** The answer when GitHub last refused the GitHub CLI's sign-in. It counts for that account until GitHub takes it or the person presses the scan button. */
+  private refused: GhSignIn | null = null;
   private scanning: Promise<void> | null = null;
   private readonly now: () => number;
 
@@ -98,8 +117,18 @@ export class ConnectorSetup {
     this.now = deps.now ?? Date.now;
   }
 
-  /** Looks for tools on this computer. Pages that ask at the same time share one scan. */
-  scan(): Promise<void> {
+  /**
+   * Looks for tools on this computer, once the person said yes. The first yes is kept, so later
+   * scans need none. Pages that ask at the same time share one scan.
+   */
+  async scan(yes = false): Promise<void> {
+    if (yes) {
+      this.deps.connectorStore.allowScan(new Date(this.now()).toISOString());
+      this.refused = null;
+    }
+    if (!this.deps.connectorStore.isScanAllowed()) {
+      throw new ConnectorSetupError(403, `${BRAND.name} looks for tools on this computer only after you say yes.`);
+    }
     this.scanning ??= this.look().finally(() => {
       this.scanning = null;
     });
@@ -107,7 +136,10 @@ export class ConnectorSetup {
   }
 
   private async look(): Promise<void> {
-    const gh = await this.ghSignIn();
+    let answer = await (this.deps.ghAccount ?? this.deps.ghSignIn ?? (() => ghAccount()))().catch(() => NO_ANSWER);
+    // The settings go on naming an account whose sign-in GitHub refused.
+    const was = this.refused;
+    if (was && (answer.login || answer.unnamed) && (was.refused?.login ?? answer.login) === answer.login) answer = was;
     let files: AgentMcpFile[] = [];
     try {
       files = (this.deps.readAgentFiles ?? (() => readAgentMcpFiles()))();
@@ -115,7 +147,7 @@ export class ConnectorSetup {
       files = [];
     }
     const usedBy = new Map<string, string[]>();
-    const sources = [ghResult(gh)];
+    const sources = [ghResult(answer)];
     for (const file of files) {
       const ids = file.servers.map((server) => matchService(server.name, server.host, server.hints));
       // A tool this install cannot connect is not on the list, so it is not named here either.
@@ -124,14 +156,23 @@ export class ConnectorSetup {
       const others = ids.filter((id) => !id || !(tools as readonly string[]).includes(id)).length;
       sources.push({ source: 'agent_app', label: file.agent, ...agentWords(file, tools.map(toolName), others) });
     }
-    // No answer is not a sign-out, so the login the scan before found is still offered.
-    const ghLogin = gh.login ?? (gh.unknown ? (this.last?.ghLogin ?? null) : null);
-    this.last = { checkedAt: new Date(this.now()).toISOString(), sources, ghLogin, usedBy };
+    // No answer is not a sign-out, so the sign-in the scan before found is still offered.
+    const gh = answer.unknown ? (this.last?.gh ?? answer) : answer;
+    this.last = { checkedAt: new Date(this.now()).toISOString(), sources, gh, usedBy };
   }
 
-  /** What `gh` says about its sign-in. An answer that cannot be read is not a sign-out. */
-  private ghSignIn(): Promise<GhSignIn> {
-    return (this.deps.ghSignIn ?? (() => ghSignIn()))().catch(() => ({ installed: true, login: null, unknown: true }));
+  /**
+   * Asks GitHub whether the GitHub CLI's sign-in works, for a connect and for the health checks. The
+   * rows and the scan's result follow the answer, so a sign-in that is gone is not offered again.
+   */
+  async ghSignIn(): Promise<GhSignIn> {
+    const gh = await (this.deps.ghSignIn ?? (() => ghSignIn()))().catch(() => NO_ANSWER);
+    if (gh.unknown) return gh;
+    this.refused = gh.refused ? gh : null;
+    if (this.last) {
+      this.last = { ...this.last, gh, sources: this.last.sources.map((s) => (s.source === 'gh_cli' ? ghResult(gh) : s)) };
+    }
+    return gh;
   }
 
   private settingsFileHasKey(id: SettingsFileService) {
@@ -149,7 +190,7 @@ export class ConnectorSetup {
   /** The ways a tool can be connected on this computer now, best first. */
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
-    if (id === 'github' && this.last?.ghLogin) methods.push('gh_cli');
+    if (id === 'github' && (this.last?.gh.login || this.last?.gh.unnamed)) methods.push('gh_cli');
     if (isSettingsFileService(id) && this.settingsFileReady(id)) methods.push('settings_file');
     if (apiKeyService(id)) methods.push('api_key');
     if (this.deps.oauthManager.isOAuthConfigured(id)) methods.push('oauth');
@@ -185,8 +226,7 @@ export class ConnectorSetup {
     if (isSettingsFileService(id) && this.fileKeyInUse(id) && !(authMode === 'settings_file' && status === 'expired')) {
       [status, authMode, accountLabel] = ['connected', 'settings_file', `${id}.env`];
     }
-    // Some sign-in answers name no account, and the store then keeps a stand-in name.
-    if (accountLabel === `${entry.name} OAuth`) accountLabel = null;
+    accountLabel = accountName(accountLabel, authMode);
     let intake: ToolIntake | null = null;
     if (status === 'connected' || status === 'error') {
       const read = this.deps.read?.(id) ?? null;
@@ -203,7 +243,7 @@ export class ConnectorSetup {
       accountLabel,
       methods: this.methods(id),
       apiKey: apiKeyService(id)?.form ?? null,
-      ghLogin: id === 'github' ? (this.last?.ghLogin ?? null) : null,
+      ghLogin: id === 'github' ? (this.last?.gh.login ?? null) : null,
       usedBy: [...(this.last?.usedBy.get(id) ?? [])],
       intake,
     };
@@ -229,10 +269,12 @@ export class ConnectorSetup {
     const rank = { connected: 0, sign_in_again: 0, found: 1, not_connected: 2 };
     services.sort((a, b) => rank[toolState(a)] - rank[toolState(b)]);
     const { last } = this;
+    const scanAllowed = this.deps.connectorStore.isScanAllowed();
     return {
       services,
       lastCheck: last && { checkedAt: last.checkedAt, sources: last.sources },
-      scanDue: !last || this.now() - Date.parse(last.checkedAt) > SCAN_FRESH_MS,
+      scanAllowed,
+      scanDue: scanAllowed && (!last || this.now() - Date.parse(last.checkedAt) > SCAN_FRESH_MS),
       computer: (this.deps.computer ?? thisComputer)(),
     };
   }
@@ -252,15 +294,12 @@ export class ConnectorSetup {
     if (request.method === 'gh_cli') {
       if (id !== 'github') throw new ConnectorSetupError(400, 'Only GitHub connects through the GitHub CLI.');
       const gh = await this.ghSignIn();
-      if (gh.unknown) throw new ConnectorSetupError(502, 'The GitHub CLI did not answer. Try again.');
-      // The row and the scan's result follow what `gh` says now, so a sign-in that is gone is not offered again.
-      if (this.last) {
-        this.last = { ...this.last, ghLogin: gh.login, sources: this.last.sources.map((s) => (s.source === 'gh_cli' ? ghResult(gh) : s)) };
-      }
+      if (gh.unknown) throw new ConnectorSetupError(502, 'GitHub could not check this sign-in. Check the internet connection, then try again. Or connect with a token.');
       if (!gh.login) {
-        throw new ConnectorSetupError(409, gh.installed
-          ? 'The GitHub CLI is not signed in. Run gh auth login in a terminal, then scan again. Or connect with a token.'
-          : 'The GitHub CLI is not on this computer. Connect with a token.');
+        const next = !gh.installed ? 'Connect with a token.'
+          : gh.refused?.fromOutside ? 'Connect with another token.'
+          : 'Run gh auth login in a terminal, then scan again. Or connect with a token.';
+        throw new ConnectorSetupError(409, `${ghTrouble(gh)} ${next}`);
       }
       assertSameAccount();
       this.saveTokenless(id, 'gh_cli', gh.login);

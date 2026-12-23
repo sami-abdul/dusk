@@ -31,6 +31,14 @@ export function computerWords(computer: DuskComputer, here: boolean): string {
   return computer.mac ? 'this Mac' : 'this computer';
 }
 
+/** What the scan looks at, and who gets to know. On another device what it finds does leave the computer, for this page. */
+export function scanWords(place: string, here: boolean): string {
+  return (
+    `${BRAND.name} looks at your GitHub CLI sign-in and at the tools set up in Claude Code, Codex, Cursor and Claude Desktop. ` +
+    `It keeps names, never keys, and ${here ? `nothing leaves ${place}` : 'shows them only to you'}.`
+  );
+}
+
 /** `Codex`, `Claude Code and Codex`, `Claude Code, Codex and Cursor`. */
 export function listWords(names: readonly string[]): string {
   if (names.length < 2) return names[0] ?? '';
@@ -60,13 +68,14 @@ function connectedLine({ id, authMode, accountLabel }: ConnectorSetupService): s
 
 /** A sign-in that stopped working: what happened, what to do, and the shortest way back. */
 function signInAgain(service: ConnectorSetupService): Pick<ToolWords, 'line' | 'note' | 'main' | 'other'> {
-  const { id, name, authMode, methods } = service;
+  const { id, name, authMode, methods, ghLogin } = service;
   const panel = panelMethods(service);
   const again = (press: ToolPress) => ({ text: 'Connect again', press });
   if (authMode === 'gh_cli') {
     return {
       line: 'The GitHub CLI sign-in stopped working',
-      note: service.ghLogin ? `It is signed in as ${service.ghLogin} now.` : 'Run gh auth login in a terminal, then connect again.',
+      // The scan reads the CLI's own settings, which still name an account GitHub no longer takes.
+      note: ghLogin && ghLogin !== service.accountLabel ? `It is signed in as ${ghLogin} now.` : 'Run gh auth login in a terminal, then connect again.',
       main: again({ kind: 'connect', method: 'gh_cli' }),
       other: panel.length > 0 ? 'Use another account' : null,
     };
@@ -113,7 +122,7 @@ export function toolWords(service: ConnectorSetupService, place: string): ToolWo
       const method = readyMethod(service);
       if (method === 'gh_cli') {
         return {
-          ...found, line: `Signed in to GitHub as ${service.ghLogin}`, note: null,
+          ...found, line: service.ghLogin ? `Signed in to GitHub as ${service.ghLogin}` : 'The GitHub CLI is signed in to GitHub', note: null,
           main: { text: 'Use this sign-in', press: { kind: 'connect', method } }, other: panel.length > 0 ? 'Use another account' : null,
         };
       }

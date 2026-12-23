@@ -1,6 +1,6 @@
 import type {
   ConnectorAuthMode, ConnectorCategory, ConnectorConnectionStatus, ConnectorHealthEvent, ConnectorNudgeRule,
-  ConnectorScopeDetail, ConnectorSendPolicy, RemoteMcpServer,
+  ConnectorScopeDetail, ConnectorSendPolicy, RemoteMcpServer, ToolId,
 } from '@dusk/shared/types';
 
 // What the browser sees is a shared contract (`@dusk/shared`). This file adds the records that
@@ -43,7 +43,7 @@ export interface ConnectorHealthProbeConfig {
 }
 
 export interface ConnectorCatalogEntry {
-  id: string;
+  id: ToolId;
   name: string;
   category: ConnectorCategory;
   description: string;

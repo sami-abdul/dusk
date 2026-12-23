@@ -37,6 +37,14 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
+    title: 'Comms',
+    column: 0,
+    items: [
+      { keys: ['J', '↓'], label: 'Next person' },
+      { keys: ['K', '↑'], label: 'Previous person' },
+    ],
+  },
+  {
     title: 'Decisions',
     column: 1,
     items: [
