@@ -1,6 +1,6 @@
 import type { HealthCheck } from '@dusk/shared/types';
 import { fingerprintAsk } from '../collectors/t3.js';
-import { readTrackerFileKey } from '../collectors/tracker-credentials.js';
+import { readTrackerFileKey, trackerDisconnected } from '../collectors/tracker-credentials.js';
 import { trackerTriageContent } from '../collectors/tracker-triage.js';
 import {
   collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse,
@@ -109,6 +109,8 @@ export class AccountReads {
   private readonly visits = new Map<string, Visit>();
   /** What each tracker's stored items are worth: read just now, kept because its last read failed, or being read again. */
   private readonly trackerItems = new Map<Tracker, 'read' | 'kept' | 'reading'>();
+  /** The day each tracker last answered or failed. On a later day, what is stored may be a night old. */
+  private readonly heardOn = new Map<Tracker, string>();
   /** Accounts whose saved sign-in could not be opened on their last visit. */
   private readonly unopened = new Set<string>();
   /** Whether each account's service answered at all on its last read. */
@@ -143,7 +145,7 @@ export class AccountReads {
     if (this.closing || !this.ids().includes(id) || this.rests(id, false)) return;
     const earlier = this.visits.get(id);
     earlier?.controller.abort(new DOMException('A newer read replaces this one', 'AbortError'));
-    await this.begin(id, earlier?.notify ?? false);
+    await this.begin(id, earlier?.notify ?? false, earlier?.running);
   }
 
   /** Whether this Health row is an account's own, which only its read replaces. */
@@ -166,17 +168,23 @@ export class AccountReads {
   /**
    * Brings every triage card in line with the stored tracker items as of today: one open card a
    * workspace for the overdue and due-today items assigned to the operator. A tracker that could not be
-   * read keeps the items stored from its last read, and the cards holding them wait for its answer. The
-   * first card of a day also waits for a tracker that is being read: what it stored may be a night old.
+   * read keeps the items stored from its last read, and the cards holding them wait for its answer.
+   * Until a tracker has answered or failed today, its items join no card of today, as what it stored may
+   * be a night old. `changed` is an item the person just changed, so no card waits to hear about it.
    */
-  alignTriageCards(nowIso: string, today: string): void {
+  alignTriageCards(nowIso: string, today: string, changed?: string): void {
     const { store, config } = this.deps;
     store.redateTrackerItems(today);
     const fingerprint = (workspace: string) => fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', today);
+    const heard = (source: Tracker) => this.heardOn.get(source) === today;
+    const onTodaysCard = ({ id, workspace }: TrackerItem) => {
+      const ids = store.getCardByFingerprint(fingerprint(workspace))?.metadata.trackerItemIds;
+      return Array.isArray(ids) && ids.includes(id);
+    };
     const byWorkspace = new Map<string, TrackerItem[]>();
     for (const item of store.listTrackerItems()) {
       if (item.ownerBucket !== 'me' || !(item.isOverdue || item.isDueToday)) continue;
-      if ((this.trackerItems.get(item.source) ?? 'reading') === 'reading' && !store.getCardByFingerprint(fingerprint(item.workspace))) continue;
+      if (!heard(item.source) && !onTodaysCard(item)) continue;
       byWorkspace.set(item.workspace, [...(byWorkspace.get(item.workspace) ?? []), item]);
     }
     const cards = [...byWorkspace].map(([workspace, list]) => {
@@ -210,7 +218,7 @@ export class AccountReads {
     // only those still closes.
     const failed = new Map<string, Set<Tracker>>();
     for (const source of TRACKERS) {
-      if (this.trackerItems.get(source) === 'read') continue;
+      if (this.trackerItems.get(source) === 'read' && heard(source)) continue;
       const owners = config.workspaces.filter((w) => w.trackerSources.includes(source)).map((w) => w.id);
       for (const workspace of owners.length > 0 ? owners : [classifyWorkspace(config, source, 'tracker')]) {
         failed.set(workspace, (failed.get(workspace) ?? new Set<Tracker>()).add(source));
@@ -219,7 +227,8 @@ export class AccountReads {
     store.resolveStaleTrackerCards(
       new Set(cards.map((card) => card.fingerprint)),
       failed,
-      new Map(cards.map((card) => [card.workspace, new Set(card.metadata.trackerItemIds)]))
+      new Map(cards.map((card) => [card.workspace, new Set(card.metadata.trackerItemIds)])),
+      changed
     );
     // Today's cards keep the state the operator gave them and take their content from the store.
     this.fileCards(cards);
@@ -233,14 +242,18 @@ export class AccountReads {
   private rests(id: string, timed: boolean): boolean {
     const pause = this.memories[id]?.pause;
     const left = pause && pause.account === accountName(this.deps.provider()?.generation(id)) ? pause.until - Date.now() : 0;
-    const rests = (left > 0 && left <= LONGEST_WAIT_MS) || (timed && Date.now() < (this.restUntil.get(id) ?? 0));
-    // After a restart in the middle of a pause, what is stored is all there is to go by.
-    if (rests && isTracker(id) && !this.trackerItems.has(id)) this.trackerItems.set(id, 'kept');
-    return rests;
+    const asked = left > 0 && left <= LONGEST_WAIT_MS;
+    if (asked && isTracker(id)) {
+      // Such a pause can outlast a restart or midnight. What is stored is then all there is to go by.
+      if (!this.trackerItems.has(id)) this.trackerItems.set(id, 'kept');
+      this.heardOn.set(id, getTodayPkt());
+    }
+    return asked || (timed && Date.now() < (this.restUntil.get(id) ?? 0));
   }
 
-  private begin(id: string, notify: boolean): Promise<void> {
-    const visit: Visit = { controller: new AbortController(), notify, running: null, filed: Promise.resolve() };
+  /** Starts a visit. One that replaces another waits first until that one's read, `earlier`, has ended. */
+  private begin(id: string, notify: boolean, earlier: Promise<unknown> | null = null): Promise<void> {
+    const visit: Visit = { controller: new AbortController(), notify, running: earlier, filed: Promise.resolve() };
     this.visits.set(id, visit);
     if (isTracker(id)) this.trackerItems.set(id, 'reading');
     const free = () => {
@@ -270,6 +283,11 @@ export class AccountReads {
     const current = () =>
       !this.closing && this.visits.get(id) === visit && (generation === undefined || provider?.generation(id) === generation);
 
+    if (visit.running) {
+      await within(visit.running, LINE_FREE_MS, signal);
+      if (!current()) return;
+      visit.running = null;
+    }
     let linked: LinkedFeedResult | null = null;
     let access: LinkedTrackerAccess | null = null;
     if (provider) {
@@ -281,8 +299,7 @@ export class AccountReads {
           return;
         }
         if (isTracker(id)) access = provider.trackerAccess()[id];
-        linked = await provider.collect(this.deps.config, { only: id, signal });
-        visit.running = linked.ended ?? null;
+        linked = await provider.collect(this.deps.config, { only: id, signal, onRead: (ended) => { visit.running = ended; } });
       } catch (err) {
         if (!current()) return;
         console.warn(`[accounts] the sign-in for ${id} could not be opened:`, (err as Error).message);
@@ -290,6 +307,10 @@ export class AccountReads {
     }
     if (!current() || linked?.changedConnectorIds.has(id)) return;
     if (!isTracker(id)) return this.file(id, visit, { generation, linked });
+    // Without the saved sign-ins nobody knows whether this tracker has a key, so nothing about it changes.
+    if (provider && !linked && !readTrackerFileKey(this.deps.config, id) && !trackerDisconnected(this.deps.config, id)) {
+      return this.file(id, visit, { generation, linked });
+    }
 
     let { res, linkedKey } = await this.askTracker(id, visit, access);
     if (!current()) return;
@@ -389,6 +410,8 @@ export class AccountReads {
       const { lasting, settles } = this.judge(id, memory, report, account, nowMs);
       if (lasting) rows = rows.map((row) => ({ ...row, state: 'broken', summary: `${row.summary} ${LASTING}` }));
       this.fileLinkedItems(id, linked, settles && Boolean(report?.unnamedOnly));
+    } else if (isTracker(id)) {
+      this.trackerItemsAre(id, 'kept', getTodayPkt(), nowIso);
     }
     for (const row of rows) {
       if (row.state !== 'broken' || alerts.some((alert) => alert.metadata.checkId === row.id)) continue;
@@ -498,7 +521,12 @@ export class AccountReads {
       for (const item of res.items) keep.delete(item.id);
       store.replaceTrackerItems(source, res.items, [...keep], today, account);
     }
-    this.trackerItems.set(source, res.error && !off ? 'kept' : 'read');
+    this.trackerItemsAre(source, res.error && !off ? 'kept' : 'read', today, nowIso);
+  }
+
+  private trackerItemsAre(source: Tracker, worth: 'read' | 'kept', today: string, nowIso: string): void {
+    this.trackerItems.set(source, worth);
+    this.heardOn.set(source, today);
     this.alignTriageCards(nowIso, today);
   }
 
@@ -587,14 +615,18 @@ function settledNow(promise: Promise<unknown>): Promise<boolean> {
   ]);
 }
 
-/** Settles with `promise`, or after `limitMs` at the latest. */
-function within(promise: Promise<unknown>, limitMs: number): Promise<void> {
+/** Settles with `promise`, or after `limitMs` at the latest, or as soon as `signal` fires. */
+function within(promise: Promise<unknown>, limitMs: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, limitMs);
-    timer.unref?.();
-    promise.catch(() => undefined).finally(() => {
+    const done = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
       resolve();
-    });
+    };
+    const timer = setTimeout(done, limitMs);
+    timer.unref?.();
+    if (signal?.aborted) return done();
+    signal?.addEventListener('abort', done, { once: true });
+    promise.then(done, done);
   });
 }

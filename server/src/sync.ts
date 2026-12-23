@@ -206,7 +206,7 @@ export class SyncEngine {
     const today = getTodayPkt();
     this.store.transaction(() => {
       this.store.applyTrackerChange(item.id, change, today);
-      this.accountReads.alignTriageCards(new Date().toISOString(), today);
+      this.accountReads.alignTriageCards(new Date().toISOString(), today, item.id);
     });
     void this.accountChanged(item.source);
     return this.emitSnapshot();
@@ -220,7 +220,13 @@ export class SyncEngine {
     if (notify && alerts.length > 0) this.pushOpenCards((card) => alerts.includes(card.id));
     if (!changed) return;
     this.accountsChangedAt = this.snapshotSeq;
-    this.accountUpdate ??= setTimeout(() => this.emitSnapshot(), ACCOUNT_UPDATE_MS).unref();
+    this.accountUpdate ??= setTimeout(() => {
+      try {
+        this.emitSnapshot();
+      } catch (err) {
+        console.warn('[accounts] open windows could not be updated:', err);
+      }
+    }, ACCOUNT_UPDATE_MS).unref();
   }
 
   subscribe(fn: (snapshot: DashboardSnapshot) => void): () => void {

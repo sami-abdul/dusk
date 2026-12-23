@@ -29,7 +29,7 @@ export interface LinkedAccountsProvider {
   /** Linear and Plane keys from linked accounts, for the tracker collectors. */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null };
   /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
-  collect(config: Pick<RuntimeConfig, 'workspaces'>, opts?: Pick<LinkedCollectOptions, 'only' | 'signal'>): Promise<LinkedFeedResult>;
+  collect(config: Pick<RuntimeConfig, 'workspaces'>, opts?: Pick<LinkedCollectOptions, 'only' | 'signal' | 'onRead'>): Promise<LinkedFeedResult>;
   /**
    * Records that a tracker refused a linked account's key, so it waits for a new sign-in. Given the
    * generation the read started on, it files nothing once the account has changed, and returns false.
@@ -121,7 +121,7 @@ export function createLinkedAccountsProvider(
       return runtime.connectorStore.getGeneration(connectorId);
     },
     // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the caller.
-    async collect(config, { only, signal } = {}) {
+    async collect(config, { only, signal, onRead } = {}) {
       // An account connected again since its alert, such as with a new key, no longer waits.
       for (const alert of runtime.healthMonitor.listRecoveryAlertCards()) {
         if (only !== undefined && alert.connectorId !== only) continue;
@@ -152,7 +152,7 @@ export function createLinkedAccountsProvider(
         route: (id) => runtime.connectorStore.getWorkspaceRoute(id),
         http: opts.http,
         ghApi: opts.ghApi,
-      }, undefined, { only, signal, limitMs: opts.limitMs });
+      }, undefined, { only, signal, onRead, limitMs: opts.limitMs });
     },
   };
 }

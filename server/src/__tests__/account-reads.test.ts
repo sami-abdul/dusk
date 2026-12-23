@@ -144,8 +144,14 @@ describe('each connected account is read on its own', () => {
     void bench.tick();
     expect(await bench.until(() => calls > before, 1000)).toBe(true);
     expect(mostOpen).toBe(1);
+    // Connecting the account again replaces that read, which still has to end first.
+    const again = calls;
+    await bench.app.inject({ method: 'POST', url: '/api/connectors/github/connect', payload: { method: 'gh_cli' } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect([calls, mostOpen]).toEqual([again, 1]);
     const ender = setInterval(() => finish.splice(0).forEach((end) => end()), 5);
-    await bench.until(() => open === 0, 1000);
+    expect(await bench.until(() => calls > again && open === 0, 1000)).toBe(true);
+    expect(mostOpen).toBe(1);
     clearInterval(ender);
   });
 
@@ -258,6 +264,27 @@ describe('what else a round of reads keeps right', () => {
     expect(triage().flatMap((ids) => ids as string[]).sort()).toEqual([linear2, plane1]);
   }, 30_000);
 
+  it.each(['is being read', 'cannot be read'])('closes the card of the last due item at once when its tracker %s', async (tracker) => {
+    bench = await accountsBench();
+    bench.services.linear.mine.push(make.linearIssue(1));
+    await bench.connect('linear');
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    bench.services.services.linear.instead = async (req) => {
+      if (/issueUpdate|issue\(/.test(req.body)) return undefined;
+      if (tracker === 'cannot be read') return { status: 503, body: null };
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return undefined;
+    };
+    void bench.tick();
+    if (tracker === 'cannot be read') expect(await bench.until(() => bench.health('connector:linear')?.state === 'degraded')).toBe(true);
+    const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent('linear:linear-issue-1')}/mutate`, payload: { close: true } });
+    expect(res.statusCode).toBe(200);
+    expect(triage()).toEqual([]);
+    expect((res.json().snapshot.cards as { kind: string }[]).filter((card) => card.kind === 'tracker_triage')).toEqual([]);
+    await bench.sync.syncNow(false, { accounts: false });
+    expect(triage()).toEqual([]);
+  });
+
   it('counts an item as overdue once its day has passed, also while its tracker cannot be read', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench();
@@ -287,6 +314,47 @@ describe('what else a round of reads keeps right', () => {
     expect(await bench.until(() => triage().length > 0, 1200)).toBe(false);
     expect(bench.store.listTrackerItems()).toEqual([]);
     expect(bench.store.listCards().filter((card) => card.kind === 'tracker_triage')).toEqual([]);
+  });
+
+  it('adds nothing of a slow tracker to the card a quick one opened in the morning', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const inTwoDays = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    bench.services.linear.mine.push(make.linearIssue(1, { dueDate: inTwoDays }));
+    bench.services.plane.projects.push(make.planeProject(1, [make.planeIssue(1, { target_date: inTwoDays }), make.planeIssue(2, { target_date: inTwoDays })]));
+    await bench.connect('linear');
+    await bench.connect('plane');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 3)).toBe(true);
+    // One of the two was done overnight.
+    bench.services.plane.projects[0].issues.shift();
+    bench.services.services.plane.slow = 400;
+    vi.setSystemTime(Date.now() + 4 * 86_400_000);
+    void bench.tick();
+    expect(await bench.until(() => triage().length > 0, 1500)).toBe(true);
+    await bench.sync.syncNow(false, { accounts: false });
+    expect(triage()).toEqual([['linear:linear-issue-1']]);
+    expect(await bench.until(() => (triage()[0] as string[]).length > 1, 8000)).toBe(true);
+    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+    // What a card of today shows stays on it, also when Dusk starts again and Plane has not answered yet.
+    await bench.restart();
+    bench.services.services.plane.slow = 3000;
+    void bench.tick();
+    await bench.sync.syncNow(false, { accounts: false });
+    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+  }, 20_000);
+
+  it('goes on when the screen cannot be updated after an account answered', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const build = vi.spyOn(bench.sync as unknown as { buildSnapshot: () => unknown }, 'buildSnapshot').mockImplementation(() => { throw new Error('made up'); });
+    await bench.connect('github');
+    expect(await bench.until(() => build.mock.calls.length > 0)).toBe(true);
+    build.mockRestore();
+    const seen: string[] = [];
+    bench.sync.subscribe((snapshot) => seen.push(...snapshot.cards.map((card) => card.title)));
+    await bench.connect('missive');
+    expect(await bench.until(() => ['Pull request 1', 'Question 1'].every((text) => seen.some((title) => title.includes(text))), 1500)).toBe(true);
   });
 
   it('says once that saved sign-ins cannot be opened, and leaves every card as it is until they can', async () => {
@@ -344,6 +412,32 @@ describe('how long an account has failed is known after a restart', () => {
     // A disconnected account has nothing left to repair.
     await bench.disconnect('linear');
     expect(await bench.until(() => bench.openCards().length === 0, 1500)).toBe(true);
+  });
+
+  it('leaves its alert and its time as they are while the saved sign-ins cannot be opened', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    await bench.connect('linear');
+    bench.services.services.linear.instead = () => ({ status: 500, body: null });
+    await bench.tick();
+    expect(await bench.until(() => bench.health('connector:linear')?.state === 'degraded')).toBe(true);
+    for (let round = 0; round < 2; round++) {
+      vi.setSystemTime(Date.now() + 8 * 60_000);
+      await bench.tick();
+    }
+    expect(await bench.until(() => bench.openCards().includes('Repair Linear Tracker'))).toBe(true);
+    const vault = path.join(bench.root, 'connectors', 'connectors.vault.enc');
+    const good = fs.readFileSync(vault, 'utf8');
+    fs.writeFileSync(vault, '{}');
+    await bench.tick();
+    expect(await bench.until(() => bench.health('linked:collection')?.state === 'degraded')).toBe(true);
+    expect(bench.openCards()).toEqual(['Repair Linear Tracker']);
+    expect(bench.health('connector:linear')?.state).toBe('broken');
+    fs.writeFileSync(vault, good);
+    await bench.tick();
+    expect(await bench.until(() => bench.health('linked:collection') === undefined)).toBe(true);
+    expect(bench.health('connector:linear')?.state).toBe('broken');
+    expect(bench.openCards()).toEqual(['Repair Linear Tracker']);
   });
 
   it('starts over when nothing was read for longer than that', async () => {

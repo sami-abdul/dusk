@@ -45,8 +45,6 @@ export interface ReadReport {
 }
 
 export interface LinkedFeedResult {
-  /** Settles once every read behind this result has really stopped, also one that ran out of time. */
-  ended?: Promise<unknown>;
   afterStored?: () => void;
   cards: NewCard[];
   comms?: import('../types.js').CommsItem[];
@@ -136,6 +134,8 @@ export interface LinkedCollectOptions {
   signal?: AbortSignal;
   /** The longest one account may take. */
   limitMs?: number;
+  /** Told of each read as it starts. `ended` settles once that read has really stopped, also one that was given up. */
+  onRead?: (ended: Promise<void>) => void;
 }
 
 /** What is filed for an account whose read brought nothing, and says why. Its cards stay as they were. */
@@ -160,7 +160,7 @@ export async function collectLinkedAccounts(
   config: Pick<RuntimeConfig, 'workspaces'> & Partial<Pick<RuntimeConfig, 'operatorNames'>>,
   deps: LinkedFeedDeps,
   nowIso = new Date().toISOString(),
-  { only, signal, limitMs }: LinkedCollectOptions = {}
+  { only, signal, limitMs, onRead }: LinkedCollectOptions = {}
 ): Promise<LinkedFeedResult> {
   const asked = (id: string) => only === undefined || id === only;
   const cards: NewCard[] = [];
@@ -191,10 +191,9 @@ export async function collectLinkedAccounts(
   const creds = deps.credentials.list(only).filter((c) => asked(c.connectorId) && deps.readers[c.connectorId] && !waiting.has(c.connectorId));
   const linkedIds = new Set(creds.map((c) => c.connectorId));
 
-  const ended: Promise<void>[] = [];
   const readOnce = async (cred: LinkedCredential): Promise<{ cred: LinkedCredential; res: LinkedReadResult; reached: boolean }> => {
     const read = readAccount(deps.readers[cred.connectorId], cred, ctx, limitMs, signal);
-    ended.push(read.ended);
+    onRead?.(read.ended);
     try {
       return { cred, res: await read.answer, reached: read.reached() };
     } catch (err) {
@@ -306,7 +305,6 @@ export async function collectLinkedAccounts(
   }
 
   return {
-    ended: Promise.all(ended),
     cards, comms, scanned, health, reads: reports, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
     generations, changedConnectorIds: changed, legacyFingerprints: legacy,
     afterStored() {
