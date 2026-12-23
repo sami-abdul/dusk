@@ -13,6 +13,7 @@ import {
   peekChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
+import type { Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -440,6 +441,17 @@ export function findReplacementCard(
   return matches.length === 1 ? matches[0] : null;
 }
 
+/**
+ * The card a link names. A failed run alerts once, maybe before the agent's own report on it arrives.
+ * That report then has a card of its own in place of the one the alert names, so the link opens it.
+ */
+function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
+  return cards.find((c) => c.id === id) ?? cards.find((c) => {
+    const run = (c.metadata?.environment as Source | undefined)?.runId;
+    return run !== undefined && id === `${c.threadId}/failed:${run}`;
+  });
+}
+
 export function InboxView({
   snapshot,
   workspaceFilter,
@@ -691,7 +703,7 @@ export function InboxView({
   useEffect(() => {
     if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
     handledJumpNonceRef.current = jumpRequest.nonce;
-    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
+    const match = linkedCard(snapshot.cards, jumpRequest.cardId);
     if (!match) {
       pendingJumpCardIdRef.current = null;
       setMissingJumpCardId(jumpRequest.cardId);
@@ -705,7 +717,7 @@ export function InboxView({
     }
     setMissingJumpCardId(null);
     const targetTab: QueueStatusTab = match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed';
-    const alreadyVisible =
+    const alreadyVisible = match.id === selectedCardId &&
       targetTab === statusTab && !queueQuery && !threadFilter && filteredCards.some((c) => c.id === match.id);
     pendingJumpCardIdRef.current = alreadyVisible ? null : match.id;
     setStatusTab(targetTab);
@@ -718,7 +730,7 @@ export function InboxView({
     setActiveChunkRecoveryCardId(match.id);
     onSelectCard(match.id);
     onJumpHandled?.();
-  }, [jumpRequest, snapshot.cards, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
+  }, [jumpRequest, snapshot.cards, selectedCardId, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
 
   const lastActiveCardRef = useRef<InboxCard | null>(null);
   const prevFilteredIdsRef = useRef<Set<string>>(new Set());
