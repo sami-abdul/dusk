@@ -39,6 +39,7 @@ import {
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
@@ -122,7 +123,7 @@ import {
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
 import {
-  createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
+  createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, StartProblem } from './start-checks.js';
@@ -607,8 +608,10 @@ export async function createApp(opts?: {
       'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
     >
   > & {
-    /** Stand-ins for the machine check's GitHub CLI and agent app files, for tests. */
-    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles'>;
+    /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
+    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles' | 'computer'>;
+    /** Whether a connect starts a sync. On with the timer. Tests that fake every outside service turn it on. */
+    syncOnConnect?: boolean;
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
   whatsapp?: {
@@ -617,6 +620,8 @@ export async function createApp(opts?: {
     env?: NodeJS.ProcessEnv;
     executablePath?: string;
   };
+  /** The process a restart from the page starts again. Tests replace parts of it. */
+  restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
@@ -1652,6 +1657,8 @@ export async function createApp(opts?: {
     capabilities: hostAdapters.capabilities(),
     ...(build ? { build } : {}),
   }));
+
+  registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
   // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
   app.post('/api/auth/session', async (req, reply) => {
@@ -4486,6 +4493,11 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
+  const toolReads = new ToolReads({
+    generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
+    openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
+    trackerItems: () => store.listTrackerItems(),
+  });
   const connectorRuntime = createConnectorRuntime({
     db: store.db,
     vaultDir:
@@ -4509,18 +4521,31 @@ export async function createApp(opts?: {
       sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a tracker disconnect failed'));
       trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
     },
+    // What waits in a tool comes in when it is connected, not at the next timed sync.
+    onConnected: (connectorId) => {
+      if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
+      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a connect failed'));
+      if (connectorId !== 'linear' && connectorId !== 'plane') return;
+      // The account may take over from another one, whose rows must not stay in open windows.
+      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker connect failed'));
+    },
     setup: {
-      t3: { agentMcpServers: () => environments.localAgentMcpServers(), online: () => environments.localOnline() },
+      read: (id) => toolReads.of(id),
       // Whether the file has a key, never the key: the connector keeps reading it from the file.
       settingsFileHasKey: (id) =>
         id === 'linear'
           ? Boolean(readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']))
           : Boolean(readEnvValue(config.planeEnvFile, ['PLANE_API_KEY'])),
+      // Plane's address and workspace are in the settings, not in plane.env. Without them the key reads nothing.
+      settingsFileUsable: (id) => id === 'linear' || Boolean(config.planeBaseUrl && config.planeWorkspaceSlug),
       ...opts?.connectors?.setup,
     },
   });
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
+  // An account that waits for a new sign-in keeps its items, as after any other failed read.
+  config.trackerAccountLinked = (tracker) =>
+    !['disconnected', 'disabled'].includes(connectorRuntime.connectorStore.getConnector(tracker)?.status ?? 'disconnected');
   // Every connect and Disconnect moves this on; a tracker read or change checks it before each request.
   config.trackerAccessGeneration = (tracker) => connectorRuntime.connectorStore.getGeneration(tracker);
   config.trackerDisconnects = (tracker) => connectorRuntime.connectorStore.getDisconnectCount(tracker);
@@ -4546,6 +4571,7 @@ export async function createApp(opts?: {
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
+  sync.toolReads = toolReads;
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
@@ -4630,6 +4656,9 @@ export async function createApp(opts?: {
   return { app, store, sync, config, environments };
 }
 
+/** How long the process may live on after an orderly close before it ends itself. */
+const STOP_LIMIT_MS = 3_000;
+
 export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   let closing = false;
   const shutdown = async () => {
@@ -4644,6 +4673,11 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
       process.off('SIGHUP', shutdown);
+      // Node.js ends only once every file open has returned, and macOS can hold one for as long as its
+      // own question about it stays on the screen. Everything is closed and stored by now. It waits
+      // twice, since a computer that sleeps or stalls can use up one wait without this process running.
+      const end = () => process.kill(process.pid, 'SIGKILL');
+      setTimeout(() => setTimeout(end, STOP_LIMIT_MS / 2).unref(), STOP_LIMIT_MS / 2).unref();
     }
   };
   process.on('SIGTERM', shutdown);

@@ -1,9 +1,11 @@
 import { BRAND, machineClusterId } from '@dusk/shared';
-import { act, useState } from 'react';
+import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
-import { ConnectPanel } from '../../connectors/ConnectPanel';
-import { ConnectorsStep, type ConnectorsStepApi } from '../ConnectorsStep';
+import { ToolList } from '../../connectors/ToolRow';
+import type { Tools, ToolsApi } from '../../connectors/useTools';
+import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
+import { ConnectorsStep, PREVIEW_TEXT, whatsappPlace } from '../ConnectorsStep';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { idleScan, candidateChoice, type ScanState } from '../import-plan';
 import { MobilePairDialog, MobilePairPill } from '../MobilePairPill';
@@ -306,102 +308,83 @@ describe('screen 4: connectors', () => {
     id: 'linear', name: 'Linear', blurb: 'Issues assigned to you and due', sendPolicy: 'read_only',
     status: 'disconnected', authMode: null, accountLabel: null, methods: ['api_key'],
     apiKey: { fields: [{ id: 'apiKey', label: 'Personal API key', secret: true, placeholder: 'lin_api_…' }], helpUrl: 'https://linear.app/settings/account/security', helpText: 'Make a key.' },
-    ghLogin: null, usedBy: [], ...patch,
+    ghLogin: null, usedBy: [], intake: null, ...patch,
   });
+  const github = (patch: Partial<ConnectorSetupService> = {}) =>
+    service({ id: 'github', name: 'GitHub', methods: ['gh_cli', 'api_key'], ghLogin: 'dana-reyes', ...patch });
   const setupOf = (services: ConnectorSetupService[], patch: Partial<ConnectorSetupResponse> = {}): ConnectorSetupResponse => ({
-    services, plan: [{ source: 'gh_cli', label: 'GitHub CLI', detail: 'Runs gh auth status.' }], lastCheck: null, t3Reachable: false, ...patch,
+    services, scanDue: false, computer: { name: 'Studio', mac: true },
+    lastCheck: { checkedAt: 'now', sources: [{ source: 'gh_cli', label: 'GitHub CLI', state: 'found', summary: 'Signed in as dana-reyes' }] },
+    ...patch,
   });
 
-  async function mountConnectors(api: ConnectorsStepApi, mode: 'first-run' | 'preview' = 'first-run') {
+  async function mountConnectors(services: ConnectorSetupService[], patch: Partial<ConnectorSetupResponse> = {}, mode: OnboardingMode = 'first-run') {
+    const scanned = setupOf([github(), ...services.filter((s) => s.id !== 'github')]);
+    const api: ToolsApi = {
+      getSetup: vi.fn(async () => setupOf(services, patch)), runMachineCheck: vi.fn(async () => scanned),
+      connect: vi.fn(), revoke: vi.fn(), startOAuth: vi.fn(),
+    };
     const onContinue = vi.fn();
     const screen = await mount(() => ConnectorsStep({ mode, touch: false, onContinue, onBack: vi.fn(), api }));
     await settle();
-    return { screen, onContinue };
+    const slot = () => byType(screen.view(), ToolList).slot as { before: string | null; node: ReactNode };
+    const whatsapp = () => byType(slot().node, WhatsAppSetupRow);
+    return { screen, onContinue, api, slot, whatsapp };
   }
 
-  it('lists every service with its own Connect, the new line, and no disk promise', async () => {
-    const api: ConnectorsStepApi = {
-      getSetup: vi.fn(async () => setupOf([service(), service({ id: 'github', name: 'GitHub', methods: ['api_key'] })])),
-      runMachineCheck: vi.fn(), connect: vi.fn(), startOAuth: vi.fn(),
-    };
-    const { screen } = await mountConnectors(api);
-    const html = screen.markup();
-    expect(html).toContain("Pull requests, issues and email that need you show up next to your agents&#x27; asks.");
-    expect(html).not.toContain('never sweeps your disk');
-    expect(html).not.toContain('No MCP servers are paired in T3 yet');
-    expect(hasAttr(screen.view(), 'data-onb-connect', 'linear')).toBe(true);
-    expect(hasAttr(screen.view(), 'data-onb-connect', 'github')).toBe(true);
-    // Before pairing, the screen says Dusk cannot ask T3, not that T3 has nothing.
-    expect(hasAttr(screen.view(), 'data-onb-t3-note', true)).toBe(true);
-    expect(api.runMachineCheck).not.toHaveBeenCalled();
-  });
-
-  it('runs the machine check only when pressed', async () => {
-    const checked = setupOf([service()], {
-      lastCheck: { checkedAt: 'now', ghLogin: null, mcpServers: [], settingsFileServices: [],
-        sources: [{ source: 'gh_cli', label: 'GitHub CLI', state: 'none', summary: 'Installed, but not signed in.' }] },
-    });
-    const api: ConnectorsStepApi = {
-      getSetup: vi.fn(async () => setupOf([service()])), runMachineCheck: vi.fn(async () => checked), connect: vi.fn(), startOAuth: vi.fn(),
-    };
-    const { screen } = await mountConnectors(api);
-    expect(hasAttr(screen.view(), 'data-onb-check-plan', true)).toBe(true);
-    await click(byAttr(screen.view(), 'data-onb-run-check', true));
-    await settle();
+  it('scans by itself, and tells one story on both sides', async () => {
+    const { screen, api } = await mountConnectors([service(), service({ id: 'github', name: 'GitHub' })], { scanDue: true, lastCheck: null });
     expect(api.runMachineCheck).toHaveBeenCalledTimes(1);
-    expect(screen.markup()).toContain('Installed, but not signed in.');
+    const html = screen.markup();
+    // On the left by name, and on the right with the button that uses what was found.
+    expect(html).toContain('data-onb-found="github"');
+    expect(html).toContain('Signed in to GitHub as dana-reyes');
+    expect(html).toContain('Use this sign-in');
+    expect(html).toContain('Pull requests, issues and messages that need you show up next to your agents&#x27; asks.');
+    expect(html).toContain('Connect any of these now or later in Settings.');
+    // Nothing on this screen speaks of what T3 let Dusk read.
+    expect(html).not.toContain('T3');
   });
 
-  it('connects with a pasted key on the spot and shows it connected', async () => {
-    const connect = vi.fn(async () => ({ ok: true as const, service: service({ status: 'connected', authMode: 'api_key', accountLabel: 'me@example.test' }) }));
-    const api: ConnectorsStepApi = { getSetup: vi.fn(async () => setupOf([service()])), runMachineCheck: vi.fn(), connect, startOAuth: vi.fn() };
-    const { screen } = await mountConnectors(api);
-    await click(byAttr(screen.view(), 'data-onb-connect', 'linear'));
-    await call(byType(screen.view(), ConnectPanel).onConnect, { method: 'api_key', values: { apiKey: 'lin_api_test' } });
-    await settle();
-    expect(connect).toHaveBeenCalledWith('linear', { method: 'api_key', values: { apiKey: 'lin_api_test' } });
-    expect(screen.markup()).toContain('Connected as me@example.test');
+  it('names the computer Dusk runs on when the page is open somewhere else', async () => {
+    const found = [github()];
+    expect((await mountConnectors(found)).screen.markup()).toContain('Found on Studio');
+    win.location = { ...win.location, hostname: '127.0.0.1' } as typeof win.location;
+    expect((await mountConnectors(found)).screen.markup()).toContain('Found on this Mac');
+  });
+
+  it('counts the connected tools, WhatsApp with them', async () => {
+    const { screen, whatsapp } = await mountConnectors([github({ status: 'connected', authMode: 'gh_cli', accountLabel: 'dana-reyes' }), service()]);
     expect(screen.markup()).toContain('1 connected');
+    expect(screen.markup()).not.toContain('Connect any of these now or later in Settings.');
+    await call(whatsapp().onConnectedChange, true, false);
+    expect(screen.markup()).toContain('2 connected');
   });
 
-  it('offers the GitHub CLI sign-in the check found, and says when nothing works yet', async () => {
-    const connect = vi.fn(async () => ({ ok: true as const, service: service({ id: 'github', name: 'GitHub', status: 'connected', authMode: 'gh_cli', accountLabel: 'octocat' }) }));
-    const api: ConnectorsStepApi = {
-      getSetup: vi.fn(async () => setupOf([
-        service({ id: 'github', name: 'GitHub', methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' }),
-        service({ id: 'outlook-zoho', name: 'Outlook / Zoho Mail', methods: [], apiKey: null }),
-      ])),
-      runMachineCheck: vi.fn(), connect, startOAuth: vi.fn(),
-    };
-    const { screen } = await mountConnectors(api);
-    await click(byAttr(screen.view(), 'data-onb-connect', 'outlook-zoho'));
-    expect(screen.markup()).toContain('Sign-in for Outlook / Zoho Mail is not available yet.');
-    await click(byAttr(screen.view(), 'data-onb-connect', 'github'));
-    expect(screen.markup()).toContain('Use the GitHub CLI, signed in as octocat');
-    await call(byType(screen.view(), ConnectPanel).onConnect, { method: 'gh_cli' });
-    await settle();
-    expect(connect).toHaveBeenCalledWith('github', { method: 'gh_cli' });
-    expect(screen.markup()).toContain('Connected as octocat through the GitHub CLI');
+  it('gives WhatsApp its place: after Slack, or on top when it was connected before', async () => {
+    const places = (['github', 'slack', 'missive'] as const).map((id) => ({ id, state: id === 'github' ? ('connected' as const) : ('not_connected' as const) }));
+    expect(whatsappPlace(places, false)).toBe('missive');
+    expect(whatsappPlace(places, true)).toBe('github');
+    // Missive is connected and stands on top, so WhatsApp ends the list.
+    expect(whatsappPlace([{ id: 'missive', state: 'connected' }, { id: 'slack', state: 'not_connected' }], false)).toBeNull();
+    const { slot, whatsapp } = await mountConnectors([service({ id: 'slack', name: 'Slack' }), service({ id: 'missive', name: 'Missive' })]);
+    // Connected in this row now: it stays where it stands.
+    await call(whatsapp().onConnectedChange, true, false);
+    expect(slot().before).toBe('missive');
+    await call(whatsapp().onConnectedChange, true, true);
+    expect(slot().before).toBe('slack');
   });
 
-  it('connects nothing in a replay of setup', async () => {
-    const connect = vi.fn();
-    const startOAuth = vi.fn();
-    const api: ConnectorsStepApi = {
-      getSetup: vi.fn(async () => setupOf([service({ id: 'github', name: 'GitHub', methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' })])),
-      runMachineCheck: vi.fn(), connect, startOAuth,
-    };
-    const { screen } = await mountConnectors(api, 'preview');
-    await click(byAttr(screen.view(), 'data-onb-connect', 'github'));
-    await call(byType(screen.view(), ConnectPanel).onConnect, { method: 'gh_cli' });
-    await settle();
-    expect(connect).not.toHaveBeenCalled();
-    expect(screen.markup()).toContain('This is a preview, so nothing is saved here.');
+  it('connects nothing in a replay of setup, and says where to do it', async () => {
+    const { screen, api, whatsapp } = await mountConnectors([github()], {}, 'preview');
+    await call((byType(screen.view(), ToolList).tools as Tools).connect, github(), { method: 'gh_cli' });
+    expect(api.connect).not.toHaveBeenCalled();
+    expect(screen.markup()).toContain(PREVIEW_TEXT);
+    expect(whatsapp().previewText).toBe(PREVIEW_TEXT);
   });
 
-  it('continues with nothing connected', async () => {
-    const api: ConnectorsStepApi = { getSetup: vi.fn(async () => setupOf([service()])), runMachineCheck: vi.fn(), connect: vi.fn(), startOAuth: vi.fn() };
-    const { screen, onContinue } = await mountConnectors(api);
+  it('continues with nothing connected, also while the scan runs', async () => {
+    const { screen, onContinue } = await mountConnectors([service()], { scanDue: true, lastCheck: null });
     await click(byAttr(screen.view(), 'data-onb-continue', true));
     expect(onContinue).toHaveBeenCalledTimes(1);
   });

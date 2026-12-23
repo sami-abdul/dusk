@@ -1,11 +1,11 @@
 import type { NeedsOperatorItem, Priority, TrackerItem } from '../types.js';
-import { parseDeadlineToIso } from './t3.js';
+import { endOfPersonDay } from '../person-time.js';
 
 /**
  * What a tracker triage card says about a workspace's due items, in the order given. The sync builds
  * each day's card from it, and a card that keeps only some of its items is written again from it.
  */
-export function trackerTriageContent(list: readonly TrackerItem[], nowIso: string) {
+export function trackerTriageContent(list: readonly TrackerItem[]) {
   const overdueCount = list.filter((x) => x.isOverdue).length;
   const hasUrgent = list.some((x) => x.priority === 'urgent');
   const hasHigh = list.some((x) => x.priority === 'high');
@@ -17,7 +17,7 @@ export function trackerTriageContent(list: readonly TrackerItem[], nowIso: strin
     hasDefault: false,
     reversible: false,
     deadlinePkt: x.dueDate,
-    deadlineAt: parseDeadlineToIso(x.dueDate, nowIso),
+    deadlineAt: endOfPersonDay(x.dueDate),
   }));
   return {
     priority,
