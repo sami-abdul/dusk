@@ -57,9 +57,18 @@ describe('The page for somebody who is not let in', () => {
 
   it('names the visitor their own login and the line that would let it in', () => {
     const html = page({ asksForToken: false, login: 'sam@example.com' });
-    expect(html).toContain('>sam@example.com</strong>');
+    expect(words(html)).toContain('Let sam@example.com in without a code');
     expect(html).toContain('&quot;tailscaleUsers&quot;: [&quot;sam@example.com&quot;]');
     expect(html).toContain('Try again');
+  });
+
+  it('says how to start it again instead of asking for a restart', () => {
+    const html = page({ asksForToken: false, login: 'sam@example.com' });
+    expect(html).toContain('>sh scripts/start.sh</code>');
+    expect(html).toContain('>scripts/keep-running.sh install</code>');
+    for (const lock of [{ asksForToken: false, login: 'sam@example.com' }, { asksForToken: false, login: null }, { asksForToken: true, login: null }]) {
+      expect(page(lock)).not.toMatch(/restart/i);
+    }
   });
 
   it('writes a login with quotes and markup in it as text', () => {
