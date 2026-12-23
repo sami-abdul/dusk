@@ -10,6 +10,7 @@ import type {
   TrackerSnapshot, WorkspaceDefinition,
 } from '../types.js';
 import { listContexts } from '../contexts/service.js';
+import { personToday } from '../person-time.js';
 import type { TrackerWorkspace } from '../workstreams/sources.js';
 
 type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
@@ -435,7 +436,7 @@ describe('tracker issues a hidden context claims', () => {
       workspace('services', 'Studio: Services', { context: 'Studio', trackerSources: ['linear'], linearProjects: ['Invoices'] }),
     ], { linearEnvFile: file('linear.env') });
     await restart();
-    const due = new Date(Date.now() + 5 * 3_600_000).toISOString().slice(0, 10);
+    const due = personToday();
     const issue = (key: string, projectId: string, projectName: string) => ({
       id: key, identifier: key, title: `${key} private title`, dueDate: due, priority: 2, url: null,
       updatedAt: minutesAgo(30), state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
@@ -552,7 +553,8 @@ describe('background work of a hidden context', () => {
     await server.sync.syncNow();
     await setHidden('Studio', true);
     askInThread('t-services', 'services rollout', 'Which region goes first?');
-    expect(await server.sync.syncT3Fast()).toMatchObject({ ran: true, snapshot: { cards: [], workstreams: [] } });
+    expect(await server.sync.syncT3Fast()).toMatchObject({ ran: true });
+    expect(server.sync.buildSnapshot()).toMatchObject({ cards: [], workstreams: [] });
     expect(collected('services')).toMatchObject({
       cards: [['decision', 'open', expect.stringContaining('Which region')]],
       workstreams: [['services rollout', 'needs_you', 1]],

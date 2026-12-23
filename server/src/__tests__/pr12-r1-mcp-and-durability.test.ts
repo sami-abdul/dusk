@@ -909,7 +909,7 @@ if (args[0] === 'mcp' && args.includes('--json')) {
     expect(store.listCards('open')).toHaveLength(1);
   });
 
-  it.each(['SIGTERM', 'SIGINT'] as const)('revokes the issued session before exiting on %s', async (signal) => {
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('revokes the issued session before exiting on %s', async (signal) => {
     // An install already in use may ask T3 for the catalog. Its T3 folder is empty and it has no t3
     // command, so starting it reaches no real T3.
     const dbPath = file('in-use.sqlite');
@@ -1130,7 +1130,7 @@ describe('sync reconciliation', () => {
     expect(after.updatedAt).not.toBe(before.updatedAt);
     expect(pass.changedThreadIds).toContain(threadId);
     expect(listener).toHaveBeenCalledOnce();
-    expect(listener.mock.calls[0][0].cards[0]).toMatchObject({
+    expect(sync.buildSnapshot().cards[0]).toMatchObject({
       id: input.id, updatedAt: after.updatedAt, items: [{ context: 'New detail' }],
     });
   }, 15_000);

@@ -65,6 +65,7 @@ export const needsOperatorItemSchema = z.object({
   context: nullableText.optional(),
   defaultAction: z.string(),
   hasDefault: z.boolean().optional(),
+  defaultNote: nullableText.optional(),
   reversible: z.boolean(),
   sensitive: z.boolean().optional(),
   deadlinePkt: nullableText,
@@ -446,6 +447,7 @@ export const healthResponseSchema = z.object({
   syncedAt: z.string(),
   authRequired: z.boolean(),
   capabilities: hostCapabilitiesSchema.optional(),
+  build: z.string().optional(),
 }) satisfies z.ZodType<HealthResponse>;
 
 // ---- Requests that act on cards and drafts ----
