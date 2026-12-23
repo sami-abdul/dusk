@@ -871,10 +871,26 @@ describe('the fingerprint and kept answers stay honest', () => {
     server!.store.updateCardStatus(card.id, 'hidden', { resolutionNote: 'hidden_by_operator' });
     await drop();
     expect(await list('Which region?')).toMatchObject({ status: 'hidden', resolutionNote: 'hidden_by_operator' });
+    // A snooze without a time lasts until the person opens the card.
+    server!.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: null });
+    await drop();
+    expect(await list('Which region?')).toMatchObject({ status: 'snoozed', snoozedUntil: null });
     // Another question under the same item is news, and shows at once.
     server!.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: until });
     await drop();
     expect(await list('Which country?')).toMatchObject({ status: 'open', snoozedUntil: null });
+    // A rule hides it while the rule is there, and no longer.
+    const rule = server!.store.addRule({
+      ruleType: 'suppress', matchField: 'keyword', matchValue: 'Which country', priorityOverride: null, reason: 'Not mine', active: true,
+    });
+    server!.sync.reapplyRules();
+    expect(server!.store.getCardById(card.id)?.status).toBe('hidden');
+    await drop();
+    expect(await list('Which country?')).toMatchObject({ status: 'hidden', resolutionNote: 'suppressed_by_rule' });
+    await drop();
+    server!.store.deleteRule(rule.id);
+    server!.sync.reapplyRules();
+    expect(await list('Which country?')).toMatchObject({ status: 'open', resolutionNote: null });
   });
 
   it('opens a removed question whose snooze ended while T3 did not list it', async () => {

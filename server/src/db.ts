@@ -1065,7 +1065,7 @@ export class Store {
       const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
       const previousRequest = existing.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
-      const closedRequest = input.status === 'open' && existing.status === 'done' && previousRequest && nextRequest;
+      const closedRequest = existing.status === 'done' && previousRequest && nextRequest;
       const requestDiffers = closedRequest && (
         previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
         previousRequest.questionsHash !== nextRequest.questionsHash ||
@@ -1075,14 +1075,16 @@ export class Store {
         computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
           computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
       );
-      // A request closed because its row was gone comes back when T3 lists it as active again.
-      const replacedRequest = closedRequest && (requestDiffers || existing.resolutionNote === 't3_request_removed');
-      // The same request returns as it was: hidden, or snoozed while its time has not come.
-      const before = replacedRequest && !requestDiffers
-        ? previousRequest?.before as { status?: CardStatus; snoozedUntil?: string | null; note?: string | null } | undefined
+      // A request closed because its row was gone comes back when T3 lists it as active again, and the
+      // same request as the person left it: hidden, or snoozed while its time has not come. Whether a
+      // rule hides it is for the rules of today, which the input already went through.
+      const wasRemoved = closedRequest && existing.resolutionNote === 't3_request_removed';
+      const replacedRequest = input.status === 'open' ? requestDiffers || wasRemoved : wasRemoved && input.status === 'hidden';
+      const before = wasRemoved && !requestDiffers && input.status === 'open'
+        ? previousRequest.before as { status?: CardStatus; snoozedUntil?: string | null; note?: string | null } | undefined
         : undefined;
-      const restored = before?.status === 'hidden' || (before?.status === 'snoozed' && Date.parse(before.snoozedUntil ?? '') > nowMs)
-        ? before : undefined;
+      const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
+        (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
       const isFreshT3AskEpisode =
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&

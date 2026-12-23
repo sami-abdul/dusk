@@ -778,6 +778,25 @@ describe('the third review of the draft question', { timeout: 60_000 }, () => {
     expect(asked.messageId).toBe(shaped('m-done-real'));
     expect(sends()).toEqual([]);
   });
+
+  it('finds a DONE with any space around it that the inbox reads past', async () => {
+    const draft = await draftServer();
+    seedMessage('m-done-spaced', 'th-run', 'assistant', 'Sent it myself.\n\n\ufeff\u2003DONE\u202f\nNeeds operator: nothing\nDefault: none', at(0), 'run-1');
+    bumpDbMtime(9000);
+    expect(expectAsked(await confirm(draft.id), 'done').messageId).toBe(shaped('m-done-spaced'));
+    expect(sends()).toEqual([]);
+  });
+
+  it('asks when more than a hundred later messages hold a DONE line and none of them closes with it', async () => {
+    const draft = await draftServer();
+    seedMessage('m-done-real', 'th-run', 'assistant', 'Sent it myself.\n\nDONE\nNeeds operator: nothing\nDefault: none', at(0), 'run-1');
+    for (let i = 1; i <= 101; i += 1) {
+      seedMessage(`m-log-${i}`, 'th-run', 'assistant', `Step ${i}:\n\n\`\`\`\nDONE\n\`\`\`\n\nRUNNING`, at(i * 10), 'run-1');
+    }
+    bumpDbMtime(9000);
+    expect(expectAsked(await confirm(draft.id), 'done').messageId).toBe(shaped('m-log-101'));
+    expect(sends()).toEqual([]);
+  });
 });
 
 describe('a draft confirmed from the Inbox', { timeout: 60_000 }, () => {
