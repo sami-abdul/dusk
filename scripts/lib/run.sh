@@ -11,7 +11,8 @@ if ! command -v node >/dev/null 2>&1; then
   echo "$app needs Node.js $least or newer, and there is none on this computer. Get it from https://nodejs.org, then run this again." >&2
   exit 1
 fi
-version=$(node -p process.versions.node)
+version=$(node -v)
+version=${version#v}
 if [ "${version%%.*}" -lt "$least" ]; then
   echo "$app needs Node.js $least or newer, and this is Node.js $version. Get the new one from https://nodejs.org, then run this again." >&2
   exit 1

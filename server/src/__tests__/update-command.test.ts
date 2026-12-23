@@ -38,8 +38,9 @@ describe('Installing', () => {
   it('names a port that is taken before it builds, and keeps another one', async (t) => {
     const product = await begin(t);
     const folder = product.get('archive');
-    const other = http.createServer().listen(product.port, '127.0.0.1');
+    const other = http.createServer();
     t.onTestFinished(() => void other.close());
+    await new Promise<void>((resolve) => other.listen(product.port, '127.0.0.1', resolve));
     const refused = await product.run(folder, 'install', '--yes');
     expect(refused.code).toBe(1);
     const free = /^Another program already uses port \d+\. Stop it, or use another port: sh scripts\/install\.sh --port (\d+)\n$/.exec(refused.out)?.[1];
@@ -352,10 +353,7 @@ describe('An update that is cut off', () => {
       product.release(2);
       const update = product.open(folder, 'update', '--yes');
       await update.says(line);
-      update.child.kill('SIGKILL');
-      terminal.child.kill('SIGKILL');
-      const pid = product.running(folder)?.pid;
-      if (pid) process.kill(pid, 'SIGKILL');
+      product.cutPower();
       await until(async () => !(await product.answers()), () => 'the server did not end');
 
       const again = product.open(folder, 'start');

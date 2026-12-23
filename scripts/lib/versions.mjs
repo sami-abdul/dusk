@@ -151,13 +151,17 @@ export function isAlive(pid) {
   }
 }
 
+/** The command line of a process, or nothing when it cannot be read. */
+const commandOf = async (pid) => fs.existsSync('/proc/self/cmdline')
+  ? fs.promises.readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')
+  : run('ps', ['-o', 'command=', '-p', String(pid)]).catch(() => '');
+
 /** Runs a command while no other one can change the same copy. */
 export async function alone(p, work) {
   fs.mkdirSync(p.versions, { recursive: true });
   const owner = Number(fs.existsSync(p.lock) && fs.readFileSync(p.lock, 'utf8'));
   // After a power cut the number can belong to any other program.
-  const busy = owner && isAlive(owner) && (await run('ps', ['-o', 'command=', '-p', String(owner)]).then((line) => /\.mjs/.test(line), () => true));
-  if (busy) throw new Stop('Another install or update of this copy is still running. Wait until it is done.');
+  if (owner && isAlive(owner) && /\.mjs/.test(await commandOf(owner))) throw new Stop('Another install or update of this copy is still running. Wait until it is done.');
   fs.rmSync(p.lock, { force: true });
   fs.writeFileSync(p.lock, String(process.pid), { flag: 'wx' });
   try {

@@ -9,7 +9,7 @@ import { BRAND } from '@dusk/shared/brand';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 let root: string;
 
-/** A copy of the scripts in a folder with a space in its name, with a stand-in for the built server. */
+/** A copy of the scripts in a folder with a space in its name. */
 beforeEach(() => {
   root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'start-command-')), 'my apps');
   for (const part of ['package.json', 'packages/shared/src/brand.ts', 'scripts']) fs.cpSync(path.join(REPO, part), path.join(root, part), { recursive: true });
@@ -18,7 +18,11 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(path.dirname(root), { recursive: true, force: true }));
 
-const server = (code: string) => fs.writeFileSync(path.join(root, 'server', 'dist', 'start.js'), code);
+/** What a finished build leaves, with a stand-in for the server. */
+function built(server: string): void {
+  fs.writeFileSync(path.join(root, 'server', 'dist', 'start.js'), server);
+  fs.writeFileSync(path.join(root, 'server', 'dist', 'build.json'), JSON.stringify({ id: 'one' }));
+}
 
 function run(...args: string[]): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
@@ -27,26 +31,20 @@ function run(...args: string[]): Promise<{ code: number; out: string }> {
     });
   });
 }
-const build = async () => {
-  await run('scripts/build-stamp.mjs', 'begin');
-  await run('scripts/build-stamp.mjs', 'done');
-};
 const start = () => run('scripts/start.mjs');
 
 describe('pnpm start', () => {
   it('tells the server which process started it, and ends with its code', async () => {
-    server("console.log(Number(process.env.COMMAND_INBOX_PARENT) === process.ppid); process.exit(7);");
-    await build();
+    built("console.log(Number(process.env.COMMAND_INBOX_PARENT) === process.ppid); process.exit(7);");
     expect(await start()).toEqual({ code: 7, out: 'true\n' });
   });
 
   it('waits for the server to close when it is told to stop', async () => {
-    server(`
+    built(`
       process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit(3); }, 100));
       setInterval(() => {}, 1000);
       console.log('up');
     `);
-    await build();
     const parent = spawn(process.execPath, ['scripts/start.mjs'], { cwd: root });
     let out = '';
     parent.stdout.on('data', (part) => {
@@ -57,17 +55,18 @@ describe('pnpm start', () => {
     expect({ code, out }).toEqual({ code: 3, out: 'up\nclosed\n' });
   });
 
-  it('says what to do in one line when there is no build, or one that did not finish', async () => {
+  it('says what to do in one line when there is no build', async () => {
     expect(await start()).toEqual({ code: 1, out: `${BRAND.name} is not built yet. Run: sh scripts/install.sh\n` });
-    server('');
-    await build();
-    expect(await start()).toEqual({ code: 0, out: '' });
+  });
+
+  it('says so when the last build did not finish', async () => {
+    built('');
     await run('scripts/build-stamp.mjs', 'begin');
     expect(await start()).toEqual({ code: 1, out: `The last build of ${BRAND.name} did not finish. Run pnpm build, then start it again.\n` });
   });
 
   it('says so when the packages are not installed, before a build and before a start', async () => {
-    server('');
+    built('');
     fs.rmSync(path.join(root, 'web', 'node_modules'), { recursive: true });
     const line = `The packages ${BRAND.name} needs are not installed. Run pnpm install, then pnpm build.\n`;
     expect(await start()).toEqual({ code: 1, out: line });
@@ -90,10 +89,10 @@ describe('pnpm start', () => {
   });
 
   it('gives every build its own id', async () => {
-    const id = () => JSON.parse(fs.readFileSync(path.join(root, 'server', 'dist', 'build.json'), 'utf8')).id;
-    await build();
-    const first = id();
-    await build();
-    expect(id()).not.toBe(first);
+    const build = async () => {
+      await run('scripts/build-stamp.mjs', 'done');
+      return JSON.parse(fs.readFileSync(path.join(root, 'server', 'dist', 'build.json'), 'utf8')).id;
+    };
+    expect(await build()).not.toBe(await build());
   });
 });

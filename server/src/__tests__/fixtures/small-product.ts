@@ -102,9 +102,9 @@ export class SmallProduct {
     fs.mkdirSync(path.join(this.home, '.config', 'command-inbox'), { recursive: true });
     fs.symlinkSync(process.execPath, path.join(bin, 'node'));
     const program = (name: string, command: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
-    program('pnpm', `exec '${process.execPath}' '${STAND_INS}/pnpm.mjs' "$@"`);
+    program('pnpm', `exec sh '${STAND_INS}/pnpm.sh' "$@"`);
     for (const name of ['systemctl', 'launchctl', 'journalctl']) {
-      program(name, system === 'none' ? 'exit 1' : `exec '${process.execPath}' '${STAND_INS}/service-manager.mjs' ${name} "$@"`);
+      program(name, system === 'none' ? 'exit 1' : `exec sh '${STAND_INS}/service-manager.sh' ${name} "$@"`);
     }
   }
 
@@ -185,7 +185,7 @@ export class SmallProduct {
 
   /** Starts a command that goes on, and ends it when the test does. */
   open(folder: string, command: string, ...args: string[]): { child: ChildProcess; out: () => string; says: (text: string) => Promise<void>; ended: Promise<number> } {
-    const child = spawn('sh', [`scripts/${command}.sh`, ...args], { cwd: folder, env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('sh', [`scripts/${command}.sh`, ...args], { cwd: folder, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     this.children.push(child);
     let out = '';
     child.stdout!.on('data', (part) => (out += part));
@@ -216,19 +216,27 @@ export class SmallProduct {
     return fetch(`http://127.0.0.1:${this.port}/api/health`).then((answer) => answer.ok, () => false);
   }
 
+  /** Ends every terminal with all that runs in it, the way a power cut does. */
+  cutPower(): void {
+    for (const child of this.children) kill(-child.pid!);
+  }
+
   async end(): Promise<void> {
-    for (const child of this.children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    this.cutPower();
     for (const name of fs.existsSync(this.state) ? fs.readdirSync(this.state) : []) {
-      if (!/\.(manager|pid)$/.test(name)) continue;
-      try {
-        process.kill(Number(fs.readFileSync(path.join(this.state, name), 'utf8')), 'SIGKILL');
-      } catch {
-        // It ended by itself.
-      }
+      if (/\.(manager|pid)$/.test(name)) kill(Number(fs.readFileSync(path.join(this.state, name), 'utf8')));
     }
     this.web?.close();
     this.web?.closeAllConnections();
     fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function kill(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // It ended by itself.
   }
 }
 
