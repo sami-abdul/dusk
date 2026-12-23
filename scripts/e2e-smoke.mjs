@@ -919,6 +919,11 @@ async function main() {
       await goTo('settings');
       await waitText('Quiet hours', 'alerts in Settings');
       check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
+
+      await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
+      await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
+      check((await text('[data-update-command]')).includes('sh scripts/update.sh'), 'About names the command for an update');
+      check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
     // ── 12. Phone layout ──

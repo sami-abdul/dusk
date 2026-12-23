@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Clock,
   History,
+  Info,
   Loader2,
   Network,
   Play,
@@ -50,12 +51,17 @@ const ConnectorsView = lazy(() =>
   import('@/components/connectors/ConnectorsView').then((m) => ({ default: m.ConnectorsView }))
 );
 
+const AboutSection = lazy(() =>
+  import('@/components/settings/AboutSection').then((m) => ({ default: m.AboutSection }))
+);
+
 export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   general: 'Alerts, what your inbox shows, and the tidying that runs by itself.',
   connections: 'Manage the machines that feed your inbox.',
   connectors: 'Bring trackers, mail and chat into the inbox, each only after you agree to its access.',
+  about: 'Which version runs, how to update it, and the work of others in it.',
 };
 
 /** The section a `?tab=` link in the address names, when the view is shown on its own. */
@@ -564,7 +570,7 @@ export function AutomationSettingsView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenHealth && activeSection !== 'connections' && (
+              {onOpenHealth && activeSection !== 'connections' && activeSection !== 'about' && (
                 <Button
                   type="button"
                   size="compact"
@@ -600,10 +606,13 @@ export function AutomationSettingsView({
             size="compact"
             idPrefix="settings"
             aria-label="Settings sections"
+            // On a phone they take two lines, so that none is out of sight.
+            className="flex-wrap"
           >
             <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={SlidersHorizontal} data-settings-tab="general" />
             <TabsItem index={1} label="Connections" icon={Network} data-settings-tab="connections" />
             <TabsItem index={2} label="Connectors" icon={Plug} data-settings-tab="connectors" />
+            <TabsItem index={3} label="About" icon={Info} data-settings-tab="about" />
           </Tabs>
         </div>
 
@@ -617,6 +626,11 @@ export function AutomationSettingsView({
               hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
               onOpenHealth={onOpenHealth}
             />
+          </Suspense>
+        </TabsPanel>
+        <TabsPanel index={3} selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)} idPrefix="settings">
+          <Suspense fallback={<SettingsSkeleton />}>
+            <AboutSection serverStart={snapshot.serverBootId} />
           </Suspense>
         </TabsPanel>
         <TabsPanel
