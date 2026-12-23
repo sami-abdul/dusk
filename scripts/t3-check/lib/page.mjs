@@ -1,0 +1,62 @@
+/** Dusk in a browser, for what a person does there. */
+import path from 'node:path';
+import { openBrowser, sleep } from '../../lib/synthetic-app.mjs';
+
+/** The field for an answer: the composer, or the plain one that a card of a linked machine may have. */
+const FIELD = '[data-prompt-composer] textarea, article label textarea';
+
+export class Page {
+  constructor(browser, url, out) {
+    Object.assign(this, { browser, url, out });
+    /** What Dusk answered to the last answer a person sent. */
+    browser.cdp.on('Network.responseReceived', ({ response }) => {
+      if (new URL(response.url).pathname.endsWith('/reply')) this.status = response.status;
+    });
+  }
+
+  /** Chrome's first start on a busy machine can take longer than the helper waits, so it gets a second try. */
+  static async open(url, out) {
+    return new Page(await openBrowser().catch(() => openBrowser()), url, out);
+  }
+
+  /** Opens a card, types an answer and sends it. Returns the request the page made for that. */
+  async answer(cardId, text, name) {
+    const { cdp, navigate, requests } = this.browser;
+    const row = `[data-card-id="${cardId}"]`;
+    const find = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
+    this.status = undefined;
+    await navigate(`${this.url}/?view=inbox`);
+    await cdp.waitFor(find(row), 'the card in the list', 15_000);
+    await cdp.pointerClick(row);
+    await cdp.waitFor(find(FIELD), 'a field for the answer', 15_000);
+    await cdp.pointerClick(FIELD);
+    await cdp.type(text);
+    await cdp.waitFor(`${find(FIELD)}?.value === ${JSON.stringify(text)}`, 'the typed answer in the field');
+    await this.picture(`${name}-typed`);
+    if (await cdp.evalJs(`Boolean(${find('[data-prompt-composer] textarea')})`)) await cdp.press('Enter');
+    else {
+      await cdp.clickText('Review reply');
+      await sleep(300);
+      await cdp.clickText('Confirm and send');
+    }
+    for (let i = 0; i < 150 && !this.status; i++) await sleep(100);
+    await sleep(500);
+    await this.picture(`${name}-sent`);
+    const sent = requests.findLast((one) => one.path.endsWith('/reply') && JSON.stringify(one.body).includes(text));
+    if (!sent || !(this.status < 300)) throw new Error(`${sent ? `The answer was refused with ${this.status ?? 'no answer at all'}` : 'The page sent nothing'}. The card says:\n${await this.words()}`);
+    return sent;
+  }
+
+  /** What the open card says, or the whole page without one. */
+  words() {
+    return this.browser.cdp.evalJs(`(document.querySelector('[data-card-detail], article') ?? document.body).innerText.replace(/\\n{2,}/g, '\\n').slice(0, 1000)`);
+  }
+
+  picture(name) {
+    return this.browser.cdp.screenshot(path.join(this.out, `${name}.png`));
+  }
+
+  close() {
+    return this.browser.close();
+  }
+}
