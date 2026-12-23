@@ -12,7 +12,7 @@ An agent writes a draft, the operator sends it by hand and confirms it in Dusk, 
 ## What Changes
 
 - Every note to the agent names its draft: person, channel and the draft's own words.
-- One record per note, made before it is sent. A later try looks for the first one in T3 before it posts again, so nobody has to check the thread.
+- One record per note, made before it is sent. A later try looks for the first one in T3 before it posts again, and is the same request to T3, so nobody has to check the thread.
 - Comms sends its notes the way the Inbox does, over the connection to this device's T3 when there is one, and through the `t3` command otherwise.
 - The same change for the same draft gets the existing question, which shows the earlier request. A different change goes out.
 - A draft the operator was just asked about, or whose note failed, stays as it is for 30 minutes, with its card. An archived draft can still be confirmed or sent back, through the same check. Only a confirmed draft is refused.

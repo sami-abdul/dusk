@@ -60,6 +60,11 @@ function deviceName() {
 
 /** How long a pairing may take. The history reader's check inside it is bounded well below this. */
 export const PAIRING_MS = 15_000;
+/**
+ * How long T3 may still take a message it gave no answer to, such as while it hangs. The `t3` command
+ * cannot send the same request again, so for that time it would post a second message.
+ */
+const UNANSWERED_MS = 2 * 60_000;
 
 export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependencies) {
   const { config, sync } = deps;
@@ -81,6 +86,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
+  /** Requests to this device's T3 that went out over the connection without an answer, and when. */
+  const unanswered = new Map<string, number>();
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks);
   const login = new ConnectLogin();
@@ -690,27 +697,37 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /**
      * Posts into a thread of this device's T3. With `orCommand`, the `t3` command takes over when this
      * connection cannot reach the thread and has sent nothing: it is offline or slow, or the thread is
-     * settled, which leaves it off the list here while T3 still takes messages for it.
+     * settled, which leaves it off the list here while T3 still takes messages for it. T3 takes a
+     * `requestId` once, so a second try with the same one never posts twice.
      */
-    async localReply(id: string, text: string, { orCommand = false } = {}): ReturnType<typeof dispatchToT3Thread> {
+    async localReply(
+      id: string, text: string, { orCommand = false, requestId = randomUUID() as string } = {}
+    ): ReturnType<typeof dispatchToT3Thread> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
+      const byCommand = () => Date.now() - (unanswered.get(requestId) ?? 0) < UNANSWERED_MS
+        ? { ok: false, stdout: '', stderr: 'T3 does not answer right now. Wait a moment, then try again.', failedBeforeDelivery: true }
+        : dispatchToT3Thread(config, id, text);
       const adapter = hosts.get(config.t3EnvironmentId);
-      if (!adapter || adapter.status === 'compatibility') return dispatchToT3Thread(config, id, text);
+      if (!adapter || adapter.status === 'compatibility') return byCommand();
       if (adapter.status !== 'online' || !aggregate.lookup(adapter.host.id, id)) {
-        if (orCommand) return dispatchToT3Thread(config, id, text);
+        if (orCommand) return byCommand();
         return { ok: false, stdout: '', stderr: 'The local T3 thread is unavailable.', failedBeforeDelivery: true };
       }
       try {
         const result = await adapter.dispatch({
-          threadId: id, text, environmentId: adapter.host.id, requestId: randomUUID(), confirmed: true,
+          threadId: id, text, environmentId: adapter.host.id, requestId, confirmed: true,
         });
         return { ok: true, stdout: JSON.stringify(result), stderr: '' };
       } catch (error) {
-        if (error instanceof UnknownOutcome) return { ok: false, stdout: '', stderr: error.message };
+        if (error instanceof UnknownOutcome) {
+          for (const [request, at] of unanswered) if (Date.now() - at >= UNANSWERED_MS) unanswered.delete(request);
+          unanswered.set(requestId, Date.now());
+          return { ok: false, stdout: '', stderr: error.message };
+        }
         const status = error instanceof HostError ? error.status : 503;
         // 409 and 502 say no about this thread. The rest is about the connection, and the command can still try.
-        if (orCommand && status !== 409 && status !== 502) return dispatchToT3Thread(config, id, text);
+        if (orCommand && status !== 409 && status !== 502) return byCommand();
         const said = status === 503 ? 'T3 did not answer, so nothing was sent. Try again.' : (error as HostError).message;
         return { ok: false, stdout: '', stderr: said, failedBeforeDelivery: true };
       }

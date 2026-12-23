@@ -517,6 +517,12 @@ function matchesDraftRecipient(
     (expectedChannel === undefined || draftChannelKey(draft.channel) === draftChannelKey(expectedChannel));
 }
 
+/** The ID of the request that carries a note, the same for each try of one record. */
+function requestIdFor(record: string): string {
+  const hex = crypto.createHash('sha1').update(record).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 const uncertainConfirm = {
   error:
     'Previous T3 confirmation for this draft had an uncertain outcome. Check the thread, then use Retry T3 confirmation if the agent was not notified.',
@@ -810,6 +816,8 @@ export async function createApp(opts?: {
     return 'answered';
   }
 
+  type NoteTry = ReturnType<Store['draftNotes']>[number];
+
   /**
    * An earlier note about a draft, from Comms or from its card. `sent`: T3 has it, so another one
    * would be a repeat, and `told` says whether the operator heard that it went out. `missing`: a try
@@ -817,20 +825,22 @@ export async function createApp(opts?: {
    */
   type EarlierNote =
     | { state: 'sent'; id: string; messageId: string; told: boolean }
-    | { state: 'missing' }
+    | { state: 'missing'; open: NoteTry }
     | { state: 'unreadable' };
 
   async function earlierNote(threadId: string, note: DraftNote, words: string): Promise<EarlierNote | null> {
-    let missing = false;
+    let open: NoteTry | null = null;
     for (const row of store.draftNotes(note)) {
       const found = await findOwnT3Message(config, threadId, row, words);
       if (found?.live) return { state: 'sent', id: row.id, messageId: row.messageId ?? found.id, told: row.messageId !== null };
       // Without a history reader nothing can be looked up, so the operator is asked to check the thread.
       if (found === undefined && t3HistoryAvailable(config)) return { state: 'unreadable' };
-      if (!found && !row.messageId) missing = true;
+      if (!found && !row.messageId) open = row;
     }
-    return missing ? { state: 'missing' } : null;
+    return open && { state: 'missing', open };
   }
+
+  const openTry = (earlier: EarlierNote | null) => earlier?.state === 'missing' ? earlier.open : null;
 
   /** Keeps the message ID of a note that T3 turned out to have. */
   function keepNote({ id, messageId }: { id: string; messageId: string }): void {
@@ -842,23 +852,40 @@ export async function createApp(opts?: {
   }
 
   /**
-   * Posts a note about a draft. Its record comes first, so a later try can look for this one in T3
-   * whatever happens in between. Throws when the record cannot be made, and has posted nothing then.
+   * Posts into a thread. A note about a draft comes with its record, and with the earlier try of it that
+   * got no answer, if there is one. T3 may still take that try, so the note goes out as the same request,
+   * which T3 takes once.
    */
-  async function postDraftNote(threadId: string, words: string, note: DraftNote, clientRequestId?: string) {
-    const record = store.recordDispatchedReply(
+  async function postToThread(threadId: string, words: string, note?: { record: string; open: NoteTry | null }) {
+    const open = note?.open;
+    const res = await environments.localReply(threadId, words,
+      note && { orCommand: true, requestId: requestIdFor(note.record) });
+    let messageId = extractDispatchedMessageId(res.stdout);
+    // When T3 took the earlier try after all, the message has the ID of that one.
+    if (open && res.ok) messageId = (await findOwnT3Message(config, threadId, open, words))?.id ?? messageId;
+    // What became of the earlier try stays open, so a note that did not go out now is still uncertain.
+    const preDelivery = !open && res.failedBeforeDelivery === true && !res.timedOut && !messageId;
+    return { ...res, messageId, preDelivery };
+  }
+
+  /**
+   * Posts a note about a draft from Comms. Its record comes first, so a later try can look for this one
+   * in T3 whatever happens in between. Throws when the record cannot be made, and has posted nothing then.
+   */
+  async function postDraftNote(
+    threadId: string, words: string, note: DraftNote, open: NoteTry | null, clientRequestId?: string
+  ) {
+    const record = open?.id ?? store.recordDispatchedReply(
       threadId, null, hashReplyText(words), new Date().toISOString(), null, null, clientRequestId ?? null, note
     );
-    const res = await environments.localReply(threadId, words, { orCommand: true });
-    const messageId = extractDispatchedMessageId(res.stdout);
-    const preDelivery = !res.ok && res.failedBeforeDelivery === true && !res.timedOut && !messageId;
+    const res = await postToThread(threadId, words, { record, open });
     try {
-      if (preDelivery) store.deleteDispatchedReply(record);
-      else if (res.ok) store.finalizeDispatchedReply(record, messageId);
+      if (res.preDelivery) store.deleteDispatchedReply(record);
+      else if (res.ok) store.finalizeDispatchedReply(record, res.messageId);
     } catch (err) {
       console.warn('[comms] could not finish the record of a note T3 has:', err);
     }
-    return { ...res, preDelivery };
+    return res;
   }
 
   async function blockWaitingPrompt(
@@ -2338,7 +2365,7 @@ export async function createApp(opts?: {
               });
             }
           }
-          dispatchId = retry?.id ?? store.recordDispatchedReply(
+          dispatchId = retry?.id ?? openTry(prior)?.id ?? store.recordDispatchedReply(
             card.threadId,
             card.id,
             hashReplyText(finalMessage),
@@ -2376,9 +2403,10 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        const res = await environments.localReply(card.threadId, finalMessage, { orCommand: aboutSent !== null });
-        messageId = extractDispatchedMessageId(res.stdout);
-        const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
+        const res = await postToThread(card.threadId, finalMessage,
+          aboutSent ? { record: dispatchId, open: openTry(prior) } : undefined);
+        messageId = res.messageId;
+        const { preDelivery } = res;
         try {
           const recover = !res.ok && !preDelivery && !keptOpen && !body.confirmSent && card.kind !== 'outbound_draft';
           store.finalizeDispatchedReply(dispatchId, messageId, recover);
@@ -4198,7 +4226,7 @@ export async function createApp(opts?: {
         if (landed) keepNote(landed);
         else {
           if (!reserved) return reply.code(409).send(alreadyDispatched);
-          const res = await postDraftNote(draft.threadId, words, aboutChange, body.clientRequestId);
+          const res = await postDraftNote(draft.threadId, words, aboutChange, openTry(asked), body.clientRequestId);
           if (!res.ok) {
             recordFailedAttempt(commsRequestKey, res.preDelivery);
             store.holdDraft(item.id);
@@ -4275,7 +4303,7 @@ export async function createApp(opts?: {
             dispatchFailedBeforeDelivery: true,
           });
         }
-        const res = await postDraftNote(draft.threadId, words, aboutSent, body.clientRequestId);
+        const res = await postDraftNote(draft.threadId, words, aboutSent, openTry(prior), body.clientRequestId);
         if (!res.ok) {
           const { preDelivery } = res;
           recordFailedAttempt(commsRequestKey, preDelivery);

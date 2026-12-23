@@ -12,11 +12,15 @@ A confirm and a change request SHALL name the person, the channel and the draft'
 - **THEN** the agent gets the same words as from Comms
 
 ### Requirement: A Note Is Posted Once
-The server SHALL record a note before it sends it. Before a later try posts, the server SHALL look in T3 for the earlier one, by ID or by its exact words since that try, and SHALL finish without posting when it is there. A confirm from Comms and one from the Inbox SHALL share the record. After T3 has taken a note, the answer SHALL NOT say that the draft changed.
+The server SHALL record a note before it sends it. Before a later try posts, the server SHALL look in T3 for the earlier one, by ID or by its exact words since that try, and SHALL finish without posting when it is there. When it is not there, the later try SHALL be the same request to T3, so that T3 takes only one of them. A confirm from Comms and one from the Inbox SHALL share the record. After T3 has taken a note, the answer SHALL NOT say that the draft changed.
 
 #### Scenario: The first try landed after all
 - **WHEN** a change request ended in a timeout, T3 has the message, and the operator presses Retry
 - **THEN** the answer is a success and nothing is posted
+
+#### Scenario: Retry while T3 hangs
+- **WHEN** a confirm got no answer because T3 hangs, the operator presses Retry, and T3 goes on
+- **THEN** T3 has one message
 
 #### Scenario: A sync archives the draft while the note goes out
 - **WHEN** a sync archives the draft while T3 takes the confirm
@@ -64,6 +68,10 @@ A DONE from the agent that answers a note about a draft SHALL leave open every d
 
 #### Scenario: One of two confirmed
 - **WHEN** the operator confirms one of two drafts and the agent answers DONE
+- **THEN** the other draft and its card still wait
+
+#### Scenario: A sync was reading at the time
+- **WHEN** a sync began before that confirm and reads the DONE
 - **THEN** the other draft and its card still wait
 
 #### Scenario: Sent back, then confirmed

@@ -2647,6 +2647,34 @@ describe('A message to a thread of this device', () => {
     expect(commands()).toBe(0);
   });
 
+  it('sends a second try as the same command, which T3 takes once', async () => {
+    const { host, send } = await online();
+    const requestId = randomUUID();
+    for (let i = 0; i < 2; i++) expect(await send(row.id, 'Sent.', { requestId })).toMatchObject({ ok: true });
+    expect(await send(row.id, 'Sent.')).toMatchObject({ ok: true });
+    const [first, second, other] = host.state.sent.map((s) => s.commandId);
+    expect([first, second]).toEqual([requestId, requestId]);
+    expect(other).not.toBe(requestId);
+  });
+
+  it('keeps the command out for two minutes after a try without an answer, also once the connection is gone', async () => {
+    const { host, send, commands, machines } = await online();
+    const requestId = randomUUID();
+    host.state.loseSends = true;
+    expect((await send(row.id, 'Sent.', { orCommand: true, requestId })).failedBeforeDelivery).toBeFalsy();
+    host.drop();
+    await host.close();
+    await vi.waitFor(async () => expect((await machines())[0]?.status).not.toBe('online'), { timeout: 5000 });
+    expect(await send(row.id, 'Sent.', { orCommand: true, requestId })).toMatchObject({ ok: false, failedBeforeDelivery: true });
+    expect(commands()).toBe(0);
+    // Another message does not wait for this one, and this one does not wait for good.
+    expect(await send(row.id, 'Other words.', { orCommand: true })).toMatchObject({ ok: true });
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 2 * 60_000);
+    expect(await send(row.id, 'Sent.', { orCommand: true, requestId })).toMatchObject({ ok: true });
+    expect(commands()).toBe(2);
+  });
+
   it('takes the command when the connection never sent it, and only where the caller allows that', async () => {
     const { host, send, commands } = await online();
     // T3 stops answering while the thread is read, before anything goes out.

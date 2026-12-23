@@ -292,6 +292,45 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
     expect(inT3()).toHaveLength(1);
   });
 
+  it.each([
+    ['a confirm', (id: string, extra?: object) => confirm(id, { clientRequestId: 'try-1', ...extra })],
+    ['a change', (id: string, extra?: object) => revise(id, 'Shorter, please.', { clientRequestId: 'try-1', ...extra })],
+    ['a confirm on the card', (id: string, extra?: object) => confirmOnCard(id, { clientRequestId: 'try-1', ...extra })],
+  ])('sends %s again as the same request while T3 may still take the first one', async (_name, send) => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    const noAnswer = { ok: false, stdout: '', stderr: 'T3 did not answer.' };
+    const post = vi.spyOn(server.environments, 'localReply')
+      .mockResolvedValueOnce(noAnswer)
+      .mockResolvedValueOnce({ ...noAnswer, failedBeforeDelivery: true })
+      .mockImplementationOnce(async (_threadId, text) => {
+        // T3 goes on and has the first one now. It names the second one, which it did not take.
+        say('m-first', 'user', text, { at: new Date().toISOString() });
+        return { ok: true, stdout: JSON.stringify({ messageId: 'never-taken' }), stderr: '' };
+      });
+    expect((await send(draft.id)).json().dispatchFailedBeforeDelivery).toBe(false);
+    // What became of the first one is still open, also when the second try sent nothing.
+    expect((await send(draft.id, { confirmNotDelivered: true })).json().dispatchFailedBeforeDelivery).toBe(false);
+    expect((await send(draft.id, { confirmNotDelivered: true })).statusCode).toBe(200);
+    expect(post).toHaveBeenCalledTimes(3);
+    expect(new Set(post.mock.calls.map(([, , opts]) => opts!.requestId)).size).toBe(1);
+    expect(server.store.ownT3MessageIds('th-1')).toEqual([shaped('m-first')]);
+  });
+
+  it('gives a change that is asked for again on purpose a request of its own', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    const post = vi.spyOn(server.environments, 'localReply').mockImplementation(async (_threadId, text) => {
+      const id = `m-sent-${post.mock.calls.length}`;
+      say(id, 'user', text, { at: new Date().toISOString() });
+      return { ok: true, stdout: JSON.stringify({ messageId: shaped(id) }), stderr: '' };
+    });
+    expect((await revise(draft.id, 'Shorter, please.')).statusCode).toBe(200);
+    const { messageId } = (await revise(draft.id, 'Shorter, please.')).json().laterActivity;
+    expect((await revise(draft.id, 'Shorter, please.', { sendAnyway: messageId })).statusCode).toBe(200);
+    expect(new Set(post.mock.calls.map(([, , opts]) => opts!.requestId)).size).toBe(2);
+  });
+
   it('counts a confirm from the card that landed without an answer when the draft is confirmed in Comms', async () => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
