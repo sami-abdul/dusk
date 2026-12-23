@@ -4366,11 +4366,13 @@ export async function createApp(opts?: {
         return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
       }
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
-      const arrived = body.action === 'archive' && item.linkedReply && item.state === 'needs_reply' ? body.arrivedReply : undefined;
+      const arrived = body.action === 'archive' && item.linkedReply ? body.arrivedReply : undefined;
       try {
         store.transaction(() => {
-          if (arrived) store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
-          else store.updateCommsState(item.id, nextState);
+          if (arrived) {
+            // Closed meanwhile, by the account or from another tab: nobody asked to put it away
+            if (item.state === 'needs_reply') store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
+          } else store.updateCommsState(item.id, nextState);
           if (body.action === 'approved_sent' && item.threadId) {
             store.resolveConfirmedDraft(item);
           }

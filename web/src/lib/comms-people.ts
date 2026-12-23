@@ -443,7 +443,7 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     });
   }
   const answer = item.linkedReply?.answer;
-  if (answer && !out.some((message) => isOwn(message) && timeOf(message.sentAt) >= timeOf(answer.at) - CLOCK_SLACK_MS)) {
+  if (answer?.text.trim() && !out.some((message) => isOwn(message) && timeOf(message.sentAt) >= timeOf(answer.at) - CLOCK_SLACK_MS)) {
     placeByTime(out, { id: answerId(item.id), side: 'out', sender: 'You', sentAt: answer.at, text: answer.text, delivery: 'sent' });
   }
   return out;
@@ -458,7 +458,7 @@ function placeByTime(messages: ChatMessage[], message: ChatMessage): void {
 /** The message a point leads to when it names only the conversation: what was answered there, or else its first one. */
 export function firstShown(item: CommsItem): string | null {
   const said = buildCommsChat(item);
-  return (item.linkedReply?.answer ? said.findLast(isOwn) : said[0])?.id ?? null;
+  return ((item.linkedReply?.answer && said.findLast(isOwn)) || said[0])?.id ?? null;
 }
 
 /**

@@ -155,7 +155,7 @@ describe('names in a sentence', () => {
     const name = (name: string, kind: 'person' | 'group' = 'person') => shortName({ kind, name });
     expect(['Dana Reyes', 'Reyes, Dana', 'D. Reyes', 'Dana', 'dana@northwind.example', '+15550001111'].map((one) => name(one)))
       .toEqual(['Dana', 'Dana', 'D. Reyes', 'Dana', 'dana@northwind.example', '+15550001111']);
-    expect(name('Launch crew', 'group')).toBe('Launch crew');
+    expect(['Launch crew', '~Launch crew~'].map((one) => name(one, 'group'))).toEqual(['Launch crew', '~Launch crew~']);
     expect(['Maria van der Berg', 'Kofi from Harbor', 'dana reyes', 'Parcel notices'].map((one) => name(one)))
       .toEqual(['Maria', 'Kofi', 'dana', 'Parcel notices']);
     // In WhatsApp: a name they gave themselves, and a chat with neither a name nor a number

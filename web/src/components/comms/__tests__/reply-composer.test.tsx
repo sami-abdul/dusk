@@ -135,12 +135,12 @@ describe('a reply in a linked account', () => {
     expect(view.onSent).toHaveBeenCalledWith({ itemId: view.item.id, text: 'Looks good to me.', at });
     expect(readReplyLock(view.item.id)).toBeNull();
 
-    // The browser was closed since, and the words went with it
+    // Another tab, or this browser after it was closed, does not have the words
     lockReply(view.item.id, at);
     const later = await open(view.item);
     expect(withData(later.now(), 'data-locked-text')).toBeNull();
     await press(withData(later.now(), 'data-reply-arrived'));
-    expect(archive).toHaveBeenLastCalledWith(view.item.id, 'archive', undefined, asSeen);
+    expect(archive).toHaveBeenLastCalledWith(view.item.id, 'archive', undefined, { ...asSeen, arrivedReply: { text: '', at } });
   });
 
   it('lets go of its text once the account shows that it did arrive', async () => {

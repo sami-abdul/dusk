@@ -161,8 +161,9 @@ const SMALL_IN_NAMES = new Set(('af al av bin bint da das de del della den der d
  */
 export function shortName(person: Pick<CommsPerson, 'kind' | 'name'> & Partial<Pick<CommsPerson, 'conversations'>>): string {
   const { kind, conversations } = person;
+  if (kind === 'group') return person.name;
   const name = person.name.replace(/^~\s*(?=\S)/, '');
-  if (kind === 'group' || name.includes('@') || /^[+\d]/.test(name)) return name;
+  if (name.includes('@') || /^[+\d]/.test(name)) return name;
   if (conversations?.length && conversations.every((conversation) => conversation.kind === 'call')) return name;
   const words = name.split(/\s+/);
   // "Reyes, Dana" puts the first name last

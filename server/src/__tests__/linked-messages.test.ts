@@ -400,7 +400,7 @@ describe('linked mail and chat', () => {
     expect([conversation?.next, conversation?.archived]).toEqual(['them', undefined]);
   });
 
-  it('counts a reply that I found in the chat by hand as an answer, and puts nobody away for it', async () => {
+  it.each([['with its words', reply], ['without its words', '']])('counts a reply that I found in the chat by hand as an answer, %s', async (_case, words) => {
     const { store, sync, submit, connect, review, post } = await fixture();
     await connect('slack');
     await sync.syncNow(false);
@@ -412,12 +412,14 @@ describe('linked mail and chat', () => {
     });
     const { lastInboundAt } = store.getCommsById(sent.commsId)!;
     // A browser whose clock is behind cannot put the answer before the question
-    expect((await arrived({ text: reply, at: '2020-01-01T00:00:00.000Z' })).statusCode).toBe(200);
+    expect((await arrived({ text: words, at: '2020-01-01T00:00:00.000Z' })).statusCode).toBe(200);
+    // Another tab says the same once more
+    expect((await arrived({ text: '', at: new Date().toISOString() })).statusCode).toBe(200);
     await sync.syncNow(false);
     const stored = store.getCommsById(sent.commsId)!;
-    expect([Date.parse(stored.linkedReply!.answer!.at), stored.linkedReply!.answer!.text]).toEqual([Date.parse(lastInboundAt!), reply]);
+    expect([Date.parse(stored.linkedReply!.answer!.at), stored.linkedReply!.answer!.text]).toEqual([Date.parse(lastInboundAt!), words]);
     const { person, conversation } = findCommsPerson(sync.buildSnapshot().people!, sent.commsId)!;
-    expect([conversation?.next, conversation?.archived, person.lastLine?.fromYou]).toEqual(['them', undefined, true]);
+    expect([conversation?.next, conversation?.archived, person.lastLine?.fromYou]).toEqual(['them', undefined, words !== '']);
   });
 
   it('keeps independent mentions through unrelated posts and clears only the thread I answered', async () => {

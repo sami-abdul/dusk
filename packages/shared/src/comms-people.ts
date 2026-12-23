@@ -264,9 +264,8 @@ function lastLineOf(
   if (item.direction === 'outbound_draft') {
     return { fromYou: true, text: clipLine(withoutCodeMarks(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
   }
-  if (item.linkedReply?.answer) {
-    return { fromYou: true, text: clipLine(item.linkedReply.answer.text, LAST_LINE_CHARS), sender: null, unsent: false };
-  }
+  const answer = item.linkedReply?.answer?.text;
+  if (answer?.trim()) return { fromYou: true, text: clipLine(answer, LAST_LINE_CHARS), sender: null, unsent: false };
   // A teammate's comment in Missive was never said to them.
   const last = item.messages?.findLast((message) => message.external !== false) ?? item.messages?.at(-1);
   if (!last || channelGroup === 'Calls') {

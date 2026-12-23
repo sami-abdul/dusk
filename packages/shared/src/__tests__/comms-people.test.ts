@@ -305,6 +305,9 @@ describe('a person', () => {
       messages: [said('Dana Reyes', 'Kommt das Logo?')], linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: '', answer: { text: 'Ja, morgen.', at: at(4) } } });
     expect(next(answered)).toEqual([['them', at(4)]]);
     expect(groupCommsPeople([answered])[0].lastLine).toEqual({ fromYou: true, text: 'Ja, morgen.', sender: null, unsent: false });
+    // Its words can be gone. Then the last ones that are known stand there.
+    const wordless = { ...answered, linkedReply: { ...answered.linkedReply!, answer: { text: '', at: at(4) } } };
+    expect(groupCommsPeople([wordless])[0]).toMatchObject({ next: 'them', waitingSince: at(4), lastLine: { fromYou: false, text: 'Kommt das Logo?' } });
     // Of a Slack channel only mentions are read. Nobody can say that no one answered there.
     expect(next({ ...answered, conversationKey: 'C1', subject: '#launch' })).toEqual([['none', null]]);
     expect(next(item({ contact: '#launch', channel: 'Slack', ...draft, state: 'approved' }))).toEqual([['none', null]]);

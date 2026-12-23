@@ -149,8 +149,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           expectedBodyHash: sha256Hex(item.fullText),
           expectedEventId: item.sourceMessageId ?? null,
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
-          // The words are gone when the browser was closed since. Then there is no answer to show
-          ...(body.trim() ? { arrivedReply: { text: body, at } } : {}),
+          // Another tab, or this browser after it was closed, has no words. They were answered all the same
+          arrivedReply: { text: body, at },
         });
         onSnapshot(res.snapshot);
       }

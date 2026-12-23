@@ -308,6 +308,10 @@ describe('a reply that went out from here', () => {
     // A point that names only the conversation leads to the answer
     expect(firstShown(answered)).toBe(said.at(-1)!.id);
     expect(firstShown(slack('a', HOUR))).toBe('a-m1');
+    // An answer whose words are gone draws no empty message
+    const wordless = slack('a', HOUR, { text: '', at: ago(5) });
+    expect([threadMessages(threadOf(wordless)).map(({ text }) => text), firstShown(wordless)]).toEqual([['Question a'], 'a-m1']);
+    expect(answeredFromHereAt(threadOf(wordless), [])).toBe(ago(5));
   });
 
   it('leaves the person on the list, and out of who waits', () => {

@@ -214,7 +214,8 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
 
   const nameOf = (thread: CommsThread) => thread.subject ?? (thread.entries.length === 0 ? 'New conversation' : 'No subject');
   return (
-    <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide overflow-x-auto px-3 pb-1 low:sm:pr-0' : 'px-4 pb-1 sm:px-5')}>
+    // The row scrolls sideways, so it cuts off what reaches past it: the room above is part of each tab's target
+    <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide -mt-1 overflow-x-auto px-3 pt-1 pb-1 low:-mt-0.5 low:sm:pr-0' : 'px-4 pb-1 sm:px-5')}>
       {channels.length > 1 && (
         <Tabs
           size={tabSize}

@@ -14,8 +14,9 @@ interface Whole {
   listed: boolean;
 }
 
-/** Changes when something new came in, so the older part is read again. */
-const stampOf = (person: CommsPerson) => `${person.lastActivityAt}:${person.conversations.length}:${person.olderConversations ?? 0}`;
+/** Changes when something new came in or was put away, so the older part is read again. */
+const stampOf = ({ lastActivityAt, conversations, olderConversations }: CommsPerson) =>
+  `${lastActivityAt}:${conversations.length}:${conversations.filter(({ archived }) => archived).length}:${olderConversations ?? 0}`;
 
 /**
  * Everyone the snapshot lists, with the older conversations of those that were opened. The snapshot
@@ -69,18 +70,22 @@ export function useWholePeople(listed: readonly CommsPerson[]): {
   }, []);
 
   const readAll = useCallback(
-    (person: CommsPerson) => {
+    (shown: CommsPerson) => {
+      // With their older part read, nobody has one any more. The list still says that there is one
+      const person = latest.current.find(({ id }) => id === shown.id) ?? shown;
       if (!person.olderConversations || failed.has(person.id)) return;
       const stamp = stampOf(person);
       if (asked.current.get(person.id) === stamp) return;
       asked.current.set(person.id, stamp);
+      const readBefore = whole.has(person.id);
       void ask(person.id).then((answer) => {
         if (answer !== 'failed') return;
         asked.current.delete(person.id);
-        if (alive.current) setFailed((prev) => new Set(prev).add(person.id));
+        // What was read before still shows, and the next change asks again
+        if (alive.current && !readBefore) setFailed((prev) => new Set(prev).add(person.id));
       });
     },
-    [ask, failed]
+    [ask, failed, whole]
   );
   const stateOf = useCallback(
     (person: CommsPerson): ReadState =>
