@@ -117,6 +117,8 @@ export class RpcClient {
   private moving = false;
   /** How many heartbeats in a row it was not. */
   private quiet = 0;
+  /** How much had arrived with the last whole message. What came since is of one that is still on its way. */
+  private told = 0;
   private shellReady = false;
   private configReady = false;
   private streams = new Map<string, (raw: unknown) => void>();
@@ -140,8 +142,13 @@ export class RpcClient {
   get heard() { return this.line?.bytesRead ?? 0; }
   /** T3 took the connection, and its first list is not here yet. */
   get loading() { return this.open && !this.ready; }
-  /** Some of that list came in the last seconds. */
-  get arriving() { return this.loading && (this.moving || this.heard - this.counted > PONG_BYTES); }
+  /**
+   * Some of that list came in the last seconds. What T3 sends ahead of it, such as its settings, comes at
+   * once and whole, also when the list never does.
+   */
+  get arriving() {
+    return this.loading && this.heard - this.told > PONG_BYTES && (this.moving || this.heard - this.counted > PONG_BYTES);
+  }
 
   start() {
     if (!this.stopped) return;
@@ -197,7 +204,7 @@ export class RpcClient {
       socket.on('upgrade', (response) => { if (socket === this.socket) this.line = response.socket; });
       socket.on('open', () => {
         if (socket !== this.socket) return;
-        this.counted = this.heard;
+        this.counted = this.told = this.heard;
         this.moving = false;
         this.quiet = 0;
         this.pong = true;
@@ -218,6 +225,7 @@ export class RpcClient {
       });
       socket.on('message', (data) => {
         if (socket !== this.socket) return;
+        this.told = this.heard;
         try { this.receive(envelope.parse(JSON.parse(data.toString()))); }
         catch { lost(); }
       });

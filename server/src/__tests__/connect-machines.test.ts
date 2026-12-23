@@ -527,6 +527,40 @@ describe('A machine that was paired before', () => {
     expect(route.health).toBe('healthy');
   });
 
+  it('keeps the address whose thread list is on its way, although T3 names another one that answers', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'connected');
+    const sockets = studio.state.sockets;
+    // The connection drops. T3 takes the next one, says its new address at once, and is slow with its list.
+    await d.net.lead('https://new-name.example.ts.net', studio);
+    studio.state.endpoints = [{ kind: 'tailnet', httpBaseUrl: 'https://new-name.example.ts.net' }];
+    studio.state.shellDelayMs = 800;
+    studio.drop();
+    await vi.waitFor(() => expect(studio.state.sockets).toBeGreaterThan(sockets), PATIENT);
+    await dusk.until('studio', 'connected');
+    expect((await dusk.environment('studio'))?.routes.map((r) => r.origin)).toEqual([TAILSCALE]);
+    expect(studio.state.sockets).toBe(sockets + 1);
+  });
+
+  it('is not signed out while T3 has taken its pairing on one address, whatever it said on another', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE, CONNECT]);
+    const ended = { token: 'ended-in-t3', scopes: ['orchestration:read'], expiresAt: Date.now() + 60_000 };
+    stored(d.dbPath, studio, ['orchestration:read'], { tailscale: TAILSCALE, t3_connect: CONNECT }, { t3_connect: ended });
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect(await dusk.environment('studio')).toMatchObject({ status: 'online',
+      routes: [{ kind: 'tailscale', health: 'healthy' }, { kind: 't3_connect', health: 'unauthorized' }] }), PATIENT);
+    const sockets = studio.state.sockets;
+    studio.state.shellDelayMs = 800;
+    studio.drop();
+    await vi.waitFor(() => expect(studio.state.sockets).toBeGreaterThan(sockets), PATIENT);
+    await vi.waitFor(async () => expect((await dusk.environment('studio'))?.status).toBe('degraded'), PATIENT);
+    await vi.waitFor(async () => expect((await dusk.environment('studio'))?.status).toBe('online'), PATIENT);
+  });
+
   it('takes a pairing link when this device\'s T3 does not link to it', async () => {
     const d = await desk();
     const studio = await standInT3('studio', cleanup);

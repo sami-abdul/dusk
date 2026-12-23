@@ -327,7 +327,7 @@ export class T3HostAdapter {
     if (this.stopped || !this.host.enabled || this.here) return;
     await Promise.all(routeOrder.map(async (kind) => {
       const route = this.host.routes.find((r) => r.kind === kind);
-      if (route && route.health !== 'offline') return;
+      if (route && !this.replaceable(route)) return;
       for (const to of this.addresses()) {
         if (to.kind !== kind || to.origin === route?.origin) continue;
         const wait = kind === 't3_connect' && this.host.activeRoute ? TRY_CONNECT_AGAIN_MS : TRY_AGAIN_MS;
@@ -343,10 +343,15 @@ export class T3HostAdapter {
     }));
   }
 
+  /** Whether another address may take a route's place. Not once T3 has taken a new connection on it, whose list would start over. */
+  private replaceable(route: Route) {
+    return route.health === 'offline' && !(route === this.selected && this.client?.open);
+  }
+
   /** Makes an address that answered as this machine its route of that kind, and checks it. */
   private async adopt(to: Target): Promise<boolean> {
     const prior = this.host.routes.find((r) => r.kind === to.kind);
-    if (this.stopped || !this.host.enabled || (prior && prior.health !== 'offline')) return true;
+    if (this.stopped || !this.host.enabled || (prior && !this.replaceable(prior))) return true;
     const session = this.session();
     if (!session) return false;
     const before = this.host.routes;
@@ -439,7 +444,8 @@ export class T3HostAdapter {
   get status(): HostStatus {
     if (!this.host.enabled) return 'disabled';
     if (this.connected) return 'online';
-    if (!this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
+    // An open connection says that T3 takes the pairing, whatever it said on another route.
+    if (!this.client?.open && !this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
     if ((!this.host.activeRoute || this.selected?.mode === 'compatibility') && this.compatible()) return 'compatibility';
     if (this.client?.arriving) return 'connecting';
     return this.lost || (!this.host.activeRoute && this.host.routes.every((r) => r.health !== 'unknown'))

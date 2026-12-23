@@ -1006,9 +1006,12 @@ describe('The first list of a machine', () => {
     const t3 = await twoThreads();
     t3.state.firstMessage = { kind: 'synchronized' };
     t3.state.detailsAfterList = false;
-    const { states, pass } = await connect(t3);
-    // The first one still finds T3's other first messages.
-    for (let i = 0; i < 5; i++) await pass();
+    const { client, states, pass } = await connect(t3);
+    // The first one still finds T3's other first messages. They are no list, so none counts as arriving.
+    for (let i = 0; i < 5; i++) {
+      await pass();
+      expect(client.arriving).toBe(false);
+    }
     expect(states).toEqual([]);
     await pass();
     expect(states).toEqual(['lost']);
