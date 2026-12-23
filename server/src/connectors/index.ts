@@ -50,6 +50,8 @@ const BLOCKED_SEND_STATUSES: Partial<Record<ConnectorConnectionStatus, (name: st
 export interface CreateConnectorRuntimeOptions {
   /** Called after the person disconnects a connector, so what read through it can be refreshed. */
   onDisconnected?: (connectorId: string) => void;
+  /** Called after the person connects an account, so what waits there is read at once. */
+  onConnected?: (connectorId: string) => void;
   db: DatabaseSync;
   /** Directory inside Dusk's own user data dir for encrypted vault & key (`null` for in-memory). */
   vaultDir: string | null;
@@ -62,8 +64,8 @@ export interface CreateConnectorRuntimeOptions {
   probeTransport?: HealthProbeTransport;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
-  /** For setup's machine check: this device's T3, the settings files, the GitHub CLI and agent files. */
-  setup?: Pick<ConnectorSetupDeps, 't3' | 'settingsFileHasKey' | 'ghSignIn' | 'readAgentFiles'>;
+  /** For the list of tools: the settings files, the GitHub CLI, the agent apps' files and what came in. */
+  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'ghSignIn' | 'readAgentFiles' | 'read' | 'computer'>;
 }
 
 /**
@@ -172,6 +174,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     t3McpReuse,
     healthMonitor,
     sendGuard,
+    onConnected: opts.onConnected,
     defaultOrigin: opts.defaultOrigin,
   };
 }

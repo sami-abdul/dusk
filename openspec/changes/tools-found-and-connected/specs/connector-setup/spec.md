@@ -33,6 +33,10 @@ Each service SHALL offer, in this order, the ways it can be connected on this ho
 - **WHEN** the person disconnects Linear and `linear.env` still holds a key
 - **THEN** Linear shows as found with that file and connects again in one press
 
+#### Scenario: Another account than the one in the settings file
+- **WHEN** `linear.env` holds a key and the person connects Linear with another key or a sign-in
+- **THEN** Dusk reads with the account the person connected, the row names it, and the file is left as it was
+
 #### Scenario: Disconnect
 - **WHEN** the user disconnects a service connected by key or by the GitHub CLI
 - **THEN** the stored key is wiped, nothing is sent to the provider, and the GitHub CLI's own sign-in is left as it was
