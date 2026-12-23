@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -83,6 +84,16 @@ function realPath(file: string): string {
   }
 }
 
+/** Whether another Node.js is of the same major version as this one, or newer. */
+function asNewAsThis(file: string): boolean {
+  try {
+    const said = execFileSync(file, ['--version'], { encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return Number.parseInt(said.replace(/^v/, ''), 10) >= Number.parseInt(process.versions.node, 10);
+  } catch {
+    return false;
+  }
+}
+
 const quote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
 
 /** The service that keeps this process running, or `null` when it ends with its terminal. */
@@ -112,33 +123,35 @@ export function createRestarter(options: RestarterOptions): Restarter {
   const ours = realPath(startFile).startsWith(path.join(realPath(root), 'server') + path.sep);
   let running: Promise<void> | null = null;
 
-  /** The Node.js that runs this copy, or the one on PATH now when an update removed it. */
+  /** The Node.js that runs this copy, or one on PATH that can when an update removed it. */
   function program(): string | null {
     if (isExecutableFile(p.execPath)) return p.execPath;
     return (p.env.PATH ?? '').split(path.delimiter)
       .filter((dir) => path.isAbsolute(dir))
       .map((dir) => path.join(dir, path.basename(p.execPath)))
-      .find(isExecutableFile) ?? null;
+      .find((file) => isExecutableFile(file) && asNewAsThis(file)) ?? null;
   }
 
-  function problem(): string | null {
+  function problem(node: string | null): string | null {
     if (!p.execve || p.supervised || !ours) return `${BRAND.name} cannot restart itself the way it was started.`;
     if (!fs.existsSync(startFile)) return `The files ${BRAND.name} starts from are gone.`;
-    if (!program()) return `The Node.js that ${BRAND.name} runs on is gone.`;
+    if (!node) return `The Node.js that ${BRAND.name} runs on is gone.`;
     return null;
   }
 
-  function command(): string {
+  function command(node: string | null): string {
     const built = fs.existsSync(startFile);
-    if (service && built && program()) return service.restart;
+    if (service && built && node) return service.restart;
+    // Its own service file still fits, and `keep-running.sh` refuses one that was written by hand.
+    if (service && ours && node) return `cd ${quote(root)} && pnpm build && ${service.restart}`;
     const name = !service || service.name === DEFAULT_SERVICE ? '' : ` --name ${quote(service.name)}`;
     const start = service ? `scripts/keep-running.sh install${name}` : 'pnpm start';
     return `cd ${quote(root)} && ${built || !ours ? '' : 'pnpm build && '}${start}`;
   }
 
   async function run(): Promise<void> {
-    const file = program();
-    if (problem() || !file) return;
+    const node = program();
+    if (problem(node) || !node) return;
     let stopped = false;
     const stop = () => { stopped = true; };
     process.once('SIGTERM', stop);
@@ -158,15 +171,20 @@ export function createRestarter(options: RestarterOptions): Restarter {
     process.off('SIGINT', stop);
     // Someone stopped the program while it closed. The shutdown handler ends it.
     if (stopped) return;
-    p.execve!(file, [file, ...p.execArgv, ...p.argv], p.env);
+    // A job's name is inherited by all it starts. Once launchd has adopted this process, the new copy
+    // would take that job for itself, so it gets the name of a program started from a terminal.
+    const env = p.platform === 'darwin' && !service ? { ...p.env, XPC_SERVICE_NAME: '0' } : p.env;
+    p.execve!(node, [node, ...p.execArgv, ...p.argv], env);
   }
 
   return {
     status() {
-      const why = problem();
-      return { bootId, canRestart: why === null, problem: why, runs: service ? 'service' : 'terminal', command: command() };
+      const node = program();
+      const why = problem(node);
+      return { bootId, canRestart: why === null, problem: why, runs: service ? 'service' : 'terminal', command: command(node) };
     },
-    restart: () => (running ??= run()),
+    // Cleared when it returns, so a restart that could not go ahead can be asked for again.
+    restart: () => (running ??= run().finally(() => { running = null; })),
   };
 }
 
@@ -177,11 +195,21 @@ export function registerRestartRoutes(app: FastifyInstance, restarter: Restarter
     return restarter.status();
   });
 
+  let closing = false;
+  let dropIdle: NodeJS.Timeout | undefined;
+  app.addHook('preClose', async () => {
+    closing = true;
+    // The server drops idle connections only once, as it starts to close. A browser keeps the one of a
+    // request that was still running, and that would hold the close for over a minute.
+    dropIdle = setInterval(() => app.server.closeIdleConnections(), 100).unref();
+  });
+  app.addHook('onClose', async () => { clearInterval(dropIdle); });
+
   app.post('/api/restart', async (_req, reply) => {
     const status = restarter.status();
     if (!status.canRestart) return reply.code(409).send({ error: status.problem, ...status });
-    // `close` comes once the page has this answer, or has gone away.
-    reply.raw.once('close', () => void restarter.restart());
+    // `close` comes once the page has this answer, or has gone away. A stop that came first wins.
+    reply.raw.once('close', () => { if (!closing) void restarter.restart(); });
     return reply.code(202).send(status);
   });
 }

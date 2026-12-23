@@ -65,6 +65,16 @@ describe('restarting from the page', () => {
     expect(steps.at(-1)).toEqual({ phase: 'blocked', status: blocked });
   });
 
+  it('says what to run when it stopped being able to between the look and the press', async () => {
+    const blocked = { ...first, canRestart: false, problem: 'The files Dusk starts from are gone.' };
+    press = () => {
+      answer = () => json(blocked);
+      return json({ error: blocked.problem, ...blocked }, 409);
+    };
+    await start();
+    expect(steps.at(-1)).toEqual({ phase: 'blocked', status: blocked });
+  });
+
   it('gives the command after 30 seconds, keeps looking, and carries on when it answers', async () => {
     const done = start();
     await vi.advanceTimersByTimeAsync(1);
@@ -79,6 +89,21 @@ describe('restarting from the page', () => {
     expect(phases()).toEqual(['restarting', 'away', 'back']);
   });
 
+  it.each([
+    ['all the time', () => json(first)],
+    ['again after a while without an answer', down],
+  ])('does not call it away when the old start answers %s, because the press got lost', async (_, meanwhile) => {
+    press = down;
+    const done = start();
+    await vi.advanceTimersByTimeAsync(1);
+    answer = meanwhile;
+    await vi.advanceTimersByTimeAsync(RESTART_AWAY_MS + 1_000);
+    answer = () => json(first);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await done;
+    expect(steps.at(-1)).toEqual({ phase: 'failed', problem: 'It is still running, and nothing was closed.' });
+  });
+
   it('looks for the new start when the answer to the press was lost', async () => {
     press = down;
     const done = start();
@@ -87,6 +112,30 @@ describe('restarting from the page', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await done;
     expect(phases()).toEqual(['restarting', 'back']);
+  });
+
+  it.each([
+    ['a server that is closing already', () => json({ error: 'Service Unavailable' }, 503)],
+    ['a proxy that lost the server', () => new Response('Bad gateway', { status: 502 })],
+    ['an answer that was cut off', () => new Response('{"boot', { status: 202 })],
+  ])('looks for the new start after %s', async (_, answered) => {
+    press = answered;
+    const done = start();
+    await vi.advanceTimersByTimeAsync(1);
+    answer = () => json(second);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await done;
+    expect(phases()).toEqual(['restarting', 'back']);
+  });
+
+  it('does not wait for the answer to the press without a limit', async () => {
+    const stop = new AbortController();
+    const done = start(stop.signal);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.mock.calls.find(([, init]) => init?.method === 'POST')![1]!.signal).toBeInstanceOf(AbortSignal);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await done;
   });
 
   it('says so when it is not reached, or refuses', async () => {

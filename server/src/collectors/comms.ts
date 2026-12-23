@@ -17,7 +17,7 @@ interface ParsedFrontmatter {
   account: string;
 }
 
-function isOperatorSender(
+export function isOperatorSender(
   sender: string,
   operatorNames: string[],
   operatorEmail?: string
@@ -1041,6 +1041,11 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
   let pending: PendingAsk[] = [];
   let lastExternal: CommsMessage | undefined;
   let resolution: 'handled_by_team' | 'acknowledged' | null = null;
+  // What they said without asking, since the last answer they got.
+  let statements: number[] = [];
+  const takeBackStatements = (sender: string) => {
+    statements = statements.filter((index) => senderIdentity(messages[index].sender) !== senderIdentity(sender));
+  };
   for (const [messageIndex, message] of messages.entries()) {
     const { text, sender, isOperator } = message;
     if (isBridgeStubText(text)) continue;
@@ -1101,6 +1106,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
           const withdrawn = new Set(matches);
           pending = pending.filter((ask) => !withdrawn.has(ask));
         }
+        takeBackStatements(sender);
         // A withdrawal only takes back what its sender said. Someone else's message still waits.
         const othersWaiting = Boolean(lastExternal && senderIdentity(lastExternal.sender) !== senderIdentity(sender));
         if (!othersWaiting) {
@@ -1113,6 +1119,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       // the operator's own decision must survive another teammate's response.
       const { asks, selfWithdrawn } = analyzeMessageAsks(message, messageIndex, teammate, operatorNames);
       if (selfWithdrawn) {
+        takeBackStatements(sender);
         if (lastExternal && senderIdentity(lastExternal.sender) === senderIdentity(sender) && !pending.length) {
           lastExternal = undefined;
         }
@@ -1130,11 +1137,15 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
         ) {
           lastExternal = message;
         }
+        if (externalSender && !isInternalComment && !asks.length) statements.push(messageIndex);
         continue;
       }
     }
 
-    if (isOperator && !isInternalComment) lastExternal = undefined;
+    if (isOperator && !isInternalComment) {
+      lastExternal = undefined;
+      statements = [];
+    }
     if (scope === 'both' || exception || APPROVAL_REPLY_RE.test(answerText) || DECISION_VERDICT_RE.test(answerText)) {
       pending = pending.flatMap((ask) => canAnswerAsk(ask)
         ? splitApprovalObjects(ask, exception?.[1] ?? answerText, scope === 'both')
@@ -1159,6 +1170,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       if (!isInternalComment) {
         resolution = teammate ? 'handled_by_team' : null;
         lastExternal = undefined;
+        statements = [];
       } else if (!lastExternal) {
         resolution = teammate ? 'handled_by_team' : null;
       }
@@ -1207,6 +1219,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       if (!isInternalComment) {
         resolution = teammate ? 'handled_by_team' : null;
         lastExternal = undefined;
+        statements = [];
       } else if (!lastExternal) {
         resolution = teammate ? 'handled_by_team' : null;
       }
@@ -1239,7 +1252,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     }
   }
   return {
-    pending, resolution, hasUnansweredExternal: Boolean(lastExternal),
+    pending, resolution, statements, hasUnansweredExternal: Boolean(lastExternal),
     lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1,
     lastExternalSender: lastExternal?.sender ?? null,
   };
@@ -2334,6 +2347,21 @@ export function classifyStoredCommsItem(
             : isAutomatedEmailBody(lastText, lastSender))),
     },
   });
+}
+
+/**
+ * The stored messages that still wait for the operator, oldest first, by the rules that make the
+ * conversation wait. Each comes with its open questions. A message without one counts too: "the login
+ * is broken", or a request in a language in which the rules read no questions.
+ */
+export function openMessages(
+  item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
+): { message: CommsMessage; asks: string[] }[] {
+  const messages = messagesForAttention(item.conversationKey, item.messages ?? []);
+  const { pending, statements } = conversationReplies(messages, teamMemberNames, operatorNames);
+  const open = new Map<number, string[]>(statements.map((index) => [index, []]));
+  for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
+  return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => ({ message: messages[index], asks }));
 }
 
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {

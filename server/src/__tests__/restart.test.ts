@@ -94,7 +94,7 @@ describe('when it cannot restart itself', () => {
     const problem = 'The files Dusk starts from are gone.';
     expect(statusOf()).toMatchObject({ canRestart: false, problem, command: `cd ${root} && pnpm build && pnpm start` });
     expect(statusOf(service)).toMatchObject({
-      canRestart: false, problem, command: `cd ${root} && pnpm build && scripts/keep-running.sh install --name second-copy`,
+      canRestart: false, problem, command: `cd ${root} && pnpm build && launchctl kickstart -k gui/$(id -u)/second-copy`,
     });
   });
 
@@ -108,6 +108,12 @@ describe('when it cannot restart itself', () => {
   });
 });
 
+it('never closes it for a Node.js that is older than the one it runs on', () => {
+  fs.writeFileSync(path.join(root, 'node'), '#!/bin/sh\necho v18.20.8\n', { mode: 0o755 });
+  expect(statusOf({ execPath: path.join(root, 'node-24.1', 'node'), env: { PATH: root } }))
+    .toMatchObject({ canRestart: false, problem: 'The Node.js that Dusk runs on is gone.' });
+});
+
 describe('the restart', () => {
   it('closes the server, then runs the same command with the same settings', async () => {
     const steps: string[] = [];
@@ -117,6 +123,18 @@ describe('the restart', () => {
     await Promise.all([restarter.restart(), restarter.restart()]);
     expect(steps).toEqual(['close', 'start']);
     expect(execve).toHaveBeenCalledWith(process.execPath, [process.execPath, '--import', 'tsx', startFile, '--quiet'], process.env);
+  });
+
+  it('does not pass on the launchd job of the program it was started from', async () => {
+    const mac = { platform: 'darwin', ppid: 4000, env: { PATH: '', XPC_SERVICE_NAME: 'com.example.agent' } } as const;
+    const { process, execve } = fakeProcess(mac);
+    await createRestarter({ root, process, close: async () => {} }).restart();
+    const env = execve.mock.calls[0]![2] as NodeJS.ProcessEnv;
+    expect(statusOf({ ...mac, ppid: 1, env })).toMatchObject({ runs: 'terminal', command: `cd ${root} && pnpm start` });
+
+    const job = fakeProcess({ ...mac, ppid: 1 });
+    await createRestarter({ root, process: job.process, close: async () => {} }).restart();
+    expect(job.execve.mock.calls[0]![2]).toEqual(mac.env);
   });
 
   it('starts again when the close fails or never ends', async () => {
@@ -154,6 +172,17 @@ describe('the restart', () => {
     expect(execve.mock.calls[0]![1]).toEqual([process.execPath, path.join(link, 'server', 'dist', 'start.js')]);
   });
 
+  it('can be asked again after a restart that could not go ahead', async () => {
+    const { process, execve } = fakeProcess();
+    const restarter = createRestarter({ root, process, close: async () => {} });
+    fs.rmSync(startFile);
+    await restarter.restart();
+    expect(execve).not.toHaveBeenCalled();
+    fs.writeFileSync(startFile, '');
+    await restarter.restart();
+    expect(execve).toHaveBeenCalledOnce();
+  });
+
   it('stays stopped when a stop came while it closed', async () => {
     const { process, execve } = fakeProcess();
     const keepAlive = () => {};
@@ -183,6 +212,38 @@ describe('the routes', () => {
     expect(answer.status).toBe(202);
     expect(await answer.json()).toEqual(before);
     await vi.waitFor(() => expect(execve).toHaveBeenCalledOnce());
+  });
+
+  it('closes in order while a browser keeps the connection of a request that was still running', async () => {
+    const { process, execve } = fakeProcess();
+    const app = Fastify();
+    const steps: string[] = [];
+    execve.mockImplementation(() => { steps.push('start'); });
+    app.addHook('onClose', async () => { steps.push('closed'); });
+    app.get('/slow', async () => { await new Promise((resolve) => setTimeout(resolve, 300)); return {}; });
+    registerRestartRoutes(app, createRestarter({ root, process, close: () => app.close(), closeLimitMs: 3_000 }));
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const slow = fetch(`${url}/slow`).then((res) => res.json());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await (await fetch(`${url}/api/restart`, { method: 'POST' })).json();
+    expect(await slow).toEqual({});
+    await vi.waitFor(() => expect(steps).toEqual(['closed', 'start']), { timeout: 4_000 });
+  });
+
+  it('stays stopped when a stop came before its answer was out', async () => {
+    const { process, execve } = fakeProcess();
+    const app = Fastify();
+    let closed: Promise<void> | undefined;
+    app.addHook('onSend', async () => {
+      closed = app.close();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    registerRestartRoutes(app, createRestarter({ root, process, close: () => app.close() }));
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    expect((await fetch(`${url}/api/restart`, { method: 'POST' })).status).toBe(202);
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(execve).not.toHaveBeenCalled();
   });
 
   it('closes nothing when it cannot start again', async () => {

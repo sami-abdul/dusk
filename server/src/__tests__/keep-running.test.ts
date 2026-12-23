@@ -44,8 +44,9 @@ function scratch(built = true, waitSeconds = 30) {
   const bootoutCode = path.join(dir, 'bootout-code');
   const lingers = path.join(dir, 'lingers');
   const notReady = path.join(dir, 'not-ready');
-  const padding = path.join(dir, 'padding');
-  writeFileSync(padding, '\t\tSOME_ENVIRONMENT_VARIABLE => a value long enough to fill the pipe\n'.repeat(3000) + '}\n');
+  // What `print` answers after the path line.
+  const more = path.join(dir, 'more');
+  writeFileSync(more, '}\n');
   const launchctl = path.join(bin, 'launchctl');
   writeFileSync(
     launchctl,
@@ -57,8 +58,7 @@ function scratch(built = true, waitSeconds = 30) {
       `leaving='${path.join(dir, 'leaving')}'`,
       `[ -e "$leaving" ] && ! left '${lingers}' && rm -f '${loaded}' "$leaving"`,
       'case "$1" in',
-      // The real answer runs to several KB after the path line, so this one pads to about 200 KB.
-      `  print) [ -e '${printFails}' ] && exit 5; [ -e '${loaded}' ] || exit 113; printf 'gui/501/x = {\\n\\tactive count = 1\\n\\tpath = %s\\n\\tstate = running\\n' "$(cat '${loaded}')"; cat '${padding}'; exit 0 ;;`,
+      `  print) [ -e '${printFails}' ] && exit 5; [ -e '${loaded}' ] || exit 113; printf 'gui/501/x = {\\n\\tactive count = 1\\n\\tpath = %s\\n\\tstate = running\\n' "$(cat '${loaded}')"; cat '${more}'; exit 0 ;;`,
       `  bootout) [ -e '${bootoutFails}' ] && { echo 'Boot-out failed: 5: Input/output error' >&2; exit 5; }; if [ -s '${lingers}' ]; then : > "$leaving"; else rm -f '${loaded}'; fi; exit "$(cat '${bootoutCode}' 2>/dev/null || echo 0)" ;;`,
       `  bootstrap) left '${notReady}' && { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }; printf '%s' "$3" > '${loaded}'; exit 0 ;;`,
       'esac',
@@ -89,7 +89,7 @@ function scratch(built = true, waitSeconds = 30) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, run, runIn, calls, loaded, bootoutFails, printFails, bootoutCode, lingers, notReady };
+  return { checkout, home, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady };
 }
 
 describe('Keeping Dusk running', () => {
@@ -230,10 +230,10 @@ describe('Keeping Dusk running', () => {
 
   it('still owns its job when launchd says so at length, with $HOME spelled another way', () => {
     const s = scratch();
-    for (let i = 0; i < 2; i++) {
-      expect(s.run('Darwin', 'install').code).toBe(0);
-      expect(s.runIn(`${s.home}/`, 'Darwin', 'install').code).toBe(0);
-    }
+    // The real answer runs to several KB after the path line. This one is longer than a pipe holds.
+    writeFileSync(s.more, '\t\tSOME_ENVIRONMENT_VARIABLE => a value long enough to fill the pipe\n'.repeat(3000) + '}\n');
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    expect(s.runIn(`${s.home}/`, 'Darwin', 'install').code).toBe(0);
     expect(s.runIn(`${s.home}/`, 'Darwin', 'uninstall').code).toBe(0);
     expect(existsSync(s.loaded)).toBe(false);
   });
