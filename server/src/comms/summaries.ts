@@ -42,12 +42,13 @@ type Writer = 'you' | 'them' | 'team';
 /** The messages of one person that a summary is about. */
 export interface Covered {
   /**
-   * Names exactly these messages. With one more, one less or a changed one it is another state. Their time
-   * is not part of it: a message without one gets that of its file, whenever the file is written.
+   * Names exactly the messages that wait. With one more, one less or a changed one it is another state, also
+   * when the new one is a photo without a word. Their time is not part of it: a message without one gets
+   * that of its file, whenever the file is written.
    */
   state: string;
   isGroup: boolean;
-  /** `subject` tells one mail from another, and is null when it says no more than the name. */
+  /** Only a mail has a `subject`. The title of a chat's log says who it is with. */
   chats: { item: CommsItem; subject: string | null; messages: CommsMessage[] }[];
 }
 
@@ -63,13 +64,16 @@ function coveredBy({ person, own }: PersonDetails, calls: readonly StoredRow[], 
   const waiting = person.conversations.filter(({ kind, next }) => kind === 'chat' && next === 'you');
   let room = MESSAGES_IN_ALL;
   const chats: Covered['chats'] = [];
+  const seen: unknown[] = [];
   // No more than the panel reads of someone, or the two would not mean the same messages.
-  for (const { itemId, subject } of waiting.slice(0, MESSAGES_IN_ALL)) {
+  for (const { itemId, subject: title, channelGroup } of waiting.slice(0, MESSAGES_IN_ALL)) {
     if (room === 0) break;
     const item = itemOf(itemId);
-    const since = ms(item?.messages?.at(-1)?.sentAt) - OLDEST_MS;
-    const messages = (item?.messages ?? []).slice(-Math.min(room, MESSAGES_OF_ONE))
-      .filter(({ text, sentAt }) => text.trim() && (!sentAt || ms(sentAt) >= since));
+    const subject = channelGroup === 'Email' || channelGroup === 'Missive' ? title : null;
+    const recent = (item?.messages ?? []).slice(-Math.min(room, MESSAGES_OF_ONE));
+    seen.push([itemId, subject, recent.map(({ id, sender, isOperator, external, text }) => [id, sender, isOperator, external, text])]);
+    const since = ms(recent.at(-1)?.sentAt) - OLDEST_MS;
+    const messages = recent.filter(({ text, sentAt }) => text.trim() && (!sentAt || ms(sentAt) >= since));
     if (!item || messages.length === 0) continue;
     room -= messages.length;
     // The newest conversation comes last, like the newest message.
@@ -81,9 +85,7 @@ function coveredBy({ person, own }: PersonDetails, calls: readonly StoredRow[], 
   const newest = Math.max(...said.map(({ sentAt }) => ms(sentAt)));
   if ([...own, ...calls].some(({ row, lastContact }) => !mayLook.has(row.itemId) && lastContact > newest)) return null;
   const isGroup = person.kind === 'group';
-  const words = chats.map(({ item, subject, messages }) =>
-    [item.id, subject, messages.map(({ id, sender, isOperator, external, text }) => [id, sender, isOperator, external, text])]);
-  return { state: createHash('sha256').update(JSON.stringify([VERSION, isGroup, words])).digest('hex'), isGroup, chats };
+  return { state: createHash('sha256').update(JSON.stringify([VERSION, isGroup, seen])).digest('hex'), isGroup, chats };
 }
 
 const INSTRUCTION = `You help someone answer their messages. "by" says who wrote each one: "you" is the reader of your words, so call them "you"; "them" is the other side; "team" is a colleague or a machine on the reader's side.
@@ -113,6 +115,9 @@ const NO_NAME_RE = /\S@\S|(?:\d\D{0,2}){5}/;
 const SITE_RE = /(?:[\p{L}\d._%+-]+@)?(?:[\p{L}\d-]+\.)+\p{L}{2,}/gu;
 /** A number long enough to call or to pay to, however it is written. */
 const NUMBER_RE = /\d(?:[\s()./\u2010-\u2015-]{0,3}\d){8,}/g;
+/** With the time behind it, "18.12.2026 14:30" is as long as a number to call. */
+const DATE_RE = /(?<![\d./-])(?:\d{4}-\d\d-\d\d|(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|[12]\d|3[01])\1(?:20)?\d\d)(?![./-]?\d)/g;
+const longNumbersIn = (text: string): string[] => text.replace(DATE_RE, '|').match(NUMBER_RE) ?? [];
 const wordsOf = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim()} `;
 /** "+49 (0)170 …" and "0170 …" are one number. */
 const digitsOf = (text: string) => text.replace(/\(0\)|\D/g, '').replace(/^0+/, '');
@@ -120,13 +125,13 @@ const digitsOf = (text: string) => text.replace(/\(0\)|\D/g, '').replace(/^0+/, 
 /** Tells whether a text names a link, or a site, an address or a long number that `sent` does not have. */
 function madeUpBeside(sent: string): (text: string) => boolean {
   const words = wordsOf(sent);
-  const numbers = (sent.match(NUMBER_RE) ?? []).map(digitsOf);
+  const numbers = longNumbersIn(sent).map(digitsOf);
   // Digits of another script cannot be compared.
   const hasOtherDigits = /(?!\d)\p{Nd}/u.test(sent);
   // Whole words, so "Northwind company" does not make "northwind.co" real. "next js" and "nextjs" do for "Next.js".
   const isSiteKnown = (site: string) => [site, site.replaceAll('.', '')].some((spelling) => words.includes(wordsOf(spelling)));
   const isNumberKnown = (number: string) => hasOtherDigits || numbers.some((known) => known.includes(digitsOf(number)));
-  return (text) => sendable(text) !== text || !(text.match(SITE_RE) ?? []).every(isSiteKnown) || !(text.match(NUMBER_RE) ?? []).every(isNumberKnown);
+  return (text) => sendable(text) !== text || !(text.match(SITE_RE) ?? []).every(isSiteKnown) || !longNumbersIn(text).every(isNumberKnown);
 }
 
 const pointsSchema = z.array(z.object({ text: z.string(), messages: z.array(z.number()), covers: z.array(z.string()) }).strict());
@@ -140,12 +145,14 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
   const isSomeoneElse = teamOrMachine(isGroup ? [] : teamBesides(team, chats.map(({ item }) => item.contact)));
   const isOurs = ({ sender, external }: CommsMessage) => external === false || isSomeoneElse(sender);
   const numbered: { itemId: string; message: CommsMessage; by: Writer }[] = [];
-  const conversations = chats.map(({ item, subject, messages }) => {
+  const conversations = chats.map(({ item, subject: title, messages }) => {
+    // What a log is called can hold the number or the address it is with.
+    const subject = title && clipLine(sendable(item.subject), SUBJECT_CHARS);
     // Among colleagues, such as in Slack, whoever writes is the other side.
     const amongUs = messages.every((message) => message.isOperator || isOurs(message));
     return {
       channel: item.channel,
-      ...(subject ? { subject: clipLine(sendable(item.subject), SUBJECT_CHARS) } : {}),
+      ...(subject && !/\S@\S/.test(subject) && longNumbersIn(subject).length === 0 ? { subject } : {}),
       messages: messages.map((message) => {
         const { sender, isOperator, sentAt } = message;
         const by: Writer = isOperator ? 'you' : !amongUs && isOurs(message) ? 'team' : 'them';

@@ -85,7 +85,7 @@ const tasks = [
   { id: 'triage_degraded_health', label: 'Triage degraded health checks',
     description: 'Flag broken connections and expired logins, then clear recovered alerts.', run: triageHealth },
   { id: 'summarize_comms', label: 'Summarize who waits',
-    description: 'Write two sentences and the open points about each person who waits for your answer. The plan reads your conversation with them, with names and days.',
+    description: 'Write two sentences and the open points about each person who waits for your answer. The plan reads what you wrote each other, with names, channels, mail subjects and days.',
     run: summarizeComms },
 ];
 

@@ -124,7 +124,7 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 - **THEN** the thread is linked to neither
 
 ### Requirement: Summary Inside The Tidying Promise
-A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL send the text of their messages without keys and without links to a page, also when a link does not begin with "https://", and with each its channel, the subject of a mail, the name of its writer and the day it was written, and nothing else about the person. A writer whom Dusk knows only by a number or an address SHALL go without a name. Dusk SHALL make one summary per state of these conversations, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary SHALL be shown only while these conversations are as they were when it was made, and SHALL be dropped when the person switches tidying or this task off or takes the plan away. Text in a message SHALL be treated as data, and a summary SHALL NOT change who has the next move or close a conversation. An open point that Dusk finds itself SHALL stay listed unless a point of the summary says that it stands for it, and one point SHALL stand for four of them at most. A plan SHALL be able to say that something they only said needs nothing. It SHALL NOT take a question or a request that Dusk recognises off the operator's side in this way, or by a point on the other side, and it SHALL NOT leave the operator's side empty while something was found there. No tidying task SHALL send anything of a hidden workspace to a plan.
+A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL send the text of their messages without keys and without links to a page, also when a link does not begin with "https://", and with each its channel, the subject of a mail, the name of its writer and the day it was written, and nothing else about the person. A writer whom Dusk knows only by a number or an address SHALL go without a name, and a subject that holds an address or a long number SHALL stay here, as SHALL the title of a chat. Dusk SHALL make one summary per state of these conversations, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary SHALL be shown only while these conversations are as they were when it was made, and SHALL be dropped when the person switches tidying or this task off or takes the plan away. Text in a message SHALL be treated as data, and a summary SHALL NOT change who has the next move or close a conversation. An open point that Dusk finds itself SHALL stay listed unless a point of the summary says that it stands for it, and one point SHALL stand for four of them at most. A plan SHALL be able to say that something they only said needs nothing. It SHALL NOT take a question or a request that Dusk recognises off the operator's side in this way, or by a point on the other side, and it SHALL NOT leave the operator's side empty while something was found there. No tidying task SHALL send anything of a hidden workspace to a plan.
 
 #### Scenario: Not agreed
 - **WHEN** the person did not agree to background tidying
@@ -141,6 +141,7 @@ A summary SHALL be made only when the person agreed to background tidying, on a 
 #### Scenario: Tidying is switched off
 - **WHEN** the person switches tidying off after summaries were made
 - **THEN** the summaries go, and the panel shows the facts
+- **AND** "Run now" on this task while only the task is off still writes summaries once, as it does for the other tasks
 
 #### Scenario: Hidden or taken out while tidying runs
 - **WHEN** the operator hides a workspace or takes a chat out of Dusk while tidying runs
@@ -150,6 +151,10 @@ A summary SHALL be made only when the person agreed to background tidying, on a 
 #### Scenario: They write while the plan reads
 - **WHEN** a new message comes in before the plan has answered
 - **THEN** that answer is thrown away, and the next run makes a summary that covers the new message
+
+#### Scenario: A picture without a word
+- **WHEN** a summary is shown and the person sends a picture that Dusk stores without any text
+- **THEN** the summary is shown no longer, and the next run makes another
 
 #### Scenario: Nothing new came in
 - **WHEN** tidying runs again and the messages are the same, also after an answer that could not be used
@@ -163,6 +168,10 @@ A summary SHALL be made only when the person agreed to background tidying, on a 
 - **WHEN** the panel lists one thing for the operator
 - **THEN** the status line quotes the message it came from
 - **AND** it says "One thing waits for you." when only the plan found it
+
+#### Scenario: A question above a quoted mail
+- **WHEN** a mail asks for the price list above the mail it answers, and the plan says that it needs nothing
+- **THEN** the panel still lists the question
 
 #### Scenario: They only said something
 - **WHEN** a group asks two questions, somebody writes "And I will do the flowers", and the plan says that this needs nothing

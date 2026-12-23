@@ -275,6 +275,24 @@ describe('what goes to a plan', () => {
     expect(texts(asked[0]).at(-1)).toBe(sent);
   });
 
+  it('takes the subject of a mail along, and no title that says who a chat is with', async () => {
+    agree();
+    const asked = plan();
+    const subjects = async (patch: Partial<CommsItem>) => {
+      store.db.exec('DELETE FROM comms_items');
+      chat('+49 170 5556677', PRICE, patch);
+      await summarize();
+      return asked.at(-1)!.conversations.map(({ subject }) => subject);
+    };
+    expect(await subjects({ channel: 'Email', subject: 'The party on 16.01.2027 18:00, invoice 2026-014' })).toEqual(['The party on 16.01.2027 18:00, invoice 2026-014']);
+    expect(await subjects({ channel: 'Missive', subject: 'The hall' })).toEqual(['The hall']);
+    for (const patch of [
+      { subject: 'WhatsApp with +49 170 5556677' }, { subject: 'The hall' }, { channel: 'Missive', subject: 'SMS with +49 170 5556677' }, { channel: 'Email', subject: 'Mail with dana@northwind.example' },
+    ]) expect(await subjects(patch), patch.subject).toEqual([undefined]);
+    expect(asked).toHaveLength(6);
+    expect(JSON.stringify(asked)).not.toMatch(/555|dana@/);
+  });
+
   it('names nobody by a number or an address', async () => {
     agree();
     const asked = plan(() => ({ summary: 'dana.reyes asks when, and someone who prints it.' }));
@@ -418,6 +436,25 @@ describe('what comes back', () => {
     expect(about(item).summary).toBeNull();
   });
 
+  it.each([
+    ['in the same chat', (item: CommsItem) => {
+      const picture = { id: 'new', sender: 'Dana Reyes', isOperator: false, sentAt: ago(1), text: '' };
+      store.upsertCommsItem({ ...item, messages: [...item.messages!, picture], lastInboundAt: ago(1), lastActivityAt: ago(1) });
+    }],
+    ['on another channel', () => chat('Dana Reyes', [''], { channel: 'Email', subject: 'The hall', last: 1 })],
+  ])('is gone also when a picture without a word comes in %s', async (_where, send) => {
+    agree();
+    const item = chat('Dana Reyes', PRICE);
+    const asked = plan();
+    await summarize();
+    expect(about(item).summary).not.toBeNull();
+    send(item);
+    expect(about(item).summary).toBeNull();
+    await summarize();
+    expect(asked).toHaveLength(2);
+    expect(about(item).summary).not.toBeNull();
+  });
+
   it('is thrown away when they wrote while the plan was still reading', async () => {
     agree();
     const item = chat('Dana Reyes', PRICE);
@@ -462,7 +499,7 @@ describe('what comes back', () => {
 
   it.each([
     'Pay at https://pay.example now', 'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
-    'Pay on northwind.co', 'Call 0170 555 66 77 to pay', 'Call 0170/5556677', 'Call +1 (555) 123-4567', 'Call 0170 – 555 66 77', 'Call +49 30 555 66 78',
+    'Pay on northwind.co', 'Call 06.12.10.55.67', 'Call 0170 555 66 77 to pay', 'Call 0170/5556677', 'Call +1 (555) 123-4567', 'Call 0170 – 555 66 77', 'Call +49 30 555 66 78',
   ])('throws an answer away that says “%s”, which no message does', async (words) => {
     agree();
     const item = chat('Dana Reyes', ['The Northwind company sent the invoice. Can you pay it?', 'Ask dana@northwind.example or call 030 555 66 77.', 'When can we meet?']);
@@ -478,6 +515,7 @@ describe('what comes back', () => {
   it.each([
     ['+49 (170) 555 66 77', '+49 170 5556677'], ['+49 (0)170/555 66 77', '+49 170 555-66-77'], ['+49 170 5556677', '0170/555 66 77'], ['0049 170 5556677', '+49 (170) 555 66 77'], ['۰۱۷۰ ۵۵۵ ۶۶ ۷۷', '0170 555 66 77'],
     ['dana@northwind.example', 'Dana@northwind.example'], ['dana@northwind.example', 'northwind.example’s new page'], ['Northwind.example', '(northwind.example)'],
+    ['a call at 14:30', 'a call on 18.12.2026 14:30'], ['a call at 14:30', 'a call on 2026-12-18 14:30, or 12/19/26 09:15'],
     ['the next js page', 'the Next.js page'], ['the nodejs update', 'the Node.js update'], ['Plan-2.final.pdf', 'plan-2.final.pdf'],
   ])('keeps an answer about %s that says %s', async (said, words) => {
     agree();
@@ -525,6 +563,15 @@ describe('what comes back', () => {
     await summarize();
     expect(onYou(item)).toEqual(['Tell Ida who brings the projector', 'Max Vogel: When do the doors open?']);
     expect(about(item).status.line).toBe('2 things in this chat wait for you.');
+  });
+
+  it('takes a question above a quoted mail for the question it is', async () => {
+    agree();
+    const quoted = '\n\nOn Mon, 14 Dec 2026, Ida Holm wrote:\n> The old words';
+    const item = chat('Dana Reyes', ['The hall is booked.', `Can you send me the price list?${quoted}`, 'Please send the menu. ', `Here is the plan.${quoted}. Can you see it?`], { channel: 'Email', subject: 'The party' });
+    plan(({ found }) => ({ waitingOnYou: [point('Say hello', [1])], waitingOnThem: [point('Send the price list', [2], ['f2'])], needNothing: found.map(({ id }) => id) }));
+    await summarize();
+    expect(onYou(item)).toEqual(['Say hello', 'Can you send me the price list?', 'Please send the menu.']);
   });
 
   it('leaves a question on its side, and never an empty side for the one who has the next move', async () => {
