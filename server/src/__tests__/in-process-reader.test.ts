@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { readFixturesAsProcesses, readFixturesInProcess } from './fixtures/in-process-reader.js';
@@ -11,7 +12,7 @@ import { readFixturesAsProcesses, readFixturesInProcess } from './fixtures/in-pr
  */
 let folder: string;
 beforeEach(() => { folder = fs.mkdtempSync(path.join(os.tmpdir(), 'reader-')); });
-afterEach(() => { vi.useRealTimers(); fs.rmSync(folder, { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); fs.rmSync(folder, { recursive: true, force: true }); });
 
 const NODE = '#!/usr/bin/env node\n';
 const script = (body: string, mode = 0o755) => {
@@ -28,6 +29,7 @@ describe('A stand-in history reader run inside the test process', () => {
     ['an error text with exit code 2', "console.error('database is locked'); process.exit(2);", []],
     ['nothing with exit code 1', 'process.exit(1);', []],
     ['nothing after its exit, also when it catches it', "try { process.exit(3); } catch { process.stdout.write('late'); process.exit(0); }", []],
+    ['nothing on its stdin', "console.log(JSON.stringify(require('node:fs').readFileSync(0, 'utf8')));", []],
     ['a file beside it', "console.log(require('node:fs').readFileSync(require('node:path').join(__dirname, 't3-history'), 'utf8').length);", []],
   ])('answers as a process of its own: %s', async (_what, body, args) => {
     const bin = script(NODE + body);
@@ -68,10 +70,36 @@ describe('A stand-in history reader run inside the test process', () => {
     expect((await history.runReader(server, [], 10_000)).failure).toBe('stopped');
   });
 
-  it('starts a process for a script that waits for something', async () => {
-    const answer = await read(script(`${NODE}setTimeout(() => console.log(process.pid), 1);`));
-    expect(Number(answer.stdout)).toBeGreaterThan(1);
-    expect(Number(answer.stdout)).not.toBe(process.pid);
+  it('leaves nothing behind for the next read: no variable it set and no database it left open', async () => {
+    const database = path.join(folder, 'rows.sqlite');
+    new DatabaseSync(database).exec('CREATE TABLE rows (id)');
+    const bin = script(
+      `${NODE}process.env.SET_BY_A_READER = 'yes';
+      const { DatabaseSync } = require('node:sqlite');
+      new DatabaseSync(process.argv[2]).exec('BEGIN IMMEDIATE');`
+    );
+    expect((await read(bin, database)).code).toBe(0);
+    expect(process.env.SET_BY_A_READER).toBeUndefined();
+    const next = new DatabaseSync(database);
+    expect(() => next.exec('INSERT INTO rows VALUES (1)')).not.toThrow();
+    next.close();
+  });
+
+  it('fails a read that prints too much, or runs past its limit', async () => {
+    const long = await read(script(`${NODE}console.log('x'.repeat(33 * 1024 * 1024));`));
+    expect(long).toMatchObject({ code: null, failure: 'output' });
+    const busy = script(`${NODE}const end = Date.now() + 5; while (Date.now() < end);`);
+    expect(await history.runReader({ t3HistoryBin: busy }, [], 1)).toMatchObject({ code: null, failure: 'timeout' });
+  });
+
+  it.each([
+    ['waits for a timer', 'setTimeout(() => console.log(process.argv.length), 1);'],
+    ['waits for a callback', "require('node:child_process').execFile('echo', ['2'], (_error, out) => process.stdout.write(out));"],
+    ['waits for a file', "require('node:fs').promises.stat(__dirname).then(() => console.log(2));"],
+    ['asks for more of its process', "if (process.pid !== PID) console.log(process.cwd() ? 2 : 0);"],
+  ])('starts a process for a script that %s', async (_what, body) => {
+    const bin = script(NODE + body.replace('PID', String(process.pid)));
+    expect(await read(bin)).toEqual({ code: 0, stdout: '2\n', stderr: '', failure: null });
   });
 
   it('starts a process for a program that is not a node script', async () => {
@@ -87,11 +115,12 @@ describe('A stand-in history reader run inside the test process', () => {
   });
 
   it('runs again after a test removed it, and once however often it is asked for', async () => {
-    const bin = script(`${NODE}console.log(typeof process.pid);`);
+    const bin = script(`${NODE}console.log(globalThis.TEST_PROCESS ?? 'its own');`);
+    vi.stubGlobal('TEST_PROCESS', 'the test');
     vi.restoreAllMocks();
-    expect((await read(bin)).stdout).toBe('number\n');
+    expect((await read(bin)).stdout).toBe('its own\n');
     readFixturesInProcess();
     readFixturesInProcess();
-    expect((await read(bin)).stdout).toBe('undefined\n');
+    expect((await read(bin)).stdout).toBe('the test\n');
   });
 });
