@@ -1,0 +1,73 @@
+// T3's program for Linux, from its maker's own release. It is downloaded on the computer that runs the
+// rig and stays there: none of it goes into the repository, an image, an artifact or a cache of GitHub's.
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
+
+const RELEASES = 'https://github.com/pingdotgg/t3code/releases';
+
+/** GitHub cuts a connection now and then, so everything is tried three times. */
+async function patiently(work) {
+  for (let tries = 3; ; tries--) {
+    try {
+      return await work();
+    } catch (error) {
+      if (tries === 1 || error.final) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+}
+
+const get = async (url, options) => {
+  const answer = await fetch(url, { headers: { 'user-agent': 'generic-client' }, ...options });
+  if (answer.status >= 400) throw Object.assign(new Error(`${url} answered ${answer.status}.`), { final: answer.status === 404 });
+  return answer;
+};
+
+/** The newest version of a kind: `latest` is the one T3 gives everybody, `nightly` the one it tries out. */
+async function newest(kind) {
+  const found = await patiently(async () => (kind === 'latest'
+    ? /\/tag\/v([^/]+)$/.exec((await get(`${RELEASES}/latest`, { redirect: 'manual' })).headers.get('location') ?? '')
+    : /\/releases\/tag\/v([\w.]+-nightly\.[\w.]+)"/.exec(await (await get(`${RELEASES}.atom`)).text())));
+  if (!found) throw new Error(`T3's list of releases names no ${kind} one.`);
+  return found[1];
+}
+
+/**
+ * Downloads one version into `folder/<version>/t3`, unless it is there, and returns the version.
+ * `wanted` is `latest`, `nightly` or a version such as `0.1.17`.
+ */
+export async function fetchT3(wanted, folder) {
+  const version = ['latest', 'nightly'].includes(wanted) ? await newest(wanted) : wanted.replace(/^v/, '');
+  if (!/^\d+\.\d+\.\d+[\w.-]*$/.test(version)) throw new Error('Name a version such as 0.1.17, or latest or nightly.');
+  const own = path.join(folder, version);
+  if (fs.existsSync(path.join(own, 't3'))) return version;
+  const from = `${RELEASES}/download/v${version}`;
+  const name = `t3-${version}-linux-${process.arch === 'arm64' ? 'arm64' : 'x64'}.tar.gz`;
+  const sums = await patiently(async () => (await get(`${from}/SHA256SUMS`)).text());
+  const sum = sums.split('\n').map((line) => line.trim().split(/\s+/)).find(([, file]) => file === name)?.[0];
+  if (!sum) throw new Error(`T3 ${version} has no program for this kind of computer.`);
+  fs.mkdirSync(folder, { recursive: true });
+  const half = fs.mkdtempSync(path.join(folder, '.fetch-'));
+  try {
+    const archive = path.join(half, name);
+    await patiently(async () => {
+      const hash = createHash('sha256');
+      const read = new Transform({ transform(chunk, _encoding, done) { hash.update(chunk); done(null, chunk); } });
+      await pipeline(Readable.fromWeb((await get(`${from}/${name}`)).body), read, fs.createWriteStream(archive));
+      if (hash.digest('hex') !== sum) throw new Error(`${name} does not have the checksum its maker published.`);
+    });
+    await promisify(execFile)('tar', ['-xzf', archive, '-C', half]);
+    const file = fs.readdirSync(half, { recursive: true, withFileTypes: true }).find((one) => one.name === 't3' && one.isFile());
+    if (!file) throw new Error(`${name} holds no program named t3.`);
+    fs.mkdirSync(own, { recursive: true });
+    fs.renameSync(path.join(file.parentPath, 't3'), path.join(own, 't3'));
+  } finally {
+    fs.rmSync(half, { recursive: true, force: true });
+  }
+  return version;
+}

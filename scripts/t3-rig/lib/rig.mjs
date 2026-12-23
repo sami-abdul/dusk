@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BRAND } from '../../../packages/shared/src/brand.ts';
+import { PUSH_HOST, openAlert, subscription } from './alerts.mjs';
 import { T3Client } from './t3.mjs';
 
 const exec = promisify(execFile);
@@ -128,7 +129,7 @@ export function programs(setting = process.env.T3_RIG_PROGRAM) {
  * The rig's own copies, on this host only. T3 updates itself and deletes a version, also while a rig
  * runs on it, and a machine whose program is gone can start nothing any more.
  */
-const KEPT = path.join(STATE, 'programs');
+export const KEPT = path.join(STATE, 'programs');
 
 function keep({ version, file }) {
   const own = path.join(KEPT, version, 't3');
@@ -161,11 +162,11 @@ export function program(wanted, setting = process.env.T3_RIG_PROGRAM) {
     return one;
   }
   const known = programs(setting);
-  if (!known.length) {
-    throw new RigError('No T3 program. Set T3_RIG_PROGRAM to T3\'s program file for Linux, or to a folder of versions such as ~/.t3/runtime/versions.');
-  }
   const all = [...known, ...programs(KEPT).filter((own) => !known.some((one) => one.version === own.version))];
-  const match = wanted ? all.find((one) => one.version === wanted) ?? all.find((one) => one.version.startsWith(wanted)) : known[0];
+  if (!all.length) {
+    throw new RigError('No T3 program. Get one with: fetch. Or set T3_RIG_PROGRAM to T3\'s program file for Linux, or to a folder of versions such as ~/.t3/runtime/versions.');
+  }
+  const match = wanted ? all.find((one) => one.version === wanted) ?? all.find((one) => one.version.startsWith(wanted)) : all[0];
   if (!match) throw new RigError(`No T3 ${wanted}. This host has ${all.map((one) => one.version).join(' and ')}.`);
   return match;
 }
@@ -419,12 +420,15 @@ export class Rig {
   /** An authority of the rig's own, and one certificate for each machine's https names. */
   async #certificates() {
     const dir = path.join(this.dir, 'tls');
-    const missing = this.machines.filter((machine) => !fs.existsSync(path.join(dir, machine, 'cert.pem')));
+    const names = (machine) => `subjectAltName=${[
+      this.address(machine, 'tailscale').host, this.address(machine, 'connect').host, `${machine}.local`, machine, ...(machine === 'laptop' ? [PUSH_HOST] : []),
+    ].map((name) => `DNS:${name}`).join(',')}\n`;
+    const named = (machine) => path.join(dir, `${machine}.cnf`);
+    const missing = this.machines.filter((machine) => !fs.existsSync(path.join(dir, machine, 'cert.pem')) || fs.readFileSync(named(machine), 'utf8') !== names(machine));
     if (!missing.length) return;
     for (const machine of missing) {
       fs.mkdirSync(path.join(dir, machine), { recursive: true });
-      const names = [this.address(machine, 'tailscale').host, this.address(machine, 'connect').host, `${machine}.local`, machine];
-      fs.writeFileSync(path.join(dir, `${machine}.cnf`), `subjectAltName=${names.map((name) => `DNS:${name}`).join(',')}\n`);
+      fs.writeFileSync(named(machine), names(machine));
     }
     await docker(['run', '--rm', ...userArgs(await rootless()), '--network', 'none', '-v', `${dir}:/tls`, this.info.image, 'sh', '-ec', `
       cd /tls
@@ -444,6 +448,8 @@ export class Rig {
       ...['tailscale', 'connect'].map((route) => `${this.address(m, route).host}:${this.address(m, route).ip}`),
       `${m}.local:${this.address(m, 'lan').ip}`,
     ]);
+    // The alerts Dusk sends end on its own machine.
+    if (machine === 'laptop') hosts.push(`${PUSH_HOST}:127.0.0.1`);
     const mounts = [
       `${this.home(machine)}:${HOME}`,
       `${t3[machine].file}:${HOME}/.t3/runtime/versions/${t3[machine].version}/t3:ro`,
@@ -599,8 +605,8 @@ export class Rig {
     const { environmentId } = await this.identity(machine);
     if ((await this.links()).some((link) => link.environmentId === environmentId)) return;
     const { credential } = await this.code(machine, { label: 'Laptop' });
-    // T3 refuses a plain http address here, so a link carries https ones.
-    const urls = routes.map((route) => this.address(machine, route).url);
+    // T3 refuses a plain http address here, so a link carries https ones, on the home network too.
+    const urls = routes.map((route) => (route === 'lan' ? `https://${machine}.local` : this.address(machine, route).url));
     say(await this.t3('laptop', ['environment', 'link', urls[0], ...urls.slice(1).flatMap((url) => ['--url', url]), '--pairing-code', credential, '--access', 'full-access']));
   }
 
@@ -689,7 +695,7 @@ export class Rig {
         try {
           const known = (await this.dusk('/api/environments')).environments.some((one) => one.id === environmentId);
           if (machine === 'laptop' && tries) await this.dusk('/api/environments/pair', { method: 'POST', body: { mode: 'local' } });
-          if (machine !== 'laptop' && !known) await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+          if (machine !== 'laptop' && !known) await this.connectLinked(environmentId);
           await this.duskOnline(machine, 30);
           break;
         } catch (error) {
@@ -697,6 +703,34 @@ export class Rig {
         }
       }
     }
+  }
+
+  /** Presses Connect for a machine Laptop's T3 links to. A build from before that button has a route of its own. */
+  async connectLinked(environmentId) {
+    await this.dusk('/api/environments/setup-map');
+    try {
+      await this.dusk('/api/environments/connect', { method: 'POST', body: { environmentIds: [environmentId] } });
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+    }
+  }
+
+  /** Turns Dusk's alerts on, as a browser does. */
+  async wantAlerts() {
+    const wanted = this.info.alerts ?? subscription();
+    await this.dusk('/api/push/subscribe', { method: 'POST', body: wanted.body });
+    this.save({ alerts: wanted });
+  }
+
+  /** The alerts Dusk sent, oldest first, with the title and the words a person sees. */
+  alerts() {
+    const dir = path.join(this.agentDir('laptop'), 'alerts');
+    const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.json')).sort() : [];
+    return files.map((name) => {
+      const { at, body } = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      return { at, ...openAlert(Buffer.from(body, 'base64'), this.info.alerts) };
+    });
   }
 
   /* ---------- Faults ---------- */
@@ -919,7 +953,7 @@ const rootless = async () => (rootlessDocker ??= (await docker(['info', '--forma
 const userArgs = (isRootless) => (isRootless ? [] : ['--user', `${process.getuid()}:${process.getgid()}`]);
 
 /** The image, named by what goes into it, built the first time it is needed. */
-async function ensureImage(say) {
+export async function ensureImage(say = () => undefined) {
   const hash = createHash('sha256');
   for (const file of ['Dockerfile', 'machine/node-pty/index.js', 'machine/node-pty/package.json']) hash.update(fs.readFileSync(path.join(HERE, file)));
   const base = process.env.T3_RIG_BASE ?? '';

@@ -5,12 +5,17 @@ import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { BRAND } from '../../packages/shared/src/brand.ts';
 import { addContent, addMany, closing } from './lib/content.mjs';
-import { MACHINES, ROUTES, Rig, RigError, duskBuild, label, programs } from './lib/rig.mjs';
+import { fetchT3 } from './lib/fetch.mjs';
+import { KEPT, MACHINES, ROUTES, Rig, RigError, duskBuild, label, programs } from './lib/rig.mjs';
 
 const HELP = `Real, linked T3 servers in containers, "Laptop" and "Studio", with ${BRAND.name} on Laptop.
 
 Name your rig with --rig <name>, or once with: export T3_RIG=<name>
-Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions.
+Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions, or get one:
+
+  fetch [latest|nightly|0.1.17]
+                              downloads T3 for Linux from its maker's releases, for the rigs of
+                              this computer alone
 
   up [--dusk <folder or commit>] [--ready] [--machines 3] [--t3 studio=0.1.17]
      [--no-dusk] [--no-content] [--no-reader] [--allow-insecure-lan] [--idle 20]
@@ -55,6 +60,8 @@ Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions.
   start <machine|dusk>
   restart <machine|dusk>
   dusk <folder or commit>     puts another ${BRAND.name} in the rig; its data stays
+
+  alerts [on]                 what ${BRAND.name} sent as alerts, as a browser shows them; "on" turns them on
 
   t3 <machine> <args>         T3's own command on that machine
   sh <machine>                a shell on that machine
@@ -130,6 +137,10 @@ const commands = {
     }
   },
   versions: () => programs().forEach((one) => out(`${one.version}  ${one.file}`)),
+  fetch: async (wanted = 'latest') => {
+    out(`Getting T3 ${wanted} from its maker's releases`);
+    out(`T3 ${await fetchT3(wanted, KEPT)}`);
+  },
   up: async (rig) => {
     await rig.up({
       t3: versions(), machines: opt.machines === undefined ? undefined : Number(opt.machines), dusk: opt['no-dusk'] ? null : opt.dusk ?? 'HEAD',
@@ -235,6 +246,10 @@ const commands = {
     await rig.startDusk();
     out(rig.duskUrl);
   },
+  alerts: async (rig, on) => {
+    if (on === 'on') return rig.wantAlerts();
+    for (const { at, title, body } of rig.alerts()) out(`${at}  ${title}: ${body.replaceAll('\n', ' ')}`);
+  },
   t3: async (rig, name) => out(await rig.t3(machine(name), own)),
   sh: (rig, name) => new Promise((resolve) => {
     spawn('docker', ['exec', '-it', '-w', '/home/dana', rig.container(machine(name)), 'bash'], { stdio: 'inherit' }).on('close', resolve);
@@ -244,7 +259,7 @@ const commands = {
   },
 };
 
-const free = new Set(['help', 'list', 'versions']);
+const free = new Set(['help', 'list', 'versions', 'fetch']);
 /** Whether the command works on a rig that is there. */
 const opens = !free.has(command) && command !== 'up' && command !== 'down';
 let rig;
