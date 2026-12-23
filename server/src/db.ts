@@ -2330,13 +2330,15 @@ export class Store {
    * stays until that tracker answers again with only the items the workspace's current card does not
    * hold, so no item shows on two open cards. When the current card holds every one, that card
    * replaces it and it closes. A card whose items all come from trackers that answered closes as
-   * usual, whatever happened to another tracker in the same workspace. Last, no card in any state
-   * keeps an item that moved to another workspace.
+   * usual, whatever happened to another tracker in the same workspace, and so does one that would wait
+   * only for `changed`, an item the person just changed from here. Last, no card in any state keeps an
+   * item that moved to another workspace.
    */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
     failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    current: ReadonlyMap<string, ReadonlySet<string>> = new Map()
+    current: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+    changed?: string
   ): void {
     const now = new Date().toISOString();
     const close = this.db.prepare(
@@ -2354,7 +2356,7 @@ export class Store {
         const items = this.trackerItemsOfCard(row.metadata_json);
         // A card that does not say where its items came from waits for every tracker.
         if (!items) continue;
-        const unread = items.filter((item) => failed.has(item.source)).map((item) => item.id);
+        const unread = items.filter((item) => failed.has(item.source) && item.id !== changed).map((item) => item.id);
         if (unread.length > 0) {
           const onCurrent = current.get(row.workspace);
           const waiting = unread.filter((id) => !onCurrent?.has(id));
