@@ -94,18 +94,6 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
   throw new Error(`Setup did not end after ${steps} steps.`);
 }
 
-/** Goes through setup by its main button until the step that shows `mark`. */
-export async function goToStep(page, base, mark) {
-  await page.goto(base, { waitUntil: 'domcontentloaded' });
-  await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
-  for (let i = 0; i < 8; i++) {
-    await page.waitForTimeout(1200);
-    if ((await page.locator(mark).count()) > 0) return;
-    await page.locator(MAIN_BUTTON).click({ timeout: 30_000 });
-  }
-  throw new Error(`Setup never showed ${mark}. On the screen:\n${(await page.locator('body').innerText()).replace(/\n{2,}/g, '\n')}`);
-}
-
 /** Opens every main screen and makes a picture of each. */
 export async function walkScreens(page, base, { shot }) {
   const words = {};
@@ -117,27 +105,4 @@ export async function walkScreens(page, base, { shot }) {
     await shot(view);
   }
   return words;
-}
-
-/**
- * Opens a card and answers it on the page, as a person does. A card of a machine that Dusk is paired with
- * may have a plain field with two buttons instead of the composer.
- */
-export async function answerCard(page, base, cardId, text, { shot }) {
-  await page.goto(`${base}/?view=inbox`, { waitUntil: 'domcontentloaded' });
-  await page.locator(`[data-card-id="${cardId}"]`).first().click({ timeout: 15_000 });
-  const composer = page.locator('[data-prompt-composer] textarea').first();
-  const plain = page.getByLabel(/^Reply to /).first();
-  await composer.or(plain).first().waitFor({ timeout: 15_000 });
-  const field = (await composer.count()) > 0 ? composer : plain;
-  await field.click();
-  await field.pressSequentially(text);
-  await shot('answer-typed');
-  if (field === composer) await field.press('Enter');
-  else {
-    await page.getByRole('button', { name: 'Review reply' }).click({ timeout: 10_000 });
-    await page.getByRole('button', { name: 'Confirm and send' }).click({ timeout: 10_000 });
-  }
-  await page.waitForTimeout(1500);
-  await shot('answer-sent');
 }

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 
 /**
  * GitHub has few Apple silicon Macs to spare: a job for one often gets none. Intel Macs come sooner, and
- * nothing here differs between the two but Homebrew's folder and T3's download.
+ * nothing here differs between the two but Homebrew's folder.
  */
 const MAC = 'macos-26-intel';
 
@@ -17,8 +17,6 @@ const MACHINES = [
   { name: 'readme', parts: ['readme'] },
   { name: 'service', parts: ['keep-running'] },
   { name: 'suite', parts: ['tests', 'sign-ins'] },
-  { name: 't3', parts: ['t3', 'linked'] },
-  { name: 'apps', parts: ['tools', 'whatsapp'] },
 ];
 
 const [wanted = '', mac = ''] = process.argv.slice(2);

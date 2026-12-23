@@ -28,9 +28,6 @@ on:
       - package.json
       - pnpm-lock.yaml
       - scripts/**
-      - server/src/adapters/t3-install.ts
-      - server/src/adapters/whatsapp-mac.ts
-      - server/src/config.ts
       - server/src/restart.ts
       - server/src/start*.ts
 
