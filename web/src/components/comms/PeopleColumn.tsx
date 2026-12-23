@@ -104,7 +104,7 @@ export function PeopleColumn({
             }}
             placeholder="Search people and messages"
             className={cn(
-              'w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pl-8 text-[12.5px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] pointer-coarse:text-[16px]',
+              'w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pl-8 text-[12.5px] text-ellipsis text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] pointer-coarse:text-[16px]',
               fingers ? 'h-11 pr-11' : 'h-8 pr-8'
             )}
           />

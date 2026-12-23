@@ -1,11 +1,13 @@
+import type { CommsOpenPoint } from '@dusk/shared';
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommsView } from '@/components/CommsView';
+import { AboutPanel } from '@/components/comms/AboutPanel';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
 import type { CommsItem } from '@/lib/types';
-import { ago, chat, DAY, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { installBrowser } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Does Thursday work?']] });
@@ -85,6 +87,21 @@ describe('the Comms screen', () => {
     expect(rows.join('').length / 300).toBeLessThan(2_600);
     expect(markup.match(/data-comms-detail="true"/g)).toHaveLength(1);
   });
+});
+
+it('lists in the panel what a summary lists, so it agrees with its own status line', () => {
+  installBrowser();
+  const point = (text: string): CommsOpenPoint => ({ id: text, text, at: ago(HOUR), itemId: 'dana', messageId: 'dana-m1' });
+  const summary = { text: 'Dana wants a day.', waitingOnYou: [point('Say whether Thursday works')], waitingOnThem: [], madeAt: ago(5), madeBy: 'Claude', upToMessageId: 'dana-m1' };
+  const markup = renderToStaticMarkup(
+    <AboutPanel person={directoryOf([dana]).people[0]!} state="ready" nowMs={NOW} onRetry={() => {}} onOpen={() => {}} about={{
+      personId: 'dana', status: { line: 'One thing waits for you.', since: null, tone: 'attention' }, facts: [], draft: null, calls: { next: null, last: null }, work: [],
+      waitingOnYou: [point('Does Thursday work?'), point('See you there')], waitingOnThem: [point('Which hall?')], summary,
+    }} />
+  );
+  expect(markup.match(/data-about-point="you"/g)).toHaveLength(1);
+  expect(markup).toContain('Say whether Thursday works');
+  expect(markup).toContain('You wait for nothing from Dana.');
 });
 
 describe('what an empty place says', () => {

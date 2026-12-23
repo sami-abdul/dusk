@@ -83,6 +83,7 @@ function Row({ index, register, icon: Icon, text, meta, metaTitle, onPress, href
   return <div className={ROW} {...data}>{body}</div>;
 }
 const NOTHING: Register = () => {};
+const LONG_NAME = 26;
 
 /** Everything about one person in one place: where things stand, what is open on both sides, what belongs to them. */
 export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare = false }: AboutPanelProps) {
@@ -91,9 +92,10 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
   const hover = useFluidHover(listRef, { axis: 'y' });
   const name = shortName(person);
   const { status, summary, calls, draft } = about;
-  // The plan's points say the same as the found ones, in fewer words
-  const onYou = summary?.waitingOnYou.length ? summary.waitingOnYou : about.waitingOnYou;
-  const onThem = summary?.waitingOnThem.length ? summary.waitingOnThem : about.waitingOnThem;
+  // The lists of a summary are whole, and the status line speaks of what they hold
+  const { waitingOnYou: onYou, waitingOnThem: onThem } = summary ?? about;
+  // A long name is cut everywhere else, and a finger cannot hover over it
+  const facts = person.name.length > LONG_NAME ? [{ label: 'Name', value: person.name }, ...about.facts] : about.facts;
   const since = sinceWords(status.since, nowMs);
   let index = 0;
   const point = (entry: CommsOpenPoint, side: string) => (
@@ -141,9 +143,9 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
         {since && <p className="text-[12px] leading-[17px] text-[var(--ink-tertiary)]" title={fullMoment(status.since)}>{capital(since)}</p>}
       </div>
 
-      {about.facts.length > 0 && (
+      {facts.length > 0 && (
         <dl className="flex flex-col gap-1 px-2 pt-3">
-          {about.facts.map((fact) => {
+          {facts.map((fact) => {
             const href = safeAboutLink(fact.href);
             const text = factWords(fact, nowMs);
             // An address or a link is one word: it stays on one line, cut with dots. Copying it gives all of it.

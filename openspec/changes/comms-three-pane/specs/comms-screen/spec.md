@@ -9,7 +9,7 @@ Comms SHALL list one row per person and workspace over all channels, with initia
 
 #### Scenario: Answered from here
 - **WHEN** the operator answered someone from here and nothing else waits with them
-- **THEN** they stay under "All" with "You answered" and the time of that answer, until the operator puts the conversation away
+- **THEN** they stay under "All" with that answer as their last line and its time, until the operator puts the conversation away
 
 #### Scenario: A tab with one channel picked
 - **WHEN** "Drafts" is open, "Email" is picked, and the only draft for a person who also writes by email is for WhatsApp

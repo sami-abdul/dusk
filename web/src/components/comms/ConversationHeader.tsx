@@ -9,7 +9,7 @@ import { shortAge, shortName, type Standing } from '@/lib/comms-words';
 import type { IconComponent } from '@/lib/icon-context';
 import { cn } from '@/lib/utils';
 import { channelMark } from './channels';
-import { Button, Menu, MenuItem, TabsItem, useTabSize } from './controls';
+import { Button, Menu, MenuItem, TabsItem, useFingers, useTabSize } from './controls';
 import type { CommsLayout } from './useCommsLayout';
 
 /** The channel's mark with a dot when someone waits there. */
@@ -84,16 +84,20 @@ function ArchiveButton({ archive }: { archive: ArchiveAction }) {
   );
 }
 
-function PlaceLabel({ place, total }: { place: number; total: number }) {
+function PlaceLabel({ place, total, className }: { place: number; total: number; className?: string }) {
   if (total === 0 || place < 0) return null;
-  return <span data-place className="shrink-0 text-[12px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]">{`${place + 1} of ${total}`}</span>;
+  return <span data-place className={cn('shrink-0 text-[12px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]', className)}>{`${place + 1} of ${total}`}</span>;
 }
+
+/** On a tablet the buttons are wide. Where the row is short, the name comes before these words. */
+const YIELDS = '@max-[540px]:hidden';
 
 /** Who this is, where they stand in the list, and what can be done with the conversation. */
 export function ConversationHeader({
   person, workspaceLabel, facts, layout, place, total, canStep, onStep, onBack, onAbout, aboutOpen, threadLink, archive,
 }: ConversationHeaderProps) {
   const phone = layout === 'phone';
+  const yields = useFingers() ? YIELDS : undefined;
   const href = safeT3Link(threadLink);
   const line = [workspaceLabel, person.kind === 'group' ? 'Group' : null, facts].filter(Boolean).join(' · ');
   const back = onBack && (
@@ -151,7 +155,7 @@ export function ConversationHeader({
   }
 
   return (
-    <header data-conversation-header className="flex shrink-0 items-start gap-2 px-5 pt-3.5 pb-1.5">
+    <header data-conversation-header className="@container flex shrink-0 items-start gap-2 px-5 pt-3.5 pb-1.5">
       {back}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2.5">
@@ -162,7 +166,7 @@ export function ConversationHeader({
           >
             {person.name}
           </h2>
-          <PlaceLabel place={place} total={total} />
+          <PlaceLabel place={place} total={total} className={yields} />
         </div>
         {line && <p className="truncate text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{line}</p>}
       </div>
@@ -179,8 +183,8 @@ export function ConversationHeader({
           {archive && <ArchiveButton archive={archive} />}
         </TooltipGroup>
         {onAbout && (
-          <Button type="button" size="compact" variant="ghost" leadingIcon={PanelRight} aria-haspopup="dialog" aria-expanded={aboutOpen} data-open-about onClick={onAbout}>
-            {`About ${shortName(person)}`}
+          <Button type="button" size="compact" variant="ghost" leadingIcon={PanelRight} aria-haspopup="dialog" aria-expanded={aboutOpen} aria-label={`About ${shortName(person)}`} data-open-about onClick={onAbout}>
+            About<span className={yields}>{` ${shortName(person)}`}</span>
           </Button>
         )}
       </div>
