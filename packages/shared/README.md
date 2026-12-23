@@ -17,6 +17,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |
+| `@dusk/shared/about` | What the server says about the version that runs |
 
 ## Rules
 
