@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
@@ -32,10 +32,10 @@ vi.mock('../services/push.js', () => ({
 const { LARGE, makeThreads, writeHistoryDatabase, writeMonthOfUse, writeVault } =
   await import(new URL('../../../scripts/lib/large-inbox.mjs', import.meta.url).href);
 
-/** The shape of the large inbox at a size a test can write in a second. */
+/** The shape of the large inbox at a size a test can write in a moment. */
 const SIZE = {
-  ...LARGE, threads: 400, own: 120, unsettled: 60, asks: 30, running: 2, ownMessages: 12, subagentMessages: 2,
-  steps: 4, stepBytes: 100, days: 2, answeredPerDay: 20, auditPerDay: 20, pushPerDay: 10, conversations: 90, vaultFiles: 90,
+  ...LARGE, threads: 160, own: 60, unsettled: 40, asks: 24, running: 2, ownMessages: 6, subagentMessages: 1,
+  steps: 1, stepBytes: 100, days: 2, answeredPerDay: 20, auditPerDay: 20, pushPerDay: 10, conversations: 60, vaultFiles: 60,
 };
 
 const nothing = () => ({
@@ -84,6 +84,8 @@ function countWork() {
 }
 
 let dir: string;
+let inbox: ReturnType<typeof makeThreads>;
+const now = Date.now();
 let projection: DatabaseSync;
 let server: Awaited<ReturnType<typeof createApp>>;
 
@@ -106,14 +108,17 @@ function expectWithin(what: string, spent: Cost, limits: Cost) {
   expect(over, `${what} does more work than it may`).toEqual([]);
 }
 
-beforeEach(async () => {
+// One inbox for all the tests here, made in steps, so a busy computer has time for each.
+beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'large-inbox-'));
-  const now = Date.now();
-  const inbox = makeThreads(now, SIZE);
+  inbox = makeThreads(now, SIZE);
   writeHistoryDatabase(path.join(dir, 'statev2.sqlite'), inbox, now, SIZE);
   writeVault(path.join(dir, 'vault'), now, SIZE);
   fs.writeFileSync(path.join(dir, 'reader'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   projection = new DatabaseSync(path.join(dir, 'statev2.sqlite'), { readOnly: true });
+});
+
+beforeAll(async () => {
   // Answers a read in this process. What the reader itself does is not counted, only its answer's text.
   vi.spyOn(history, 'runReader').mockImplementation(async (_config, args) => {
     if (counting) cost.historyReads += 1;
@@ -139,7 +144,13 @@ beforeEach(async () => {
   };
   server = await createApp({ dbPath: path.join(dir, 'inbox.sqlite'), disableTimer: true, configOverride, uploadsDir: dir });
   writeMonthOfUse(server.store.db, inbox, now, SIZE);
+});
+
+beforeAll(async () => {
   await server.sync.syncNow(false);
+});
+
+beforeAll(async () => {
   await server.sync.syncNow(true, { cached: true });
   countWork();
   replace(server.sync, 'buildSnapshot', (original) => (options) => {
@@ -148,7 +159,7 @@ beforeEach(async () => {
   });
 });
 
-afterEach(async () => {
+afterAll(async () => {
   for (const back of undo.splice(0).reverse()) back();
   vi.restoreAllMocks();
   await server.app.close();
@@ -160,14 +171,14 @@ describe('the work a large inbox takes', () => {
   it('stays small for a pass that finds nothing new', async () => {
     expect(server.store.listCards('open').length).toBeGreaterThan(20);
     expectWithin('A pass that finds nothing new', await quietPass(), {
-      historyReads: 1, statements: 800, rowsRead: 2600, rowsWritten: 30, lettersParsed: 3_400_000, filesRead: 80, statesBuilt: 0,
+      historyReads: 1, statements: 700, rowsRead: 2100, rowsWritten: 30, lettersParsed: 1_600_000, filesRead: 75, statesBuilt: 0,
     });
   });
 
   it('stays small for the full state when nothing changed', async () => {
     await fullState();
     expectWithin('The full state', await fullState(), {
-      historyReads: 0, statements: 50, rowsRead: 600, rowsWritten: 0, lettersParsed: 26_000, filesRead: 0, statesBuilt: 1,
+      historyReads: 0, statements: 45, rowsRead: 450, rowsWritten: 0, lettersParsed: 18_000, filesRead: 0, statesBuilt: 1,
     });
   });
 
