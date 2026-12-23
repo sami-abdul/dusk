@@ -67,6 +67,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
   const requests = new Map<string, object[]>();
   const state = {
     sockets: 0, acks: 0,
+    /** T3's number of the last thing that happened. It numbers list rows and threads' own messages alike. */
+    sequence: 1,
     /** Live subscriptions to single threads, in order, by thread. */
     subscribed: [] as string[], interrupted: [] as string[],
     /** Full reads of single threads, in order, how many of the next ones fail, and what T3 does right after one. */
@@ -75,8 +77,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
     firstMessage: null as object | null,
-    /** How a thread's run stands, when that differs from the thread's row. */
-    runs: new Map<string, string>(),
+    /** A thread's own list of its runs, when it says more than the thread's row. */
+    runs: new Map<string, object[]>(),
     /** Turned off: nothing answers at its address. */
     away: false,
     /** The person ended Dusk's session in T3. */
@@ -108,15 +110,15 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     socket!.send(JSON.stringify({ _tag: 'Chunk', requestId, values }));
     return true;
   };
-  const list = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: 1, threads: [...rows.values()],
+  const list = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: state.sequence, threads: [...rows.values()],
     archivedThreads: [], projects: [project('project-1', 'website', false)] } });
-  const details = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: 1, threads: [],
+  const details = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: state.sequence, threads: [],
     archivedThreads: [], projects: [project('project-1', 'website', true)] }, resolvedRepositoryIdentityRoots: ['/work/website'] });
   const projection = (threadId: string) => ({
     // Only the list says when a person last wrote.
     thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
     messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
-    runs: [{ id: `run:${threadId}:1`, status: state.runs.get(threadId) ?? rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
+    runs: state.runs.get(threadId) ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
   });
   sockets.on('connection', (client) => {
     socket = client;
@@ -146,7 +148,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       if (tag === 'orchestration.subscribeThread') {
         streams.set(payload.threadId, frame.id);
         state.subscribed.push(payload.threadId);
-        return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: 1, projection: projection(payload.threadId) });
+        return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence, projection: projection(payload.threadId) });
       }
       if (tag === 'orchestration.getThreadProjection') {
         state.reads.push(payload.threadId);
@@ -179,9 +181,10 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     /** Sends messages on the thread list stream, in one frame. */
     send: (...values: unknown[]) => chunk('list', ...values),
     details,
-    updated: (row: Listed) => ({ kind: 'thread.updated', sequence: 3, location: 'active', thread: row }),
+    /** A thread's row as T3 lists it now, or as it was at an earlier number. */
+    updated: (row: Listed, sequence = ++state.sequence) => ({ kind: 'thread.updated', sequence, location: 'active', thread: row }),
     /** Sends an event on one thread's live stream, when Dusk still has it open. */
-    live: (threadId: string, type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: 4, event: { type, payload } }),
+    live: (threadId: string, type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } }),
     drop: () => socket!.terminate(),
   };
 }
