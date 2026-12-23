@@ -37,7 +37,7 @@ async function copySettings(from, to) {
   for (const name of fs.statSync(to).isDirectory() ? SETTINGS : []) {
     const [original, file] = [path.join(from, name), path.join(to, name)];
     if (!fs.existsSync(original) || !fs.lstatSync(file).isSymbolicLink()) continue;
-    fs.rmSync(file);
+    fs.unlinkSync(file); // On Node 24.0 rmSync leaves a link to nothing.
     fs.copyFileSync(original, file);
   }
 }

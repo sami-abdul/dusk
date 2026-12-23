@@ -41,6 +41,17 @@ Each service SHALL offer, in this order, the ways it can be connected on this ho
 - **WHEN** the user disconnects a service connected by key or by the GitHub CLI
 - **THEN** the stored key is wiped, nothing is sent to the provider, and the GitHub CLI's own sign-in is left as it was
 
+### Requirement: Health of Key and CLI Connections
+Health checks and sign-in alerts SHALL cover services connected by key, by the GitHub CLI and by settings file. A refused key, a signed-out GitHub CLI or a GitHub CLI sign-in that GitHub refuses SHALL raise the same single sign-in alert in Needs You as an expired OAuth session. The check of the GitHub CLI SHALL ask GitHub with the account Dusk reads with.
+
+#### Scenario: GitHub CLI signed out
+- **WHEN** GitHub was connected through the GitHub CLI, and the CLI is signed out or GitHub refuses its token
+- **THEN** one sign-in alert for GitHub appears in Needs You, which says which of the two happened and what to do
+
+#### Scenario: GitHub cannot be asked
+- **WHEN** a health check of that connection cannot reach GitHub, or the CLI cannot read its own token
+- **THEN** no alert appears and the connection stays as it was
+
 ## ADDED Requirements
 
 ### Requirement: Scan for Tools on This Computer
@@ -127,7 +138,11 @@ Every listed tool SHALL be in exactly one state, with its own words and one main
 
 #### Scenario: One press that fails
 - **WHEN** the GitHub CLI signed out after the scan, or GitHub no longer takes its sign-in, and the person presses "Use this sign-in"
-- **THEN** the row says so and what to do, and stops offering that sign-in until the next scan
+- **THEN** the row says so and what to do, and stops offering that sign-in until the person presses "Scan again", signs the GitHub CLI in to another account, or starts Dusk again
+
+#### Scenario: GitHub cannot be reached
+- **WHEN** the person presses "Use this sign-in" with no internet connection, or the GitHub CLI cannot read its own token, as with a locked keychain
+- **THEN** the row says that GitHub could not check the sign-in, goes on offering it, and nothing says that it was refused
 
 ### Requirement: What Came In After Connecting
 Connecting a tool SHALL start a read of it at once. Until a read that began after the connect has stored its items, the row SHALL say that Dusk is reading. Then it SHALL say how much waits on the person there, counted from what the inbox holds, or that nothing waits. A read that failed SHALL say so and SHALL NOT show a count.

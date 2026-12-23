@@ -6,7 +6,7 @@ import {
 } from '@dusk/shared/types';
 import { BRAND } from '@dusk/shared/brand';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
-import { ghAccount, ghSignIn, type GhSignIn } from '../adapters/gh-cli.js';
+import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import {
   apiKeyService, apiKeyVerdict, ApiKeyInputError, matchService, readApiKeyValues,
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
@@ -109,6 +109,8 @@ function agentWords(file: AgentMcpFile, tools: string[], others: number): Pick<M
 
 export class ConnectorSetup {
   private last: Scan | null = null;
+  /** The answer when GitHub last refused the GitHub CLI's sign-in. It counts for that account until GitHub takes it or the person presses the scan button. */
+  private refused: GhSignIn | null = null;
   private scanning: Promise<void> | null = null;
   private readonly now: () => number;
 
@@ -121,7 +123,10 @@ export class ConnectorSetup {
    * scans need none. Pages that ask at the same time share one scan.
    */
   async scan(yes = false): Promise<void> {
-    if (yes) this.deps.connectorStore.allowScan(new Date(this.now()).toISOString());
+    if (yes) {
+      this.deps.connectorStore.allowScan(new Date(this.now()).toISOString());
+      this.refused = null;
+    }
     if (!this.deps.connectorStore.isScanAllowed()) {
       throw new ConnectorSetupError(403, `${BRAND.name} looks for tools on this computer only after you say yes.`);
     }
@@ -132,7 +137,9 @@ export class ConnectorSetup {
   }
 
   private async look(): Promise<void> {
-    const answer = await (this.deps.ghAccount ?? this.deps.ghSignIn ?? (() => ghAccount()))().catch(() => NO_ANSWER);
+    let answer = await (this.deps.ghAccount ?? this.deps.ghSignIn ?? (() => ghAccount()))().catch(() => NO_ANSWER);
+    // The settings go on naming an account whose sign-in GitHub refused.
+    if ((answer.login || answer.unnamed) && answer.login === this.refused?.refused?.login) answer = this.refused;
     let files: AgentMcpFile[] = [];
     try {
       files = (this.deps.readAgentFiles ?? (() => readAgentMcpFiles()))();
@@ -160,7 +167,9 @@ export class ConnectorSetup {
    */
   async ghSignIn(): Promise<GhSignIn> {
     const gh = await (this.deps.ghSignIn ?? (() => ghSignIn()))().catch(() => NO_ANSWER);
-    if (this.last && !gh.unknown) {
+    if (gh.unknown) return gh;
+    this.refused = gh.refused ? gh : null;
+    if (this.last) {
       this.last = { ...this.last, gh, sources: this.last.sources.map((s) => (s.source === 'gh_cli' ? ghResult(gh) : s)) };
     }
     return gh;
@@ -288,11 +297,12 @@ export class ConnectorSetup {
     if (request.method === 'gh_cli') {
       if (id !== 'github') throw new ConnectorSetupError(400, 'Only GitHub connects through the GitHub CLI.');
       const gh = await this.ghSignIn();
-      if (gh.unknown) throw new ConnectorSetupError(502, 'The GitHub CLI did not answer. Try again.');
+      if (gh.unknown) throw new ConnectorSetupError(502, 'GitHub could not check this sign-in. Check the internet connection, then try again. Or connect with a token.');
       if (!gh.login) {
-        throw new ConnectorSetupError(409, gh.installed
-          ? `${gh.refused ? 'GitHub no longer accepts the sign-in of the GitHub CLI' : 'The GitHub CLI is not signed in'}. Run gh auth login in a terminal, then scan again. Or connect with a token.`
-          : 'The GitHub CLI is not on this computer. Connect with a token.');
+        const next = !gh.installed ? 'Connect with a token.'
+          : gh.refused?.fromOutside ? 'Connect with another token.'
+          : 'Run gh auth login in a terminal, then scan again. Or connect with a token.';
+        throw new ConnectorSetupError(409, `${ghTrouble(gh)} ${next}`);
       }
       assertSameAccount();
       this.saveTokenless(id, 'gh_cli', gh.login);

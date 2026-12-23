@@ -196,7 +196,7 @@ describe('where a run on such a plan starts', () => {
     fs.rmSync(file('t3', 'settings.json'));
     fs.symlinkSync(file('elsewhere.json'), file('t3', 'settings.json'));
     expect(home()).toBeNull();
-    fs.rmSync(file('t3', 'settings.json'));
+    fs.unlinkSync(file('t3', 'settings.json')); // rmSync of Node.js 24.0 leaves a link to nothing.
     expect(home()).not.toBeNull();
     // A folder T3 has not started in says nothing about T3.
     fs.rmSync(file('t3', 'environment-id'));
