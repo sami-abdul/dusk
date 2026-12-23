@@ -83,10 +83,10 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: ground });
 
   await report.point("T3 for Mac from its maker's release", async () => {
-    const { tag, app } = await installT3App(temp);
+    const { version, app } = await installT3App(temp);
     t3 = new T3OnMac({ app, home, temp, rig: rigFolder(repo, temp) });
     const signed = spawnSync('spctl', ['--assess', '--type', 'execute', '-v', app], { encoding: 'utf8' });
-    return `${tag}, in ${app}. macOS says: ${signed.stderr.trim().split('\n').join(', ')}`;
+    return `${version}, in ${app}. macOS says: ${signed.stderr.trim().split('\n').join(', ')}`;
   });
   const installed = "T3 for Mac from its maker's release";
 

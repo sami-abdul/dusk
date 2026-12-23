@@ -11,34 +11,37 @@ import { promisify } from 'node:util';
 import { check } from './report.mjs';
 import { sleep } from './terminal.mjs';
 
-const RELEASES = 'https://api.github.com/repos/pingdotgg/t3code/releases';
+const RELEASES = 'https://github.com/pingdotgg/t3code/releases';
 const get = async (url) => {
   const response = await fetch(url, { headers: { 'user-agent': 'generic-client' } });
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
   return response;
 };
 
-/** Downloads a release's app for this kind of Mac, checks it and puts it into Applications, as a person drags it there. */
+/**
+ * Downloads a release's app for this kind of Mac, checks it and puts it into Applications, as a
+ * person drags it there. `release` is a tag, such as `v0.1.17`, or `latest`.
+ */
 export async function installT3App(temp, release = 'latest') {
-  const { tag_name: tag, assets } = await (await get(`${RELEASES}/${release === 'latest' ? 'latest' : `tags/${release}`}`)).json();
+  const from = release === 'latest' ? `${RELEASES}/latest/download` : `${RELEASES}/download/${release}`;
+  // The file T3 reads before it updates itself: each download with its checksum.
+  const list = await (await get(`${from}/${release.includes('nightly') ? 'nightly' : 'latest'}-mac.yml`)).text();
+  const version = /^version: '?([^'\s]+)/m.exec(list)?.[1];
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
-  const image = assets.find(({ name }) => name.endsWith(`-${arch}.dmg`));
-  // What T3 itself reads before it updates. SHA256SUMS holds only the command's own archives.
-  const sums = assets.find(({ name }) => name.endsWith('-mac.yml'));
-  check(image && sums, `The release ${tag} has no app for ${arch}. It has ${assets.map(({ name }) => name).join(', ')}`);
+  const [, name, sum] = new RegExp(`url: (\\S+-${arch}\\.dmg)\\s+sha512: (\\S+)`).exec(list) ?? [];
+  check(name && sum, `The release ${release} has no app for ${arch}. It lists:\n${list}`);
   const folder = path.join(temp, 't3-download');
   fs.mkdirSync(folder, { recursive: true });
-  const file = path.join(folder, image.name);
-  const bytes = Buffer.from(await (await get(image.browser_download_url)).arrayBuffer());
-  const sum = createHash('sha512').update(bytes).digest('base64');
-  check((await (await get(sums.browser_download_url)).text()).includes(sum), `${image.name} does not have the checksum its maker published.`);
+  const file = path.join(folder, name);
+  const bytes = Buffer.from(await (await get(`${from}/${name}`)).arrayBuffer());
+  check(createHash('sha512').update(bytes).digest('base64') === sum, `${name} does not have the checksum its maker published.`);
   fs.writeFileSync(file, bytes);
   const mount = path.join(folder, 'mounted');
   execFileSync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, file], { stdio: 'pipe' });
   try {
     const app = fs.readdirSync(mount).find((name) => name.endsWith('.app'));
     execFileSync('ditto', [path.join(mount, app), path.join('/Applications', app)]);
-    return { tag, app: path.join('/Applications', app) };
+    return { version, app: path.join('/Applications', app) };
   } finally {
     spawnSync('hdiutil', ['detach', mount]);
     fs.rmSync(file, { force: true });
@@ -53,8 +56,10 @@ export class T3OnMac {
     this.scripts = path.join(temp, 'rig-agent');
   }
 
-  pids() {
-    const { stdout } = spawnSync('/usr/bin/pgrep', ['-f', `^${this.app}/Contents/`], { encoding: 'utf8' });
+  /** Its processes: all of them, or only those of a folder inside the app. */
+  pids(inside = '') {
+    const program = `${this.app}/Contents/${inside}`.replace(/[.()[\]+*?^$|{}\\]/g, '\\$&');
+    const { stdout } = spawnSync('/usr/bin/pgrep', ['-f', `^${program}`], { encoding: 'utf8' });
     return stdout.trim().split('\n').filter(Boolean).map(Number);
   }
 
@@ -93,8 +98,7 @@ export class T3OnMac {
   async stop() {
     this.client?.close();
     this.client = undefined;
-    const main = spawnSync('/usr/bin/pgrep', ['-f', `^${this.app}/Contents/MacOS/`], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
-    for (const pid of main) process.kill(Number(pid), 'SIGTERM');
+    for (const pid of this.pids('MacOS/')) process.kill(pid, 'SIGTERM');
     for (let i = 0; i < 100 && this.pids().length > 0; i++) await sleep(200);
     const left = this.pids();
     for (const pid of left) process.kill(pid, 'SIGKILL');
