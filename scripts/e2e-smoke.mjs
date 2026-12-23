@@ -308,16 +308,8 @@ async function main() {
           return view.scrollHeight - view.scrollTop - view.clientHeight;
         })()`);
       check((await fromEnd()) <= 2, 'the conversation opens at its newest message');
-      check(await js(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`), 'a WhatsApp conversation offers a reply in WhatsApp');
-      equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends a WhatsApp message');
-      check(await focusOn('[data-comms-dock] [data-composer-field]'), 'the reply takes the caret');
-      await cdp.type('On');
-      await sleep(300);
-      check((await fromEnd()) <= 2, 'the newest message stays in view while the operator types');
-      await cdp.press('Backspace');
-      await cdp.press('Backspace');
-      await until(`document.querySelector('[data-comms-dock] [data-composer-field]').value === ''`, 'the reply is empty again');
-      await blurActive();
+      equal(await count('[data-comms-dock] textarea'), 0, 'a chat from a log has no field that sends to a person');
+      check((await text('[data-comms-dock]')).includes('in WhatsApp'), 'and the line below it says where to answer');
 
       // The panel names what is open, and a point leads to its message.
       check((await text('[data-about-column]')).includes('About Contact'), 'the panel says who it is about');
@@ -340,6 +332,29 @@ async function main() {
       await until(`${openRow} === 1`, 'J opens the next person');
       await cdp.press('k');
       await until(`${openRow} === 0`, 'K goes back');
+
+      // A WhatsApp chat of this Mac: the reply is written here, and WhatsApp sends it.
+      const showChat = async (state) => {
+        const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
+        const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
+        synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
+        await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
+        await until(`document.querySelectorAll('[data-comms-row]').length === ${state === 'archived' ? 3 : 4}`, `the list with the chat of this Mac ${state}`);
+      };
+      await showChat('needs_reply');
+      await openPerson('Contact Mac');
+      await until(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`, 'a WhatsApp chat of this Mac offers a reply in WhatsApp');
+      equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends it');
+      check((await fromEnd()) <= 2, 'a long conversation opens at its newest message');
+      check(await focusOn('[data-comms-dock] [data-composer-field]'), 'the reply takes the caret');
+      await cdp.type('On');
+      await sleep(300);
+      check((await fromEnd()) <= 2, 'the newest message stays in view while the operator types');
+      await cdp.press('Backspace');
+      await cdp.press('Backspace');
+      await until(`document.querySelector('[data-comms-dock] [data-composer-field]').value === ''`, 'the reply is empty again');
+      await blurActive();
+      await showChat('archived');
 
       // Drafts: only the draft that has no card in Needs you. The other one is handled there.
       await showPeople('drafts');
@@ -387,10 +402,11 @@ async function main() {
       equal(sentToPeople().length, 0, 'no draft was marked sent on the operator\'s behalf');
 
       await showPeople('all');
-      await openPerson('Partner One');
-      await cdp.selectTab('WhatsApp', '[data-channel-tabs]');
-      await until(`document.querySelector('[data-comms-detail]').getAttribute('data-comms-id') === ${q(FIXTURE.cardDraftId)}`, 'the draft with an open card is under its person too');
-      await until(`Boolean(document.querySelector('[data-comms-dock] [data-draft-confirm]'))`, 'and can be read there');
+      const elsewhere = `[...document.querySelectorAll('[data-comms-row]')].find((row) => row.innerText.includes('In Needs you'))`;
+      check((await js(`${elsewhere}?.innerText ?? ''`)).includes('Partner One'), 'a draft with an open card points at Needs you');
+      await js(`(${elsewhere}.click(), true)`);
+      await until(`document.querySelector('[data-comms-detail]').getAttribute('data-comms-id') === ${q(FIXTURE.cardDraftId)}`, 'and opens here too');
+      await until(`Boolean(document.querySelector('[data-comms-dock] [data-draft-confirm]'))`, 'to be read');
       await showPeople('waiting_on_you');
     });
 
