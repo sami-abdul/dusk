@@ -7,6 +7,8 @@ import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
 import {
   consumeChunkReloadCardId,
@@ -21,6 +23,7 @@ import {
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { groupOpenCards, sortOpenCards } from '@/lib/urgency';
+import { cn } from '@/lib/utils';
 
 interface InboxViewProps {
   snapshot: DashboardSnapshot;
@@ -43,6 +46,8 @@ interface InboxViewProps {
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
   onOpenConnectors?: () => void;
+  /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
+  onCover?: (covered: boolean) => void;
 }
 
 const BATCH_CHUNK = 200;
@@ -459,6 +464,7 @@ export function InboxView({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onCover,
 }: InboxViewProps) {
   const [restoredReloadCardId, setRestoredReloadCardId] = useState<string | null>(() =>
     !selectedCardId && !jumpRequest ? peekChunkReloadCardId() : null
@@ -492,6 +498,20 @@ export function InboxView({
       : true
   );
   const rootRef = useRef<HTMLDivElement>(null);
+  const phone = usePhoneLayout();
+  const covering = phone && mobileDetailOpen;
+  const area = useVisualViewport(covering);
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => onCover?.(covering), [covering, onCover]);
+  useEffect(() => () => onCover?.(false), [onCover]);
+  useEffect(() => {
+    if (!covering) return;
+    const row = document.activeElement;
+    cardRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (row instanceof HTMLElement && row.isConnected) row.focus({ preventScroll: true });
+    };
+  }, [covering]);
   const pendingKeyboardSyncIdRef = useRef<string | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -873,13 +893,14 @@ export function InboxView({
   return (
     <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
       {snapshot.t3Coverage?.incomplete && (
-        <div className="shrink-0 border-b border-[var(--hairline)] px-3 py-2 sm:px-4">
+        <div inert={covering || undefined} className="shrink-0 border-b border-[var(--hairline)] px-3 py-2 sm:px-4">
           <T3CoverageBanner coverage={snapshot.t3Coverage} />
         </div>
       )}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <InboxQueue
-        hiddenOnMobile={mobileDetailOpen}
+        hiddenOnMobile={mobileDetailOpen && !phone}
+        covered={covering}
         statusTab={statusTab}
         onStatusTab={(tab) => {
           setMissingJumpCardId(null);
@@ -918,8 +939,16 @@ export function InboxView({
       />
 
       <section
+        ref={cardRef}
         aria-label="Card"
-        className={`${mobileDetailOpen ? 'flex' : 'hidden lg:flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
+        tabIndex={covering ? -1 : undefined}
+        data-covers-phone={covering || undefined}
+        style={covering && area ? { top: area.top, height: area.height } : undefined}
+        className={cn(
+          mobileDetailOpen ? 'flex' : 'hidden lg:flex',
+          'min-h-0 min-w-0 flex-col overflow-hidden',
+          covering ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] outline-none' : 'relative flex-1'
+        )}
       >
         {missingJumpCardId ? (
           <div data-missing-card className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">

@@ -226,8 +226,10 @@ function QueueRow({
 }
 
 export interface InboxQueueProps {
-  /** On a phone the queue gives way to the open card. */
+  /** On a tablet the queue gives way to the open card. */
   hiddenOnMobile: boolean;
+  /** On a phone the open card lies over the queue, which stays where it is. */
+  covered?: boolean;
   statusTab: QueueStatusTab;
   onStatusTab: (tab: QueueStatusTab) => void;
   query: string;
@@ -256,6 +258,7 @@ const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high
 /** The left pane: what needs the operator, most pressing first. */
 export function InboxQueue({
   hiddenOnMobile,
+  covered = false,
   statusTab,
   onStatusTab,
   query,
@@ -304,6 +307,7 @@ export function InboxQueue({
     <aside
       data-inbox-queue
       aria-label="Needs you queue"
+      inert={covered || undefined}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'

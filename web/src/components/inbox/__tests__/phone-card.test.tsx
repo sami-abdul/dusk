@@ -1,0 +1,135 @@
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CardDetail } from '@/components/inbox/CardDetail';
+import { waitsBelow } from '@/components/inbox/WaitsBelow';
+import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { FluidProvider } from '@/lib/fluid-provider';
+import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+
+const question = (ask: string) => ({ ask, defaultAction: 'Use the first one', hasDefault: true, reversible: true, deadlinePkt: null });
+
+const card = (patch: Partial<InboxCard> = {}): InboxCard =>
+  ({
+    id: 'card-1', fingerprint: 'fp-1', kind: 'decision', workspace: 'ws-alpha', priority: 'normal', basePriority: 'normal',
+    score: 50, status: 'open', title: 'Move the checkout to the new payment provider', summary: 'Pick a provider, a day and a price.',
+    body: 'NEEDS YOU\nNeeds operator: pick a provider, a day and a price.', recommendedDefault: null, defaultDeadlinePkt: null,
+    dueAt: null, askMessageId: 'ask-1', reversibleDefault: false, items: ['Which provider?', 'Which day?', 'Which price?'].map(question),
+    threadId: 'th-1', threadTitle: 'Move the checkout to the new payment provider', threadLink: 't3-thread://v2/local/th-1',
+    sourceRef: 't3:th-1', sender: 'Move the checkout to the new payment provider', channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: '2026-12-20T02:00:00.000Z',
+    snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+    updatedAt: '2026-12-20T02:00:00.000Z', ...patch,
+  }) as unknown as InboxCard;
+
+const snapshot = (cards: InboxCard[]) =>
+  ({
+    syncedAt: '2026-12-20T03:00:00.000Z', hostName: 'synthetic-host', tailscaleUrl: 'https://synthetic.example.invalid',
+    workspaces: [{ id: 'ws-alpha', label: 'Alpha' }],
+    counts: { needsYou: 1, urgent: 0, buried: 0, brokenHealth: 0, healthIssues: 0, pendingDrafts: 0, dueTrackerMe: 0, waitingOnOthers: 0 },
+    cards, workstreams: [], projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [],
+    pushStatus: { enabled: false, subscriptionCount: 0, vapidPublicKey: null, quietHoursPkt: { start: 23, end: 8 } },
+    voiceStatus: { available: false, model: 'none' },
+  }) as unknown as DashboardSnapshot;
+
+const screen = (phone: boolean) => {
+  const entries = new Map<string, string>();
+  vi.stubGlobal('window', {
+    HTMLIFrameElement: class {},
+    innerHeight: 844,
+    matchMedia: (query: string) => ({ matches: phone && query === PHONE_QUERY, addEventListener() {}, removeEventListener() {} }),
+    addEventListener() {},
+    removeEventListener() {},
+    sessionStorage: { getItem: (k: string) => entries.get(k) ?? null, setItem: (k: string, v: string) => void entries.set(k, v), removeItem: (k: string) => void entries.delete(k), key: () => null, length: 0 },
+  });
+};
+
+const html = (c: InboxCard, extra: Record<string, unknown> = {}) =>
+  renderToStaticMarkup(
+    <FluidProvider>
+      {(
+        <CardDetail card={c} snapshot={snapshot([c])} nowMs={Date.parse('2026-12-20T03:00:00.000Z')} workspaceLabel="Alpha"
+          threadCount={3} threadFilterActive={false} onToggleThreadFilter={vi.fn()} keysEnabled={false} onSnapshot={vi.fn()}
+          onOpenHealth={vi.fn()} onBack={vi.fn()} {...extra} />
+      ) as ReactNode}
+    </FluidProvider>
+  );
+
+const nudges = {
+  match: () => ({ connectorId: 'github', mentionLabel: 'GitHub', ctaLabel: 'Connect GitHub (read-only)', accessSummary: 'read-only' as const, chipLabel: '' }),
+  dismiss: vi.fn(async () => undefined),
+  busyId: null,
+};
+
+const draft = card({
+  kind: 'outbound_draft', items: [], channel: 'WhatsApp', sender: 'Dana Reyes',
+  metadata: { draftBody: 'Hi Dana, Thursday at 15:00 works.', draftContact: 'Dana Reyes', draftChannel: 'WhatsApp' },
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('a card on a phone', () => {
+  it('puts the decisions in the conversation, after the question, and keeps the reply field in the dock', () => {
+    screen(true);
+    const page = html(card());
+    const dock = page.indexOf('data-detail-dock');
+    expect(page.indexOf('data-chat-variant="ask"')).toBeLessThan(page.indexOf('data-decision-panel'));
+    expect(page.indexOf('data-decision-panel')).toBeLessThan(dock);
+    expect(page.indexOf('data-prompt-composer')).toBeGreaterThan(dock);
+    // Nothing to fold away: in the conversation the list takes no room from it
+    expect(page).not.toContain('data-decision-fold');
+    expect(page).not.toMatch(/data-decision-rows[^>]*overflow-y-auto/);
+  });
+
+  it('has one row of head: back, the whole title, Done in words, and More', () => {
+    screen(true);
+    const page = html(card());
+    const head = page.slice(page.indexOf('<header'), page.indexOf('</header>'));
+    expect(head).toContain('aria-label="Back to Needs you"');
+    expect(head).toMatch(/data-action="done"[^>]*>.*Done/s);
+    expect(head).toContain('aria-label="More"');
+    expect(head).toMatch(/line-clamp-2[^>]*>Move the checkout to the new payment provider</);
+    expect(head).not.toContain('data-action="snooze"');
+    expect(head).not.toContain('data-action="priority"');
+    expect(head).not.toContain('flex-wrap');
+  });
+
+  it('leaves Done out once the card is closed', () => {
+    screen(true);
+    const page = html(card({ status: 'done' }));
+    expect(page).not.toContain('data-action="done"');
+    expect(page).toContain('aria-label="More"');
+    expect(page).toContain('data-reopen-bar');
+  });
+
+  it('puts the bar of a message to a person and a tool suggestion in the conversation', () => {
+    screen(true);
+    const page = html(draft, { connectorNudges: nudges, onOpenConnectors: vi.fn() });
+    const dock = page.indexOf('data-detail-dock');
+    expect(page.indexOf('data-draft-confirm')).toBeGreaterThan(page.indexOf('data-chat-variant="draft"'));
+    expect(page.indexOf('data-draft-confirm')).toBeLessThan(dock);
+    expect(page.indexOf('data-connector-nudge="github"')).toBeLessThan(dock);
+  });
+});
+
+describe('a card on a computer', () => {
+  it('keeps the decisions, the draft bar and the suggestion in the dock, and the four actions in the head', () => {
+    screen(false);
+    const page = html(card(), { connectorNudges: nudges, onOpenConnectors: vi.fn() });
+    const dock = page.indexOf('data-detail-dock');
+    for (const mark of ['data-decision-panel', 'data-connector-nudge="github"', 'data-prompt-composer']) expect(page.indexOf(mark)).toBeGreaterThan(dock);
+    expect(page).toContain('data-decision-fold');
+    for (const action of ['done', 'snooze', 'priority', 'hide']) expect(page).toContain(`data-action="${action}"`);
+    expect(page).not.toContain('aria-label="More"');
+    const other = html(draft);
+    expect(other.indexOf('data-draft-confirm')).toBeGreaterThan(other.indexOf('data-detail-dock'));
+  });
+});
+
+describe('what the label at the foot says', () => {
+  it('counts the open decisions, names a draft, and stays away when nothing waits', () => {
+    expect(waitsBelow({ decisions: 4, draft: false })).toBe('4 decisions');
+    expect(waitsBelow({ decisions: 1, draft: false })).toBe('1 decision');
+    expect(waitsBelow({ decisions: 0, draft: true })).toBe('Copy and confirm');
+    expect(waitsBelow({ decisions: 0, draft: false })).toBeNull();
+  });
+});

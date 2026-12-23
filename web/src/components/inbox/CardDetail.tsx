@@ -15,6 +15,8 @@ import { PromptComposer, type PromptComposerHandle } from '@/components/composer
 import { useCardReply } from '@/components/composer/useCardReply';
 import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
+import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import {
   draftStorageKey as decisionDraftStorageKey,
   hasMultipleDecisionAsksInPlay,
@@ -24,6 +26,7 @@ import {
 } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
@@ -37,8 +40,9 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { ApiError, api, formatLocalTime, tomorrowMorningIso, tomorrowLocalDate } from '@/lib/api';
-import { cardSource, KIND_META, opensTidyingPlan, URGENCY_TONE } from '@/lib/card-kinds';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { ApiError, api, formatLocalTime, tomorrowLocalDate } from '@/lib/api';
+import { cardHeadline, cardSource, KIND_META, opensTidyingPlan, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
   clearScopedDraft,
@@ -60,10 +64,9 @@ import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
+import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
-const PRIORITIES: Priority[] = ['urgent', 'high', 'normal', 'low'];
-const PRIORITY_LABELS: Record<Priority, string> = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
 const STATUS_LABELS: Record<InboxCard['status'], string> = {
   open: 'Open',
   snoozed: 'Snoozed',
@@ -225,7 +228,8 @@ export function buildUndoCardStatusGuard(
 /**
  * One card, as three stacked rows that never overlap: a responsive header with the card's actions,
  * the conversation with the ask opened in full, and a dock with the decisions and the reply
- * field. Mount it with `key={card.id}` so each card starts from its own state.
+ * field. On a phone the decisions stand in the conversation, and the dock keeps the reply field
+ * with the answers that are ready. Mount it with `key={card.id}` so each card starts from its own state.
  */
 export function CardDetail({
   card,
@@ -250,6 +254,7 @@ export function CardDetail({
   onOpenConnectors,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  const phone = usePhoneLayout();
   const nudge = useMemo(
     () =>
       open && connectorNudges && onOpenConnectors && card.kind !== 'linked_item'
@@ -283,6 +288,8 @@ export function CardDetail({
   const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
   const detailRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<PromptComposerHandle | null>(null);
+  const answersRef = useRef<HTMLDivElement | null>(null);
+  const [sendSlot, setSendSlot] = useState<HTMLDivElement | null>(null);
   const mountedDetailRef = useRef(true);
   useEffect(() => {
     mountedDetailRef.current = true;
@@ -702,8 +709,23 @@ export function CardDetail({
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
     const content = viewport?.querySelector<HTMLElement>('[role="log"]');
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return;
+    // A phone's keyboard takes the lower half of the view. The line above the reply field stays there.
+    let height = viewport.clientHeight;
+    let foot = viewport.scrollTop + height;
+    const onScroll = () => {
+      foot = viewport.scrollTop + viewport.clientHeight;
+    };
     const observer = new ResizeObserver(() => {
+      const next = viewport.clientHeight;
       if (performance.now() < settleUntil.current) alignAsk();
+      else if (phone && next !== height) {
+        viewport.scrollTop = foot - next;
+        // Someone writing an answer inside the conversation keeps that field in view instead
+        const field = document.activeElement;
+        if (field !== viewport && viewport.contains(field)) field?.scrollIntoView({ block: 'nearest' });
+      }
+      height = next;
+      onScroll();
     });
     observer.observe(content);
     observer.observe(viewport);
@@ -711,18 +733,20 @@ export function CardDetail({
       settleUntil.current = 0;
     };
     const options = { passive: true } as const;
+    viewport.addEventListener('scroll', onScroll, options);
     viewport.addEventListener('wheel', release, options);
     viewport.addEventListener('touchstart', release, options);
     viewport.addEventListener('pointerdown', release, options);
     viewport.addEventListener('keydown', release);
     return () => {
       observer.disconnect();
+      viewport.removeEventListener('scroll', onScroll);
       viewport.removeEventListener('wheel', release);
       viewport.removeEventListener('touchstart', release);
       viewport.removeEventListener('pointerdown', release);
       viewport.removeEventListener('keydown', release);
     };
-  }, [card.id, timeline.epoch, alignAsk]);
+  }, [card.id, timeline.epoch, alignAsk, phone]);
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
@@ -1128,126 +1152,208 @@ export function CardDetail({
   const headerReopenBusy = actions.isBusy('header:reopen');
   const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
 
+  // What the card asks for. On a phone it stands in the conversation, after the question. Elsewhere in the dock.
+  const nudgeChip = nudge && connectorNudges && onOpenConnectors && (
+    <ConnectorNudgeChip
+      match={nudge}
+      busy={connectorNudges.busyId === nudge.connectorId}
+      onConnect={onOpenConnectors}
+      onDismiss={(connectorId) => void connectorNudges.dismiss(connectorId)}
+      className="self-start"
+    />
+  );
+  const draftBar = open && isDraftCard && (
+    <div className="shrink-0">
+      <DraftConfirmBar
+        key={cardDraftConfirmKey}
+        isQuietError={(error) => error instanceof ApiError && Boolean(error.laterActivity)}
+        confirmKey={cardDraftConfirmKey}
+        channel={draftChannel}
+        contact={draftContact}
+        draftText={draftText}
+        onConfirm={() =>
+          confirmDraftSent(
+            false,
+            cardDraftConfirmKey,
+            serverDraftBody,
+            draftId,
+            draftMetaContact,
+            draftMetaChannel
+          )
+        }
+        disabled={reply.sending || retryingUncertainConfirm || sendingAnyway}
+      />
+    </div>
+  );
+  const decisionPanel = showDecisions && (
+    <DecisionPanel
+      state={decision}
+      disabled={reply.sending || Boolean(reply.unconfirmed) || reply.missingFiles.length > 0}
+      sending={reply.sending}
+      hasNote={reply.hasNote}
+      fileCount={reply.files.length}
+      previewText={reply.previewText}
+      onSend={() => void reply.submit()}
+      onSendSelections={async (selections) => {
+        const sent = await reply.submit(selections);
+        if (!sent) throw new Error('Not sent');
+      }}
+      keysEnabled={keysEnabled}
+      phone={phone}
+      sendSlot={sendSlot}
+    />
+  );
+
   return (
     <div ref={detailRef} data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
       {/* Row 1: responsive header — wraps toolbar onto a compact second row before title/meta can collapse */}
       <div className="relative shrink-0">
-        <header
-          data-card-header
-          className="flex min-h-12 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-[var(--hairline)] px-3 py-1.5 sm:px-4"
-        >
-          <div className="flex min-w-[min(100%,220px)] flex-1 items-center gap-2.5 lg:min-w-[min(100%,240px)] xl:min-w-[min(100%,220px)]">
-            {onBack && (
-              <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to Needs you" className="shrink-0 lg:hidden" onClick={onBack}>
-                <ArrowLeft />
-              </Button>
-            )}
-            {open && <SignalMeter level={level} />}
-            <div data-card-title-block className="min-w-[160px] flex-1">
-              <h2
-                data-card-source
-                className="truncate text-[13.5px] leading-[18px] text-[var(--ink)]"
-                style={{ fontVariationSettings: '"wght" 600' }}
-              >
-                {cardSource(card)}
-              </h2>
-              <p
-                data-card-context
-                className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]"
-              >
-                <span className="truncate">{meta}</span>
-                {threadCount > 1 && (
-                  <button
-                    type="button"
-                    onClick={onToggleThreadFilter}
-                    aria-pressed={threadFilterActive}
-                    className="shrink-0 rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
-                  >
-                    {threadFilterActive ? 'Show all threads' : `${threadCount} in thread`}
-                  </button>
-                )}
-              </p>
-            </div>
-          </div>
-
-          {(threadUrl || open) && (
-            <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
-              {threadUrl && (
-                <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
-                  <a href={threadUrl} target="_blank" rel="noopener noreferrer">
-                    <ExternalLink />
-                  </a>
+        {phone ? (
+          <PhoneCardHead
+            title={cardSource(card)}
+            meta={[KIND_META[card.kind].label, workspaceLabel].filter(Boolean).join(' · ')}
+            headline={cardHeadline(card)}
+            level={level}
+            open={open}
+            priority={card.priority}
+            busy={anyHeaderBusy}
+            finishing={headerDoneBusy}
+            threadUrl={threadUrl}
+            thread={
+              threadCount > 1
+                ? {
+                    count: threadCount,
+                    filtered: threadFilterActive,
+                    onToggle: () => {
+                      onToggleThreadFilter();
+                      onBack?.();
+                    },
+                  }
+                : null
+            }
+            onBack={onBack}
+            onDone={() => void markDone()}
+            onSnooze={(until) => void snooze(until)}
+            onPriority={(priority) => void setPriority(priority)}
+            onHide={openHide}
+          />
+        ) : (
+          <header
+            data-card-header
+            className="flex min-h-12 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-[var(--hairline)] px-3 py-1.5 sm:px-4"
+          >
+            <div className="flex min-w-[min(100%,220px)] flex-1 items-center gap-2.5 lg:min-w-[min(100%,240px)] xl:min-w-[min(100%,220px)]">
+              {onBack && (
+                <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to Needs you" className="shrink-0 lg:hidden" onClick={onBack}>
+                  <ArrowLeft />
                 </Button>
               )}
-
-              {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
-              {open && (
-                <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
-                  <GlassButtonGroupItem
-                    aria-label="Mark done"
-                    title="Mark done"
-                    data-action="done"
-                    disabled={anyHeaderBusy}
-                    onClick={() => void markDone()}
-                  >
-                    {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
-                    <span className="ml-1.5 hidden text-[12.5px] xl:inline">Done</span>
-                  </GlassButtonGroupItem>
-                  <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
-                    <DropdownTrigger
-                      render={
-                        <GlassButtonGroupItem aria-label="Snooze card" title="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
-                          {headerSnoozeBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <Clock className="size-3.5" />}
-                          <span className="ml-1.5 hidden text-[12.5px] xl:inline">Snooze</span>
-                        </GlassButtonGroupItem>
-                      }
-                    />
-                    <DropdownContent align="end">
-                      <DropdownLabel>Snooze until</DropdownLabel>
-                      <MenuItem index={0} label="In 1 hour" onSelect={() => void snooze(new Date(Date.now() + 3600_000).toISOString())} />
-                      <MenuItem index={1} label="In 4 hours" onSelect={() => void snooze(new Date(Date.now() + 4 * 3600_000).toISOString())} />
-                      <MenuItem index={2} label="Tomorrow 09:00" onSelect={() => void snooze(tomorrowMorningIso())} />
-                      <MenuItem index={3} label="In 24 hours" onSelect={() => void snooze(new Date(Date.now() + 24 * 3600_000).toISOString())} />
-                    </DropdownContent>
-                  </DropdownMenu>
-                  <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
-                    <DropdownTrigger
-                      render={
-                        <GlassButtonGroupItem aria-label="Set priority" title="Set priority" data-action="priority" disabled={anyHeaderBusy}>
-                          {headerPriorityBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <SlidersHorizontal className="size-3.5" />}
-                          <span className="ml-1.5 hidden text-[12.5px] xl:inline">Priority</span>
-                        </GlassButtonGroupItem>
-                      }
-                    />
-                    <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
-                      <DropdownLabel>Priority, remembered for this source</DropdownLabel>
-                      {PRIORITIES.map((priority, index) => (
-                        <MenuItem
-                          key={priority}
-                          index={index}
-                          label={PRIORITY_LABELS[priority]}
-                          checked={card.priority === priority}
-                          onSelect={() => void setPriority(priority)}
-                        />
-                      ))}
-                    </DropdownContent>
-                  </DropdownMenu>
-                  <GlassButtonGroupItem
-                    aria-label="Hide and teach"
-                    title="Hide and teach"
-                    data-action="hide"
-                    aria-expanded={hideOpen}
-                    disabled={anyHeaderBusy}
-                    onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
-                  >
-                    {headerHideBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <EyeOff className="size-3.5" />}
-                    <span className="ml-1.5 hidden text-[12.5px] xl:inline">Hide</span>
-                  </GlassButtonGroupItem>
-                </GlassButtonGroup>
-              )}
+              {open && <SignalMeter level={level} />}
+              <div data-card-title-block className="min-w-[160px] flex-1">
+                <h2
+                  data-card-source
+                  className="truncate text-[13.5px] leading-[18px] text-[var(--ink)]"
+                  style={{ fontVariationSettings: '"wght" 600' }}
+                >
+                  {cardSource(card)}
+                </h2>
+                <p
+                  data-card-context
+                  className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]"
+                >
+                  <span className="truncate">{meta}</span>
+                  {threadCount > 1 && (
+                    <button
+                      type="button"
+                      onClick={onToggleThreadFilter}
+                      aria-pressed={threadFilterActive}
+                      className="shrink-0 rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
+                    >
+                      {threadFilterActive ? 'Show all threads' : `${threadCount} in thread`}
+                    </button>
+                  )}
+                </p>
+              </div>
             </div>
-          )}
-        </header>
+
+            {(threadUrl || open) && (
+              <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
+                {threadUrl && (
+                  <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
+                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink />
+                    </a>
+                  </Button>
+                )}
+
+                {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
+                {open && (
+                  <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
+                    <GlassButtonGroupItem
+                      aria-label="Mark done"
+                      title="Mark done"
+                      data-action="done"
+                      disabled={anyHeaderBusy}
+                      onClick={() => void markDone()}
+                    >
+                      {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
+                      <span className="ml-1.5 hidden text-[12.5px] xl:inline">Done</span>
+                    </GlassButtonGroupItem>
+                    <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
+                      <DropdownTrigger
+                        render={
+                          <GlassButtonGroupItem aria-label="Snooze card" title="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
+                            {headerSnoozeBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <Clock className="size-3.5" />}
+                            <span className="ml-1.5 hidden text-[12.5px] xl:inline">Snooze</span>
+                          </GlassButtonGroupItem>
+                        }
+                      />
+                      <DropdownContent align="end">
+                        <DropdownLabel>Snooze until</DropdownLabel>
+                        {SNOOZE_CHOICES.map((choice, index) => (
+                          <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => void snooze(choice.until())} />
+                        ))}
+                      </DropdownContent>
+                    </DropdownMenu>
+                    <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
+                      <DropdownTrigger
+                        render={
+                          <GlassButtonGroupItem aria-label="Set priority" title="Set priority" data-action="priority" disabled={anyHeaderBusy}>
+                            {headerPriorityBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <SlidersHorizontal className="size-3.5" />}
+                            <span className="ml-1.5 hidden text-[12.5px] xl:inline">Priority</span>
+                          </GlassButtonGroupItem>
+                        }
+                      />
+                      <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
+                        <DropdownLabel>Priority, remembered for this source</DropdownLabel>
+                        {PRIORITIES.map((priority, index) => (
+                          <MenuItem
+                            key={priority}
+                            index={index}
+                            label={PRIORITY_LABELS[priority]}
+                            checked={card.priority === priority}
+                            onSelect={() => void setPriority(priority)}
+                          />
+                        ))}
+                      </DropdownContent>
+                    </DropdownMenu>
+                    <GlassButtonGroupItem
+                      aria-label="Hide and teach"
+                      title="Hide and teach"
+                      data-action="hide"
+                      aria-expanded={hideOpen}
+                      disabled={anyHeaderBusy}
+                      onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
+                    >
+                      {headerHideBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <EyeOff className="size-3.5" />}
+                      <span className="ml-1.5 hidden text-[12.5px] xl:inline">Hide</span>
+                    </GlassButtonGroupItem>
+                  </GlassButtonGroup>
+                )}
+              </div>
+            )}
+          </header>
+        )}
 
         <AnimatePresence>
           {hideOpen && (
@@ -1343,17 +1449,27 @@ export function CardDetail({
       {/* Rows 2 + 3: scrollable together on short landscape & narrow compact viewports so chat and Decisions never collapse or trap scroll */}
       <div
         data-card-body
-        className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto"
+        className={cn(
+          'flex min-h-0 flex-1 flex-col overflow-hidden',
+          !phone && '[@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto'
+        )}
       >
       {/* Row 2: the conversation */}
       {/* The view is placed on the ask, not pinned to the end, so the scroller does not follow. */}
       <MessageScroller
         autoScroll={false}
         label="Conversation"
-        className="min-h-0 flex-1 [@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0"
+        className={cn(
+          'min-h-0 flex-1',
+          !phone &&
+            '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
+        )}
         viewportClassName="px-3 pt-3 pb-4 sm:px-5"
       >
-        <MessageScrollerContent className="mx-auto w-full max-w-[820px]" aria-busy={timeline.state === 'loading'}>
+        <MessageScrollerContent
+          className={cn('mx-auto w-full max-w-[820px]', phone && '[&_:is(input,textarea)]:scroll-mb-20')}
+          aria-busy={timeline.state === 'loading'}
+        >
           {timeline.state === 'ready' && timeline.earlier !== 'none' && timeline.messages.length > 0 && (
             <div className="flex justify-center pb-1">
               <Button
@@ -1524,6 +1640,13 @@ export function CardDetail({
             onCancelEdit={messageQueue.cancelEdit}
             onCancelQueued={messageQueue.cancelQueued}
           />
+          {phone && (decisionPanel || draftBar) && (
+            <div ref={answersRef} data-card-answers className="mt-4 scroll-mt-2">
+              {decisionPanel}
+              {draftBar}
+            </div>
+          )}
+          {phone && nudgeChip && <div className="mt-3 flex">{nudgeChip}</div>}
           {timeline.state === 'loading' && (
             <div data-thread-state="loading" className="pt-3">
               {timeline.slowLoading && (
@@ -1555,7 +1678,14 @@ export function CardDetail({
             </div>
           )}
         </MessageScrollerContent>
-        <JumpToLatest />
+        {phone ? (
+          <WaitsBelow
+            label={waitsBelow({ decisions: showDecisions ? decision.pending.length : 0, draft: open && isDraftCard })}
+            target={answersRef}
+          />
+        ) : (
+          <JumpToLatest />
+        )}
       </MessageScroller>
 
       {reply.missingFiles.length > 0 && (
@@ -1577,18 +1707,14 @@ export function CardDetail({
       {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible */}
       <div
         data-detail-dock
-        className="flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible"
+        className={
+          phone
+            ? 'flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))]'
+            : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible'
+        }
       >
         <div className="mx-auto flex min-h-0 w-full max-w-[820px] flex-col gap-2.5">
-          {nudge && connectorNudges && onOpenConnectors && (
-            <ConnectorNudgeChip
-              match={nudge}
-              busy={connectorNudges.busyId === nudge.connectorId}
-              onConnect={onOpenConnectors}
-              onDismiss={(connectorId) => void connectorNudges.dismiss(connectorId)}
-              className="self-start"
-            />
-          )}
+          {!phone && nudgeChip}
           {!open && (
             <div
               data-reopen-bar
@@ -1720,29 +1846,7 @@ export function CardDetail({
               />
             </div>
           )}
-          {open && isDraftCard && (
-            <div className="shrink-0">
-              <DraftConfirmBar
-                key={cardDraftConfirmKey}
-                isQuietError={(error) => error instanceof ApiError && Boolean(error.laterActivity)}
-                confirmKey={cardDraftConfirmKey}
-                channel={draftChannel}
-                contact={draftContact}
-                draftText={draftText}
-                onConfirm={() =>
-                  confirmDraftSent(
-                    false,
-                    cardDraftConfirmKey,
-                    serverDraftBody,
-                    draftId,
-                    draftMetaContact,
-                    draftMetaChannel
-                  )
-                }
-                disabled={reply.sending || retryingUncertainConfirm || sendingAnyway}
-              />
-            </div>
-          )}
+          {!phone && draftBar}
           {askItem?.truncated && askFull?.id !== askItem.id && askFullFailedId === askItem.id && (
             <div
               role="alert"
@@ -1796,22 +1900,7 @@ export function CardDetail({
                 </Button>
               </div>
             )}
-          {showDecisions && (
-            <DecisionPanel
-              state={decision}
-              disabled={reply.sending || Boolean(reply.unconfirmed) || reply.missingFiles.length > 0}
-              sending={reply.sending}
-              hasNote={reply.hasNote}
-              fileCount={reply.files.length}
-              previewText={reply.previewText}
-              onSend={() => void reply.submit()}
-              onSendSelections={async (selections) => {
-                const sent = await reply.submit(selections);
-                if (!sent) throw new Error('Not sent');
-              }}
-              keysEnabled={keysEnabled}
-            />
-          )}
+          {phone ? <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
           <div data-composer-dock className="shrink-0">
             {activeSendingItem && (
               <div

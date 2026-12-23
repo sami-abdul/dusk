@@ -334,6 +334,8 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  // On a phone an open card or conversation lies over the top bar and the tab bar
+  const [barsCovered, setBarsCovered] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
@@ -1091,7 +1093,7 @@ export function App() {
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
-          <header data-topbar className="shrink-0 px-2.5 pt-2 pb-1.5">
+          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-2 pb-1.5">
             <div className="flex h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
@@ -1129,6 +1131,7 @@ export function App() {
                   exit={{ height: 0, opacity: 0 }}
                   transition={spring.fast}
                   data-health-strip
+                  inert={barsCovered || undefined}
                   className="shrink-0 overflow-hidden border-b border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)]"
                 >
                   <div className="flex items-center justify-between gap-3 px-4 py-1.5 text-[12.5px] text-[var(--u-urgent-ink)]">
@@ -1265,6 +1268,7 @@ export function App() {
                 connectorNudges={connectorNudges}
                 onOpenComms={handleJumpToComms}
                 onOpenConnectors={openConnectors}
+                onCover={setBarsCovered}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
@@ -1335,6 +1339,7 @@ export function App() {
           <nav
             aria-label="Primary navigation"
             data-tabbar
+            inert={barsCovered || undefined}
             className="shrink-0 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"
           >
             <div ref={navRef} {...navHover.handlers} className="relative grid grid-cols-5 gap-1">

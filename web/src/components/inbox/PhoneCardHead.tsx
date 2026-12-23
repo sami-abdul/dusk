@@ -1,0 +1,164 @@
+import { useState, type ReactNode } from 'react';
+import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Layers } from 'lucide-react';
+import { PhoneSheet } from '@/components/PhoneSheet';
+import { SignalMeter } from '@/components/SignalMeter';
+import { Button } from '@/components/ui/button';
+import type { Priority } from '@/lib/types';
+import type { UrgencyLevel } from '@/lib/urgency';
+import { cn } from '@/lib/utils';
+import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from './card-actions';
+
+export interface PhoneCardHeadProps {
+  title: string;
+  /** Kind and workspace in one small line. The time stands at the question itself. */
+  meta: string;
+  /** What the card asks, in full in the sheet. */
+  headline: string;
+  level: UrgencyLevel;
+  /** False once the card is done, snoozed or hidden: only the ways to its thread stay. */
+  open: boolean;
+  priority: Priority;
+  /** An action is on its way to the server. */
+  busy: boolean;
+  finishing: boolean;
+  threadUrl: string | null;
+  /** The other cards of the same thread. Null when this is the only one. */
+  thread: { count: number; filtered: boolean; onToggle: () => void } | null;
+  onBack?: () => void;
+  onDone: () => void;
+  onSnooze: (until: string) => void;
+  onPriority: (priority: Priority) => void;
+  onHide: () => void;
+}
+
+const ROW =
+  'flex min-h-12 w-full items-center gap-3 rounded-xl px-2 text-left text-[15px] leading-[20px] text-[var(--ink)] outline-none active:bg-[var(--hover)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:opacity-50 [&>svg]:size-[18px] [&>svg]:shrink-0 [&>svg]:text-[var(--ink-tertiary)]';
+
+function Group({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={label} className="pt-3">
+      <p className="pb-2 text-[13px] leading-[18px] text-[var(--ink-secondary)]">{label}</p>
+      {children}
+    </div>
+  );
+}
+
+/** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
+export function PhoneCardHead({
+  title, meta, headline, level, open, priority, busy, finishing, threadUrl, thread, onBack, onDone, onSnooze, onPriority, onHide,
+}: PhoneCardHeadProps) {
+  const [more, setMore] = useState(false);
+  /** Closes the sheet first, so what the action brings up is not under it. */
+  const pick = (act: () => void) => () => {
+    setMore(false);
+    act();
+  };
+
+  return (
+    <header
+      data-card-header
+      className="flex min-h-14 shrink-0 items-center gap-1.5 border-b border-[var(--hairline)] py-1 pr-1.5 pl-1 pt-[max(4px,env(safe-area-inset-top))]"
+    >
+      {onBack && (
+        <Button type="button" size="icon" variant="ghost" aria-label="Back to Needs you" className="size-11 shrink-0" onClick={onBack}>
+          <ArrowLeft />
+        </Button>
+      )}
+      <div data-card-title-block className={cn('min-w-0 flex-1', !onBack && 'pl-3')}>
+        <h2
+          data-card-source
+          className="line-clamp-2 text-[14px] leading-[18px] text-[var(--ink)]"
+          style={{ fontVariationSettings: '"wght" 600' }}
+        >
+          {title}
+        </h2>
+        <p data-card-context className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
+          {open && <SignalMeter level={level} className="h-3" />}
+          <span className="truncate">{meta}</span>
+        </p>
+      </div>
+      {open && (
+        <Button
+          type="button"
+          variant="secondary"
+          className="h-11 shrink-0 px-3.5"
+          leadingIcon={Check}
+          data-action="done"
+          loading={finishing}
+          disabled={busy}
+          onClick={onDone}
+        >
+          Done
+        </Button>
+      )}
+      {(open || threadUrl || thread) && (
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          aria-label="More"
+          aria-haspopup="dialog"
+          aria-expanded={more}
+          data-card-more
+          className="size-11 shrink-0"
+          onClick={() => setMore(true)}
+        >
+          <Ellipsis />
+        </Button>
+      )}
+      <PhoneSheet open={more} title={headline} onClose={() => setMore(false)}>
+        {open && (
+          <>
+            <Group label="Snooze until">
+              <div className="grid grid-cols-2 gap-2">
+                {SNOOZE_CHOICES.map((choice) => (
+                  <Button key={choice.label} type="button" variant="secondary" className="h-11 w-full px-2" disabled={busy} onClick={pick(() => onSnooze(choice.until()))}>
+                    {choice.label}
+                  </Button>
+                ))}
+              </div>
+            </Group>
+            <Group label="Priority, remembered for this source">
+              <div role="radiogroup" aria-label="Priority" className="grid grid-cols-4 gap-2">
+                {PRIORITIES.map((value) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={priority === value}
+                    variant={priority === value ? 'primary' : 'secondary'}
+                    className="h-11 w-full px-0"
+                    disabled={busy}
+                    onClick={pick(() => onPriority(value))}
+                  >
+                    {PRIORITY_LABELS[value]}
+                  </Button>
+                ))}
+              </div>
+            </Group>
+          </>
+        )}
+        <div className="-mx-2 pt-3">
+          {thread && (
+            <button type="button" className={ROW} data-thread-cards onClick={pick(thread.onToggle)}>
+              <Layers aria-hidden />
+              {thread.filtered ? 'Show the cards of every thread' : `Show the ${thread.count} cards of this thread`}
+            </button>
+          )}
+          {threadUrl && (
+            <a href={threadUrl} target="_blank" rel="noopener noreferrer" className={ROW} onClick={() => setMore(false)}>
+              <ExternalLink aria-hidden />
+              Open in T3
+            </a>
+          )}
+          {open && (
+            <button type="button" className={ROW} data-action="hide" disabled={busy} onClick={pick(onHide)}>
+              <EyeOff aria-hidden />
+              Hide this card
+            </button>
+          )}
+        </div>
+      </PhoneSheet>
+    </header>
+  );
+}
