@@ -9,6 +9,8 @@ The list itself is large and has little time. T3 sends every subagent thread and
 - The scan's answer lists every machine with its name, how many threads came from it, and how far it is: read, still sending, offline, signed out or turned off.
 - Dusk asks T3 to leave out idle agent-made threads and older settled ones.
 - Dusk gives up on a first list only when nothing arrives for a minute. While the list arrives, the machine counts as connecting, not as offline.
+- A slow line no longer passes for an offline machine: a check that gets no answer while the connection brings something changes nothing, and reads and replies wait as long as something comes, up to a limit.
+- A machine whose clock is some minutes behind connects. Before, it never did.
 - While a machine is still sending its list, the import step reads again by itself, also when other machines are already shown.
 
 ## Capabilities

@@ -10,9 +10,15 @@ T3 0.1.17 and 0.1.18 take two options for that list. `omitIdleSubagents` leaves 
 - **A fifth state, `signed_out`.** A machine that no longer takes its pairing stays away until the person pairs it again, while an offline one comes back by itself. Rejected: counting both as offline.
 - **A machine that sent its list and then went away keeps its number.** Those threads are in the total, so the numbers of all machines add up to it.
 - **A scan with a machine still sending is not kept.** An ordinary read a moment later would otherwise miss that machine for twenty seconds. The kept scan also ends when a machine changes its state.
+- **Every T3 is asked for the short list.** On both versions a machine with 5,000 threads sends 0.3 MB in place of 10.8 MB, and what is missing are idle agent-made threads and older settled ones, nothing else. OLDERT3
 - **Bytes, not messages, show that a list is arriving.** The list is one message, and nothing else gets through until all of it is here, not even the answer to a Ping. So the connection counts as alive while its socket receives anything. Rejected: a longer fixed limit, since any limit is too short for some line and too long for a dead one.
 - **A minute without anything but answers to Pings ends a first load.** T3 can take long to put its list together after a restart. Starting over makes it begin again.
+- **A check that gets no answer says nothing while the connection brings something.** The list fills a slow line, so the check of the same address runs into its limit. It ended the connection, and the list began again. A T3 that refuses still counts, since that answer did get through. Rejected: no checks while a list arrives, because a pairing that ended meanwhile would go unseen.
+- **Reads and replies wait as long as the line brings something, up to a limit.** Right after the list come the reads of idle threads, four at a time, and together they can weigh more than the list. With eight seconds for each, those at the back failed and were tried again for nothing. A person waits about half a minute at most, and nobody waits for the read of an idle thread. Rejected: no limit, since T3 may never answer one request while others go on.
+- **A machine that was offline stays so until its list arrives.** T3 taking the connection is no news yet. Some take it again and again and never send a list, and the machine would then change between offline and connecting without end.
+- **A ticket is used without a look at its end.** T3 gives one for each connection, and Dusk uses it at once. Its end is a time of that machine's clock. When that clock was some minutes behind, as on a Windows computer whose Linux slept, Dusk took each new ticket for an old one, and the machine never connected.
 
 ## Risks
 
-- A machine that goes away in the middle of its first list shows as connecting for up to a minute. Another route to it still takes over at once.
+- A machine that goes away in the middle of its list shows as connecting for some 25 seconds more, or for a minute on Dusk's first try after a start. A better address that answers still takes over after some seconds.
+- T3 can send a new full list in the middle of a connection when it leaves threads out. Dusk takes it as any full list, and reads every idle thread again. It is rare.

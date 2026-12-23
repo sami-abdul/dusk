@@ -84,6 +84,8 @@ async function anotherMachine(id = 'studio') {
     away: false,
     /** The person ended Dusk's session in T3. */
     signedOut: false,
+    /** How far this machine's clock is behind Dusk's. */
+    behindMs: 0,
     /** The answers T3 was given, in order. */
     answers: [] as string[],
   };
@@ -98,7 +100,7 @@ async function anotherMachine(id = 'studio') {
     }
     if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
     if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
-    if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() - state.behindMs + 60_000).toISOString() });
     respond({}, 404);
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
@@ -1130,6 +1132,17 @@ describe('A check of the route in use', () => {
     const { host, manager } = machine(silent, line);
     await manager.watch();
     expect(host.activeRoute).toBe(active);
+  });
+});
+
+describe('A machine whose clock is an hour behind', () => {
+  it('is connected all the same', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'));
+    t3.state.behindMs = 3_600_000;
+    const inbox = await dusk(t3);
+    await inbox.shows('Header colour');
+    expect((await inbox.feed()).environments).toMatchObject([{ status: 'online' }]);
   });
 });
 

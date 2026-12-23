@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Long Thread List Gets Its Time
-The server SHALL ask T3 to leave idle agent-made threads and older settled threads out of its thread list. It SHALL keep a new connection whose thread list is still arriving, however long that takes, and SHALL give up on it only when nothing but answers to its own Pings arrived for a minute. After that it SHALL connect again as after any lost connection. While T3 has accepted the connection and the list is not complete, the machine SHALL count as connecting. An open connection SHALL end when a Ping is not answered and nothing else arrived since.
+The server SHALL ask T3 to leave idle agent-made threads and older settled threads out of its thread list. It SHALL keep a new connection whose thread list is still arriving, however long that takes, and SHALL give up on it only when nothing but answers to its own Pings arrived for a minute. After that it SHALL connect again as after any lost connection. A machine SHALL count as connecting during its first try, and whenever something of its list arrived in the last seconds. After a lost connection it SHALL stay offline until then. An open connection SHALL end when a Ping is not answered and nothing else arrived since.
 
 #### Scenario: Slow line
 - **WHEN** a machine's thread list takes forty seconds to arrive
@@ -18,3 +18,33 @@ The server SHALL ask T3 to leave idle agent-made threads and older settled threa
 #### Scenario: T3 that does not know the options
 - **WHEN** an older T3 ignores the wish for a shorter list
 - **THEN** its threads show as before, and agent-made and settled ones stay out
+
+#### Scenario: T3 that takes long to put its list together
+- **WHEN** a machine was offline, and T3 there takes the connection and sends nothing for half a minute
+- **THEN** the machine stays offline until its list begins to arrive, and the server does not start over
+
+### Requirement: A Slow Line Is Not an Offline Machine
+A check of the address in use that gets no answer SHALL change nothing while the connection brought something since the check began, or while it waits for its first thread list. A check that T3 answers with a refusal SHALL count whatever the connection brings. The read of a thread a person opened and a reply SHALL wait up to about half a minute for T3's answer, and the read of a thread nobody opened up to two minutes, as long as the line brings something. Each SHALL end after eight seconds in which it brought nothing.
+
+#### Scenario: Long list and the checks beside it
+- **WHEN** a thread list takes a minute to arrive and leaves the checks of that address no room
+- **THEN** the connection stays, and no other address takes over
+
+#### Scenario: Pairing ended meanwhile
+- **WHEN** the person ends the pairing in T3 while a long list arrives, and T3 refuses the next check
+- **THEN** the connection ends, and the machine shows that it must be connected again
+
+#### Scenario: Line that is cut
+- **WHEN** neither the check nor the connection brings anything
+- **THEN** that address counts as offline, and another that answers takes over
+
+#### Scenario: Reads behind each other
+- **WHEN** hundreds of idle threads are read over a slow line
+- **THEN** each read gets its turn, and every card is there in the end
+
+### Requirement: Another Clock Keeps No Machine Away
+The server SHALL use the ticket T3 just gave it for a connection, whatever this device's clock says about the ticket's end.
+
+#### Scenario: Machine whose clock is behind
+- **WHEN** the clock of a paired machine is an hour behind this device's
+- **THEN** the machine connects, and its threads show

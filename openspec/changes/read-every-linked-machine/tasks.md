@@ -5,9 +5,11 @@
 
 ## 2. A shorter list, and time for a long one
 
-- [ ] 2.1 Ask T3 to leave out idle agent-made threads and older settled ones
-- [ ] 2.2 Give up on a first list only when nothing arrives for a while, and count the machine as connecting meanwhile
+- [x] 2.1 Ask T3 to leave out idle agent-made threads and older settled ones
+- [x] 2.2 Give up on a first list only when nothing arrives for a while, and count the machine as connecting meanwhile
 - [ ] 2.3 Check both T3 versions on this host, and what a T3 that does not know the options does
+- [x] 2.4 Checks of an address, reads and replies wait as long as a slow line brings something, up to a limit
+- [x] 2.5 A machine whose clock is behind connects
 
 ## 3. The import step keeps up
 
@@ -17,4 +19,4 @@
 ## 4. Check
 
 - [ ] 4.1 The whole path for a second machine on two real T3 servers: list, card, answer, card closed, offline and back, restarts
-- [ ] 4.2 A machine with 5,000 threads, and one on a slow line
+- [x] 4.2 A machine with 5,000 threads, and one on a slow line
