@@ -43,6 +43,8 @@ export async function run({ report, rig, scene, dusk }) {
     await scene.stop('dusk');
     await rig.installDusk(dusk);
     await scene.start('dusk');
+    // As when its page opens in the browser again. Until then a version may send no alert at all.
+    await rig.wantAlerts();
     await scene.bothConnected();
     return scene.everything();
   }, { needs: runs });

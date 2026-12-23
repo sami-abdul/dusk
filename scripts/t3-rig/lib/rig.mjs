@@ -727,11 +727,16 @@ export class Rig {
     }
   }
 
-  /** Turns Dusk's alerts on, as a browser does. */
+  /**
+   * Turns Dusk's alerts on, as its page does in a browser. The page says it again each time it opens,
+   * and after some updates Dusk sends that browser nothing until it did.
+   */
   async wantAlerts() {
     const wanted = this.info.alerts ?? subscription();
     await this.dusk('/api/push/subscribe', { method: 'POST', body: wanted.body });
     this.save({ alerts: wanted });
+    const { pushStatus } = await this.dusk('/api/snapshot');
+    if (!pushStatus.subscriptionCount) throw new RigError(`${BRAND.name} has no browser that it sends alerts to.`);
   }
 
   /** The alerts Dusk sent, oldest first, with the title and the words a person sees. */

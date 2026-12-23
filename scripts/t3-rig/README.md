@@ -152,7 +152,7 @@ expect laptop "words in a prompt" "the answer"
 t3 laptop environment list                 # T3's own command on that machine
 sh laptop                                  # a shell there
 logs dusk                                  # also a machine's name
-alerts on                                  # turn Dusk's alerts on, as a browser does
+alerts on                                  # turn Dusk's alerts on, as its page does each time it opens
 alerts                                     # the alerts it sent since then, as a browser shows them
 down --keep                                # stop, and keep the data for the next up
 ```

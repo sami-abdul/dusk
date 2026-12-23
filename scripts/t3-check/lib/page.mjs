@@ -14,8 +14,9 @@ export class Page {
     });
   }
 
+  /** Chrome's first start on a busy machine can take longer than the helper waits, so it gets a second try. */
   static async open(url, out) {
-    return new Page(await openBrowser(), url, out);
+    return new Page(await openBrowser().catch(() => openBrowser()), url, out);
   }
 
   /** Opens a card, types an answer and sends it. Returns the request the page made for that. */
