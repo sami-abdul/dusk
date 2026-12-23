@@ -112,6 +112,8 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 const ACCOUNTS_GRACE_MS = 2000;
 /** Accounts that answer this close together reach open windows as one update. */
 const ACCOUNT_UPDATE_MS = 150;
+/** How often T3 is read while accounts are still being read, as with a window open. */
+const T3_DURING_ACCOUNTS_MS = 2000;
 
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
@@ -133,6 +135,10 @@ export class SyncEngine {
   private accountUpdate: NodeJS.Timeout | null = null;
   /** The number of the newest snapshot built before an account last changed something. */
   private accountsChangedAt = -1;
+  /** Syncs whose accounts are still being read, and whether each may alert. */
+  private readonly readingAccounts = new Set<{ notify: boolean }>();
+  /** Reads T3 for as long as `readingAccounts` holds any. */
+  private t3Watch: NodeJS.Timeout | null = null;
   private inFlight: Promise<DashboardSnapshot> | null = null;
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private closing = false;
@@ -1176,6 +1182,8 @@ export class SyncEngine {
     this.queuedNotifyPush = false;
     if (this.accountUpdate) clearTimeout(this.accountUpdate);
     this.accountUpdate = null;
+    if (this.t3Watch) clearInterval(this.t3Watch);
+    this.t3Watch = null;
     this.accountReads.halt();
   }
 
@@ -1221,6 +1229,7 @@ export class SyncEngine {
 
     const fresh = Boolean(opts?.force || opts?.fresh);
     const pushAfter = Boolean(opts?.pushAfter);
+    const alertsChanges = this.alertsDuringAccounts();
     const pass = (async (): Promise<T3FastWatchResult> => {
       const mark = await this.readT3Mark();
       if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
@@ -1236,7 +1245,7 @@ export class SyncEngine {
       this.t3Kept.start(mark);
       try {
         return await withT3KeptReads(this.t3Kept, () =>
-          this.runFastT3Pass(currentSig, dbChanged, pushAfter)
+          this.runFastT3Pass(currentSig, dbChanged, pushAfter, alertsChanges)
         );
       } catch (err) {
         // A pass that threw filed nothing, so the next tick must not skip on what it kept.
@@ -1256,7 +1265,8 @@ export class SyncEngine {
   private async runFastT3Pass(
     currentSig: string | null,
     dbChanged: boolean,
-    pushAfter = false
+    pushAfter = false,
+    alertsChanges = false
   ): Promise<T3FastWatchResult> {
     {
       this.settledDuringSync.clear();
@@ -1434,9 +1444,11 @@ export class SyncEngine {
       for (const [threadId, input] of t3Res.threadEvalInputsByThread ?? []) {
         if (input.metadataUnavailable) unreadThreadIds.add(threadId);
       }
-      // An alert a sync held back goes after this read, which read everything again. A read that
-      // failed sends nothing it held, and the next sync decides again.
-      if (pushAfter && !readError && !this.closing) {
+      // An alert a sync held back goes after this read, which read everything again. So does one for
+      // an ask that came while accounts were being read, also when they have just answered. A read
+      // that failed sends nothing, and the next sync decides again.
+      const sends = pushAfter || (changed && (alertsChanges || this.alertsDuringAccounts()));
+      if (sends && !readError && !this.closing) {
         // A card whose thread, or whose request, this read could not read waits for the next one.
         this.pushOpenCards((card) =>
           Boolean(card.threadId) &&
@@ -1480,6 +1492,7 @@ export class SyncEngine {
     const accounts = opts?.accounts === false ? null : this.accountReads.start({ notify: notifyPush });
     const snapshot = await this.syncT3(notifyPush, Boolean(opts?.cached));
     if (!accounts || this.closing) return snapshot;
+    this.watchT3During(accounts, notifyPush);
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       accounts,
@@ -1488,6 +1501,32 @@ export class SyncEngine {
     clearTimeout(timer);
     if (this.closing || this.accountsChangedAt < (snapshot.snapshotSeq ?? 0)) return snapshot;
     return this.accountUpdate ? this.emitSnapshot() : this.buildSnapshot();
+  }
+
+  /**
+   * Reads T3 every two seconds until these accounts have answered, as with a window open, so an ask
+   * that comes meanwhile and its alert never wait for a slow one.
+   */
+  private watchT3During(accounts: Promise<void>, notify: boolean): void {
+    const sync = { notify };
+    const done = () => this.readingAccounts.delete(sync);
+    this.readingAccounts.add(sync);
+    void accounts.then(done, done);
+    this.t3Watch ??= setInterval(() => {
+      if (this.readingAccounts.size === 0) {
+        clearInterval(this.t3Watch!);
+        this.t3Watch = null;
+        return;
+      }
+      // Without a change signature every read is a full one, and the next round makes it anyway.
+      if (getT3DbChangeSignature(this.config) === null) return;
+      void this.syncT3Fast().catch((err) => console.warn('[sync] T3 read during account reads failed:', err));
+    }, T3_DURING_ACCOUNTS_MS).unref();
+  }
+
+  /** Whether an ask found now alerts at once, because a sync that may alert still waits for accounts. */
+  private alertsDuringAccounts(): boolean {
+    return [...this.readingAccounts].some((sync) => sync.notify);
   }
 
   private async syncT3(notifyPush: boolean, cached: boolean): Promise<DashboardSnapshot> {

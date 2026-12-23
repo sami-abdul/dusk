@@ -7,7 +7,7 @@ import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, SERVICE_IDS } from './fakes/services.js';
 
 /** What T3 answers in these tests. Every account is read from `fakes/services.ts`. */
-const t3 = vi.hoisted(() => ({ cards: [] as unknown[], reads: 0 }));
+const t3 = vi.hoisted(() => ({ cards: [] as unknown[], reads: 0, changedAt: null as string | null }));
 vi.mock('../collectors/t3.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../collectors/t3.js')>();
   return {
@@ -23,7 +23,7 @@ vi.mock('../collectors/t3.js', async (importOriginal) => {
       };
     }),
     findInactiveThreadIds: vi.fn(async () => ({ settled: new Set(), nonUser: new Set() })),
-    getT3DbChangeSignature: vi.fn(() => null),
+    getT3DbChangeSignature: vi.fn(() => t3.changedAt),
   };
 });
 vi.mock('../collectors/t3-runtime-requests.js', async (importOriginal) => ({
@@ -43,6 +43,7 @@ let bench: AccountsBench;
 afterEach(async () => {
   t3.cards = [];
   t3.reads = 0;
+  t3.changedAt = null;
   await bench?.close();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -83,6 +84,20 @@ describe('each connected account is read on its own', () => {
     expect(performance.now() - from).toBeLessThan(600);
     expect(bench.store.listTrackerItems()).toEqual([]);
   });
+
+  it('shows an ask made while a tracker is still being read, and sends its alert, with nobody looking', async () => {
+    t3.changedAt = 'before';
+    bench = await accountsBench();
+    await bench.connect('linear');
+    await bench.tick();
+    bench.services.services.linear.slow = 9000;
+    void bench.tick();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    t3.cards = [ask('Pick a colour')];
+    t3.changedAt = 'after';
+    expect(await bench.until(() => bench.pushed.includes('Pick a colour'), 4000)).toBe(true);
+    expect(bench.services.services.linear.open).toBe(1);
+  }, 15_000);
 
   it('goes on reading T3 on every round while one tracker never answers', async () => {
     bench = await accountsBench();
