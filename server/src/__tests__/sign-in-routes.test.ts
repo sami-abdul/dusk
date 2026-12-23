@@ -53,6 +53,20 @@ describe('one press on the computer Dusk runs on', () => {
     expect([...dusk.companies.plane.apps.values()].map((app) => app.redirects)).toEqual([[`${HERE}/api/connectors/plane/sign-in/return`]]);
   });
 
+  it('a second sign-in after a Disconnect is news to an open Dusk again, and a last page loaded again is not', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const news: string[] = [];
+    for (let round = 0; round < 2; round++) {
+      const back = await browser.press((await browser.panel('linear')).openPath);
+      const [first, again] = [await browser.visit(back, 'cross-site'), await browser.visit(back)].map(({ body }) => /"nonce":"([^"]+)"/.exec(body)![1]);
+      expect(again).toBe(first);
+      news.push(first);
+      await browser.disconnect('linear');
+    }
+    expect(new Set(news).size).toBe(2);
+  });
+
   it('registers once and asks only for reading', async () => {
     await start();
     const browser = new Browser(dusk);

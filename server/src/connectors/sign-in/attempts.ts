@@ -91,6 +91,8 @@ interface Attempt {
   back: SignInStatus['back'];
   problem: SignInProblem | null;
   account: string | null;
+  /** Names its last good end. The panel goes on with one sign-in after a Disconnect, and that end is news again. */
+  done: string;
   /** The last press that nothing came back from yet, and how many went by like that. */
   pressedAt: number | null;
   stuck: number;
@@ -121,7 +123,7 @@ export type OpenAnswer =
 
 export type ReturnAnswer =
   | { show: 'nothing' | 'unknown' | 'other_browser' | 'finishing' }
-  | { show: 'connected'; account: string | null; attempt: string }
+  | { show: 'connected'; account: string | null; done: string }
   | { show: 'failed'; problem: SignInProblem; again: string };
 
 export interface ReturnQuery {
@@ -158,7 +160,7 @@ export class SignInAttempts {
     if (this.attempts.size >= MOST_ATTEMPTS) this.attempts.delete(this.attempts.keys().next().value!);
     const attempt: Attempt = {
       id: secret(), ticket: secret(), service: id, origin, startedAt: this.deps.now(), flows: [],
-      state: 'ready', back: 'paste', problem: null, account: null, pressedAt: null, stuck: 0,
+      state: 'ready', back: 'paste', problem: null, account: null, done: '', pressedAt: null, stuck: 0,
     };
     this.attempts.set(attempt.id, attempt);
     return attempt;
@@ -292,7 +294,7 @@ export class SignInAttempts {
   }
 
   private answerOf(attempt: Attempt): ReturnAnswer {
-    if (attempt.state === 'connected') return { show: 'connected', account: attempt.account, attempt: attempt.id };
+    if (attempt.state === 'connected') return { show: 'connected', account: attempt.account, done: attempt.done };
     if (attempt.state === 'failed') return { show: 'failed', problem: attempt.problem ?? 'not_understood', again: attempt.ticket };
     // Pressed again since: the page of an earlier trip has nothing left to finish.
     return { show: attempt.state === 'finishing' ? 'finishing' : 'unknown' };
@@ -386,7 +388,7 @@ export class SignInAttempts {
     const before = this.storing.get(attempt.service) ?? Promise.resolve();
     flow.finishing = before.then(() => this.connect(attempt, flow, query, disconnects)).then(
       (account) => {
-        Object.assign(attempt, { state: 'connected', account });
+        Object.assign(attempt, { state: 'connected', account, done: secret() });
       },
       (error: unknown) => {
         Object.assign(attempt, { state: 'failed', problem: problemOf(error) });

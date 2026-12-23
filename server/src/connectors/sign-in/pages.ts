@@ -70,7 +70,7 @@ export function returnPage(id: SignInServiceId, answer: ReturnAnswer, openPath: 
     case 'connected':
       return {
         ...connected(id, answer.account), scrub: true,
-        message: { type: OAUTH_COMPLETE_MESSAGE_TYPE, connectorId: id, status: 'connected', nonce: answer.attempt },
+        message: { type: OAUTH_COMPLETE_MESSAGE_TYPE, connectorId: id, status: 'connected', nonce: answer.done },
       };
     case 'finishing': return finishing(id);
     case 'failed': return { ...failed(id, answer.problem, openPath(answer.again)), scrub: true };
