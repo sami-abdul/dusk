@@ -35,6 +35,10 @@ The README SHALL set dictation up with `uv` and one command, which downloads the
 - **WHEN** the person installs `uv` as its maker says and runs the README's command
 - **THEN** the page shows a microphone, and a spoken sentence arrives as text
 
+#### Scenario: The speech model is still on its way
+- **WHEN** the command is still loading the model, or was stopped while it did
+- **THEN** the page shows no microphone, since a dictation would wait for the model and fail
+
 #### Scenario: What browsers record
 - **WHEN** a recording comes from Chrome, Firefox or Safari, each in its own format
 - **THEN** the worker reads it itself, at most its first two minutes, and opens no address that the file names

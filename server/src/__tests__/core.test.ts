@@ -1706,7 +1706,9 @@ Summary intro paragraph for the weekly call.
     const mockWorker = path.join(tmpRoot, 'mock-worker.mjs');
     const venv = path.join(tmpRoot, 'voice', '.venv');
     try {
-      fs.mkdirSync(path.join(venv, 'lib', 'python3', 'site-packages', 'faster_whisper'), { recursive: true });
+      for (const name of ['av', 'ctranslate2', 'faster_whisper', 'numpy', 'onnxruntime']) {
+        fs.mkdirSync(path.join(venv, 'lib', 'python3', 'site-packages', name), { recursive: true });
+      }
       fs.mkdirSync(path.join(venv, 'bin'));
       fs.symlinkSync(process.execPath, path.join(venv, 'bin', 'python'));
       // Mock worker implementing the exact --worker JSON-lines protocol using Node (fast, zero Whisper download)

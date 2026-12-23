@@ -9,6 +9,8 @@ const MAX_CONCURRENT_JOBS = 1;
 const DEFAULT_IDLE_SHUTDOWN_MS = 15 * 60_000;
 const WORKER_READY_TIMEOUT_MS = 120_000;
 const WORKER_JOB_TIMEOUT_MS = 60_000;
+/** What the worker loads. */
+const PACKAGES = ['faster_whisper', 'av', 'ctranslate2', 'numpy', 'onnxruntime'];
 
 export class VoiceBusyError extends Error {
   constructor() {
@@ -68,11 +70,16 @@ export class VoiceService {
     this.jobTimeoutMs = opts?.jobTimeoutMs ?? WORKER_JOB_TIMEOUT_MS;
   }
 
-  /** `uv` makes the folder with its Python first, and puts the packages in when all of them have arrived. */
-  private hasPackages(): boolean {
-    const lib = path.join(path.dirname(path.dirname(this.pythonBin)), 'lib');
+  /**
+   * `uv` makes the folder with its Python first and then puts in one package after the other. The set-up
+   * keeps a file named `preparing` there until the speech model has arrived and worked once.
+   */
+  private isSetUp(): boolean {
+    const venv = path.dirname(path.dirname(this.pythonBin));
+    const lib = path.join(venv, 'lib');
     try {
-      return fs.readdirSync(lib).some((python) => fs.existsSync(path.join(lib, python, 'site-packages', 'faster_whisper')));
+      return !fs.existsSync(path.join(venv, 'preparing')) &&
+        fs.readdirSync(lib).some((python) => PACKAGES.every((name) => fs.existsSync(path.join(lib, python, 'site-packages', name))));
     } catch {
       return false;
     }
@@ -80,7 +87,7 @@ export class VoiceService {
 
   getStatus(): { available: boolean; model: string; warm: boolean } {
     return {
-      available: isFile(this.pythonBin) && isFile(this.scriptPath) && this.hasPackages(),
+      available: isFile(this.pythonBin) && isFile(this.scriptPath) && this.isSetUp(),
       model: process.env.COMMAND_INBOX_WHISPER_MODEL ?? 'base.en',
       warm: Boolean(this.worker && this.workerReady && !this.worker.killed),
     };

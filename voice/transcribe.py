@@ -5,7 +5,8 @@ Supports three modes:
   2. Persistent worker: `python transcribe.py --worker` -> loads model once, emits
      `{"ready": true, "model": "..."}` on stdout, then reads JSON lines
      `{"id": "...", "audio_path": "..."}` from stdin and writes one JSON response line per job.
-  3. Set-up: `python transcribe.py --prepare` -> downloads the model, so the first dictation has not to wait for it.
+  3. Set-up: `python transcribe.py --prepare` -> downloads the model and tries it, so the first dictation has not to
+     wait for it. The app offers no dictation until this has ended.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import av
 import numpy as np
@@ -28,9 +30,22 @@ MAX_SAMPLES = 120 * RATE
 
 def frames_of(recording: av.container.InputContainer) -> Iterator[av.AudioFrame | None]:
     """The sound of a recording. A damaged piece costs only that piece, as with `ffmpeg`."""
-    for packet in recording.demux(audio=0):
+    packets = recording.demux(audio=0)
+    heard = False
+    while True:
         try:
-            yield from packet.decode()
+            packet = next(packets, None)
+        except av.error.FFmpegError:
+            # The file cannot be read past this place. What came before it counts.
+            if not heard:
+                raise
+            break
+        if packet is None:
+            break
+        try:
+            for frame in packet.decode():
+                heard = True
+                yield frame
         except av.error.FFmpegError:
             continue
     # This asks the resampler for what it still holds.
@@ -66,8 +81,10 @@ def create_model() -> WhisperModel:
     )
 
 
-def write_down(model: WhisperModel, audio: np.ndarray) -> dict[str, object]:
-    segments, info = model.transcribe(audio, vad_filter=True, beam_size=1)
+def transcribe(model: WhisperModel, audio_path: str) -> dict[str, object]:
+    if not audio_path or not os.path.exists(audio_path):
+        return {"error": f"audio file not found: {audio_path}"}
+    segments, info = model.transcribe(load_audio(audio_path), vad_filter=True, beam_size=1)
     text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
     return {
         "text": text,
@@ -75,12 +92,6 @@ def write_down(model: WhisperModel, audio: np.ndarray) -> dict[str, object]:
         "duration_seconds": round(float(info.duration or 0.0), 2),
         "model": MODEL_NAME,
     }
-
-
-def transcribe(model: WhisperModel, audio_path: str) -> dict[str, object]:
-    if not audio_path or not os.path.exists(audio_path):
-        return {"error": f"audio file not found: {audio_path}"}
-    return write_down(model, load_audio(audio_path))
 
 
 def run_worker() -> int:
@@ -127,14 +138,25 @@ def run_worker() -> int:
     return 0
 
 
+def prepare() -> int:
+    # The app looks for this file (server/src/services/voice.ts). It stays when the set-up is cut off.
+    unfinished = Path(sys.prefix) / "preparing"
+    unfinished.touch()
+    model = create_model()
+    silence = np.zeros(RATE, np.float32)
+    # The filter keeps silence from the model, so a second time without it. What does not load is found here.
+    for vad_filter in (True, False):
+        list(model.transcribe(silence, vad_filter=vad_filter, beam_size=1)[0])
+    unfinished.unlink()
+    print("Dictation is ready.")
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
         return run_worker()
     if len(sys.argv) >= 2 and sys.argv[1] == "--prepare":
-        # A second of silence goes the whole way, so a package that does not load is found here.
-        write_down(create_model(), np.zeros(RATE, np.float32))
-        print("Dictation is ready.")
-        return 0
+        return prepare()
 
     if len(sys.argv) < 2:
         print(json.dumps({"error": "missing audio file path"}))

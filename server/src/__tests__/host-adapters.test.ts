@@ -48,6 +48,7 @@ function t3OnlyConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
   return { ...loadConfig(home), t3EnvironmentId: 'env-test', t3HistoryBin: history, ...overrides };
 }
 
+const VOICE_PACKAGES = ['av', 'ctranslate2', 'faster_whisper', 'numpy', 'onnxruntime'];
 const voiceFiles = (): Required<Pick<VoiceServiceOptions, 'pythonBin' | 'scriptPath'>> => ({
   pythonBin: inHome('voice', 'bin', 'python'), scriptPath: inHome('voice', 'worker.mjs'),
 });
@@ -101,7 +102,7 @@ function installVoice(answer: Record<string, unknown> = { text: 'take the defaul
   `);
   fs.mkdirSync(path.dirname(files.pythonBin));
   fs.symlinkSync(process.execPath, files.pythonBin);
-  fs.mkdirSync(inHome('voice', 'lib', 'python3', 'site-packages', 'faster_whisper'), { recursive: true });
+  for (const name of VOICE_PACKAGES) fs.mkdirSync(inHome('voice', 'lib', 'python3', 'site-packages', name), { recursive: true });
 }
 
 function dictate(app: NonNullable<typeof running>['app']) {
@@ -281,12 +282,21 @@ describe('a tool that is installed but broken', () => {
 });
 
 describe('dictation setup', () => {
-  it('is done when the packages are in, not while they are still arriving', () => {
+  it('is done when every package is in and the speech model has worked, not before', () => {
     installVoice();
     const voice = new VoiceService(home, voiceFiles());
     expect(voice.getStatus().available).toBe(true);
-    fs.renameSync(inHome('voice', 'lib'), inHome('voice', 'arriving'));
+    for (const name of VOICE_PACKAGES) {
+      const place = inHome('voice', 'lib', 'python3', 'site-packages', name);
+      fs.renameSync(place, inHome('voice', 'arriving'));
+      expect(voice.getStatus().available, `without ${name}`).toBe(false);
+      fs.renameSync(inHome('voice', 'arriving'), place);
+    }
+    // The set-up command keeps this file while it loads the model, and leaves it when it is cut off.
+    write(inHome('voice', 'preparing'), '');
     expect(voice.getStatus().available).toBe(false);
+    fs.rmSync(inHome('voice', 'preparing'));
+    expect(voice.getStatus().available).toBe(true);
   });
 });
 
