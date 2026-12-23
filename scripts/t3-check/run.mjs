@@ -36,6 +36,8 @@ const must = (command, args, problem) => {
 };
 
 if (!(Number(opt.minutes) > 0)) stop('--minutes takes a number, such as 4.');
+// A job at GitHub ends after 30 minutes, and what comes before the watch takes some of them.
+if (Number(opt.minutes) > 20) stop('--minutes takes 20 at most.');
 if (run('gh', ['auth', 'status']).status !== 0) stop('This needs the GitHub CLI, signed in: gh auth login');
 const repository = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This is no folder of the repository.');
 const here = wanted === 'HEAD' ? must('git', ['rev-parse', 'HEAD'], 'This is no folder of the repository.') : wanted;

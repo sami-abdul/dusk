@@ -62,23 +62,26 @@ export class Watch {
     let starts = scene.starts;
     while (!this.over) {
       const at = Date.now();
+      const held = new Map([...scene.threads].map(([title, { shows }]) => [title, shows]));
       const look = scene.running ? await scene.look().catch((error) => error) : null;
       // Dusk stopped or started during the look, so it says nothing.
       if (starts !== scene.starts) this.right.clear();
-      if (look && scene.running && starts === scene.starts) this.#note(at, look);
+      if (look && scene.running && starts === scene.starts) this.#note(at, look, held);
       starts = scene.starts;
       await sleep(Math.max(50, 500 - (Date.now() - at)));
     }
   }
 
-  #note(at, look) {
+  /** `held` is what each thread was held to when the look began. One that changed meanwhile says nothing. */
+  #note(at, look, held) {
     this.looks++;
     const faults = new Set();
     if (look instanceof Error) faults.add(`${APP} does not answer: ${look.message}`);
     else {
       for (const [title, { shows }] of this.scene.threads) {
-        const wrong = shows ? this.scene.wrong(title, look) : [];
-        if (!shows) this.right.delete(title);
+        const same = shows && held.get(title) === shows;
+        const wrong = same ? this.scene.wrong(title, look) : [];
+        if (!same) this.right.delete(title);
         else if (!wrong.length) this.right.add(title);
         else if (this.right.has(title)) wrong.forEach((one) => faults.add(one));
       }

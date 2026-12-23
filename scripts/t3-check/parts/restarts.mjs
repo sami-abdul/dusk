@@ -19,7 +19,7 @@ export async function run({ report, scene }) {
   await scene.rig.wantAlerts();
   const places = [...PLACES];
   const asks = [];
-  /** An ask on each machine that was made after the restart shows that ${APP} listens again. */
+  /** An ask on each machine that was made after the restart shows that Dusk listens again. */
   const asksCome = async () => {
     const where = places.shift();
     const times = await Promise.all(['laptop', 'studio'].map(async (machine) => {

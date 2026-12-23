@@ -34,6 +34,7 @@ jobs:
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
       contents: read
+      statuses: read
     outputs:
       commit: ${{ steps.plan.outputs.commit }}
       jobs: ${{ steps.plan.outputs.jobs }}

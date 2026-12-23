@@ -194,7 +194,7 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     for (const job of jobs) {
       expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
       const granted = job.match(/^ {4}permissions:\n((?: {6}.*\n)*)/m)?.[1].trim().split(/\s*\n\s*/) ?? [];
-      expect(['contents: read', 'statuses: write', 'actions: write']).toEqual(expect.arrayContaining(granted));
+      expect(['contents: read', 'statuses: read', 'statuses: write', 'actions: write']).toEqual(expect.arrayContaining(granted));
       expect(job).not.toMatch(/permissions: \S/);
       // Only a job that installs nothing may write.
       if (granted.some((right) => right.endsWith(': write'))) expect(job).not.toMatch(/pnpm|npm install/);

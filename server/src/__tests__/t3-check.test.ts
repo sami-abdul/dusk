@@ -68,6 +68,42 @@ describe('what counts as lost', () => {
       ({ shown }) => (shown.cards = 1),
     ])).not.toThrow();
   });
+
+  it('nor one that a person changed while a look was on its way', async () => {
+    vi.useFakeTimers();
+    const given = await oneThread();
+    const { dusk } = given.scene.rig;
+    const watch = await new Watch(given.scene).start();
+    await vi.advanceTimersByTimeAsync(1000);
+    // Dusk answers with the card, and before the answer is here the card is snoozed and gone.
+    given.scene.rig.dusk = async () => {
+      const old = await dusk();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return old;
+    };
+    await vi.advanceTimersByTimeAsync(550);
+    given.scene.threads.get('Paint the door').shows = 'thread';
+    given.shown.cards = 0;
+    given.scene.rig.dusk = dusk;
+    await vi.advanceTimersByTimeAsync(1000);
+    const end = watch.end();
+    await vi.advanceTimersByTimeAsync(1000);
+    await end;
+    expect(() => watch.nothingWentAway()).not.toThrow();
+  });
+
+  it('keeps holding Dusk to a card it refused to snooze', async () => {
+    const { scene } = await oneThread();
+    const { dusk } = scene.rig;
+    scene.rig.dusk = async (route: string) => {
+      if (route === '/api/snapshot') return dusk();
+      // Not while the request runs, as the card may go before the answer comes.
+      expect(scene.threads.get('Paint the door').shows).toBeNull();
+      throw Object.assign(new Error('Card not found'), { status: 404 });
+    };
+    await expect(scene.put('Paint the door', 'snoozed')).rejects.toMatchObject({ status: 404 });
+    expect(scene.threads.get('Paint the door').shows).toBe('card');
+  });
 });
 
 describe('what Dusk has to show', () => {

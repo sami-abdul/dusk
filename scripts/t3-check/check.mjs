@@ -56,6 +56,11 @@ const say = (text) => console.log(`          ${text}`);
 /** The version of T3 with this name, downloaded when it is not here. */
 const t3 = async (wanted, other) => (['latest', 'nightly'].includes(wanted) ? fetchT3(wanted, KEPT) : (wanted ? program(wanted) : other).version);
 
+// Stopped by hand it takes its rig along, which nobody would look for.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => (opt.keep ? Promise.resolve() : rig.down().catch((error) => console.error(error.message))).then(() => process.exit(130)));
+}
+
 let dusk;
 const ready = 'Two linked T3 servers, with threads in every state';
 await report.point(ready, async () => {

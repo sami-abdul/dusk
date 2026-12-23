@@ -90,7 +90,10 @@ export async function run({ report, rig, scene, minutes, out }) {
     }
     await report.point('A thread that is snoozed in T3 loses its card', async () => {
       await scene.newAsk('studio', 'Order the paint');
-      await rig.mark('studio', scene.threads.get('Order the paint').id, 'snoozed');
+      const one = scene.threads.get('Order the paint');
+      // Before T3 is told, as the card can be gone before T3's answer is here.
+      one.shows = null;
+      await rig.mark('studio', one.id, 'snoozed');
       const took = await scene.shows('Order the paint', 'thread');
       snoozed.push('Order the paint');
       return `after ${took.toFixed(1)} s`;

@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { BRAND } from '../../packages/shared/src/brand.ts';
 import { addContent, addMany, closing } from './lib/content.mjs';
 import { fetchT3 } from './lib/fetch.mjs';
-import { KEPT, MACHINES, ROUTES, Rig, RigError, duskBuild, label, programs } from './lib/rig.mjs';
+import { KEPT, MACHINES, ROUTES, Rig, RigError, allPrograms, duskBuild, label } from './lib/rig.mjs';
 
 const HELP = `Real, linked T3 servers in containers, "Laptop" and "Studio", with ${BRAND.name} on Laptop.
 
@@ -136,10 +136,10 @@ const commands = {
       out(`${name.padEnd(16)} ${active.includes(name) ? 'runs' : 'down'}  ${BRAND.name} http://127.0.0.1:${ports.dusk}  ${dusk ?? 'none'}  T3 ${Object.entries(t3).map(([one, { version }]) => `${one} ${version}`).join(', ')}`);
     }
   },
-  versions: () => programs().forEach((one) => out(`${one.version}  ${one.file}`)),
+  versions: () => allPrograms().forEach((one) => out(`${one.version}  ${one.file}`)),
   fetch: async (wanted = 'latest') => {
     out(`Getting T3 ${wanted} from its maker's releases`);
-    out(`T3 ${await fetchT3(wanted, KEPT)}`);
+    out(`T3 ${await fetchT3(wanted, KEPT).catch((error) => { throw new RigError(error.message); })}`);
   },
   up: async (rig) => {
     await rig.up({

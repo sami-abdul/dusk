@@ -167,6 +167,8 @@ export function program(wanted, setting = process.env.T3_RIG_PROGRAM) {
     if (!one) throw new RigError(`No T3 program at ${wanted}.`);
     return one;
   }
+  // The rig's own copies do not stand in for a setting with a mistake in it.
+  if (setting && !programs(setting).length) throw new RigError(`T3_RIG_PROGRAM names no T3 program: ${setting}`);
   const all = allPrograms(setting);
   if (!all.length) throw new RigError(`No T3 program. ${NO_PROGRAM}`);
   const match = wanted ? all.find((one) => one.version === wanted) ?? all.find((one) => one.version.startsWith(wanted)) : all[0];
@@ -1008,7 +1010,11 @@ export async function duskBuild(source, say = () => undefined) {
   // The checkout of one of GitHub's machines has a single commit. Another one comes by its full name,
   // one at a time, as git refuses a second such fetch while the first one runs.
   if (!commit && /^[0-9a-f]{40}$/.test(source)) {
-    commit = await locked('fetch', () => exec('git', ['-C', repo, 'fetch', '-q', '--depth', '1', 'origin', source])).then(find, () => null);
+    commit = await locked('fetch', async () => {
+      // In a full checkout a fetch of one commit alone would cut off the history behind it for good.
+      const shallow = (await exec('git', ['-C', repo, 'rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true';
+      await exec('git', ['-C', repo, 'fetch', '-q', ...(shallow ? ['--depth', '1'] : []), 'origin', source]);
+    }).then(find, () => null);
   }
   if (!commit) throw new RigError(`${source} is neither a folder nor a commit of the repository in ${repo}.`);
   const folder = path.join(STATE, 'builds', commit);
