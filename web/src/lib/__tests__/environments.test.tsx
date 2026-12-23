@@ -4,7 +4,10 @@ import { AddEnvironmentModal, expectedMachine } from '@/components/environments/
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { byAttr, click, findAll, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import * as toastModule from '@/components/liquid-glass/glass-toast';
+import {
+  byAttr, click, findAll, json, mount, stubWindow, type, unmountAll, type Props,
+} from '@/components/onboarding/__tests__/harness';
 import { discoveredMachines, discoveredMatches, listMatches, type MachineList, type Machine, type Source } from '@/lib/environments-api';
 
 const route = {
@@ -239,16 +242,90 @@ describe('Connections', () => {
     });
   });
 
+  const askCard = (source: Partial<Source> = {}, change: object = {}) => ({
+    id: '@workstation-alpha/shared/first-ask', title: 'Review', summary: 'Choose a colour', body: 'Choose a colour',
+    threadLink: 't3-thread://v2/workstation-alpha/shared', status: 'open' as const, priority: 'high' as const, askMessageId: 'second-ask',
+    updatedAt: '2026-12-01T09:00:00.000Z', snoozedUntil: null, resolutionNote: null, metadata: { environment: {
+      environmentId: 'workstation-alpha', threadId: 'shared', askId: 'second-ask', environmentName: 'Studio', linkOut: 'web', ...source } },
+    ...change,
+  });
   it('keeps stale and user-only requests out of the reply flow', () => {
-    const detail = (overrides: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} card={{
-      id: 'card-1', metadata: { environment: { environmentName: 'Studio', linkOut: 'web', ...overrides } },
-      threadLink: 't3-thread://v2/workstation-alpha/shared', title: 'Review', body: 'Choose a colour',
-    }} />);
+    const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
     expect(detail({})).toContain('Review reply');
     expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');
     expect(detail({ stale: true })).toContain('Out of date');
     expect(detail({ stale: true })).not.toContain('<textarea');
     expect(detail({ request: true })).not.toContain('<textarea');
     expect(detail({ signIn: true })).toContain('Manage connections');
+  });
+
+  describe('the buttons of a paired machine\'s card', () => {
+    afterEach(async () => {
+      await unmountAll();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+    const buttons = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
+    const detail = (source: Partial<Source>, change: object = {}) =>
+      render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source, change)} />);
+
+    it('are those of every card, also for a question and while the machine is away, and none for a sign-in', () => {
+      const all = ['done', 'snooze', 'priority', 'hide'];
+      for (const source of [{}, { stale: true }, { request: true }]) expect(buttons(detail(source))).toEqual(all);
+      expect(buttons(detail({ signIn: true }))).toEqual([]);
+    });
+
+    it('are Reopen alone, with how the card was dealt with and no text box, once it is off the list', () => {
+      const closed = detail({}, { status: 'done', resolutionNote: 'answered_in_t3' });
+      expect(buttons(closed)).toEqual([]);
+      expect(closed).toContain('Reopen');
+      expect(closed).toContain('answered in t3');
+      expect(closed).not.toContain('<textarea');
+    });
+
+    it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      stubWindow();
+      const card = askCard();
+      const after = { ...card, workspace: 'work', kind: 'decision', items: [], status: 'done', updatedAt: '2026-12-01T09:05:00.000Z' };
+      const empty = ['workspaces', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit'];
+      const snapshot = { ...Object.fromEntries(empty.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
+        syncedAt: after.updatedAt, cards: [after] };
+      const sent: [string, unknown][] = [];
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        sent.push([decodeURIComponent(url), JSON.parse(String(init.body))]);
+        return json({ ok: true, snapshot });
+      });
+      const told = vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
+      const shown = vi.fn();
+      const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: shown }));
+      const actions = findAll(page.view(), (el) => el.type instanceof Function && el.type.name === 'LinkedCardActions')[0];
+      const bar = await mount(() => (actions.type as (props: Props) => React.ReactNode)(actions.props));
+      await click(byAttr(bar.view(), 'data-action', 'done'));
+      await vi.waitFor(() => expect(shown).toHaveBeenCalledWith(snapshot));
+      expect(sent).toEqual([['/api/cards/@workstation-alpha/shared/first-ask/status', {
+        status: 'done', note: 'marked_done_in_inbox', expectedStatus: 'open', expectedUpdatedAt: card.updatedAt, expectedAskMessageId: 'second-ask' }]]);
+      const { action } = told.mock.calls[0][1] as unknown as { action: { label: string; onAction(): Promise<void> } };
+      expect([told.mock.calls[0][0], action.label]).toEqual(['Marked done', 'Undo']);
+      await action.onAction();
+      expect(sent[1]).toEqual(['/api/cards/@workstation-alpha/shared/first-ask/status', {
+        status: 'open', expectedStatus: 'done', expectedUpdatedAt: after.updatedAt, expectedAskMessageId: 'second-ask' }]);
+    });
+
+    it('send a reply for the ask the card shows, which may be newer than the card', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      stubWindow();
+      const sent: Record<string, unknown>[] = [];
+      vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        return json({ ok: true });
+      });
+      const page = await mount(() => EnvironmentCard({ card: askCard(), onBack: () => {}, onSnapshot: () => {} }));
+      await type(findAll(page.view(), (el) => el.type === 'textarea')[0].props, 'Blue, please.');
+      const press = (label: string) => click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
+      await press('Review reply');
+      await press('Confirm and send');
+      expect(sent).toMatchObject([{ cardId: '@workstation-alpha/shared/second-ask', threadId: 'shared', text: 'Blue, please.', confirmed: true }]);
+    });
   });
 });

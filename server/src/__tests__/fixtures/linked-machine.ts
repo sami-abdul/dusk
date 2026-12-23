@@ -1,0 +1,325 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { expect, vi } from 'vitest';
+import webpush from 'web-push';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { Store } from '../../db.js';
+import { createApp } from '../../index.js';
+import { shownAsk } from '../../t3-host/linked-cards.js';
+import { linkedSource } from '../../t3-host/linked-source.js';
+import { EnvironmentStore } from '../../t3-host/store.js';
+import * as transport from '../../t3-host/transport.js';
+import type { Environment } from '../../t3-host/types.js';
+import type { InboxCard, RuntimeConfig } from '../../types.js';
+
+/** What a test opened, closed again by `cleanUp`, the last first. Each test file calls that after every test. */
+export const cleanup: (() => void | Promise<void>)[] = [];
+export async function cleanUp() {
+  vi.restoreAllMocks();
+  for (const f of cleanup.splice(0).reverse()) await f();
+}
+
+/** Two hours ago, to the minute: the history reader reads the messages of the last two weeks. */
+const START = Math.floor(Date.now() / 60_000) * 60_000 - 7_200_000;
+/** The time so many minutes after the threads of a test began. */
+export const at = (minute: number) => new Date(START + minute * 60_000).toISOString();
+export const NEEDS = (ask: string) => `Ready for you.\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
+export const DONE = 'All set.\n\nDONE\nNeeds operator: none\nDefault: none';
+export const FAILED = (ask: string) => `It stopped.\n\nFAILED\nNeeds operator: ${ask}\nDefault: none`;
+
+export type Said = { id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean };
+export const said = (id: string, role: Said['role'], text: string, minute: number): Said => ({
+  id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
+});
+
+/** A thread as T3 lists it: no message bodies, and every time it knows. */
+export type Listed = Record<string, unknown> & { id: string; title: string };
+export const listed = (id: string, title: string, extra: Record<string, unknown> = {}): Listed => ({
+  createdBy: 'user', creationSource: 'web', id, projectId: 'project-1', title, providerInstanceId: 'claudeAgent',
+  modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, runtimeMode: 'full-access', interactionMode: 'default',
+  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, forkedFrom: null,
+  latestRunId: `run:${id}:1`, latestRunStartedAt: at(0), latestRunCompletedAt: at(1), activeRunId: null, status: 'completed',
+  pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: at(0), latestUserAuthoredMessageAt: at(0),
+  itemCount: 2, createdAt: at(0), updatedAt: at(1), archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
+  snoozedUntil: null, deletedAt: null, ...extra,
+});
+export const project = (id: string, folder: string, identity: boolean) => ({
+  id, title: folder, workspaceRoot: '/work/' + folder,
+  repositoryIdentity: identity ? { canonicalKey: 'github.com/northwind/' + folder, provider: 'github', owner: 'northwind', name: folder } : null,
+});
+
+/**
+ * Another machine's T3. It sends the messages a real T3 0.1.17 was recorded to send, in the same
+ * order: the full list, then the details of the projects' repositories with an empty thread list.
+ */
+export async function anotherMachine(id = 'studio', name = 'Studio') {
+  const token = randomUUID();
+  const rows = new Map<string, Listed>();
+  const messages = new Map<string, Said[]>();
+  const requests = new Map<string, object[]>();
+  const state = {
+    sockets: 0, acks: 0,
+    /** Live subscriptions to single threads, in order, by thread. */
+    subscribed: [] as string[], interrupted: [] as string[],
+    /** Full reads of single threads, in order, how many of the next ones fail, and what T3 does right after one. */
+    reads: [] as string[], failReads: 0, afterRead: (_threadId: string) => {},
+    /** Sends the repository details right after every full list, as T3 does while they are news. */
+    detailsAfterList: true,
+    /** The first message of a connection, when a test sets it. */
+    firstMessage: null as object | null,
+    /** How a thread's run stands, when that differs from the thread's row. */
+    runs: new Map<string, string>(),
+    /** Turned off: nothing answers at its address. */
+    away: false,
+    /** The answers T3 was given, in order. */
+    answers: [] as string[],
+  };
+  const server = createServer((req, res) => {
+    if (state.away) return void req.socket.destroy();
+    const respond = (data: unknown, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    if (req.url === '/.well-known/t3/environment') {
+      return respond({ environmentId: id, label: name, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
+    }
+    if (req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
+    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
+    if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    respond({}, 404);
+  });
+  const sockets = new WebSocketServer({ server, path: '/ws' });
+  let socket: WebSocket | undefined;
+  /** The open streams of the current connection: the thread list, and one per watched thread. */
+  let streams = new Map<string, string>();
+  const chunk = (stream: string, ...values: unknown[]) => {
+    const requestId = streams.get(stream);
+    if (!requestId) return false;
+    socket!.send(JSON.stringify({ _tag: 'Chunk', requestId, values }));
+    return true;
+  };
+  const list = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: 1, threads: [...rows.values()],
+    archivedThreads: [], projects: [project('project-1', 'website', false)] } });
+  const details = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: 1, threads: [],
+    archivedThreads: [], projects: [project('project-1', 'website', true)] }, resolvedRepositoryIdentityRoots: ['/work/website'] });
+  const projection = (threadId: string) => ({
+    thread: rows.get(threadId), messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
+    runs: [{ id: `run:${threadId}:1`, status: state.runs.get(threadId) ?? rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
+  });
+  sockets.on('connection', (client) => {
+    socket = client;
+    streams = new Map();
+    state.sockets++;
+    client.on('message', (data) => {
+      const frame = JSON.parse(data.toString());
+      if (frame._tag === 'Ack') { state.acks++; return; }
+      if (frame._tag === 'Ping') return void client.send(JSON.stringify({ _tag: 'Pong' }));
+      if (frame._tag === 'Interrupt') {
+        const stream = [...streams].find(([, requestId]) => requestId === frame.requestId)?.[0];
+        if (stream) { streams.delete(stream); state.interrupted.push(stream); }
+        return;
+      }
+      const { tag, payload } = frame;
+      const exit = (exit: object) => client.send(JSON.stringify({ _tag: 'Exit', requestId: frame.id, exit }));
+      if (tag === 'orchestration.subscribeShell') {
+        streams.set('list', frame.id);
+        chunk('list', state.firstMessage ?? list());
+        if (state.detailsAfterList) chunk('list', details());
+        return;
+      }
+      if (tag === 'subscribeServerConfig') {
+        streams.set('config', frame.id);
+        return void chunk('config', { type: 'snapshot', config: { environment: { environmentId: id }, providers: [] } });
+      }
+      if (tag === 'orchestration.subscribeThread') {
+        streams.set(payload.threadId, frame.id);
+        state.subscribed.push(payload.threadId);
+        return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: 1, projection: projection(payload.threadId) });
+      }
+      if (tag === 'orchestration.getThreadProjection') {
+        state.reads.push(payload.threadId);
+        const fails = state.failReads > 0;
+        if (fails) state.failReads--;
+        exit(fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
+          : { _tag: 'Success', value: projection(payload.threadId) });
+        return state.afterRead(payload.threadId);
+      }
+      if (tag === 'orchestration.dispatchCommand') state.answers.push(`${payload.threadId}: ${payload.text}`);
+      exit({ _tag: 'Success', value: { sequence: 2 } });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  cleanup.push(async () => {
+    for (const client of sockets.clients) client.terminate();
+    sockets.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const session = { token, scopes: ['orchestration:read', 'orchestration:operate'], expiresAt: Date.now() + 3_600_000 };
+  return {
+    id, name, origin, session, state, rows, messages,
+    /** Adds or changes a thread, as T3 holds it. Nothing is sent. */
+    hold(row: Listed, said: Said[] = messages.get(row.id) ?? [], pending: object[] = []) {
+      rows.set(row.id, row);
+      messages.set(row.id, said);
+      requests.set(row.id, pending);
+    },
+    /** Sends messages on the thread list stream, in one frame. */
+    send: (...values: unknown[]) => chunk('list', ...values),
+    details,
+    updated: (row: Listed) => ({ kind: 'thread.updated', sequence: 3, location: 'active', thread: row }),
+    /** Sends an event on one thread's live stream, when Dusk still has it open. */
+    live: (threadId: string, type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: 4, event: { type, payload } }),
+    drop: () => socket!.terminate(),
+  };
+}
+export type Machine = Awaited<ReturnType<typeof anotherMachine>>;
+
+function folder(name: string) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), name));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A place for an inbox database, removed after the test. */
+export const database = () => path.join(folder('linked-threads-'), 'inbox.sqlite');
+
+/** A reader that runs each query on T3's database, read-only, as the real one does, until a file says it is broken. */
+const READER = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+if (fs.existsSync(path.join(__dirname, 'broken'))) {
+  process.stderr.write('t3-history: SQLite: database is locked');
+  process.exit(2);
+}
+const rows = new DatabaseSync(path.join(__dirname, 'statev2.sqlite'), { readOnly: true }).prepare(process.argv.at(-1)).all();
+process.stdout.write(JSON.stringify(rows));
+process.exitCode = rows.length ? 0 : 1;
+`;
+
+/**
+ * This computer's own T3 history, and the reader the kit installs for it. The reader can stop working
+ * and work again. Call `readFixturesInProcess` first, so no read starts a process.
+ */
+export function ownHistory(id = 'studio') {
+  const dir = folder('own-history-');
+  writeFileSync(path.join(dir, 'environment-id'), id);
+  writeFileSync(path.join(dir, 't3-history'), READER, { mode: 0o755 });
+  const db = new DatabaseSync(path.join(dir, 'statev2.sqlite'));
+  cleanup.push(() => db.close());
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT,
+      provider_instance_id TEXT, default_provider TEXT, updated_at TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT,
+      ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT,
+      streaming INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, provider TEXT,
+      provider_instance_id TEXT, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (thread_id TEXT, subagent_id TEXT, payload_json TEXT, status TEXT, updated_at TEXT);
+    CREATE TABLE projection_projects (project_id TEXT, title TEXT, default_model_selection_json TEXT, deleted_at TEXT, archived_at TEXT);
+    INSERT INTO projection_projects VALUES ('project-1', 'website', NULL, NULL, NULL);
+  `);
+  return {
+    config: { t3EnvironmentId: id, t3DataDir: dir, t3HistoryBin: path.join(dir, 't3-history') } satisfies Partial<RuntimeConfig>,
+    /** Adds a question that an agent asks in a thread, as T3 stores it under the ID of its runtime request. */
+    ask(threadId: string, requestId: string, question: string, options: string[]) {
+      db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, NULL, 1, 'user_input_request', 'waiting', ?, ?)`)
+        .run(`item-${requestId}`, threadId, at(1), JSON.stringify({ requestId, createdAt: at(1),
+          questions: [{ id: 'q1', header: 'Header', question, options: options.map((label) => ({ label })) }] }));
+    },
+    /** Adds or changes a thread as T3 stores it. */
+    hold(row: Listed, messages: readonly Said[]) {
+      db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
+        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user' }));
+      db.prepare('DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?').run(row.id);
+      for (const m of messages) {
+        db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
+          .run(m.id, row.id, m.role, m.createdAt, m.updatedAt, JSON.stringify({ createdBy: m.createdBy, text: m.text }));
+      }
+    },
+    /** The reader stops reading, or reads again. */
+    breaks: () => writeFileSync(path.join(dir, 'broken'), ''),
+    works: () => rmSync(path.join(dir, 'broken'), { force: true }),
+  };
+}
+
+/**
+ * Pairs the inbox of a database with a machine, as Connections does: over this computer, over the
+ * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
+ */
+export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }) {
+  const t3 = (by.local ?? by.lan)!;
+  const routes = (['local', 'lan'] as const).flatMap((kind) => (by[kind] ? [{ kind, origin: by[kind].origin, latencyMs: null,
+    mode: 'rpc' as const, health: 'unknown' as const, successes: 0, checkedAt: null, lastSuccessAt: null }] : []));
+  const machine: Environment = {
+    id: t3.id, name: t3.name, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: false,
+    linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0, routes,
+  };
+  const seed = new Store(dbPath);
+  const environments = new EnvironmentStore(seed.db, dbPath);
+  for (const { kind } of routes) environments.pair(machine, kind, by[kind]!.session);
+  seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth' });
+  seed.close();
+  if (by.lan && !vi.isMockFunction(transport.target)) {
+    const { target } = transport;
+    vi.spyOn(transport, 'target').mockImplementation((origin) => target(origin, 'local'));
+  }
+}
+
+/**
+ * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
+ * which T3 this computer has: without it, none, and no history reader either.
+ */
+export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}) {
+  if (t3) pair(dbPath, { local: t3 });
+  const alerts: string[] = [];
+  vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {
+    alerts.push(JSON.parse(String(payload)).cardId);
+    return { statusCode: 201, body: '', headers: {} };
+  });
+  const none = path.join(path.dirname(dbPath), 'none');
+  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
+    t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+    vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHoursPkt: { start: 0, end: 0 }, ...config,
+  } });
+  let open = true;
+  const close = async () => { if (open) { open = false; await app.close(); } };
+  cleanup.push(close);
+  /** Asks the server as the page does. */
+  const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
+    const res = await app.inject({ method, url: '/api' + url, payload });
+    return { status: res.statusCode, body: res.json() };
+  };
+  /** The threads' cards the page has, on the list, snoozed, hidden and closed, by thread title. Of two on one thread, the one that waits. */
+  const board = async () => {
+    const waits = (card: InboxCard) => Number(card.status === 'open' || card.status === 'snoozed');
+    const cards = ((await call('GET', '/snapshot')).body.cards as InboxCard[]).filter((card) => card.threadId);
+    return Object.fromEntries(cards.sort((a, b) => waits(a) - waits(b)).map((card) => [card.threadTitle, card]));
+  };
+  const feed = async () => (await app.inject('/api/environments/feed')).json() as {
+    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[] };
+  const threads = async () => (await feed()).threads.map((t) => t.threadId).sort();
+  const cards = async () => (await feed()).cards.map((c) => c.id.split('/')[1]).sort();
+  /** Every stored ask of the other machine: its thread, its state and why it closed. */
+  const asks = () => Object.fromEntries((store.db.prepare(
+    'SELECT native_thread_id AS thread, ask_id AS ask, status, resolution_note AS note FROM environment_asks ORDER BY ask_id'
+  ).all() as { thread: string; ask: string; status: string; note: string | null }[])
+    .map((row) => [row.thread + '/' + row.ask, row.note ?? row.status]));
+  /** Waits until Dusk shows this thread title: everything T3 sent before it has then been applied. */
+  const shows = (title: string) => vi.waitFor(async () => expect((await feed()).threads.map((t) => t.title)).toContain(title), { timeout: 5000 });
+  /** Answers the ask a thread's card shows, as the page does once the person confirmed. Returns the HTTP status and any refusal. */
+  const answer = async (threadId: string, text: string, id = t3!.id) => {
+    const card = (await feed()).cards.find((c) => linkedSource(c)?.threadId === threadId)!;
+    const sent = await call('POST', `/environments/${id}/reply`, {
+      environmentId: id, threadId, cardId: shownAsk(linkedSource(card)!), text, requestId: randomUUID(), confirmed: true });
+    return [sent.status, sent.body.error];
+  };
+  return { app, store, sync, environments, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
+}

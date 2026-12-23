@@ -2217,9 +2217,12 @@ describe('This device joins Connections on its own', () => {
       const host = await mockServer('dev-laptop');
       const t3 = localT3(host);
       const dbPath = existingDatabase(t3.root);
+      // The agent asks only once the inbox is closed: an ask that has a card already keeps it through a restart.
+      host.state.messages = [];
       const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
       await vi.waitFor(async () => expect((await first.machines())[0]?.status).toBe('online'), { timeout: 5000 });
       await first.close();
+      host.state.messages = null;
 
       const gate = path.join(t3.root, 'reader-gate');
       writeFileSync(t3.reader, gated(gate, reads), { mode: 0o755 });
@@ -2241,7 +2244,7 @@ describe('This device joins Connections on its own', () => {
       await vi.waitFor(() => expect(localHistoryState({ t3HistoryBin: t3.reader, t3DataDir: t3.dir }))
         .toBe(reads ? 'readable' : 'unreadable'), { timeout: 5000 });
       if (reads) {
-        // The reader owns this device's asks: the stream's never shows.
+        // The reader files this device's asks: the stream's shows only when that takes too long.
         await new Promise((resolve) => setTimeout(resolve, 200));
         expect(await cards()).toEqual([]);
         expect(streamed()).toEqual([]);

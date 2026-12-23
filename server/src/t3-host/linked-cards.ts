@@ -146,7 +146,7 @@ export class LinkedCards {
       const left = time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now();
       if (left > 0) return left;
     }
-    const words = this.words(ask, threadId);
+    const words = this.words(ask, threadId, card);
     let askedAgain = false;
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
@@ -164,7 +164,7 @@ export class LinkedCards {
     const filed = this.store.upsertCard({
       ...words, priority, score, status, appliedRuleIds, resolutionNote: status === 'hidden' ? 'suppressed_by_rule' : null,
       id: this.store.getCardById(ask.id) ? undefined : ask.id,
-      metadata: { ...(card && !linkedSource(card) && !askedAgain ? readerFacts(card) : {}), ...words.metadata },
+      metadata: { ...(card && !askedAgain && card.askMessageId === words.askMessageId ? otherFacts(card) : {}), ...words.metadata },
     }, { card, askedAgain });
     this.asks.filed(ask.id, filed.card.id);
     // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
@@ -276,8 +276,17 @@ export class LinkedCards {
     return this.store.getCardById(other.id)!;
   }
 
-  private words(ask: StoredAsk, threadId: string): Omit<InboxCard, 'id' | 'updatedAt'> {
+  private words(ask: StoredAsk, threadId: string, card: InboxCard | null): Omit<InboxCard, 'id' | 'updatedAt'> {
     const { content } = ask;
+    const machine = this.machine(ask.environmentId);
+    const environment: LinkedSource = {
+      environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
+      threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request',
+    };
+    // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
+    if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
+      return { ...card, priority: card.basePriority, status: 'open', metadata: { environment, closingState: 'NEEDS YOU' } };
+    }
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
     const text = content.untiedReport && !report ? FAILED_RUN : asCollectedText(content.body);
@@ -287,11 +296,6 @@ export class LinkedCards {
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
       ? readClosingAsk(threadId, content.threadTitle, text, block)
       : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
-    const machine = this.machine(ask.environmentId);
-    const environment: LinkedSource = {
-      environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
-      threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request',
-    };
     return {
       ...closingCard(said, {
         threadId, threadTitle: content.threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
@@ -321,8 +325,9 @@ function unread(ask: StoredAsk, summary: string): ClosingAsk {
   };
 }
 
-/** What the history reader noted on a card besides the ask's words, for a card that the link words from now on. */
-function readerFacts(card: InboxCard): Record<string, unknown> {
-  const { answeredDecisions, changedItemIndices, remainingCount, closedByThread: before, ...facts } = card.metadata;
+/** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
+function otherFacts(card: InboxCard): Record<string, unknown> {
+  const { environment, closingState, runFailed, answeredDecisions, changedItemIndices, remainingCount, closedByThread: before,
+    ...facts } = card.metadata;
   return facts;
 }
