@@ -7,7 +7,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-// Shown when Dusk does not answer: see web/shell/away.html.
+// Shown when the server does not answer: see web/shell/away.html.
 const AWAY_PAGE = __AWAY_PAGE__;
 // What answers in place of a stopped program: a proxy such as Tailscale Serve, or the program as it closes.
 const AWAY = { 502: 'stopped', 503: 'stopped', 504: 'silent' };
