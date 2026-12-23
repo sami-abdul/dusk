@@ -93,6 +93,11 @@ async function main() {
     await cdp.waitFor(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(id)}`, `card ${id} open`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-card-detail] [data-chat-variant="ask"]'))`, `ask bubble of ${id}`);
   };
+  /** Opens someone in Comms by the name in their row. */
+  const openPerson = async (name) => {
+    await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes(${q(name)}))?.click(), true)`);
+    await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
+  };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
   const blurActive = () => js(`(document.activeElement instanceof HTMLElement && document.activeElement.blur(), true)`);
@@ -227,8 +232,8 @@ async function main() {
       const rows = await js(
         `Array.from(document.querySelectorAll('[data-comms-row]')).map((row) => ({ attention: row.getAttribute('data-attention'), text: row.innerText }))`
       );
-      equal(rows.length, 3, 'the default tab lists exactly what the badge counts');
-      check(rows.every((row) => row.attention === 'waiting_on_you'), 'every default row is waiting on the operator');
+      equal(rows.length, 3, 'the default tab lists exactly the people the badge counts');
+      check(rows.every((row) => row.attention === 'waiting_on_you' && row.text.includes('Your turn')), 'every default row says that it is the operator\'s turn');
       for (const contact of ['Contact A', 'Partner One', 'Client Tech (Missive)']) {
         check(rows.some((row) => row.text.includes(contact)), `${contact} is waiting`);
       }
@@ -238,22 +243,28 @@ async function main() {
       equal(
         Number(await js(`document.querySelector('[data-waiting-count]')?.getAttribute('data-waiting-count')`)),
         3,
-        'the Comms header count matches the badge'
+        'the count beside the title matches the badge'
       );
 
-      // The All tab still shows the quiet ones, labelled, and the badge does not move.
-      await cdp.selectTab('All', '[data-comms-view]');
+      // The All tab still lists the quiet ones. The line above their messages says why nobody waits.
+      await cdp.selectTab('All', '[data-comms-title]');
       await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'all'`, 'All tab');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length > 3`, 'all rows');
-      const allText = await text('[data-comms-view]');
-      for (const label of ['Automated message', 'Closed with thanks', 'You replied last', 'Call record']) {
-        check(allText.includes(label), `the All tab labels "${label}"`);
+      for (const [contact, turn, line] of [
+        ['Tracker', 'none', 'An automated message came'],
+        ['Contact B', 'none', 'Contact closed it with thanks'],
+        ['Contact D', 'them', 'Their turn. You wrote'],
+        ['Partner Weekly Sync', 'none', 'A call took place'],
+      ]) {
+        await openPerson(contact);
+        equal(await js(`document.querySelector('[data-standing]').getAttribute('data-standing')`), turn, `whose turn it is with ${contact}`);
+        check((await text('[data-standing]')).includes(line), `the line above the messages of ${contact} says "${line}"`);
       }
-      check(!allText.includes('Contact E'), 'an archived conversation stays out of All');
+      check(!(await text('[data-comms-list]')).includes('Contact E'), 'someone whose conversation is archived stays out of All');
       equal(await navBadge('comms'), 3, 'the badge is unchanged on the All tab');
 
       // Workspace filter: the badge and the default tab move together.
-      await cdp.selectTab('Waiting on you', '[data-comms-view]');
+      await cdp.selectTab('Waiting on you', '[data-comms-title]');
       await cdp.click('[data-workspace="ws-alpha"]', 'Alpha workspace');
       await waitBadge('comms', 2);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 2`, 'two Alpha rows');
@@ -267,9 +278,9 @@ async function main() {
       await waitBadge('comms', 3);
     });
 
-    // ── 3. Comms conversations read like a chat: bubbles, day pills, two sides ──
+    // ── 3. Three columns: the people, the conversation like a chat, and the panel about the person ──
     await section('comms: chat bubbles with day pills, drafts never sent by the app', async () => {
-      await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes('Contact A'))?.click(), true)`);
+      await openPerson('Contact A');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-detail] [data-chat-row]').length >= 5`, 'chat bubbles');
       const sides = await js(`Array.from(document.querySelectorAll('[data-comms-detail] [data-chat-row]')).map((row) => {
         const bubble = row.querySelector('[data-chat-bubble]').getBoundingClientRect();
@@ -283,27 +294,59 @@ async function main() {
         'their messages sit left and the operator sits right'
       );
       check((await count('[data-comms-detail] [data-date-pill]')) >= 2, 'day pills separate the days');
-      check((await text('[data-comms-next]')).includes('waiting on you'), 'the dock says who is waiting');
-      equal(await count('[data-comms-dock] textarea'), 0, 'there is no field that sends to a person');
+      check((await text('[data-standing]')).startsWith('Your turn.'), 'the line above the messages says whose turn it is');
+      const newest = await js(`(() => {
+        const view = document.querySelector('[data-comms-detail] [role="region"]');
+        return view.scrollHeight - view.scrollTop - view.clientHeight;
+      })()`);
+      check(newest <= 2, 'the conversation opens at its newest message');
+      check(await js(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`), 'a WhatsApp conversation offers a reply in WhatsApp');
+      equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends a WhatsApp message');
+
+      // The panel names what is open, and a point leads to its message.
+      check((await text('[data-about-column]')).includes('About Contact'), 'the panel says who it is about');
+      const point = await js(`(() => {
+        const row = document.querySelector('[data-about-column] [data-about-point="you"]');
+        return { message: row.getAttribute('data-message'), text: row.innerText };
+      })()`);
+      check(point.text.includes('launch to Thursday') || point.text.includes('export button'), 'the panel lists what waits on the operator');
+      await cdp.click('[data-about-column] [data-about-point="you"]', 'a point in the panel');
+      await until(
+        `[...document.querySelectorAll('[data-message-id]')].some((row) => row.dataset.messageId === ${q(point.message)} && row.getClientRects().length > 0)`,
+        'the message the point came from'
+      );
+
+      // J and K walk through the people, and a field keeps its letters.
+      const openRow = `[...document.querySelectorAll('[data-comms-row]')].findIndex((row) => row.getAttribute('aria-current') === 'true')`;
+      await cdp.click('[data-comms-row]', 'the first person');
+      await until(`${openRow} === 0`, 'the first person is open');
+      await cdp.press('j');
+      await until(`${openRow} === 1`, 'J opens the next person');
+      await cdp.press('k');
+      await until(`${openRow} === 0`, 'K goes back');
 
       // Drafts: only the draft that has no card in Needs you. The other one is handled there.
-      await cdp.selectTab('Drafts', '[data-comms-view]');
+      await cdp.selectTab('Drafts', '[data-comms-title]');
       await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'drafts'`, 'Drafts tab');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one draft outside Needs you');
-      equal(await js(`document.querySelector('[data-comms-row]').getAttribute('data-comms-id')`), FIXTURE.looseDraftId, 'Drafts lists the draft with no card');
-      check((await text('[data-comms-row]')).includes('Draft, not sent'), 'the row says the draft is not sent');
-      await cdp.click('[data-comms-row]', 'draft row');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-detail] [data-chat-variant="draft"]'))`, 'draft bubble');
-      equal(await js(`document.querySelector('[data-comms-detail] [data-chat-row][data-chat-variant="draft"]').getAttribute('data-chat-side')`), 'out', 'a draft sits on the operator side');
+      equal(await js(`document.querySelector('[data-comms-row]').getAttribute('data-attention')`), 'draft', 'Drafts lists the person whose draft has no card');
+      check((await text('[data-comms-row]')).includes('Not sent:'), 'the row says the draft is not sent');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-dock] [data-draft-confirm]'))`, 'the draft in the composer');
+      equal(await js(`document.querySelector('[data-comms-detail]').getAttribute('data-comms-id')`), FIXTURE.looseDraftId, 'the draft with no card is open');
+      check((await text('[data-comms-detail]')).includes('The draft below starts the conversation'), 'a draft without messages says what it is');
       check(await js(`Boolean(document.querySelector('[data-comms-dock] [role="slider"]'))`), 'a draft is confirmed by sliding, after sending it by hand');
       await sleep(1500);
       equal(await count('[data-comms-dock] [data-draft-confirm]'), 1, 'the dock shows one confirm bar, also after updates');
       check(await js(`Boolean(document.querySelector('[data-comms-dock] [data-copy-draft]'))`), 'the draft can be copied');
 
-      // Asking for a revision talks to the agent thread, never to the person.
-      check(await focusOn('[data-revision-composer] textarea'), 'the revision field takes focus');
+      // Asking for a change talks to the agent thread, never to the person.
+      if (!(await js(`Boolean(document.querySelector('[data-revision-composer] textarea'))`))) {
+        await cdp.click('[data-ask-changes]', 'Ask for changes');
+      }
+      await until(`Boolean(document.querySelector('[data-revision-composer] textarea'))`, 'the note to the agent');
+      check(await focusOn('[data-revision-composer] textarea'), 'the note takes focus');
       await cdp.type('Make it one line shorter.');
-      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === 'Make it one line shorter.'`, 'revision typed');
+      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === 'Make it one line shorter.'`, 'note typed');
       await cdp.press('Enter');
       const revisionPath = `/api/comms/${FIXTURE.looseDraftId}/confirm`;
       await waitRequest(revisionPath);
@@ -320,7 +363,7 @@ async function main() {
           revisionReqs[0].body.clientRequestId.length > 0,
         'the revision request binds expectedBodyHash and clientRequestId'
       );
-      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === ''`, 'revision field cleared');
+      await until(`(document.querySelector('[data-revision-composer] textarea')?.value ?? '') === ''`, 'the note is gone once it was sent');
       equal(
         synthetic.sentMessages().map((m) => [m.threadId, m.text]),
         [[FIXTURE.looseDraftThreadId, 'Revise the draft for Contact C: Make it one line shorter.']],
@@ -328,13 +371,12 @@ async function main() {
       );
       equal(sentToPeople().length, 0, 'no draft was marked sent on the operator\'s behalf');
 
-      await cdp.selectTab('All', '[data-comms-view]');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-row][data-comms-id="${FIXTURE.cardDraftId}"]'))`, 'card draft in All');
-      check(
-        (await text(`[data-comms-row][data-comms-id="${FIXTURE.cardDraftId}"]`)).includes('In Needs you'),
-        'a draft with an open card points at Needs you'
-      );
-      await cdp.selectTab('Waiting on you', '[data-comms-view]');
+      await cdp.selectTab('All', '[data-comms-title]');
+      await openPerson('Partner One');
+      await cdp.selectTab('WhatsApp', '[data-channel-tabs]');
+      await until(`document.querySelector('[data-comms-detail]').getAttribute('data-comms-id') === ${q(FIXTURE.cardDraftId)}`, 'the draft with an open card is under its person too');
+      await until(`Boolean(document.querySelector('[data-comms-dock] [data-draft-confirm]'))`, 'and can be read there');
+      await cdp.selectTab('Waiting on you', '[data-comms-title]');
     });
 
     // ── 4. Queue: sections, status tabs, batch select with undo ──

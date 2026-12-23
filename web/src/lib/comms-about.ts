@@ -1,5 +1,5 @@
 import { isWaitingOnOperator, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
-import { CHANNEL_ORDER, type CommsPerson, type CommsThread } from './comms-people';
+import { CHANNEL_ORDER, timeOf, type CommsPerson, type CommsThread } from './comms-people';
 import type { CommsMessage } from './types';
 
 /**
@@ -40,9 +40,9 @@ export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread
       else if (thread.next === 'them') waitingOnThem.push(...openEnd(item.messages, true).slice(-1).map((message) => point(item.id, message)));
     }
   }
-  const newestFirst = (a: { at: string | null }, b: { at: string | null }) => (b.at ?? '').localeCompare(a.at ?? '');
+  const newestFirst = (a: { at: string | null }, b: { at: string | null }) => timeOf(b.at) - timeOf(a.at);
   const drafts = threads.flatMap(({ drafts: list }) => list).flatMap(({ item }) => (item ? [item] : []))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    .sort((a, b) => timeOf(b.updatedAt) - timeOf(a.updatedAt));
   const call = threads.find(({ channelGroup }) => channelGroup === 'Calls')?.entries.at(-1);
   const channels = CHANNEL_ORDER.filter((group) => group !== 'Calls' && person.conversations.some(({ channelGroup }) => channelGroup === group));
   const links = new Map(drafts.filter(({ threadLink }) => threadLink).map((item) => [item.threadLink!, item]));

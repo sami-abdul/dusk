@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
-import { readReply, writeReply } from '@/lib/comms-typed';
+import { markReplyOpened, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import type { CommsItem } from '@/lib/types';
 import { openWhatsAppReply } from '@/lib/whatsapp-reply';
 import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
@@ -11,10 +11,17 @@ import { useFieldMax } from './useFieldMax';
 
 const flat = (text: string) => text.trim().replace(/\s+/g, ' ');
 
-/** Whether the operator's own message with these words stands in the conversation. */
-export function wasWritten(item: Pick<CommsItem, 'messages'>, text: string): boolean {
+const ownIds = (item: Pick<CommsItem, 'messages'>): ReadonlySet<string> =>
+  new Set((item.messages ?? []).filter((message) => message.isOperator).map(({ id }) => id));
+
+/**
+ * Whether the reply went out: a message of the operator with these words that was not there when the
+ * reply was opened in WhatsApp. The same words from before say nothing.
+ */
+export function wentOut(item: Pick<CommsItem, 'messages'>, text: string, before: ReadonlySet<string> | null): boolean {
   const words = flat(text);
-  return Boolean(words) && (item.messages ?? []).slice(-12).some((message) => message.isOperator && flat(message.text) === words);
+  if (!words || !before) return false;
+  return (item.messages ?? []).some((message) => message.isOperator && !before.has(message.id) && flat(message.text) === words);
 }
 
 export interface WhatsAppComposerProps {
@@ -34,22 +41,23 @@ const defaultCopy = (text: string) => navigator.clipboard.writeText(text);
 /** A reply to a WhatsApp chat on this Mac. WhatsApp opens with it, and the operator presses Send there. */
 export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = defaultNavigate, copy = defaultCopy }: WhatsAppComposerProps) {
   const [text, setTextState] = useState(() => readReply(item));
-  const [opened, setOpened] = useState(false);
+  const [openedWith, setOpenedWith] = useState(() => replyOpenedWith(item));
+  const opened = openedWith !== null;
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useAutoHeight(fieldRef, text, useFieldMax());
   const setText = (next: string) => {
     setTextState(next);
-    setOpened(false);
+    setOpenedWith(null);
     writeReply(item, next);
   };
   const target = whatsappReplyTarget(item.conversationKey, '');
 
-  // The text stays until the same words stand in the conversation: only then it was really sent
-  const arrived = wasWritten(item, text);
+  // The text stays until it shows up in the conversation: only then it was really sent
+  const arrived = wentOut(item, text, openedWith);
   useEffect(() => {
     if (!arrived) return;
     setTextState('');
-    setOpened(false);
+    setOpenedWith(null);
     writeReply(item, '');
   }, [arrived, item]);
 
@@ -60,8 +68,11 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
   if (!target) return null;
   const open = async () => {
     if (!text.trim()) return;
+    const before = ownIds(item);
     const how = await openWhatsAppReply(item, text.trim(), navigate, copy);
-    setOpened(how === 'prefilled' || how === 'copied');
+    if (how !== 'prefilled' && how !== 'copied') return;
+    markReplyOpened(item, before);
+    setOpenedWith(before);
   };
   const pastes = target.kind === 'paste';
   return (

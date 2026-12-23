@@ -2,10 +2,13 @@ import { useMemo } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
+  ownMessageIds,
   threadMessages,
+  timeOf,
   withSentReplies,
   type CommsPerson,
   type CommsThread,
+  type KeptReply,
   type SentReply,
 } from '@/lib/comms-people';
 import { onChannel, shortName, standingOf } from '@/lib/comms-words';
@@ -38,8 +41,9 @@ export interface ConversationColumnProps {
   stamp: string;
   read: ReadState;
   onReadAgain: () => void;
+  onReadEarlier: (() => void) | null;
   /** Replies that went out from this page into this conversation. */
-  replies: readonly SentReply[];
+  replies: readonly KeptReply[];
   target: MessageTarget | null;
   onTargetDone: (found: boolean) => void;
   wanted: { itemId: string; nonce: number } | null;
@@ -50,7 +54,7 @@ export interface ConversationColumnProps {
   onOpenPerson: (person: CommsPerson) => void;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onConfirmed: () => void;
-  onSentReply: (reply: SentReply) => void;
+  onSentReply: (reply: KeptReply) => void;
   onUnsaved: (unsaved: boolean) => void;
 }
 
@@ -59,13 +63,14 @@ const EMPTY: ReadonlySet<string> = new Set();
 /** The middle column: who, where things stand, what was said, and the way to answer. */
 export function ConversationColumn({
   view, layout, workspaceLabel, facts, place, total, canStep, onStep, onBack, onAbout, aboutOpen, onOpenThread, archive,
-  nowMs, offline, stamp, read, onReadAgain, replies, target, onTargetDone, wanted,
+  nowMs, offline, stamp, read, onReadAgain, onReadEarlier, replies, target, onTargetDone, wanted,
   next, thenNext, onThenNext, onOpenPerson, onSnapshot, onConfirmed, onSentReply, onUnsaved,
 }: ConversationColumnProps) {
   const { person, thread, threads, status } = view;
   const compact = layout === 'phone';
   const name = shortName(person);
-  const messages = useMemo(() => withSentReplies(threadMessages(thread), replies), [thread, replies]);
+  const stored = useMemo(() => threadMessages(thread), [thread]);
+  const messages = useMemo(() => withSentReplies(stored, replies), [stored, replies]);
   const { shortened, olderElsewhere } = useMemo(() => {
     const own = thread.entries.flatMap(({ item }) => item?.messages ?? []);
     const cut = own.filter((message) => message.truncated).map((message) => message.id);
@@ -77,8 +82,8 @@ export function ConversationColumn({
 
   // A reply from here answers everything that came before it
   const lastReply = replies.at(-1)?.at ?? null;
-  const lastInbound = thread.entries.reduce((newest, { item }) => (item?.lastInboundAt && item.lastInboundAt > newest ? item.lastInboundAt : newest), '');
-  const answeredAt = lastReply && lastReply >= lastInbound ? lastReply : null;
+  const lastInbound = Math.max(0, ...thread.entries.map(({ item }) => timeOf(item?.lastInboundAt)));
+  const answeredAt = lastReply && timeOf(lastReply) >= lastInbound ? lastReply : null;
   const standing = standingOf(person, thread, nowMs, { status, answeredAt });
   const elsewhere = standing.turn === 'you' ? undefined : threads.find((other) => other.key !== thread.key && other.next === 'you');
   const action = elsewhere ? (
@@ -117,6 +122,7 @@ export function ConversationColumn({
         messages={messages}
         shortened={shortened}
         olderElsewhere={olderElsewhere}
+        onReadEarlier={onReadEarlier}
         channel={thread.channel}
         channelIcon={channelIcon(thread.channel)}
         nowMs={nowMs}
@@ -147,7 +153,7 @@ export function ConversationColumn({
             onThenNext={onThenNext}
             onSnapshot={onSnapshot}
             onConfirmed={onConfirmed}
-            onSentReply={onSentReply}
+            onSentReply={(reply: SentReply) => onSentReply({ ...reply, before: ownMessageIds(stored) })}
             onUnsaved={onUnsaved}
           />
         </div>

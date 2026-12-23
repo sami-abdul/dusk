@@ -45,6 +45,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   const [body, setBodyState] = useState(() => readReply(item));
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
+  /** It went out. What stands here now is only the end of the slide, until the conversation shows the reply. */
+  const [done, setDone] = useState(false);
   const [resolving, setResolving] = useState(false);
   const lock = useSyncExternalStore(
     useCallback((notify) => (typeof window === 'undefined' || !window.addEventListener ? () => {} : subscribeReplyLocks(notify)), []),
@@ -59,7 +61,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   };
   const payload = { commsId: item.id, recipient: target.recipient, subject: target.subject, body };
 
-  const unsaved = body.trim().length > 0;
+  const unsaved = body.trim().length > 0 && !done;
   useEffect(() => onUnsaved(unsaved), [unsaved, onUnsaved]);
   useEffect(() => () => onUnsaved(false), [onUnsaved]);
 
@@ -79,6 +81,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     try {
       const result = await connectorsApi.confirmReply(target.connectorId, payload, token);
       if (savesDraft ? !result.draftSaved : !result.sent) throw new Error('The answer did not say whether it arrived.');
+      setDone(true);
       writeReply(item, '');
       unlockReply(item.id);
       toast.success(savesDraft ? 'Draft saved in Outlook' : `Sent to ${target.recipient}`, {
@@ -169,11 +172,12 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         to={to}
         hint={offline ? 'You are offline. Your reply is kept, and you can send it when the connection is back.' : what}
         then={savesDraft ? null : then}
-        left={<Button type="button" size="compact" variant="ghost" data-edit-reply disabled={busy} onClick={() => setToken('')}>Change it</Button>}
+        left={<Button type="button" size="compact" variant="ghost" data-edit-reply disabled={busy || done} onClick={() => setToken('')}>Change it</Button>}
         right={
           <div className="w-[200px] max-w-full shrink-0" data-reply-slider>
             <GlassSlideToConfirm
               size="sm"
+              shimmer={false}
               disabled={offline}
               onConfirm={send}
               pendingLabel={savesDraft ? 'Saving' : 'Sending'}

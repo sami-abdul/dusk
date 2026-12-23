@@ -7,13 +7,17 @@ import type { OpenView } from './useOpenConversation';
 /** A quick answer takes the place of nothing, so walking through people does not flicker. */
 const GRACE_MS = 400;
 
+/** Changes with everything that can change what is known about them. */
+const stampOf = ({ person }: OpenView, synced: string) =>
+  [synced, person.next, person.lastActivityAt, ...person.conversations.map(({ itemId, next }) => `${itemId}=${next}`)].join('|');
+
 /**
  * What the panel shows of the open person: the server's answer, or what the page knows when that
  * takes long, fails or does not exist. Null for the short moment before either.
  */
-export function useShownAbout(view: OpenView | null, stamp: string): Omit<AboutRead, 'about'> & { about: CommsAbout | null } {
+export function useShownAbout(view: OpenView | null, synced: string): Omit<AboutRead, 'about'> & { about: CommsAbout | null } {
   const personId = view?.person.id ?? null;
-  const { about, state, retry } = useCommsAbout(personId, stamp);
+  const { about, state, retry } = useCommsAbout(personId, view ? stampOf(view, synced) : synced);
   const waits = about === null && state === 'loading';
   const [late, setLate] = useState<string | null>(null);
   useEffect(() => {

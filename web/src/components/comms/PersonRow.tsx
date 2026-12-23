@@ -1,7 +1,7 @@
 import { memo, useRef } from 'react';
 import { motion } from 'motion/react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import type { CommsPerson, PersonHit } from '@/lib/comms-people';
+import { rowTimes, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
 import { fullMoment, shortAge, shortName, TURN_WORDS, type Turn } from '@/lib/comms-words';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
@@ -29,21 +29,11 @@ function Marked({ text, query }: { text: string; query: string }) {
   );
 }
 
-/** Whose turn it is and since when. A draft that is a card in Needs you says where it is answered. */
-function turnOf(person: CommsPerson, inNeedsYou: ReadonlySet<string>): { turn: Turn; word: string; since: string | null } {
-  if (person.next === 'you' || person.next === 'them') {
-    return { turn: person.next, word: TURN_WORDS[person.next], since: person.waitingSince ?? person.lastActivityAt };
-  }
-  if (person.next === 'draft') {
-    const drafts = person.conversations.filter(({ next }) => next === 'draft');
-    const elsewhere = drafts.every(({ itemId }) => inNeedsYou.has(itemId));
-    return {
-      turn: elsewhere ? 'none' : 'draft',
-      word: elsewhere ? 'In Needs you' : TURN_WORDS.draft,
-      since: drafts[0]?.lastActivityAt ?? person.lastActivityAt,
-    };
-  }
-  return { turn: 'none', word: '', since: person.lastActivityAt };
+/** Whose turn it is. A draft that is a card in Needs you says where it is answered. */
+function turnOf(person: CommsPerson, inNeedsYou: ReadonlySet<string>): { turn: Turn; word: string } {
+  const elsewhere = person.next === 'draft' &&
+    person.conversations.every(({ next, itemId }) => next !== 'draft' || inNeedsYou.has(itemId));
+  return elsewhere ? { turn: 'none', word: 'In Needs you' } : { turn: person.next, word: TURN_WORDS[person.next] };
 }
 
 export interface PersonRowProps {
@@ -52,6 +42,8 @@ export interface PersonRowProps {
   selected: boolean;
   nowMs: number;
   query: string;
+  /** What the list is sorted by, which is the time a row shows. */
+  sort: PeopleSort;
   inNeedsYou: ReadonlySet<string>;
   /** Shown when two people on the list share a name. */
   workspaceLabel: string | null;
@@ -61,18 +53,19 @@ export interface PersonRowProps {
 
 /** One person: who they are, whose turn it is and since when, and the last line. */
 export const PersonRow = memo(function PersonRow({
-  hit, index, selected, nowMs, query, inNeedsYou, workspaceLabel, registerItem, onOpen,
+  hit, index, selected, nowMs, query, sort, inNeedsYou, workspaceLabel, registerItem, onOpen,
 }: PersonRowProps) {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
   const { person, found } = hit;
-  const { turn, word, since } = turnOf(person, inNeedsYou);
+  const { turn, word } = turnOf(person, inNeedsYou);
+  const { at, waitingSince } = rowTimes(person, sort);
   const line = found ?? person.lastLine;
   const spoken = person.conversations.find(({ kind }) => kind === 'chat') ?? person.conversations[0];
   const unsent = !found && person.lastLine?.unsent;
   const sender = !found && person.lastLine?.sender ? `${shortName({ kind: 'person', name: person.lastLine.sender })}: ` : '';
   const heavy = selected || turn === 'you';
-  const waits = turn === 'you' ? `Your turn since ${fullMoment(since)}` : fullMoment(since);
+  const moment = turn === 'you' ? `Your turn since ${fullMoment(person.waitingSince ?? at)}` : fullMoment(at);
 
   return (
     <button
@@ -109,23 +102,30 @@ export const PersonRow = memo(function PersonRow({
             <Marked text={person.name} query={query} />
             {workspaceLabel && <span className="text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 400' }}>{` · ${workspaceLabel}`}</span>}
           </span>
-          <span className="flex shrink-0 items-baseline gap-1.5 text-[11px] leading-[16px]" title={waits || undefined}>
+          <span className="flex shrink-0 items-baseline gap-1.5 text-[11px] leading-[16px]" title={moment || undefined}>
             {word && (
               <span data-turn={turn} className={TURN_INK[turn]} style={{ fontVariationSettings: turn === 'you' ? '"wght" 560' : '"wght" 460' }}>
                 {word}
               </span>
             )}
-            <time dateTime={since ?? undefined} className="tabular-nums text-[var(--ink-tertiary)]">{shortAge(since, nowMs)}</time>
+            <time dateTime={at ?? undefined} className="tabular-nums text-[var(--ink-tertiary)]">{shortAge(at, nowMs)}</time>
           </span>
         </span>
-        <span className="truncate text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-          {line ? (
-            <>
-              {unsent ? 'Not sent: ' : line.fromYou ? 'You: ' : sender}
-              <Marked text={line.text} query={query} />
-            </>
-          ) : (
-            'No messages yet'
+        <span className="flex items-baseline gap-2 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+          <span className="min-w-0 flex-1 truncate">
+            {line ? (
+              <>
+                {unsent ? 'Not sent: ' : line.fromYou ? 'You: ' : sender}
+                <Marked text={line.text} query={query} />
+              </>
+            ) : (
+              'No messages yet'
+            )}
+          </span>
+          {waitingSince && (
+            <span data-row-waits className="shrink-0 text-[11px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]">
+              waiting {shortAge(waitingSince, nowMs)}
+            </span>
           )}
         </span>
       </span>

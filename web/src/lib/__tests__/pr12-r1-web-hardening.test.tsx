@@ -7,21 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { CommandPalette } from '@/components/CommandPalette';
 import { HealthView } from '@/components/HealthView';
-import {
-  buildCommsChat,
-  classifyCommsRevisionError,
-  clearAllCommsRequestIds,
-  clearCommsRequestId,
-  clearUncertainCommsRevision,
-  commsRevisionRequestStorageKey,
-  commsUncertainRevisionStorageKey,
-  CommsView,
-  executeCommsRevisionRequest,
-  pruneStaleUncertainCommsRevisions,
-  readOrCreateCommsRequestId,
-  readUncertainCommsRevision,
-  type UncertainCommsRevision,
-} from '@/components/CommsView';
+import { CommsView } from '@/components/CommsView';
 import {
   buildExpectedCardStates,
   executeBatchUndoWithToast,
@@ -112,6 +98,20 @@ import {
   type CardStateSnapshot,
   isValidDashboardSnapshot,
 } from '@/lib/api';
+import { buildCommsChat } from '@/lib/comms-people';
+import {
+  classifyCommsRevisionError,
+  clearAllCommsRequestIds,
+  clearCommsRequestId,
+  clearUncertainCommsRevision,
+  commsRevisionRequestStorageKey,
+  commsUncertainRevisionStorageKey,
+  executeCommsRevisionRequest,
+  pruneStaleUncertainCommsRevisions,
+  readOrCreateCommsRequestId,
+  readUncertainCommsRevision,
+  type UncertainCommsRevision,
+} from '@/lib/comms-revision';
 import { pr11Api } from '@/lib/pr11-api';
 import {
   canAutoReloadOnChunkError,
@@ -194,6 +194,13 @@ function installSessionStorage() {
     removeEventListener: () => {},
   });
   return { entries, sessionStorage };
+}
+
+/** A window wide enough for the list and the conversation side by side. */
+function onWideScreen() {
+  Object.assign(window, {
+    matchMedia: (query: string) => ({ matches: query.includes('min-width'), addEventListener: () => {}, removeEventListener: () => {} }),
+  });
 }
 
 function makeCard(overrides: Partial<InboxCard> = {}): InboxCard {
@@ -1793,6 +1800,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
 
   it('2. persists Comms uncertain-revision warning banner across remounts/reloads and clears only on valid terminal events', async () => {
     const { entries } = installSessionStorage();
+    onWideScreen();
     vi.spyOn(toast, 'warning').mockReturnValue('warn-r2');
     vi.spyOn(toast, 'error').mockReturnValue('err-r2');
     vi.spyOn(toast, 'success').mockReturnValue('ok-r2');
@@ -3495,7 +3503,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       threadSpy.mockRestore();
     }
 
-    // 3. CommsView: initial revision omits confirmNotDelivered; explicit Retry revision passes confirmNotDelivered: true
+    // 3. Comms: initial revision omits confirmNotDelivered; explicit Retry revision passes confirmNotDelivered: true
     const comm = makeComms({ id: 'comm-r3-cnd' });
     const confirmSpy = vi
       .fn()
@@ -3523,7 +3531,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     expect(confirmSpy.mock.calls[1]?.[3]?.confirmNotDelivered).toBe(true);
     expect(confirmSpy.mock.calls[1]?.[3]?.clientRequestId).toBe(firstRev.clientRequestId);
 
-    const commsSrc = readFileSync(new URL('../../components/CommsView.tsx', import.meta.url), 'utf8');
+    const commsSrc = readFileSync(new URL('../../components/comms/DraftComposer.tsx', import.meta.url), 'utf8');
     expect(commsSrc).toMatch(/data-retry-revision[\s\S]{0,400}confirmNotDelivered:\s*true/);
 
     // 4. NewWorkstreamModal: initial launch payload omits confirmNotDelivered; explicit Retry launch sets confirmNotDelivered: true
@@ -5581,6 +5589,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       '../../components/inbox/CardDetail.tsx',
       '../../components/decision/DecisionPanel.tsx',
       '../../components/composer/PromptComposer.tsx',
+      '../../components/comms/useCommsKeys.ts',
     ]) {
       const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
       expect(src, rel).toContain('isShortcutSuppressedAfterInvoluntaryBlur()');
@@ -5589,6 +5598,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
 
   it('9. comms-transition & slide-transfer (P1): CommsView pins implicit selection on interaction and keys detail, revision editor, and GlassSlideToConfirm by draft identity + server body hash', async () => {
     installSessionStorage();
+    onWideScreen();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     const draftAmber = makeComms({
@@ -5654,18 +5664,19 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     const expectedConfirmKey = `comm-amber:${draftAmber.contact}:${draftAmber.channel}:msg-amber-1:${simpleTextHash(draftAmber.fullText)}`;
     expect(afterArrivalHtml).toContain(`data-confirm-key="${expectedConfirmKey}"`);
 
-    // Verify source guards for both CommsView & CardDetail: slider + revision editor keyed by identity + recipient/channel + server body hash
-    const commsSrc = readFileSync(new URL('../../components/CommsView.tsx', import.meta.url), 'utf8');
-    expect(commsSrc).toContain('key={activeDraftConfirmKey}');
-    expect(commsSrc).toContain('confirmKey={activeDraftConfirmKey}');
+    // Verify source guards for both Comms & CardDetail: slider + revision editor keyed by identity + recipient/channel + server body hash
+    const composerSrc = readFileSync(new URL('../../components/comms/DraftComposer.tsx', import.meta.url), 'utf8');
+    expect(composerSrc).toMatch(/<GlassSlideToConfirm\s+key=\{activeDraftConfirmKey\}/);
+    expect(composerSrc).toContain('data-confirm-key={activeDraftConfirmKey}');
+    expect(composerSrc).toContain('key={`revision:${activeDraftConfirmKey}`}');
     // The slide captures the draft's identity, then one confirm function binds it to the request.
-    expect(commsSrc).toContain('eventId: targetEventId');
-    expect(commsSrc).toContain('contact: targetContact');
-    expect(commsSrc).toContain('channel: targetChannel');
-    expect(commsSrc).toContain('expectedEventId: target.eventId');
-    expect(commsSrc).toContain('expectedContact: target.contact');
-    expect(commsSrc).toContain('expectedChannel: target.channel');
-    expect(commsSrc).toContain('key={`revision:${activeDraftConfirmKey}`}');
+    const actionsSrc = readFileSync(new URL('../../components/comms/useDraftActions.ts', import.meta.url), 'utf8');
+    expect(actionsSrc).toContain('eventId: targetEventId');
+    expect(actionsSrc).toContain('contact: targetContact');
+    expect(actionsSrc).toContain('channel: targetChannel');
+    expect(actionsSrc).toContain('expectedEventId: target.eventId');
+    expect(actionsSrc).toContain('expectedContact: target.contact');
+    expect(actionsSrc).toContain('expectedChannel: target.channel');
 
     const detailSrc = readFileSync(new URL('../../components/inbox/CardDetail.tsx', import.meta.url), 'utf8');
     expect(detailSrc).toContain('confirmKey={cardDraftConfirmKey}');
@@ -6703,7 +6714,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
         },
       ],
     });
-    const chat = buildCommsChat(missiveItem, null);
+    const chat = buildCommsChat(missiveItem);
     expect(chat[1]?.variant).toBe('note');
     expect(chat[1]?.delivery).toBeUndefined();
     const chatHtml = renderToStaticMarkup(<ChatThread messages={chat} />);

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
 import type { CommsPerson } from '@/lib/comms-people';
-import { fullMoment, shortName, sinceWords, whenWords } from '@/lib/comms-words';
+import { capital, fullMoment, momentWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 
 const WORK_ICON: Record<CommsAbout['work'][number]['kind'], LucideIcon> = {
@@ -102,7 +102,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
       data-about-point={side}
       data-message={entry.messageId ?? undefined}
       text={entry.text}
-      meta={whenWords(entry.at, nowMs)}
+      meta={capital(momentWords(entry.at, nowMs))}
       metaTitle={fullMoment(entry.at)}
       onPress={() => onOpen(entry.itemId, entry.messageId)}
     />
@@ -115,7 +115,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
       data-about-call={which}
       icon={Phone}
       text={entry.title}
-      meta={<>{which === 'next' ? 'Next' : 'Last'}: {whenWords(entry.at, nowMs) || 'no date'}{entry.line && <span className="mt-0.5 line-clamp-3 block text-[12px] leading-[17px] text-[var(--ink-secondary)]">{entry.line}</span>}</>}
+      meta={<>{which === 'next' ? 'Next' : 'Last'}: {momentWords(entry.at, nowMs) || 'no date'}{entry.line && <span className="mt-0.5 line-clamp-3 block text-[12px] leading-[17px] text-[var(--ink-secondary)]">{entry.line}</span>}</>}
       metaTitle={fullMoment(entry.at)}
       onPress={entry.itemId ? () => onOpen(entry.itemId!, null) : undefined}
     />
@@ -136,17 +136,27 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
         )}
       >
         <p>{status.line}</p>
-        {since && <p className="text-[12px] leading-[17px] text-[var(--ink-tertiary)]" title={fullMoment(status.since)}>{since.charAt(0).toUpperCase() + since.slice(1)}</p>}
+        {since && <p className="text-[12px] leading-[17px] text-[var(--ink-tertiary)]" title={fullMoment(status.since)}>{capital(since)}</p>}
       </div>
 
       {about.facts.length > 0 && (
         <dl className="grid grid-cols-[minmax(84px,auto)_minmax(0,1fr)] gap-x-4 gap-y-1 px-2 pt-3">
           {about.facts.map((fact) => {
             const href = safeAboutLink(fact.href);
+            // An address or a link is one word: it stays on one line, cut with dots. Copying it gives all of it.
+            const oneWord = !/\s/.test(fact.value);
             return (
               <div key={`${fact.label}:${fact.value}`} className="contents">
                 <dt className="text-[12.5px] leading-[19px] text-[var(--ink-tertiary)]">{fact.label}</dt>
-                <dd data-tone={fact.tone} className={cn('min-w-0 text-right text-[12.5px] leading-[19px] break-words', fact.tone === 'attention' ? 'text-[var(--u-high-ink)]' : 'text-[var(--ink)]')}>
+                <dd
+                  data-tone={fact.tone}
+                  title={oneWord ? fact.value : undefined}
+                  className={cn(
+                    'min-w-0 text-right text-[12.5px] leading-[19px]',
+                    oneWord ? 'truncate' : 'break-words',
+                    fact.tone === 'attention' ? 'text-[var(--u-high-ink)]' : 'text-[var(--ink)]'
+                  )}
+                >
                   {href ? (
                     <a href={href} target={/^https?:/.test(href) ? '_blank' : undefined} rel="noopener noreferrer" className="rounded underline decoration-[var(--hairline-strong)] underline-offset-2 outline-none hover:decoration-current focus-visible:outline-2 focus-visible:outline-[var(--brand)]">{fact.value}</a>
                   ) : fact.value}
@@ -181,7 +191,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
               data-about-draft={draft.itemId}
               icon={PencilLine}
               text={draft.line}
-              meta={[draft.state, whenWords(draft.madeAt, nowMs)].filter(Boolean).join(' · ')}
+              meta={[draft.state, momentWords(draft.madeAt, nowMs)].filter(Boolean).join(' · ')}
               metaTitle={fullMoment(draft.madeAt)}
               onPress={() => onOpen(draft.itemId, null)}
             />
@@ -200,7 +210,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
               data-about-work={entry.kind}
               icon={WORK_ICON[entry.kind]}
               text={entry.title}
-              meta={[WORK_WORD[entry.kind], entry.state, whenWords(entry.at, nowMs)].filter(Boolean).join(' · ')}
+              meta={[WORK_WORD[entry.kind], entry.state, momentWords(entry.at, nowMs)].filter(Boolean).join(' · ')}
               metaTitle={fullMoment(entry.at)}
               href={safeAboutLink(entry.link)}
             />

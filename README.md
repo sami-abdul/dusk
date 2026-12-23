@@ -15,7 +15,7 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 - **Per-Item Decisions:** A card with several asks shows each one with the exact default the agent proposes. Take the default, approve, override or hold item by item, take every safe default at once, and send the answers in one message through `POST /api/cards/:id/decide`.
 - **Always-Open Ask and Reply:** The ask is shown in full at the top of the card's conversation and the reply field is always on screen, with file and image uploads, paste, dictation, the model menu and the lane switch.
 - **Rich Agent Output:** Markdown tables, fenced CSV as a searchable table, code blocks, image cards with a viewer, and sandboxed HTML previews render inside the conversation. Raw HTML in a message is never executed.
-- **Human-Confirm Comms & Drafts:** Shows conversations as chat bubbles and pending outbound drafts with a deliberate `GlassSlideToConfirm` gate, and never sends external messages unattended. The Comms badge counts only people waiting on a reply: automated senders, closing acknowledgments, calls, threads already answered and archived rows never raise it, and the default `Waiting on you` tab lists exactly the rows the badge counts.
+- **Comms, One Row per Person:** Lists everyone who writes to you, over all channels, and says whose turn it is and since when. The conversation stands beside the list, and a panel tells what waits on you, what you wait for, which calls took place and which work belongs to that person. Nothing goes out unattended: a reply or a draft leaves only after you slide to confirm. The badge counts the people who wait on an answer from you. Automated senders, closing thanks, calls, and answered or archived conversations never raise it, and the `Waiting on you` tab lists exactly the people the badge counts.
   Slack can miss a mention in a reply if the original post is outside the 45 most recent posts Dusk has seen in that public channel.
 - **Out-of-Band Health & Subscriptions:** Monitors connectors, `t3-watch`, host units, and subscription quotas independently of T3 threads so settling any chat thread cannot silence alerts.
 - **Local Voice Replies:** Hold `Space` (or click Mic) to transcribe replies locally via `faster-whisper` under `uv`, with zero cloud audio uploads.
@@ -310,6 +310,10 @@ Queue:
 - `E`: Mark the card done (with Undo)
 - `P`: Set its priority (learns a preference rule)
 - `X`: Hide it and optionally save a rule
+
+Comms:
+
+- `J` / `↓` and `K` / `↑`: Next and previous person
 
 Decisions:
 

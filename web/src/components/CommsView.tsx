@@ -4,51 +4,45 @@ import { AboutLayer } from '@/components/comms/AboutLayer';
 import { AboutPanel } from '@/components/comms/AboutPanel';
 import { CommsTitleBar, TAB_PREFIX } from '@/components/comms/CommsTitleBar';
 import { ConversationColumn } from '@/components/comms/ConversationColumn';
-import type { ArchiveAction } from '@/components/comms/ConversationHeader';
-import type { MessageTarget } from '@/components/comms/ConversationHistory';
 import { PeopleColumn } from '@/components/comms/PeopleColumn';
-import { MissingConversation, Nobody, NoRows } from '@/components/comms/states';
-import { useThenNext } from '@/components/comms/ThenNext';
+import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
+import { useArchive } from '@/components/comms/useArchive';
+import { useAskedConversation, type Asked } from '@/components/comms/useAskedConversation';
 import { hasTwoColumns, useCommsLayout } from '@/components/comms/useCommsLayout';
 import { useCommsKeys } from '@/components/comms/useCommsKeys';
+import { useNextUp } from '@/components/comms/useNextUp';
 import { useOpenConversation } from '@/components/comms/useOpenConversation';
 import { usePeopleSort } from '@/components/comms/usePeopleSort';
 import { useSentReplies } from '@/components/comms/useSentReplies';
 import { useShownAbout } from '@/components/comms/useShownAbout';
 import { useStoredItems } from '@/components/comms/useStoredItems';
+import { useWholePeople } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { useBackLayer } from '@/hooks/useBackLayer';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
-import { api } from '@/lib/api';
 import { isPendingDraft, isWaitingOnOperator } from '@/lib/comms';
-import { commsApi } from '@/lib/comms-api';
 import {
   buildCommsChat,
   countChannels,
   countTabs,
-  itemsToArchive,
   listPeople,
-  missingConversation,
-  nextToAnswer,
+  lostConversation,
   PEOPLE_TABS,
   readDirectory,
-  threadItemIds,
   threadWith,
   type ChannelFilter,
   type CommsPerson,
   type CommsThread,
+  type KeptReply,
   type PeopleTab,
   type PersonHit,
-  type SentReply,
 } from '@/lib/comms-people';
 import { pruneReplyLocks } from '@/lib/comms-reply-lock';
-import { clearUncertainCommsRevision, pruneStaleUncertainCommsRevisions } from '@/lib/comms-revision';
-import { forgetTyped } from '@/lib/comms-typed';
+import { pruneStaleUncertainCommsRevisions } from '@/lib/comms-revision';
 import { shortName } from '@/lib/comms-words';
-import { sha256Hex } from '@/lib/draft-store';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
-import type { CommsItem, DashboardSnapshot } from '@/lib/types';
+import type { DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 export interface CommsViewProps {
@@ -76,22 +70,47 @@ export interface CommsViewProps {
   onCover?: (covered: boolean) => void;
 }
 
-/** Messages of a flow that are read at once when it opens. */
+/** How many conversations of one flow are read when it opens, and with each step back. */
 const READ_AT_ONCE = 60;
-/** The slider shows that it worked before the next person takes its place. */
-const MOVE_ON_MS = 450;
+const NOT_HERE = 'That message is not here any more';
+/** On a phone the conversation slides over the list, unless the browser's own gesture already moved it. */
+const SLIDE = {
+  here: { x: 0 },
+  away: (instant: boolean) => ({ x: '100%', transition: instant ? { duration: 0 } : spring.moderate.exit }),
+};
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 const nothing = () => {};
+
+/** Where the panel leads: a message, or the first one of a conversation. */
+interface Aim {
+  itemId: string;
+  messageId: string | null;
+  nonce: number;
+}
 
 /**
  * Comms: the people on the left, the conversation with one of them in the middle, and what is known
  * about them on the right. This container owns who is listed and who is open. The columns own the rest.
  */
 export function CommsView({
-  snapshot, workspaceFilter, selectedId = null, initialTab = 'waiting_on_you', jumpRequest = null, onJumpHandled,
-  onSelectId = nothing, onSnapshot, onBusyChange, nowMs: appClock, offline = false, syncing = false, onSync,
-  onWorkspaceFilter, onOpenConnectors, onLeave, onCover,
+  snapshot,
+  workspaceFilter,
+  selectedId = null,
+  initialTab = 'waiting_on_you',
+  jumpRequest = null,
+  onJumpHandled,
+  onSelectId = nothing,
+  onSnapshot,
+  onBusyChange,
+  nowMs: appClock,
+  offline = false,
+  syncing = false,
+  onSync,
+  onWorkspaceFilter,
+  onOpenConnectors,
+  onLeave,
+  onCover,
 }: CommsViewProps) {
   const layout = useCommsLayout();
   const twoColumns = hasTwoColumns(layout);
@@ -100,72 +119,67 @@ export function CommsView({
   const stamp = snapshot.syncedAt;
 
   // ---- Who is listed ----
-  const directory = useMemo(() => readDirectory(snapshot, workspaceFilter), [snapshot, workspaceFilter]);
-  const [missing, setMissing] = useState(() => (jumpRequest ? missingConversation(directory, jumpRequest.commsId) : null));
-  const [tab, setTab] = useState<PeopleTab>(jumpRequest && !missing ? 'all' : initialTab);
+  const listed = useMemo(() => readDirectory(snapshot, workspaceFilter), [snapshot, workspaceFilter]);
+  const whole = useWholePeople(listed.everyone);
+  const stored = useStoredItems(listed.items);
+  const directory = useMemo(
+    () => ({ ...listed, everyone: whole.everyone, items: stored.items }),
+    [listed, whole.everyone, stored.items]
+  );
+  const [tab, setTab] = useState<PeopleTab>(() =>
+    jumpRequest && !lostConversation(directory, jumpRequest.commsId) ? 'all' : initialTab
+  );
   const [channel, setChannel] = useState<ChannelFilter>('all');
   const [sort, setSort] = usePeopleSort();
   const [query, setQuery] = useState('');
   const shownQuery = useDeferredValue(query);
-  const stored = useStoredItems(directory.items);
-  const searchable = useMemo(() => ({ ...directory, items: stored.items }), [directory, stored.items]);
   const counts = useMemo(() => countTabs(directory), [directory]);
   const channels = useMemo(() => countChannels(directory, tab), [directory, tab]);
-  const hits = useMemo(() => listPeople(searchable, { tab, channel, query: shownQuery, sort }), [searchable, tab, channel, shownQuery, sort]);
+  const hits = useMemo(
+    () => listPeople(directory, { tab, channel, query: shownQuery, sort }),
+    [directory, tab, channel, shownQuery, sort]
+  );
 
   // ---- Who is open ----
   const open = useOpenConversation({ directory, items: stored.items, hits, tab, selectedId, onSelectId, openFirst: twoColumns });
   const { view, openHit, openItem, openPerson, openThread, settleIn } = open;
   /** One column at a time: whether the conversation is in front of the list. */
   const [detailOpen, setDetailOpen] = useState(Boolean(jumpRequest));
-  const detailShown = !twoColumns && detailOpen && (view !== null || missing !== null);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [target, setTarget] = useState<MessageTarget | null>(null);
-  const [wanted, setWanted] = useState<{ itemId: string; nonce: number } | null>(
-    () => (jumpRequest && !missing ? { itemId: jumpRequest.commsId, nonce: jumpRequest.nonce } : null)
+  const [aim, setAim] = useState<Aim | null>(null);
+  const [wanted, setWanted] = useState<{ itemId: string; nonce: number } | null>(() =>
+    jumpRequest ? { itemId: jumpRequest.commsId, nonce: 0 } : null
   );
   const nonce = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
 
-  // Slack files one conversation per message, and older ones are not in the snapshot
-  const { read } = stored;
-  const thread = view?.thread ?? null;
-  const shownConversations = useMemo(
-    () => (thread ? [...thread.entries.slice(-READ_AT_ONCE), ...thread.drafts, ...(thread.sent ? [thread.sent] : [])].map(({ conversation }) => conversation) : []),
-    [thread]
-  );
-  useEffect(() => read(shownConversations), [read, shownConversations]);
-
-  // A card, a link or the search over everything asked for a conversation. It works once per request
-  // and never opens another one in its place.
-  const handledJump = useRef<number | null>(null);
-  useEffect(() => {
-    if (!jumpRequest || handledJump.current === jumpRequest.nonce) return;
-    handledJump.current = jumpRequest.nonce;
-    const { commsId } = jumpRequest;
-    const lost = missingConversation(directory, commsId);
-    setMissing(lost);
-    setDetailOpen(true);
-    setAboutOpen(false);
-    setTarget(null);
-    if (lost) {
-      toast.warning('Conversation unavailable', { description: 'It was archived or is no longer stored.' });
-      if (!lost.person) {
-        commsApi.item(commsId).then(
-          ({ person }) => person && setMissing((now) => (now?.itemId === commsId ? { itemId: commsId, person } : now)),
-          () => undefined
-        );
+  /** A card, a link or a point about the person named a conversation, and it is here. */
+  const onFound = useCallback(
+    ({ itemId, messageId, from }: Asked) => {
+      const at = (nonce.current += 1);
+      if (from === 'link') {
+        setTab('all');
+        setChannel('all');
+        setQuery('');
       }
-    } else {
-      setTab('all');
-      setChannel('all');
-      setQuery('');
-      openItem(commsId);
-      setWanted({ itemId: commsId, nonce: jumpRequest.nonce });
-    }
-    onJumpHandled?.();
-  }, [jumpRequest, directory, openItem, onJumpHandled]);
+      openItem(itemId);
+      setWanted({ itemId, nonce: at });
+      setAim(from === 'panel' ? { itemId, messageId, nonce: at } : null);
+      setAboutOpen(false);
+      setDetailOpen(true);
+    },
+    [openItem]
+  );
+  const onPointLost = useCallback(() => {
+    toast.warning(NOT_HERE, { description: 'It was archived or is no longer stored.' });
+  }, []);
+  const asked = useAskedConversation({ jumpRequest, onJumpHandled, directory, ask: whole.ask, onFound, onPointLost });
+  const { lost, clear: clearLost, askFor } = asked;
+  useEffect(() => {
+    if (lost) setDetailOpen(true);
+  }, [lost]);
+  const detailShown = !twoColumns && detailOpen && (view !== null || lost !== null);
 
   // The app's workspace switch changes the list from outside
   const lastWorkspace = useRef(workspaceFilter);
@@ -175,69 +189,99 @@ export function CommsView({
     if (!jumpRequest) settleIn(hits, tab);
   }, [workspaceFilter, jumpRequest, hits, tab, settleIn]);
 
+  /** Another conversation is about to show: nothing that was asked for before counts any more. */
+  const forgetAsked = useCallback(() => {
+    clearLost();
+    setWanted(null);
+    setAim(null);
+  }, [clearLost]);
   const showPerson = useCallback(
     (hit: PersonHit) => {
-      setMissing(null);
-      setWanted(null);
-      setTarget(hit.found?.messageId ? { messageId: hit.found.messageId, nonce: (nonce.current += 1) } : null);
+      forgetAsked();
+      if (hit.found?.messageId) setAim({ itemId: hit.found.itemId, messageId: hit.found.messageId, nonce: (nonce.current += 1) });
       openHit(hit);
       setDetailOpen(true);
     },
-    [openHit]
+    [forgetAsked, openHit]
+  );
+  const showNext = useCallback(
+    (person: CommsPerson) => {
+      forgetAsked();
+      openPerson(person);
+    },
+    [forgetAsked, openPerson]
+  );
+  const showThread = useCallback(
+    (thread: CommsThread) => {
+      forgetAsked();
+      openThread(thread);
+    },
+    [forgetAsked, openThread]
   );
   const showList = (next: { tab?: PeopleTab; channel?: ChannelFilter }) => {
     const [nextTab, nextChannel] = [next.tab ?? tab, next.channel ?? channel];
-    setMissing(null);
+    clearLost();
     setTab(nextTab);
     setChannel(nextChannel);
-    settleIn(listPeople(searchable, { tab: nextTab, channel: nextChannel, query, sort }), nextTab);
+    settleIn(listPeople(directory, { tab: nextTab, channel: nextChannel, query, sort }), nextTab);
   };
-  const showThread = useCallback(
-    (next: CommsThread) => {
-      setTarget(null);
-      setWanted(null);
-      openThread(next);
-    },
-    [openThread]
-  );
-  /** A press in the panel: the message a point came from, a draft or a call. */
-  const showPoint = useCallback(
-    (itemId: string, messageId: string | null) => {
-      setAboutOpen(false);
-      if (!openItem(itemId)) {
-        toast.warning('That message is not here any more', { description: 'It was archived or is no longer stored.' });
-        return;
-      }
-      setDetailOpen(true);
-      const item = stored.items.get(itemId);
-      const aim = messageId ?? (item && !isPendingDraft(item) ? buildCommsChat(item)[0]?.id : undefined);
-      const at = (nonce.current += 1);
-      setWanted({ itemId, nonce: at });
-      setTarget(aim ? { messageId: aim, nonce: at } : null);
-      if (!aim && window.matchMedia?.('(pointer: fine)').matches) {
-        requestAnimationFrame(() => detailRef.current?.querySelector<HTMLElement>('[data-composer-field]')?.focus());
-      }
-    },
-    [openItem, stored.items]
-  );
-  const targetDone = useCallback((found: boolean) => {
-    setTarget(null);
-    if (!found) toast.warning('That message is not here any more', { description: 'It is older than what is stored of this conversation.' });
-  }, []);
 
+  // ---- What of the open conversation is read ----
+  const thread = view?.thread ?? null;
+  const [back, setBack] = useState<{ key: string; count: number } | null>(null);
+  const reach = thread && back?.key === thread.key ? back.count : READ_AT_ONCE;
+  const shown = useMemo(() => {
+    if (!thread) return [];
+    const entries = thread.entries.filter(
+      ({ conversation }, i) => i >= thread.entries.length - reach || conversation.itemId === aim?.itemId
+    );
+    return [...entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])].map(({ conversation }) => conversation);
+  }, [thread, reach, aim]);
+  const { read } = stored;
+  useEffect(() => read(shown), [read, shown]);
+  const { readAll } = whole;
+  useEffect(() => {
+    if (view) readAll(view.person);
+  }, [view, readAll]);
+  const states = view ? [whole.stateOf(view.person), stored.stateOf(shown.map(({ itemId }) => itemId))] : [];
+  const readState = states.includes('failed') ? 'failed' : states.includes('loading') ? 'loading' : 'ready';
+
+  /** The message to show: the one that was named, or the first of the conversation once it is read. */
+  const target = useMemo(() => {
+    if (!aim) return null;
+    if (aim.messageId) return { messageId: aim.messageId, nonce: aim.nonce };
+    const item = stored.items.get(aim.itemId);
+    const first = item && !isPendingDraft(item) ? buildCommsChat(item)[0] : undefined;
+    return first ? { messageId: first.id, nonce: aim.nonce } : null;
+  }, [aim, stored.items]);
+  const targetDone = useCallback((found: boolean) => {
+    setAim(null);
+    if (!found) toast.warning(NOT_HERE, { description: 'It is older than what is stored of this conversation.' });
+  }, []);
+  // A draft in the panel leads to its field
+  const aimsAtDraft =
+    aim !== null && aim.messageId === null && Boolean(thread?.drafts.some(({ conversation }) => conversation.itemId === aim.itemId));
+  useEffect(() => {
+    if (!aimsAtDraft) return;
+    setAim(null);
+    if (window.matchMedia?.('(pointer: fine)').matches) {
+      detailRef.current?.querySelector<HTMLElement>('[data-composer-field]')?.focus();
+    }
+  }, [aimsAtDraft]);
+
+  // ---- Walking ----
   /** Whether the keys walk while a row has the focus, so the focus goes along. */
   const rowHadFocus = useRef(false);
+  const { step: stepTo } = open;
   const step = useCallback(
     (by: 1 | -1) => {
       rowHadFocus.current = Boolean(listRef.current?.contains(document.activeElement));
-      setMissing(null);
-      setTarget(null);
-      setWanted(null);
-      open.step(by);
+      forgetAsked();
+      stepTo(by);
     },
-    [open]
+    [forgetAsked, stepTo]
   );
-  const openPersonId = missing ? null : view?.person.id ?? null;
+  const openPersonId = lost ? null : view?.person.id ?? null;
   useEffect(() => {
     const rows = openPersonId && listRef.current?.querySelectorAll ? [...listRef.current.querySelectorAll<HTMLElement>('[data-comms-row]')] : [];
     const row = rows.find((el) => el.dataset.personId === openPersonId);
@@ -248,76 +292,23 @@ export function CommsView({
   useCommsKeys({ step: twoColumns || detailShown ? step : null, listRef, detailRef });
 
   // ---- After an answer ----
-  const next = useMemo(() => nextToAnswer(hits, view?.person.id ?? null, open.lastPlace), [hits, view, open.lastPlace]);
-  const [thenNext, setThenNext] = useThenNext();
-  const openId = useRef<string | null>(null);
-  openId.current = view?.person.id ?? null;
-  const moveOn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(moveOn.current), []);
-  const showNext = useCallback((person: CommsPerson) => {
-    setMissing(null);
-    setTarget(null);
-    setWanted(null);
-    openPerson(person);
-  }, [openPerson]);
-  /**
-   * Opens who comes next, when the operator wants that. It runs only after the server confirmed, and
-   * names the person the choice named at that moment. Someone who moved on already stays where they are.
-   */
-  const goOn = useCallback(() => {
-    const from = view?.person.id;
-    if (!thenNext || !next || !from) return;
-    clearTimeout(moveOn.current);
-    moveOn.current = setTimeout(() => openId.current === from && showNext(next), MOVE_ON_MS);
-  }, [thenNext, next, view, showNext]);
-
+  const { next, thenNext, setThenNext, goOn } = useNextUp({
+    hits,
+    openPersonId,
+    lastPlace: open.lastPlace,
+    inNeedsYou: directory.inNeedsYou,
+    onOpen: showNext,
+  });
   const { repliesIn, add: addReply } = useSentReplies();
   const sentReply = useCallback(
-    (reply: SentReply) => {
+    (reply: KeptReply) => {
       const answered = view && (threadWith(view.threads, reply.itemId) ?? view.thread);
       if (answered) addReply(answered.key, reply);
       goOn();
     },
     [view, addReply, goOn]
   );
-
-  // ---- Archive ----
-  const [archiving, setArchiving] = useState(false);
-  const putAway = async (items: readonly CommsItem[], name: string) => {
-    if (archiving) return;
-    setArchiving(true);
-    try {
-      for (const item of items) {
-        const res = await api.confirmComms(item.id, 'archive', undefined, {
-          expectedBodyHash: sha256Hex(item.fullText),
-          expectedEventId: item.sourceMessageId ?? null,
-          expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
-        });
-        clearUncertainCommsRevision(item.workspace, item.id);
-        if (isPendingDraft(item)) forgetTyped(item);
-        onSnapshot(res.snapshot);
-      }
-      if (items.every(isPendingDraft)) toast('Draft put away', { description: `Nothing was sent to ${name}.` });
-      else toast('Archived', { description: `${name} comes back with the next message.` });
-      goOn();
-    } catch (err) {
-      toast.error('Not archived', { description: (err as Error).message });
-    } finally {
-      setArchiving(false);
-    }
-  };
-  let archive: ArchiveAction | null = null;
-  if (view && view.status === 'open') {
-    const { messages, drafts } = itemsToArchive(view.thread);
-    const name = shortName(view.person);
-    if (messages.length + drafts.length > 0) {
-      archive = {
-        busy: archiving,
-        onAll: () => void putAway([...messages, ...drafts], name),
-        onDrafts: messages.length > 0 && drafts.length > 0 ? () => void putAway(drafts, name) : null,
-      };
-    }
-  }
+  const archive = useArchive({ view, onSnapshot, onArchived: goOn });
 
   // ---- What the browser keeps ----
   useEffect(() => {
@@ -329,7 +320,7 @@ export function CommsView({
   useEffect(() => onBusyChange?.(unsaved), [unsaved, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
   // A field that goes away under the operator's fingers must not turn the next letters into shortcuts
-  const openKey = view && !missing ? `${view.person.id}:${view.thread.key}` : null;
+  const openKey = view && !lost ? `${view.person.id}:${view.thread.key}` : null;
   useIsoLayoutEffect(() => {
     const node = detailRef.current;
     return () => notifyEditableContainerUnmounting(node);
@@ -338,14 +329,17 @@ export function CommsView({
   // ---- Layers ----
   /** The browser slid the page itself during the back gesture. */
   const [slid, setSlid] = useState(false);
-  const closeDetail = useCallback((instant = false) => {
-    setSlid(instant);
-    setAboutOpen(false);
-    setMissing(null);
-    setDetailOpen(false);
-  }, []);
+  const closeDetail = useCallback(
+    (instant = false) => {
+      setSlid(instant);
+      setAboutOpen(false);
+      setDetailOpen(false);
+      clearLost();
+    },
+    [clearLost]
+  );
   const closeAbout = useCallback(() => setAboutOpen(false), []);
-  const aboutLayerOpen = aboutOpen && layout !== 'wide' && view !== null && missing === null && (twoColumns || detailShown);
+  const aboutLayerOpen = aboutOpen && layout !== 'wide' && view !== null && !lost && (twoColumns || detailShown);
   useBackLayer(0, !twoColumns && Boolean(onLeave), () => onLeave?.());
   useBackLayer(1, detailShown, closeDetail);
   useBackLayer(2, aboutLayerOpen, closeAbout);
@@ -354,28 +348,35 @@ export function CommsView({
   useEffect(() => () => onCover?.(false), [onCover]);
   const area = useVisualViewport(covered);
   useEffect(() => {
-    if (detailShown) {
-      setSlid(false);
-      detailRef.current?.focus({ preventScroll: true });
-    }
+    if (!detailShown) return;
+    setSlid(false);
+    detailRef.current?.focus({ preventScroll: true });
   }, [detailShown]);
 
   // ---- The panel ----
-  const about = useShownAbout(missing ? null : view, stamp);
+  const about = useShownAbout(lost ? null : view, stamp);
   const facts = layout === 'wide' ? null : about.about?.facts.slice(0, 2).map(({ value }) => value).join(' · ') || null;
   const labelOf = (id: string) => snapshot.workspaces.find((workspace) => workspace.id === id)?.label ?? null;
   const manyWorkspaces = snapshot.workspaces.length > 1;
+  const panel = view && !lost && about.about && (
+    <motion.div key={view.person.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={spring.moderate}>
+      <AboutPanel
+        person={view.person}
+        about={about.about}
+        state={about.state}
+        nowMs={nowMs}
+        onRetry={about.retry}
+        onOpen={askFor}
+        bare={layout !== 'wide'}
+      />
+    </motion.div>
+  );
 
   const narrowed = query.trim() !== '' || channel !== 'all';
-  const nobody = hits.length === 0 && !narrowed && missing === null && (twoColumns ? view === null : !detailShown);
+  const nobody = hits.length === 0 && !narrowed && !lost && (twoColumns ? view === null : !detailShown);
   const tabIndex = PEOPLE_TABS.indexOf(tab);
   const panelId = `${TAB_PREFIX}-panel-${tabIndex}`;
   const tabId = `${TAB_PREFIX}-tab-${tabIndex}`;
-  const panel = view && !missing && about.about && (
-    <motion.div key={view.person.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={spring.moderate}>
-      <AboutPanel person={view.person} about={about.about} state={about.state} nowMs={nowMs} onRetry={about.retry} onOpen={showPoint} bare={layout !== 'wide'} />
-    </motion.div>
-  );
 
   return (
     <div data-comms-view data-comms-tab={tab} data-comms-layout={layout} className="flex h-full min-h-0 flex-col">
@@ -450,7 +451,7 @@ export function CommsView({
               }
             />
           </aside>
-          <AnimatePresence initial={false}>
+          <AnimatePresence initial={false} custom={slid || !phone}>
             {(twoColumns || detailShown) && (
               <motion.section
                 key="conversation"
@@ -458,13 +459,15 @@ export function CommsView({
                 aria-label="Conversation"
                 tabIndex={-1}
                 data-comms-detail
-                data-comms-id={missing ? undefined : open.itemId ?? undefined}
+                data-comms-id={lost ? undefined : open.itemId ?? undefined}
                 onPointerDownCapture={open.pin}
                 onTouchStartCapture={open.pin}
                 onFocusCapture={open.pin}
-                initial={phone ? { x: '100%' } : false}
-                animate={{ x: 0 }}
-                exit={phone && !slid ? { x: '100%', transition: spring.moderate.exit } : { x: 0, transition: { duration: 0 } }}
+                custom={slid || !phone}
+                variants={SLIDE}
+                initial={phone ? 'away' : false}
+                animate="here"
+                exit="away"
                 transition={spring.moderate}
                 style={phone && area ? { top: area.top, height: area.height } : undefined}
                 className={cn(
@@ -472,14 +475,16 @@ export function CommsView({
                   phone ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)]' : 'relative flex-1'
                 )}
               >
-                {missing ? (
-                  <MissingConversation
-                    personName={missing.person ? shortName(missing.person) : null}
-                    onOpenPerson={missing.person ? () => showPerson({ person: missing.person!, found: null }) : null}
+                {lost ? (
+                  <LostConversationPane
+                    lost={lost}
+                    name={lost.person && shortName(lost.person)}
+                    onOpenPerson={() => lost.person && showPerson({ person: lost.person, found: null })}
                     onEveryone={() => {
                       showList({ tab: 'all', channel: 'all' });
                       closeDetail();
                     }}
+                    onTryAgain={asked.tryAgain}
                   />
                 ) : view ? (
                   <ConversationColumn
@@ -491,7 +496,7 @@ export function CommsView({
                     total={hits.length}
                     canStep={open.canStep}
                     onStep={step}
-                    onBack={twoColumns ? null : closeDetail}
+                    onBack={twoColumns ? null : () => closeDetail()}
                     onAbout={layout === 'wide' ? null : () => setAboutOpen(true)}
                     aboutOpen={aboutLayerOpen}
                     onOpenThread={showThread}
@@ -499,8 +504,16 @@ export function CommsView({
                     nowMs={nowMs}
                     offline={offline}
                     stamp={stamp}
-                    read={stored.stateOf(shownConversations.map(({ itemId }) => itemId))}
-                    onReadAgain={stored.retry}
+                    read={readState}
+                    onReadAgain={() => {
+                      stored.retry();
+                      whole.retry();
+                    }}
+                    onReadEarlier={
+                      view.thread.entries.length > reach
+                        ? () => setBack({ key: view.thread.key, count: reach + READ_AT_ONCE })
+                        : null
+                    }
                     replies={repliesIn(view.thread.key)}
                     target={target}
                     onTargetDone={targetDone}
@@ -525,7 +538,7 @@ export function CommsView({
           {layout === 'wide' && (
             <aside
               key={openPersonId}
-              aria-label={view && !missing ? `About ${view.person.name}` : 'About'}
+              aria-label={view && !lost ? `About ${view.person.name}` : 'About'}
               data-about-column
               className="w-[clamp(272px,26%,340px)] shrink-0 overflow-y-auto overscroll-contain border-l border-[var(--hairline)] px-3 pt-4 pb-6"
             >

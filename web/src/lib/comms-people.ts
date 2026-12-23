@@ -175,20 +175,45 @@ export function searchPeople(
   return hits;
 }
 
-const timeOf = (iso: string | null | undefined) => {
+/** A moment as a number, whatever way it is written. 0 when it is unknown. */
+export const timeOf = (iso: string | null | undefined): number => {
   const ms = Date.parse(iso ?? '');
   return Number.isFinite(ms) ? ms : 0;
 };
 
-/** Newest first, or whoever has waited longest first and everyone else after them. */
+/** When the line a row shows was written: the last message, or the draft that waits to be checked. */
+export function lastLineAt(person: CommsPerson): string | null {
+  const { conversations } = person;
+  const shown = person.next === 'draft'
+    ? conversations.find(({ next }) => next === 'draft')
+    : conversations.find(({ kind, next }) => kind !== 'call' && next !== 'draft') ?? conversations.find(({ kind }) => kind === 'call');
+  return shown?.lastActivityAt ?? person.lastActivityAt;
+}
+
+/** Newest line first, or whoever has waited longest first and everyone else after them. */
 export function sortHits(hits: readonly PersonHit[], sort: PeopleSort): PersonHit[] {
-  const newest = (a: PersonHit, b: PersonHit) => timeOf(b.person.lastActivityAt) - timeOf(a.person.lastActivityAt);
+  const at = new Map(hits.map(({ person }) => [person.id, timeOf(lastLineAt(person))]));
+  const newest = (a: PersonHit, b: PersonHit) => at.get(b.person.id)! - at.get(a.person.id)!;
   if (sort === 'newest') return [...hits].sort(newest);
   return [...hits].sort((a, b) => {
     const [aWaits, bWaits] = [a.person.next === 'you', b.person.next === 'you'];
     if (aWaits !== bWaits) return aWaits ? -1 : 1;
     return aWaits ? timeOf(a.person.waitingSince) - timeOf(b.person.waitingSince) || newest(a, b) : newest(a, b);
   });
+}
+
+/** How much older a wait has to be than the last line before a row names both. */
+const WAIT_APART_MS = 60 * 60_000;
+
+/**
+ * The time at the end of a row, which is what the list is sorted by, and the start of the wait when
+ * that lies well before it: someone can wait for two days and have written again just now.
+ */
+export function rowTimes(person: CommsPerson, sort: PeopleSort): { at: string | null; waitingSince: string | null } {
+  const waits = person.next === 'you' ? person.waitingSince : null;
+  if (sort === 'longest_wait' && waits) return { at: waits, waitingSince: null };
+  const at = lastLineAt(person);
+  return { at, waitingSince: waits && timeOf(at) - timeOf(waits) >= WAIT_APART_MS ? waits : null };
 }
 
 export interface ListQuery {
@@ -423,18 +448,28 @@ export interface SentReply {
   at: string;
 }
 
+/** A reply, and the operator's own messages that stood in the conversation when it went out. */
+export interface KeptReply extends SentReply {
+  before: ReadonlySet<string>;
+}
+
+const isOwn = (message: ChatMessage) => message.side === 'out' && message.variant !== 'note';
+
+export const ownMessageIds = (messages: readonly ChatMessage[]): ReadonlySet<string> =>
+  new Set(messages.filter(isOwn).map((message) => message.id));
+
 /** How far the account's clock and this one may differ. */
 const CLOCK_SLACK_MS = 2 * 60_000;
 
-/** Adds replies that went out from here, each until the account reports it as a message of its own. */
-export function withSentReplies(messages: ChatMessage[], replies: readonly SentReply[]): ChatMessage[] {
-  const own = messages.filter((message) => message.side === 'out' && message.variant !== 'note');
+/** Adds replies that went out from here, each until the account reports a message that was not there before. */
+export function withSentReplies(messages: ChatMessage[], replies: readonly KeptReply[]): ChatMessage[] {
+  if (replies.length === 0) return messages;
+  const taken = new Set<string>();
   const missing = replies.filter((reply) => {
-    const at = timeOf(reply.at);
-    return !own.some((message) => {
-      const sentAt = timeOf(message.sentAt);
-      return sentAt >= at - CLOCK_SLACK_MS && (sentAt <= at + CLOCK_SLACK_MS || flat(message.text) === flat(reply.text));
-    });
+    const reported = messages.find((message) =>
+      isOwn(message) && !reply.before.has(message.id) && !taken.has(message.id) && timeOf(message.sentAt) >= timeOf(reply.at) - CLOCK_SLACK_MS);
+    if (reported) taken.add(reported.id);
+    return !reported;
   });
   if (missing.length === 0) return messages;
   const all = [...messages];
@@ -501,26 +536,61 @@ export function findThread(
   return thread ? { person: found.person, thread } : null;
 }
 
+/**
+ * Why a conversation that was asked for does not open. `asking`: the page does not know it, so the
+ * server is asked. `unread`: the server did not answer.
+ */
+export type LostReason = 'asking' | 'archived' | 'replaced' | 'sent' | 'gone' | 'unread';
+
 /** A conversation that was asked for and cannot be opened, with its person when they have others here. */
 export interface LostConversation {
   itemId: string;
   person: CommsPerson | null;
+  why: LostReason;
 }
+
+/** What closed a conversation: Archive, or for a draft that it was sent, replaced or dropped. */
+export const whyClosed = (item: Pick<CommsItem, 'direction' | 'state'>): LostReason =>
+  item.direction !== 'outbound_draft' ? 'archived' : item.state === 'approved' ? 'sent' : 'replaced';
 
 /** Null when the ID leads to a conversation that can be opened. */
-export function missingConversation({ everyone, items }: PeopleDirectory, itemId: string): LostConversation | null {
+export function lostConversation({ everyone, items }: PeopleDirectory, itemId: string): LostConversation | null {
   const found = findCommsPerson(everyone, itemId);
-  if (found && !(found.conversation && isArchived(found.conversation, items))) return null;
-  const listed = found?.person.conversations.some((conversation) => !isArchived(conversation, items));
-  return { itemId, person: listed ? found!.person : null };
+  if (!found) return { itemId, person: null, why: 'asking' };
+  if (!found.conversation || !isArchived(found.conversation, items)) return null;
+  const others = found.person.conversations.some((conversation) => !isArchived(conversation, items));
+  const item = items.get(itemId);
+  return { itemId, person: others ? found.person : null, why: item ? whyClosed(item) : 'archived' };
 }
 
-/** Who comes next after the open person: the next one in the list who needs an answer, from the top after the end. */
-export function nextToAnswer(hits: readonly PersonHit[], openPersonId: string | null, openIndex: number): CommsPerson | null {
+/**
+ * Who comes next after the open person: the next one in the list who needs an answer, from the top
+ * after the end. A draft that is a card in Needs you is answered there.
+ */
+export function nextToAnswer(
+  hits: readonly PersonHit[], openPersonId: string | null, openIndex: number, inNeedsYou: ReadonlySet<string>
+): CommsPerson | null {
   const at = hits.findIndex(({ person }) => person.id === openPersonId);
   const start = at >= 0 ? at + 1 : Math.max(0, openIndex);
   const turn = [...hits.slice(start), ...hits.slice(0, start)].map(({ person }) => person).filter((person) => person.id !== openPersonId);
-  return turn.find((person) => person.next === 'you') ?? turn.find((person) => person.next === 'draft') ?? null;
+  return turn.find((person) => person.next === 'you') ?? turn.find((person) => personHasDraft(person, inNeedsYou)) ?? null;
+}
+
+/**
+ * A person with the older conversations that were read on their own. The snapshot's word on a
+ * conversation wins, and it lists every open one, so an older one is closed whatever it said then.
+ */
+export function withOlder(person: CommsPerson, older: readonly CommsPersonConversation[]): CommsPerson {
+  const known = new Set(person.conversations.map(({ itemId }) => itemId));
+  const more = older
+    .filter(({ itemId }) => !known.has(itemId))
+    .map((entry) => (entry.next === 'you' || entry.next === 'draft' ? { ...entry, next: 'none' as const, canSend: 'read_only' as const } : entry));
+  if (more.length === 0) return person;
+  return {
+    ...person,
+    conversations: [...person.conversations, ...more].sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt)),
+    olderConversations: Math.max(0, (person.olderConversations ?? 0) - more.length),
+  };
 }
 
 export { normalizeChannelGroup, type CommsChannelGroup, type CommsPerson, type CommsPersonConversation };

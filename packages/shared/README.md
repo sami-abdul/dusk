@@ -4,12 +4,12 @@ Types and rules that the server and the web app have to agree on.
 
 | Import | Holds |
 |---|---|
-| `@dusk/shared` | Everything below except the schemas |
+| `@dusk/shared` | Everything below except the schemas, and the badge counts |
 | `@dusk/shared/brand` | Product name, links, colours, logo, install manifest |
 | `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for environments, onboarding, connectors, contexts, tracker workstreams and the people in Comms |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
-| `@dusk/shared/sorting` | Queue order, deadlines, urgency and badge counts |
+| `@dusk/shared/sorting` | Queue order, deadlines and urgency |
 | `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
 | `@dusk/shared/decision-policy` | Which asks need a person |
 | `@dusk/shared/reply-context` | The context added to a reply |

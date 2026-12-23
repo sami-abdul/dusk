@@ -1,4 +1,4 @@
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, sha256Hex, writeScopedDraft } from './draft-store';
+import { clearScopedDraft, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft } from './draft-store';
 import type { CommsItem } from './types';
 
 /**
@@ -11,14 +11,12 @@ type Draft = Pick<CommsItem, 'id' | 'workspace' | 'threadId' | 'contact' | 'chan
 const draftKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-draft', item.id);
 const noteKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-revision', item.id);
 export const replyKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply', item.id);
+const openedKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply-opened', item.id);
 
 export const draftTextKey = draftKey;
 export const revisionNoteKey = noteKey;
 
-/** A changed draft gets a new ID. This key stays the same over all drafts for one person on one channel. */
-const slotKey = (item: Draft) =>
-  scopedDraftKey(item.workspace, 'comms-typed', [item.threadId ?? '', item.contact, item.channel]
-    .map((part) => part.trim().toLowerCase().replace(/\s+/g, ' ')).join('|'));
+const slotKey = (item: Draft) => scopedDraftKey(item.workspace, 'comms-typed', typedSlotOf(item));
 
 export interface TypedForDraft {
   /** The draft it was typed for. */
@@ -92,6 +90,25 @@ export function readReply(item: Pick<CommsItem, 'id' | 'workspace'>): string {
   return readScopedDraft(replyKey(item), '')?.value ?? '';
 }
 
+/** Other words are another reply, so it counts as not opened in WhatsApp yet. */
 export function writeReply(item: Pick<CommsItem, 'id' | 'workspace'>, text: string): void {
   writeScopedDraft(replyKey(item), text, '');
+  clearScopedDraft(openedKey(item));
+}
+
+/** The reply was opened in WhatsApp. `own` are the operator's messages that stood in the chat by then. */
+export function markReplyOpened(item: Pick<CommsItem, 'id' | 'workspace'>, own: ReadonlySet<string>): void {
+  writeScopedDraft(openedKey(item), JSON.stringify([...own]), '');
+}
+
+/** The operator's messages from before the reply was opened, or null when it was not opened. */
+export function replyOpenedWith(item: Pick<CommsItem, 'id' | 'workspace'>): ReadonlySet<string> | null {
+  const raw = readScopedDraft(openedKey(item), '')?.value;
+  if (!raw) return null;
+  try {
+    const ids = JSON.parse(raw) as unknown;
+    return Array.isArray(ids) ? new Set(ids.filter((id) => typeof id === 'string')) : null;
+  } catch {
+    return null;
+  }
 }

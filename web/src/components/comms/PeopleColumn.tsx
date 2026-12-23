@@ -191,6 +191,7 @@ export function PeopleColumn({
                 selected={hit.person.id === openPersonId}
                 nowMs={nowMs}
                 query={query}
+                sort={sort}
                 inNeedsYou={inNeedsYou}
                 workspaceLabel={everyone && sharedNames.has(hit.person.name) ? labelOf.get(hit.person.workspace) ?? null : null}
                 registerItem={hover.registerItem}

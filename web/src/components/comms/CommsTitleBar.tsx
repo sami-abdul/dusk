@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { PEOPLE_TABS, type PeopleTab } from '@/lib/comms-people';
 import { fullMoment, readWords } from '@/lib/comms-words';
-import { cn } from '@/lib/utils';
 
 export const TAB_LABELS: Record<PeopleTab, string> = { waiting_on_you: 'Waiting on you', drafts: 'Drafts', all: 'All' };
 export const TAB_PREFIX = 'comms-tab';
@@ -25,7 +24,6 @@ export interface CommsTitleBarProps {
 
 /** What this screen is, who is on it, and how fresh it is. */
 export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, offline, syncing, onSync, stacked }: CommsTitleBarProps) {
-  const read = readWords(readAt, nowMs);
   const freshness = offline ? (
     <ToneBadge
       tone="high"
@@ -36,22 +34,16 @@ export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, offline, sync
       Offline
     </ToneBadge>
   ) : (
-    <Button
-      type="button"
-      size="compact"
-      variant="ghost"
-      data-comms-read
-      aria-label={syncing ? 'Reading the messages' : `${read}. Read again`}
-      title={fullMoment(readAt)}
-      disabled={syncing || !onSync}
-      onClick={onSync}
-      className="-mr-2 disabled:opacity-100"
-    >
-      <span className="inline-flex items-center gap-1.5 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
-        {syncing ? 'Reading' : read}
-        <RefreshCw className={cn('size-3', syncing && 'motion-safe:animate-spin')} strokeWidth={2} aria-hidden />
+    <div data-comms-read className="-mr-2 flex shrink-0 items-center gap-0.5">
+      <span title={fullMoment(readAt)} className="text-[12px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]">
+        {syncing ? 'Checking for messages' : readWords(readAt, nowMs)}
       </span>
-    </Button>
+      {onSync && (
+        <Button type="button" size="compact" variant="ghost" leadingIcon={RefreshCw} loading={syncing} disabled={syncing} data-comms-check onClick={onSync}>
+          Check now
+        </Button>
+      )}
+    </div>
   );
   const tabs = (
     <Tabs

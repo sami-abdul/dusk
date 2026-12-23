@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { AlertCircle, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { PeopleTab } from '@/lib/comms-people';
+import type { LostConversation, LostReason, PeopleTab } from '@/lib/comms-people';
 import { connectorsApi } from '@/lib/connectors-api';
 import { whatsappApi } from '@/lib/whatsapp-api';
 
@@ -33,9 +33,11 @@ function State({ icon: Icon, tone, title, line, children, ...props }: {
   );
 }
 
-/** Whether an account that brings messages is connected. Null until it is known. */
-function useHasAccount(ask: boolean): boolean | null {
-  const [has, setHas] = useState<boolean | null>(null);
+type HasAccount = 'asking' | 'yes' | 'no' | 'unknown';
+
+/** Whether an account that brings messages is connected. */
+function useHasAccount(ask: boolean): HasAccount {
+  const [has, setHas] = useState<HasAccount>('asking');
   useEffect(() => {
     if (!ask) return;
     let alive = true;
@@ -44,8 +46,8 @@ function useHasAccount(ask: boolean): boolean | null {
       const linked =
         overview.status === 'fulfilled' &&
         overview.value.connectors.some(({ category, status }) => category === 'client_and_team_comms' && status === 'connected');
-      if (linked || (whatsapp.status === 'fulfilled' && whatsapp.value.connected)) setHas(true);
-      else if (overview.status === 'fulfilled') setHas(false);
+      if (linked || (whatsapp.status === 'fulfilled' && whatsapp.value.connected)) setHas('yes');
+      else setHas(overview.status === 'fulfilled' ? 'no' : 'unknown');
     });
     return () => {
       alive = false;
@@ -83,19 +85,33 @@ export function Nobody({
   );
 
   if (!anyone) {
-    return hasAccount ? (
-      <State data-comms-empty="connected" icon={MessagesSquare} tone="quiet" title="No conversations yet" line="Your account is connected. People show up here once they write to you, or you to them.">
-        {onSync && <Button type="button" variant="secondary" leadingIcon={RefreshCw} loading={syncing} disabled={syncing} onClick={onSync}>Read again</Button>}
-      </State>
-    ) : (
+    if (hasAccount === 'asking') return <div role="status" aria-label="Looking for connected accounts" data-comms-empty="asking" className="flex-1" />;
+    if (hasAccount === 'no') {
+      return (
+        <State
+          data-comms-empty="no-account"
+          icon={MessagesSquare}
+          tone="quiet"
+          title="See everyone who writes to you in one place"
+          line="Connect Slack, Missive, Outlook or WhatsApp, and their messages show up here. Nothing is sent without you."
+        >
+          {connect}
+        </State>
+      );
+    }
+    const connected = hasAccount === 'yes';
+    return (
       <State
-        data-comms-empty="no-account"
+        data-comms-empty={connected ? 'connected' : 'unknown'}
         icon={MessagesSquare}
         tone="quiet"
-        title="See everyone who writes to you in one place"
-        line="Connect Slack, Missive, Outlook or WhatsApp. Reading starts right away, and nothing is sent without you."
+        title="No conversations yet"
+        line={connected
+          ? 'Your account is connected. People show up here once they write to you, or you to them.'
+          : 'People show up here once an account is connected and they write to you.'}
       >
-        {connect}
+        {onSync && <Button type="button" variant="secondary" leadingIcon={RefreshCw} loading={syncing} disabled={syncing} onClick={onSync}>Check now</Button>}
+        {!connected && connect}
       </State>
     );
   }
@@ -183,25 +199,36 @@ export function NoRows({ query, filter, tab, onClearQuery, onClearFilter, onTab 
   );
 }
 
-/** A card or a link named a conversation that is archived or gone. No other one opens in its place. */
-export function MissingConversation({ personName, onOpenPerson, onEveryone }: {
-  personName: string | null;
-  onOpenPerson: (() => void) | null;
+const LOST: Record<Exclude<LostReason, 'asking'>, { title: string; line: string }> = {
+  archived: { title: 'This conversation is archived', line: 'It comes back with the next message.' },
+  replaced: { title: 'This draft is not here any more', line: 'The agent wrote a newer one, or it was put away.' },
+  sent: { title: 'This draft was sent already', line: 'It was marked as sent, so there is nothing left to check.' },
+  gone: { title: 'This conversation is not stored here any more', line: 'No other conversation was opened in its place.' },
+  unread: { title: 'This conversation could not be read', line: 'The server did not answer.' },
+};
+
+/** A card or a link named a conversation that is closed or gone. No other one opens in its place. */
+export function LostConversationPane({ lost, name, onOpenPerson, onEveryone, onTryAgain }: {
+  lost: LostConversation;
+  /** Their person, when they have others here. */
+  name: string | null;
+  onOpenPerson: () => void;
   onEveryone: () => void;
+  onTryAgain: () => void;
 }) {
+  if (lost.why === 'asking') return <div role="status" aria-label="Looking for this conversation" data-comms-asking className="flex-1" />;
+  const { title, line } = LOST[lost.why];
+  const unread = lost.why === 'unread';
   return (
     <State
-      data-comms-missing=""
-      icon={AlertCircle}
-      tone="care"
-      title="Conversation unavailable"
-      line={
-        personName
-          ? `It is archived or no longer stored. ${personName} has other conversations here.`
-          : 'It is archived or no longer stored. No other conversation was opened in its place.'
-      }
+      data-comms-missing={lost.why}
+      icon={lost.why === 'archived' ? Archive : lost.why === 'sent' ? CheckCheck : AlertCircle}
+      tone={unread || lost.why === 'gone' ? 'care' : 'quiet'}
+      title={title}
+      line={name ? `${line} ${name} has other conversations here.` : line}
     >
-      {onOpenPerson && personName && <Button type="button" variant="primary" data-open-person onClick={onOpenPerson}>{`Open ${personName}`}</Button>}
+      {unread && <Button type="button" variant="primary" leadingIcon={RefreshCw} onClick={onTryAgain}>Try again</Button>}
+      {name && <Button type="button" variant="primary" data-open-person onClick={onOpenPerson}>{`Open ${name}`}</Button>}
       <Button type="button" variant="secondary" data-show-everyone onClick={onEveryone}>Show everyone</Button>
     </State>
   );

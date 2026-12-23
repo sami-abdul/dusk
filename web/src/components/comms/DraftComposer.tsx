@@ -152,6 +152,7 @@ export function DraftComposer({
             <GlassSlideToConfirm
               key={activeDraftConfirmKey}
               size="sm"
+              shimmer={false}
               disabled={busy || offline}
               pendingLabel="Confirming"
               successLabel="Marked sent"

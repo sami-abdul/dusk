@@ -13,15 +13,8 @@ import {
   isActionableHealthCheck,
   isSnapshotStale,
 } from '../badges';
-import {
-  commsPreviewLine,
-  commsSubjectLine,
-  countWaitingOnOperator,
-  describeCommsAttention,
-  isPendingDraft,
-  isWaitingOnOperator,
-  normalizeChannelGroup,
-} from '../comms';
+import { groupCommsPeople, isPendingDraft, isWaitingOnOperator, normalizeChannelGroup } from '../comms';
+import { countTabs, listPeople, readDirectory } from '../comms-people';
 import type {
   CommsItem,
   DashboardSnapshot,
@@ -98,6 +91,7 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
     projects: overrides.projects ?? [],
     subscriptions: overrides.subscriptions ?? [],
     comms: overrides.comms ?? [],
+    people: overrides.people,
     trackers: overrides.trackers ?? [],
     health: overrides.health ?? [],
     rules: overrides.rules ?? [],
@@ -503,10 +497,12 @@ describe('rail badges and actionable health logic', () => {
         brokenHealth: 1,
         healthIssues: 1,
         pendingDrafts: 0,
-        commsActionableByWorkspace: { 'ws-alpha': 3, 'ws-beta': 2 },
         dueTrackerMe: 0,
         waitingOnOthers: 0,
       },
+      comms: ['ws-alpha', 'ws-alpha', 'ws-alpha', 'ws-beta', 'ws-beta'].map((workspace, i) =>
+        makeComms({ id: `waits-${i}`, workspace, contact: `Contact ${i}` })
+      ),
       cards: [
         makeCard({ id: 'a1', workspace: 'ws-alpha', priority: 'urgent', status: 'open' }),
         makeCard({
@@ -733,23 +729,20 @@ describe('Comms badge counts only people waiting on a reply', () => {
     ).toBe(false);
   });
 
-  it('keeps the fallback badge, the helper count and the default tab in exact parity', () => {
-    const base = makeSnapshot({ comms: all });
-    const withoutServerCounts: DashboardSnapshot = {
-      ...base,
-      counts: { ...base.counts, commsActionableByWorkspace: undefined },
-    };
-    const defaultTabRows = (ws: string) =>
-      all.filter((c) => (ws === 'all' || c.workspace === ws) && isWaitingOnOperator(c));
-
-    for (const ws of ['all', 'ws-alpha', 'ws-beta', 'ws-none']) {
-      const badge = computeRailBadges(withoutServerCounts, ws).comms.count;
-      expect(badge).toBe(defaultTabRows(ws).length);
-      expect(badge).toBe(countWaitingOnOperator(all, ws));
+  it('keeps the badge and the count of the default tab in exact parity', () => {
+    // A server that lists people, and an older one that does not
+    const older = makeSnapshot({ comms: all });
+    for (const snap of [older, { ...older, people: groupCommsPeople(all) }]) {
+      for (const ws of ['all', 'ws-alpha', 'ws-beta', 'ws-none']) {
+        const badge = computeRailBadges(snap, ws).comms.count;
+        const directory = readDirectory(snap, ws);
+        expect(badge).toBe(countTabs(directory).waiting_on_you);
+        expect(badge).toBe(listPeople(directory, { tab: 'waiting_on_you', channel: 'all', query: '', sort: 'newest' }).length);
+      }
+      expect(computeRailBadges(snap, 'all').comms.count).toBe(2);
+      expect(computeRailBadges(snap, 'ws-alpha').comms.count).toBe(1);
+      expect(computeRailBadges(snap, 'ws-beta').comms.count).toBe(1);
     }
-    expect(computeRailBadges(withoutServerCounts, 'all').comms.count).toBe(2);
-    expect(computeRailBadges(withoutServerCounts, 'ws-alpha').comms.count).toBe(1);
-    expect(computeRailBadges(withoutServerCounts, 'ws-beta').comms.count).toBe(1);
   });
 
   it('does not double count a person when a draft reply to them is pending', () => {
@@ -760,66 +753,24 @@ describe('Comms badge counts only people waiting on a reply', () => {
       state: 'pending_review',
       threadId: 'thread-1',
     });
-    const base = makeSnapshot({
+    const snap = makeSnapshot({
       comms: [realClient, draftForSamePerson],
       cards: [makeCard({ id: 'card-draft', kind: 'outbound_draft', threadId: 'thread-1' })],
     });
-    const snap: DashboardSnapshot = {
-      ...base,
-      counts: { ...base.counts, commsActionableByWorkspace: undefined },
-    };
     expect(computeRailBadges(snap, 'all').comms.count).toBe(1);
   });
 
-  it('prefers the server full-table count and scopes it by workspace', () => {
-    const snap = makeSnapshot({
-      comms: [realClient],
-      counts: {
-        needsYou: 0,
-        urgent: 0,
-        buried: 0,
-        brokenHealth: 0,
-        healthIssues: 0,
-        pendingDrafts: 0,
-        commsActionableByWorkspace: { 'ws-alpha': 4, 'ws-beta': 1 },
-        dueTrackerMe: 0,
-        waitingOnOthers: 0,
-      },
-    });
-    expect(computeRailBadges(snap, 'all').comms.count).toBe(5);
-    expect(computeRailBadges(snap, 'ws-alpha').comms.count).toBe(4);
+  it('counts a person once who waits on two channels, and people the rows leave out', () => {
+    const [mail, chat] = ['Email', 'WhatsApp'].map((channel) =>
+      makeComms({ id: `dana-${channel}`, contact: 'Dana Reyes', channel })
+    );
+    expect(computeRailBadges(makeSnapshot({ comms: [mail!, chat!] }), 'all').comms.count).toBe(1);
+    // The rows are limited, the list of people is not
+    const people = groupCommsPeople([mail!, chat!, realClient, realTeammate]);
+    const snap = makeSnapshot({ comms: [realClient], people });
+    expect(computeRailBadges(snap, 'all').comms.count).toBe(3);
+    expect(computeRailBadges(snap, 'ws-alpha').comms.count).toBe(2);
     expect(computeRailBadges(snap, 'ws-none').comms.count).toBe(0);
-  });
-
-  it('says who has the next move for each kind of conversation', () => {
-    expect(describeCommsAttention(realClient)).toEqual({
-      kind: 'waiting_on_you',
-      label: 'Waiting on you',
-    });
-    expect(describeCommsAttention(pendingDraft)).toEqual({ kind: 'draft', label: 'Draft, not sent' });
-    expect(describeCommsAttention(bot).label).toBe('Automated message');
-    expect(describeCommsAttention(closingAck).label).toBe('Closed with thanks');
-    expect(describeCommsAttention(call).label).toBe('Call record');
-    expect(describeCommsAttention(operatorSpokeLast).label).toBe('You replied last');
-    expect(
-      describeCommsAttention(makeComms({ direction: 'waiting_external', state: 'waiting' })).label
-    ).toBe('You replied last');
-    expect(describeCommsAttention(makeComms({ state: 'approved' })).label).toBe('Sent');
-    expect(describeCommsAttention(archived).label).toBe('Archived');
-  });
-
-  it('cleans the subject and preview for display', () => {
-    expect(commsSubjectLine({ subject: 'Contact A · 2026-12-18', contact: 'Contact A' })).toBeNull();
-    expect(commsSubjectLine({ subject: 'Launch timeline · 2026-12-18', contact: 'Partner One' })).toBe(
-      'Launch timeline'
-    );
-    expect(commsSubjectLine({ subject: 'Draft reply for Partner One', contact: 'Partner One' })).toBe(
-      'Draft reply for Partner One'
-    );
-    expect(
-      commsPreviewLine({ preview: 'Partner One <partner.one@client.example>: Re: Launch timeline' })
-    ).toBe('Partner One: Re: Launch timeline');
-    expect(commsPreviewLine({ preview: 'Use a < b when a > 0' })).toBe('Use a < b when a > 0');
   });
 
   it('groups channels by family', () => {

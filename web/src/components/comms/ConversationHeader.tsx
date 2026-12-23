@@ -6,7 +6,7 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
-import type { CommsPerson, CommsThread } from '@/lib/comms-people';
+import { timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
 import { shortAge, shortName, type Standing } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 import { channelIcon } from './channels';
@@ -187,6 +187,8 @@ export function ConversationHeader({
   );
 }
 
+const newestFirst = (a: CommsThread, b: CommsThread) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt);
+
 /** One tab per channel, and a menu for the conversations of a channel that has several. */
 export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
   threads: readonly CommsThread[];
@@ -201,7 +203,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
     return [...byChannel.entries()].map(([channel, list]) => ({ channel, list }));
   }, [threads]);
   const at = channels.findIndex(({ list }) => list.some(({ key }) => key === open.key));
-  const siblings = [...(channels[at]?.list ?? [])].sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''));
+  const siblings = [...(channels[at]?.list ?? [])].sort(newestFirst);
   if (channels.length < 2 && siblings.length < 2) return null;
 
   const nameOf = (thread: CommsThread) => thread.subject ?? (thread.entries.length === 0 ? 'New conversation' : 'No subject');
@@ -215,7 +217,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
           selectedIndex={Math.max(0, at)}
           onSelect={(index) => {
             const list = channels[index]?.list ?? [];
-            const target = list.find(({ next }) => next === 'you') ?? list.find(({ drafts }) => drafts.length > 0) ?? [...list].sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''))[0];
+            const target = list.find(({ next }) => next === 'you') ?? list.find(({ drafts }) => drafts.length > 0) ?? [...list].sort(newestFirst)[0];
             if (target && !list.some(({ key }) => key === open.key)) onOpen(target);
           }}
           className="-ml-1"

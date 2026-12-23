@@ -1,6 +1,6 @@
-import { isWaitingOnOperator, type CommsPerson } from '@dusk/shared';
+import type { CommsPerson } from '@dusk/shared';
 import { localClock, localDayKey } from '@/components/chat/grouping';
-import { waitingSinceOf, type CommsThread } from './comms-people';
+import { timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
 import type { CommsItem } from './types';
 
 /** The sentences of the Comms screen. One place, so the list, the conversation and the panel agree. */
@@ -54,6 +54,11 @@ function aheadWords(ms: number, nowMs: number): string {
   if (days < 7) return `on ${WEEKDAYS[new Date(ms).getDay()]} at ${clock}`;
   return `on ${dateOf(ms, nowMs)} at ${clock}`;
 }
+
+/** A moment that stands alone, as under a line: "3 hours ago", "Friday", "12 Dec". */
+export const momentWords = (iso: string | null | undefined, nowMs: number) => whenWords(iso, nowMs).replace(/^on /, '');
+
+export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The start of a stretch of time: "since 09:12", "since yesterday", "since Monday", "since 12 Dec". */
 export function sinceWords(iso: string | null | undefined, nowMs: number): string {
@@ -132,8 +137,20 @@ function restingLine(item: CommsItem | null, name: string, nowMs: number): strin
 /** What the page knows about a conversation beyond its data. */
 export interface StandingContext {
   status?: 'open' | 'archived' | 'gone';
-  /** When a reply went out from this page. */
+  /** When a reply went out from this page, and nobody wrote since. */
   answeredAt?: string | null;
+}
+
+/** How much older a wait has to be than the last message before a sentence names both. */
+const WAIT_APART_MS = HOUR;
+
+/** Since when they wait in this conversation. The list says the same when they wait nowhere else. */
+function waitStart(person: CommsPerson, thread: CommsThread): string | null {
+  const here = thread.entries.filter(({ conversation }) => conversation.next === 'you');
+  const everywhere = person.conversations.filter(({ next }) => next === 'you');
+  if (person.waitingSince && here.length === everywhere.length) return person.waitingSince;
+  const starts = here.map(({ conversation, item }) => (item && waitingSinceOf(item)) ?? conversation.lastActivityAt);
+  return starts.sort((a, b) => momentOf(a) - momentOf(b))[0] ?? null;
 }
 
 /** The line above the messages: whose turn it is in this conversation, and why. */
@@ -142,22 +159,24 @@ export function standingOf(
 ): Standing {
   const name = shortName(person);
   const newest = [...thread.entries].reverse();
-  const lastInbound = Math.max(0, ...newest.map(({ item }) => timeOf(item?.lastInboundAt) ?? 0));
-  if (answeredAt && (timeOf(answeredAt) ?? 0) >= lastInbound) {
-    return { turn: 'them', lead: 'Their turn', detail: `You answered ${whenWords(answeredAt, nowMs)}.` };
-  }
+  if (answeredAt) return { turn: 'them', lead: 'Their turn', detail: `You answered ${whenWords(answeredAt, nowMs)}.` };
   if (status === 'gone') return { turn: 'none', lead: 'Closed', detail: 'This is how it last looked.' };
   if (status === 'archived') {
     const at = newest[0]?.item?.updatedAt ?? thread.drafts[0]?.item?.updatedAt ?? thread.sent?.item?.updatedAt;
     return { turn: 'none', lead: 'Archived', detail: at ? `It was put away ${whenWords(at, nowMs)}.` : 'It was put away.' };
   }
-  const waiting = newest.find(({ item }) => item && isWaitingOnOperator(item))?.item;
   if (thread.next === 'you') {
-    const since = waiting ? waitingSinceOf(waiting) : thread.lastActivityAt;
-    const last = waiting?.messages?.filter((m) => !m.isOperator && m.external !== false).at(-1);
+    const waiting = newest.find(({ conversation }) => conversation.next === 'you');
+    const last = waiting?.item?.messages?.filter((message) => !message.isOperator && message.external !== false).at(-1);
+    const wroteAt = last?.sentAt ?? waiting?.item?.lastInboundAt ?? waiting?.conversation.lastActivityAt ?? thread.lastActivityAt;
     const who = person.kind === 'group' && last ? shortName({ kind: 'person', name: last.sender }) : name;
-    const drafted = thread.drafts.length > 0 ? ' An answer is drafted below.' : ' No answer yet.';
-    return { turn: 'you', lead: 'Your turn', detail: `${who} wrote ${whenWords(since, nowMs)}.${drafted}` };
+    const since = waitStart(person, thread);
+    const long = momentOf(wroteAt) - momentOf(since) >= WAIT_APART_MS && since ? ` ${sinceWords(since, nowMs)}` : '';
+    const drafted = thread.drafts.length > 0;
+    const answer = long
+      ? drafted ? `No answer${long}, one is drafted below.` : `No answer${long}.`
+      : drafted ? 'An answer is drafted below.' : 'No answer yet.';
+    return { turn: 'you', lead: 'Your turn', detail: `${who} wrote ${whenWords(wroteAt, nowMs)}. ${answer}` };
   }
   if (thread.next === 'draft') {
     const at = whenWords(thread.drafts[0]?.conversation.lastActivityAt, nowMs);
@@ -170,16 +189,15 @@ export function standingOf(
   return { turn: 'none', lead: 'Nothing open', detail: restingLine(item, name, nowMs) };
 }
 
-/** "Read 2 min ago", for the title line. */
+/** How fresh the messages are, for the title line: "Last checked 2 min ago". */
 export function readWords(iso: string | null | undefined, nowMs: number): string {
   const ms = timeOf(iso);
   // A server that has not read anything yet reports the start of the epoch
-  if (ms === null || ms < 946_684_800_000) return 'Not read yet';
+  if (ms === null || ms < 946_684_800_000) return 'Not checked yet';
   const ago = nowMs - ms;
-  if (ago < MINUTE) return 'Read just now';
-  if (ago < HOUR) return `Read ${Math.floor(ago / MINUTE)} min ago`;
-  const words = whenWords(iso, nowMs);
-  return `Read ${words}`;
+  if (ago < MINUTE) return 'Last checked just now';
+  if (ago < HOUR) return `Last checked ${Math.floor(ago / MINUTE)} min ago`;
+  return `Last checked ${whenWords(iso, nowMs)}`;
 }
 
 /** Where an answer goes, inside a sentence: "by email", "in WhatsApp". */
