@@ -9,7 +9,8 @@ import { cn } from '@/lib/utils';
 import {
   CHOICE_LABELS,
   choicesFor,
-  proposalLead,
+  proposalLine,
+  rowDue,
   type RowDraft,
   type RowModel,
   type RowStaleReason,
@@ -152,6 +153,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   }
 
   const choices = choicesFor(row);
+  const proposal = proposalLine(row);
+  const due = rowDue(row);
 
   return (
     <div
@@ -197,20 +200,20 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             data-proposal={row.proposal}
             className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)] [overflow-wrap:anywhere]"
           >
-            <span className="text-[var(--ink-tertiary)]">{proposalLead(row)}</span>
-            {row.hasDefault && (
+            <span className="text-[var(--ink-tertiary)]">{proposal.lead}</span>
+            {proposal.text && (
               <>
                 {' '}
-                <InlineMarkdown text={row.defaultAction} />
+                <InlineMarkdown text={proposal.text} />
               </>
             )}
-            {row.deadline && (
+            {due && (
               <span
                 data-decision-deadline
                 className="ml-2 inline-flex items-center gap-1 align-baseline text-[11.5px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]"
               >
                 <Clock size={11} className="inline" aria-hidden />
-                {row.deadline}
+                {due.label}
               </span>
             )}
           </p>

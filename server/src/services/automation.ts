@@ -5,7 +5,7 @@ import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../confi
 import { classifyStoredCommsItem, countsAsUserAnswer } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
-  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage, DashboardSnapshot,
+  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
 import { BRAND } from '@dusk/shared/brand';
@@ -195,7 +195,8 @@ export class AutomationService {
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
-    private readonly broadcast: () => DashboardSnapshot,
+    /** Says that a run may have changed what the open pages show. */
+    private readonly announce: () => void,
     /** Picks the subscription each run uses. Without it, runs use the saved one as it is. */
     private readonly planner?: MaintenancePlanner
   ) {
@@ -480,10 +481,11 @@ export class AutomationService {
       runs.push(await this.runOne(task, trigger, plan, basis));
     }
     this.store.reconcileWorkstreamsFromOpenCards();
+    this.announce();
     return {
       ok: runs.every((run) => run.status === 'ok'),
       summary: runs.map((run) => run.summary).join(' ') || 'No tasks enabled.',
-      settings: this.settings, runs, run: runs[0], snapshot: this.broadcast(),
+      settings: this.settings, runs, run: runs[0],
     };
   }
 
