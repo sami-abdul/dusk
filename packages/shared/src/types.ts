@@ -448,6 +448,20 @@ export interface DashboardSnapshot {
   };
 }
 
+// ---- Replies and decisions ----
+
+/** How a reply or a decision that did not go through answers, besides its status. */
+export interface ReplyFailure {
+  error: string;
+  /** Nothing is wrong with the reply itself. The same request, sent again a little later, may go through. */
+  repeat?: boolean;
+  /**
+   * The message went out and T3 did not say whether it has it. When a repeat leaves this out, nothing
+   * new is known about the tries before it.
+   */
+  mayHaveArrived?: boolean;
+}
+
 // ---- Live events (GET /api/events) ----
 
 /** Payload of each server-sent event, keyed by event name. */
