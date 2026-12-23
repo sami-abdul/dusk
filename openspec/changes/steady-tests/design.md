@@ -9,6 +9,14 @@ Two causes cover almost all of the slow ones:
 
 ## Decisions
 
+### History reads run inside the test process
+
+`readFixturesInProcess()` already did this for two files. It now runs before every server test, from `server/test/in-process-history.ts`. The stand-in script gets the same arguments, files and exit code as a process would.
+
+Only a plain node script runs this way, one that reads files and a database, writes its answer and ends. Everything else starts as a process, as it did: a shell script, a missing file, a folder, a file that may not be run, a query no program can be given, and a script that waits, starts a program or requires anything else. The list says what may run inside, not what may not, so a new kind of script gets a process. A test about the process itself calls `readFixturesAsProcesses()`, and `in-process-reader.test.ts` compares the two ways of reading. A test file that answers the reads with a spy of its own keeps it.
+
+Rejected: a small compiled stand-in. It would need building on every computer, and the tests' scripts differ.
+
 ### The 502 where 504 was expected was the test
 
 The "Round 10" test ran past its five seconds. The runner reports that and starts the next test, but the first one's code keeps running. It then restored the stand-in for sending, and used up an answer the next test had queued. The next test's message went to the real send function, which found no command and answered 502.

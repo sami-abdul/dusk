@@ -1,14 +1,22 @@
 // Shared by the T3 collector, cached decision validation and the browser.
 const REFERENCE_ONLY = /^(?:(?:use|take|follow|apply|do|go\s+with|pick|choose|select|keep|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|default)\s+){0,2}(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|(?:options?|choices?|items?|steps?|proposals?|recommendations?|actions?|plans?|changes?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i;
 
+/** The line in lower case, without "please" and "I will" before the action. */
+const bareAction = (text: string) =>
+  text.toLowerCase().replace(/\s+/g, ' ').replace(/’/g, "'")
+    .replace(/^(?:(?:please|kindly)\s+)+/, '')
+    .replace(/^(?:(?:(?:i|we)(?:'ll|'m|'re| will| shall| am| are)|(?:the )?agent(?:'s| is| will)|will|shall)\s+)(?:just\s+|simply\s+|only\s+)?/, '')
+    .replace(/^(?:(?:please|kindly)\s+)+/, '');
+
+/** True for a line that only points at defaults written elsewhere, such as "use the defaults above". */
+export const pointsToOtherDefaults = (raw: string | null | undefined): boolean =>
+  REFERENCE_ONLY.test(bareAction(raw?.trim() ?? ''));
+
 /** Return only a concrete proposal. Preserve its original text for exact approval checks. */
 export function proposedDefaultAction(raw: string | null | undefined): string {
   const text = raw?.trim() ?? '';
   if (!text) return '';
-  const action = text.toLowerCase().replace(/\s+/g, ' ').replace(/’/g, "'")
-    .replace(/^(?:(?:please|kindly)\s+)+/, '')
-    .replace(/^(?:(?:(?:i|we)(?:'ll|'m|'re| will| shall| am| are)|(?:the )?agent(?:'s| is| will)|will|shall)\s+)(?:just\s+|simply\s+|only\s+)?/, '')
-    .replace(/^(?:(?:please|kindly)\s+)+/, '');
+  const action = bareAction(text);
   if (
     /^(?:none(?!\s+(?:but|except|other\s+than)\b)|nothing(?!\s+(?:but|except|other\s+than)\b)|n\s*\/\s*a|not applicable|no[- ]?op|tbd|to\s+be\s+(?:decided|determined)|undecided|no (?:default|(?:further |additional |more )?(?:actions?|changes?))|take no (?:further |additional |other )?action|make no (?:further |additional |other )?changes?|do nothing)\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:wait(?:ing)?|await(?:ing)?)\b/.test(action) ||
@@ -22,6 +30,43 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
     REFERENCE_ONLY.test(action)
   ) return '';
   return text;
+}
+
+// "Wait", "none", "I will hold", "do nothing": what follows is group 1.
+const WAITING =
+  /^(?:(?:please|kindly|just|simply|i|we|the|agent|will|shall|am|are|is|i'll|we'll|i'm|we're)\s+)*(?:wait|waits|waiting|await|awaiting|hold|holds|holding|pause|pausing|stop|stops|stopping|none|nothing|no default|n\s*\/\s*a|not applicable|no[- ]?op|tbd|undecided|do nothing|keep|leave|stay|remain|not|do not|don't|won't)(?![\w-])(.*)$/i;
+const ONLY_WAITS = /\b(?:you|your|operator|i hear|further notice|for now)\b/i;
+const NAMES_A_TIME = /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight|then)\b/i;
+const BEFORE_A_REASON = /[,.;:]\s+(?:(?:because|since|as)\s+)?|\s+[\u2013\u2014-]+\s+(?:because\s+)?|\s+\((?:because\s+)?|\s+(?:because|since)\s+/i;
+// "I use the small plan" is something the agent does. "I cannot do this without you" is why it waits.
+const GOES_ON = /^(?:and|then|until|till|or|otherwise|unless|if)\b/i;
+const AGENT_ACTS =
+  /\bthen\s+I\b|\b(?:I|[Ww]e)(?:['\u2019](?:ll|m|re))?\s+(?!(?:can|could|do|did|will|would|am|are|is)(?:\s+not|n['\u2019]t)\b|(?:cannot|won['\u2019]t|not|need|have|had|lack|am|are|was|were)\b)[a-z]/;
+
+export interface DefaultNote {
+  /** True when `text` is why the agent waits. False when it is what the agent does by itself. */
+  waits: boolean;
+  text: string;
+}
+
+/**
+ * What a default line says when it proposes no action: the reason in "wait, because a sent message
+ * cannot be taken back", or the whole line when it is more than waiting ("wait until 18:00, then
+ * use the small plan"). Null for a proposal, and for a bare "wait" or "none".
+ */
+export function readDefaultNote(raw: string | null | undefined): DefaultNote | null {
+  const text = raw?.replace(/\s+/g, ' ').trim() ?? '';
+  if (!text || proposedDefaultAction(text)) return null;
+  const own = { waits: false, text };
+  const cut = text.match(BEFORE_A_REASON);
+  const after = text.slice(0, cut?.index).replace(/[\u2018\u2019]/g, "'").match(WAITING)?.[1].trim();
+  if (after === undefined || NAMES_A_TIME.test(after)) return own;
+  if (after.split(' ').length > 2 && !ONLY_WAITS.test(after)) return own;
+  if (!cut) return null;
+  const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /[\s.)]+$/ : /[\s.]+$/, '');
+  if (!reason) return null;
+  const explained = /\b(?:because|since|as)\s+$/i.test(cut[0]);
+  return !explained && (GOES_ON.test(reason) || AGENT_ACTS.test(reason)) ? own : { waits: true, text: reason };
 }
 
 const SUBORDINATE_CONDITION_PREFIX =

@@ -4,15 +4,24 @@ import { AlertCircle, CheckCheck } from 'lucide-react';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
+import {
+  lastShown,
+  listPlaces,
+  openCardFor,
+  recallList,
+  rememberList,
+  revealQueueRow,
+} from '@/components/inbox/queue-place';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
 import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
 import {
-  consumeChunkReloadCardId,
   peekChunkReloadCardId,
+  persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
+import type { Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -46,6 +55,11 @@ interface InboxViewProps {
 }
 
 const BATCH_CHUNK = 200;
+
+/** The tab a card is listed in. */
+function tabOf(card: InboxCard): QueueStatusTab {
+  return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
+}
 
 const EMPTY_COPY: Record<QueueStatusTab, { title: string; line: string }> = {
   open: { title: "You're caught up", line: 'Nothing waits on your decision right now.' },
@@ -203,46 +217,6 @@ export async function executeBatchUndoWithToast(args: {
 }
 
 /**
- * Scrolls the newly selected `[data-queue-row]` into view with `block: 'nearest'` and,
- * when keyboard focus is currently on a queue row or inside the queue list (never inside
- * a text input/textarea/select/contentEditable), moves focus cleanly to the selected row
- * so pressing Enter stays on the newly selected card.
- */
-export function syncQueueRowAfterKeyboardStep(
-  cardId: string,
-  container: ParentNode | null = typeof document !== 'undefined' ? document : null
-): boolean {
-  if (!container || typeof document === 'undefined') return false;
-  const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-queue-row]'));
-  const targetRow = rows.find((el) => el.getAttribute('data-card-id') === cardId) ?? null;
-  if (!targetRow) return false;
-  if (typeof targetRow.scrollIntoView === 'function') {
-    targetRow.scrollIntoView({ block: 'nearest' });
-  }
-  const activeEl = document.activeElement;
-  if (activeEl && typeof (activeEl as Element).closest === 'function') {
-    const el = activeEl as Element;
-    const isTyping =
-      (typeof Element !== 'undefined' && isTypingTarget(el)) ||
-      Boolean((el as HTMLElement).isContentEditable) ||
-      Boolean(el.closest('input, textarea, select, [contenteditable]'));
-    if (!isTyping) {
-      const inQueueRow = Boolean(el.closest('[data-queue-row]'));
-      const inQueueList = Boolean(el.closest('[data-inbox-queue]'));
-      if (
-        inQueueRow ||
-        (inQueueList && !el.closest('[role="tablist"], [data-batch-bar], [data-select-toggle]'))
-      ) {
-        if (typeof targetRow.focus === 'function') {
-          targetRow.focus({ preventScroll: true });
-        }
-      }
-    }
-  }
-  return true;
-}
-
-/**
  * Handles `j`/`k`/`ArrowDown`/`ArrowUp` queue stepping while preserving normal text entry
  * inside inputs, textareas, selects, and contentEditable elements.
  */
@@ -296,7 +270,7 @@ export function handleInboxQueueNavigationKey(args: {
       : (index + step + cards.length) % cards.length;
   const next = cards[nextIndex];
   onSelectCard(next.id);
-  const synced = syncQueueRowAfterKeyboardStep(next.id, container);
+  const synced = revealQueueRow(next.id, container);
   return { selectedId: next.id, synced };
 }
 
@@ -440,6 +414,17 @@ export function findReplacementCard(
   return matches.length === 1 ? matches[0] : null;
 }
 
+/**
+ * The card a link names. A failed run alerts once, maybe before the agent's own report on it arrives.
+ * That report then has a card of its own in place of the one the alert names, so the link opens it.
+ */
+function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
+  return cards.find((c) => c.id === id) ?? cards.find((c) => {
+    const run = (c.metadata?.environment as Source | undefined)?.runId;
+    return run !== undefined && id === `${c.threadId}/failed:${run}`;
+  });
+}
+
 export function InboxView({
   snapshot,
   workspaceFilter,
@@ -460,31 +445,32 @@ export function InboxView({
   onOpenComms,
   onOpenConnectors,
 }: InboxViewProps) {
-  const [restoredReloadCardId, setRestoredReloadCardId] = useState<string | null>(() =>
-    !selectedCardId && !jumpRequest ? peekChunkReloadCardId() : null
-  );
+  // After a reload the card that was on the screen opens again, in its tab. Not when the workspace was
+  // changed in another view since: a phone would then show a card nobody opened.
+  const [reloadedCardId, setReloadedCardId] = useState(() => {
+    const id = selectedCardId || jumpRequest ? null : peekChunkReloadCardId();
+    const card = id ? linkedCard(snapshot.cards, id) : undefined;
+    return card && (workspaceFilter === 'all' || card.workspace === workspaceFilter) ? card.id : null;
+  });
   const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
-    if (!selectedCardId && !jumpRequest) {
-      const savedId = peekChunkReloadCardId();
-      const match = savedId ? snapshot.cards.find((c) => c.id === savedId) : undefined;
-      if (match) {
-        return match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed';
-      }
-    }
-    return 'open';
+    // Back from another view, or after a reload, the tab stays as it was, also when the open card was
+    // closed meanwhile. One that came back to Open takes the tab with it, as it does on the screen.
+    const card = jumpRequest
+      ? linkedCard(snapshot.cards, jumpRequest.cardId)
+      : snapshot.cards.find((c) => c.id === reloadedCardId);
+    const { tab } = recallList();
+    const left = tab === 'open' || tab === 'later' || tab === 'closed' ? tab : null;
+    if (card && (jumpRequest || !left || card.status === 'open')) return tabOf(card);
+    return left ?? 'open';
   });
   const [queueQuery, setQueueQuery] = useState('');
   const [threadFilter, setThreadFilter] = useState<{ threadId: string; title: string } | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(() => {
-    if (!selectedCardId && !jumpRequest) {
-      const savedId = peekChunkReloadCardId();
-      return Boolean(savedId && snapshot.cards.some((c) => c.id === savedId));
-    }
-    return false;
-  });
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(() =>
+    snapshot.cards.some((c) => c.id === reloadedCardId && tabOf(c) === statusTab)
+  );
   const [missingJumpCardId, setMissingJumpCardId] = useState<string | null>(null);
   const [isLargeViewport, setIsLargeViewport] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -492,7 +478,6 @@ export function InboxView({
       : true
   );
   const rootRef = useRef<HTMLDivElement>(null);
-  const pendingKeyboardSyncIdRef = useRef<string | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -519,14 +504,13 @@ export function InboxView({
 
   const statusScopedCards = useMemo(() => {
     const matches = snapshot.cards.filter((c) => {
-      if (selectMode && c.metadata?.environment) return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
       if (statusTab === 'open') return c.status === 'open';
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
     return statusTab === 'open' ? sortOpenCards(matches, nowMs) : matches;
-  }, [snapshot.cards, statusTab, workspaceFilter, nowMs, selectMode]);
+  }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
 
   const threadCardCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -545,6 +529,8 @@ export function InboxView({
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
+      // A linked machine's card cannot be ticked. Only its row goes: the card stays open, with the reply in it.
+      if (selectMode && c.metadata?.environment) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (q) {
         const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
@@ -562,7 +548,7 @@ export function InboxView({
       }
       return true;
     });
-  }, [statusScopedCards, threadFilter, queueQuery, trackerById]);
+  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode]);
 
   const openSections = useMemo(
     () => (statusTab === 'open' ? groupOpenCards(filteredCards, nowMs) : null),
@@ -684,117 +670,86 @@ export function InboxView({
     [batchBusy, selectedVisibleIds, filteredCards, onSnapshot]
   );
 
-  // The status tab follows the card only on an explicit jump from outside the queue:
-  // a deep link, a push notification, the command palette or Workstreams.
+  // A phone shows either the list or the card.
+  const cardShown = isLargeViewport || mobileDetailOpen;
+
+  // The tab follows the open card when something outside the queue leads to it, such as a link, a
+  // notification, the command palette or Workstreams, and when the card comes back to Open in front
+  // of the person: they reopened it, or its time has come. Not while they tick cards, which another
+  // tab would clear.
+  const chosenCard = jumpRequest
+    ? linkedCard(snapshot.cards, jumpRequest.cardId)
+    : snapshot.cards.find((c) => c.id === selectedCardId);
+  if (
+    chosenCard &&
+    tabOf(chosenCard) !== statusTab &&
+    (jumpRequest || (cardShown && !selectMode && chosenCard.status === 'open'))
+  ) {
+    setStatusTab(tabOf(chosenCard));
+  }
+
+  const placeKey = `${statusTab}|${workspaceFilter}`;
+  // Back in a workspace, its own open card counts, also when the list holds the one opened elsewhere,
+  // and also when the workspace was changed in another view.
+  const backInWorkspace = !jumpRequest && lastShown.workspace !== workspaceFilter && listPlaces.has(placeKey);
+  useEffect(() => {
+    lastShown.workspace = workspaceFilter;
+  }, [workspaceFilter]);
+  const activeCard = missingJumpCardId
+    ? null
+    : openCardFor({
+        listed: filteredCards,
+        tab: statusScopedCards,
+        chosenId: backInWorkspace ? null : (chosenCard?.id ?? reloadedCardId),
+        place: listPlaces.get(placeKey),
+        // The agent's report on a failed run takes the place of the card the run had before it.
+        replacementFor: (gone, place) =>
+          linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
+      });
+
+  useEffect(() => {
+    if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
+  }, [placeKey, statusScopedCards, activeCard]);
+
   const handledJumpNonceRef = useRef<number | null>(null);
-  const pendingJumpCardIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
     handledJumpNonceRef.current = jumpRequest.nonce;
-    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
-    if (!match) {
-      pendingJumpCardIdRef.current = null;
+    setMobileDetailOpen(true);
+    if (chosenCard) {
+      setMissingJumpCardId(null);
+      if (!filteredCards.some((c) => c.id === chosenCard.id)) {
+        setQueueQuery('');
+        setThreadFilter(null);
+      }
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      onSelectCard(chosenCard.id);
+    } else {
       setMissingJumpCardId(jumpRequest.cardId);
-      setMobileDetailOpen(true);
       onSelectCard(null);
       toast.warning('Card not found', {
         description: 'That link points to a card that was removed or is no longer available.',
       });
-      onJumpHandled?.();
-      return;
     }
-    setMissingJumpCardId(null);
-    const targetTab: QueueStatusTab = match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed';
-    const alreadyVisible =
-      targetTab === statusTab && !queueQuery && !threadFilter && filteredCards.some((c) => c.id === match.id);
-    pendingJumpCardIdRef.current = alreadyVisible ? null : match.id;
-    setStatusTab(targetTab);
-    setQueueQuery('');
-    setThreadFilter(null);
-    setSelectMode(false);
-    setSelectedIds(new Set());
-    setRestoredReloadCardId(null);
-    setMobileDetailOpen(true);
-    setActiveChunkRecoveryCardId(match.id);
-    onSelectCard(match.id);
     onJumpHandled?.();
-  }, [jumpRequest, snapshot.cards, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
-
-  const lastActiveCardRef = useRef<InboxCard | null>(null);
-  const prevFilteredIdsRef = useRef<Set<string>>(new Set());
-
-  const activeCard: InboxCard | null = useMemo(() => {
-    if (missingJumpCardId) return null;
-    if (filteredCards.length === 0) return null;
-    if (pendingJumpCardIdRef.current) {
-      const pendingMatch = filteredCards.find((c) => c.id === pendingJumpCardIdRef.current);
-      if (pendingMatch) return pendingMatch;
-    }
-    if (selectedCardId) {
-      const direct = filteredCards.find((c) => c.id === selectedCardId);
-      if (direct) return direct;
-      const prevCard =
-        lastActiveCardRef.current?.id === selectedCardId
-          ? lastActiveCardRef.current
-          : snapshot.cards.find((c) => c.id === selectedCardId) ?? null;
-      if (prevCard) {
-        const replacement = findReplacementCard(prevCard, filteredCards, prevFilteredIdsRef.current);
-        if (replacement) return replacement;
-      }
-      return filteredCards[0];
-    }
-    if (restoredReloadCardId) {
-      const restoredMatch = filteredCards.find((c) => c.id === restoredReloadCardId);
-      if (restoredMatch) return restoredMatch;
-    }
-    return filteredCards[0];
-  }, [filteredCards, selectedCardId, restoredReloadCardId, missingJumpCardId, snapshot.cards]);
+  }, [jumpRequest, chosenCard, filteredCards, onSelectCard, onJumpHandled]);
 
   useEffect(() => {
-    lastActiveCardRef.current = activeCard;
-    prevFilteredIdsRef.current = new Set(filteredCards.map((c) => c.id));
-  }, [activeCard, filteredCards]);
+    if (jumpRequest || missingJumpCardId) return;
+    setReloadedCardId(null);
+    const openId = activeCard?.id ?? null;
+    if (openId !== selectedCardId) onSelectCard(openId);
+  }, [jumpRequest, missingJumpCardId, activeCard, selectedCardId, onSelectCard]);
 
+  // Kept for a reload: the tab, and the card when it is on the screen.
+  useEffect(() => rememberList({ tab: statusTab }), [statusTab]);
+  const cardOnScreenId = cardShown && activeCard ? activeCard.id : null;
   useEffect(() => {
-    if (jumpRequest) {
-      consumeChunkReloadCardId();
-      return;
-    }
-    if (!restoredReloadCardId) return;
-    consumeChunkReloadCardId();
-    if (
-      selectedCardId === restoredReloadCardId ||
-      !snapshot.cards.some((c) => c.id === restoredReloadCardId)
-    ) {
-      setRestoredReloadCardId(null);
-    }
-  }, [restoredReloadCardId, selectedCardId, snapshot.cards, jumpRequest]);
-
-  useEffect(() => {
-    setActiveChunkRecoveryCardId(activeCard?.id ?? null);
-  }, [activeCard?.id]);
-
+    setActiveChunkRecoveryCardId(cardOnScreenId);
+    persistChunkReloadCardId(cardOnScreenId);
+  }, [cardOnScreenId]);
   useEffect(() => () => setActiveChunkRecoveryCardId(null), []);
-
-  useEffect(() => {
-    if (missingJumpCardId) return;
-    const pendingId = pendingJumpCardIdRef.current;
-    if (pendingId) {
-      if (filteredCards.some((c) => c.id === pendingId)) {
-        pendingJumpCardIdRef.current = null;
-        if (selectedCardId !== pendingId) onSelectCard(pendingId);
-        return;
-      }
-      // Wait for the tab switch to commit before falling back, unless the card is gone.
-      if (snapshot.cards.some((c) => c.id === pendingId)) return;
-      pendingJumpCardIdRef.current = null;
-    }
-    if (activeCard && activeCard.id !== selectedCardId) {
-      onSelectCard(activeCard.id);
-    } else if (!activeCard && selectedCardId !== null) {
-      onSelectCard(null);
-    }
-  }, [activeCard, filteredCards, selectedCardId, snapshot.cards, onSelectCard, missingJumpCardId]);
 
   // Leaving the view would drop a batch selection, attached files or an edited draft.
   const busy = selectMode || detailBusy;
@@ -823,34 +778,21 @@ export function InboxView({
         return;
       }
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
-      const result = handleInboxQueueNavigationKey({
+      handleInboxQueueNavigationKey({
         event,
         cards: filteredCards,
         activeCardId: activeCard?.id ?? null,
         selectMode,
         container: rootRef.current,
         onSelectCard: (nextId) => {
-          pendingJumpCardIdRef.current = null;
           setMissingJumpCardId(null);
-          setRestoredReloadCardId(null);
-          setActiveChunkRecoveryCardId(nextId);
           onSelectCard(nextId);
         },
       });
-      if (result.selectedId) {
-        pendingKeyboardSyncIdRef.current = result.synced ? null : result.selectedId;
-      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteOpen, selectMode, filteredCards, activeCard, onSelectCard]);
-
-  useEffect(() => {
-    const targetId = pendingKeyboardSyncIdRef.current;
-    if (!targetId || activeCard?.id !== targetId) return;
-    pendingKeyboardSyncIdRef.current = null;
-    syncQueueRowAfterKeyboardStep(targetId, rootRef.current);
-  }, [activeCard?.id]);
 
   const showWorkspace = workspaceFilter === 'all';
   const coverageIncomplete = Boolean(
@@ -879,11 +821,11 @@ export function InboxView({
       )}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <InboxQueue
-        hiddenOnMobile={mobileDetailOpen}
+        hiddenOnMobile={mobileDetailOpen && !isLargeViewport}
+        placeKey={placeKey}
         statusTab={statusTab}
         onStatusTab={(tab) => {
           setMissingJumpCardId(null);
-          setRestoredReloadCardId(null);
           setStatusTab(tab);
           onSelectCard(null);
         }}
@@ -908,10 +850,7 @@ export function InboxView({
         onSelectAll={(all) => setSelectedIds(all ? new Set(filteredCards.map((c) => c.id)) : new Set())}
         onBatch={(status, opts) => void handleBatchStatus(status, opts)}
         onOpenCard={(id) => {
-          pendingJumpCardIdRef.current = null;
           setMissingJumpCardId(null);
-          setRestoredReloadCardId(null);
-          setActiveChunkRecoveryCardId(id);
           onSelectCard(id);
           setMobileDetailOpen(true);
         }}
@@ -939,6 +878,7 @@ export function InboxView({
                 variant="secondary"
                 onClick={() => {
                   setMissingJumpCardId(null);
+                  setStatusTab('open');
                   setMobileDetailOpen(false);
                 }}
               >
@@ -964,7 +904,7 @@ export function InboxView({
                 current?.threadId === threadId ? null : { threadId, title: activeCard.threadTitle ?? 'Thread' }
               );
             }}
-            keysEnabled={!paletteOpen && !selectMode && (isLargeViewport || mobileDetailOpen)}
+            keysEnabled={!paletteOpen && !selectMode && cardShown}
             onSnapshot={onSnapshot}
             onOpenHealth={onOpenHealth}
             onOpenTidyingPlan={onOpenTidyingPlan}

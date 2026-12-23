@@ -1,6 +1,8 @@
-import type {
-  ConnectMethod, ConnectRequest, ConnectorAuthMode, ConnectorSetupResponse, ConnectorSetupService,
-  MachineCheckMcpFinding, MachineCheckPlanItem, MachineCheckResult, MachineCheckSourceResult,
+import os from 'node:os';
+import {
+  toolState, type ConnectMethod, type ConnectRequest, type ConnectorAuthMode, type ConnectorSetupResponse,
+  type ConnectorSetupService, type DuskComputer, type MachineCheckResult, type MachineCheckSourceResult,
+  type ToolIntake,
 } from '@dusk/shared/types';
 import { BRAND } from '@dusk/shared/brand';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
@@ -16,27 +18,25 @@ import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 
 /**
- * Setup's tools screen: the machine check the user starts, the list of services, and connecting
- * one on the spot. The check keeps names, logins and which service each MCP server points at, in
- * memory only. Keys are checked with one read request before they are stored.
+ * The list of tools: the scan of this computer, where each tool stands, and connecting one on the
+ * spot. The scan keeps names, logins and which tool each MCP entry points at, in memory only. Keys
+ * are checked with one read request before they are stored.
  */
-
-/** What this device's T3 said about the MCP servers in the user's agent apps. */
-export type T3AgentMcpAnswer =
-  | { state: 'ok'; servers: { name: string; host: string | null; agents: string[] }[] }
-  | { state: 'unpaired' | 'offline' | 'refused' };
 
 export interface ConnectorSetupDeps {
   connectorStore: ConnectorStore;
   tokenStore: EncryptedTokenStore;
   oauthManager: OAuthPkceManager;
   probeTransport: HealthProbeTransport;
-  /** This device's T3. Absent in tests and before the environments are wired. */
-  t3?: { agentMcpServers(): Promise<T3AgentMcpAnswer>; online(): boolean };
   /** Whether Dusk's own `linear.env` or `plane.env` holds a key. Never the key itself. */
   settingsFileHasKey?: (serviceId: 'linear' | 'plane') => boolean;
+  /** Whether Dusk can read with that key as it is. Plane also needs an address and a workspace. */
+  settingsFileUsable?: (serviceId: 'linear' | 'plane') => boolean;
   ghSignIn?: () => Promise<GhSignIn>;
   readAgentFiles?: () => AgentMcpFile[];
+  /** What came in from a connected tool, or `refused` when it turned down the key Dusk reads with. */
+  read?: (connectorId: string) => ToolIntake | 'refused' | null;
+  computer?: () => DuskComputer;
   now?: () => number;
 }
 
@@ -54,140 +54,84 @@ type SettingsFileService = (typeof SETTINGS_FILE_SERVICES)[number];
 const isSettingsFileService = (id: string): id is SettingsFileService => (SETTINGS_FILE_SERVICES as readonly string[]).includes(id);
 
 const CHECK_TIMEOUT_MS = 8_000;
+/** A page that lists tools asks for a new scan once the last one is older than this. */
+const SCAN_FRESH_MS = 5 * 60_000;
 
-export const MACHINE_CHECK_PLAN: readonly MachineCheckPlanItem[] = [
-  {
-    source: 'gh_cli',
-    label: 'GitHub CLI',
-    detail: 'Runs gh auth status to see which account is signed in. The token stays where it is.',
-  },
-  {
-    source: 't3',
-    label: 'Your agents in T3',
-    detail: 'Asks the T3 on this device which MCP servers your agents use.',
-  },
-  {
-    source: 'agent_files',
-    label: 'Agent app settings',
-    detail: 'Reads the MCP server names in the settings of Claude Code, Codex, Cursor and Claude Desktop. Keys and tokens in them are skipped.',
-  },
-  {
-    source: 'settings_files',
-    label: 'Settings files',
-    detail: 'Checks whether linear.env or plane.env has a key in it.',
-  },
-];
+/** The last scan. The login and the apps reach a page only through the tools they belong to. */
+interface Scan extends MachineCheckResult {
+  ghLogin: string | null;
+  /** The agent apps that use each tool, by its id. */
+  usedBy: ReadonlyMap<string, readonly string[]>;
+}
+
+/** macOS adds `.local` to the name the person gave the computer. */
+const thisComputer = (): DuskComputer => ({
+  name: os.hostname().replace(/\.local$/i, '').slice(0, 64),
+  mac: process.platform === 'darwin',
+});
+
+function ghResult(gh: GhSignIn): MachineCheckSourceResult {
+  const place = { source: 'gh_cli', label: 'GitHub CLI' } as const;
+  if (gh.login) return { ...place, state: 'found', summary: `Signed in as ${gh.login}` };
+  if (gh.unknown) return { ...place, state: 'failed', summary: 'Did not answer' };
+  return { ...place, state: 'none', summary: gh.installed ? 'Not signed in' : 'Not installed' };
+}
+
+const toolName = (id: string) => getConnectorCatalogEntry(id)?.name ?? id;
+
+/** What an agent app's settings name: the tools Dusk can connect, and how many others. */
+function agentWords(file: AgentMcpFile, tools: string[], others: number): Pick<MachineCheckSourceResult, 'state' | 'summary'> {
+  if (file.state === 'unreadable') return { state: 'failed', summary: 'Its settings could not be read' };
+  if (tools.length === 0) {
+    return { state: 'none', summary: others > 0 ? `Uses ${others} ${others === 1 ? 'tool' : 'tools'} ${BRAND.name} does not connect to` : 'No tools set up' };
+  }
+  const names = others > 0 ? [...tools, `${others} more`] : tools;
+  return { state: 'found', summary: `Uses ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ` : ''}${names[names.length - 1]}` };
+}
 
 export class ConnectorSetup {
-  private last: MachineCheckResult | null = null;
+  private last: Scan | null = null;
+  private scanning: Promise<void> | null = null;
   private readonly now: () => number;
 
   constructor(private readonly deps: ConnectorSetupDeps) {
     this.now = deps.now ?? Date.now;
   }
 
-  lastCheck() {
-    return this.last;
+  /** Looks for tools on this computer. Pages that ask at the same time share one scan. */
+  scan(): Promise<void> {
+    this.scanning ??= this.look().finally(() => {
+      this.scanning = null;
+    });
+    return this.scanning;
   }
 
-  /** Runs the check. Only a request that carries the user's consent reaches this. */
-  async runCheck(): Promise<MachineCheckResult> {
-    const sources: MachineCheckSourceResult[] = [];
-    const mcp = new Map<string, MachineCheckMcpFinding>();
-    const add = (name: string, serviceId: string | null, agents: string[]) => {
-      const key = name.toLowerCase();
-      const found = mcp.get(key) ?? { name, serviceId, usedBy: [] };
-      found.serviceId ??= serviceId;
-      found.usedBy = [...new Set([...found.usedBy, ...agents])].slice(0, 8);
-      mcp.set(key, found);
-    };
-
-    // GitHub CLI
-    const gh = await (this.deps.ghSignIn ?? (() => ghSignIn()))().catch(() => ({ installed: false, login: null }));
-    sources.push({
-      source: 'gh_cli',
-      label: 'GitHub CLI',
-      state: gh.login ? 'found' : gh.installed ? 'none' : 'unavailable',
-      summary: gh.login
-        ? `Signed in as ${gh.login}.`
-        : gh.installed
-          ? 'Installed, but not signed in.'
-          : 'Not installed on this machine.',
-    });
-
-    // T3
-    const t3 = this.deps.t3
-      ? await Promise.race([
-          this.deps.t3.agentMcpServers().catch((): T3AgentMcpAnswer => ({ state: 'refused' })),
-          new Promise<T3AgentMcpAnswer>((resolve) => setTimeout(() => resolve({ state: 'offline' }), CHECK_TIMEOUT_MS).unref()),
-        ])
-      : ({ state: 'unpaired' } as const);
-    if (t3.state === 'ok') {
-      for (const server of t3.servers) add(server.name, matchService(server.name, server.host), server.agents);
-      sources.push({
-        source: 't3',
-        label: 'Your agents in T3',
-        state: t3.servers.length > 0 ? 'found' : 'none',
-        summary: t3.servers.length > 0
-          ? `T3 lists ${t3.servers.length} MCP ${t3.servers.length === 1 ? 'server' : 'servers'} in your agents.`
-          : 'T3 lists no MCP servers in your agents.',
-      });
-    } else {
-      sources.push({
-        source: 't3',
-        label: 'Your agents in T3',
-        state: 'unavailable',
-        summary:
-          t3.state === 'unpaired'
-            ? `${BRAND.name} is not paired with T3 on this machine yet, so it could not ask. Pair on the Connect your T3 step.`
-            : t3.state === 'offline'
-              ? `T3 on this machine did not answer, so ${BRAND.name} could not ask.`
-              : `T3 did not let ${BRAND.name} read this list.`,
-      });
-    }
-
-    // Agent app files
+  private async look(): Promise<void> {
+    const gh = await this.ghSignIn();
     let files: AgentMcpFile[] = [];
     try {
       files = (this.deps.readAgentFiles ?? (() => readAgentMcpFiles()))();
     } catch {
       files = [];
     }
-    const readFiles = files.filter((file) => file.state === 'found');
-    for (const file of readFiles) {
-      for (const server of file.servers) add(server.name, matchService(server.name, server.host, server.hints), [file.agent]);
+    const usedBy = new Map<string, string[]>();
+    const sources = [ghResult(gh)];
+    for (const file of files) {
+      const ids = file.servers.map((server) => matchService(server.name, server.host, server.hints));
+      // A tool this install cannot connect is not on the list, so it is not named here either.
+      const tools = SETUP_SERVICE_ORDER.filter((id) => ids.includes(id) && this.offered(id));
+      for (const id of tools) usedBy.set(id, [...(usedBy.get(id) ?? []), file.agent]);
+      const others = ids.filter((id) => !id || !(tools as readonly string[]).includes(id)).length;
+      sources.push({ source: 'agent_app', label: file.agent, ...agentWords(file, tools.map(toolName), others) });
     }
-    const fileServers = readFiles.reduce((sum, file) => sum + file.servers.length, 0);
-    sources.push({
-      source: 'agent_files',
-      label: 'Agent app settings',
-      state: fileServers > 0 ? 'found' : readFiles.length > 0 ? 'none' : 'unavailable',
-      summary:
-        readFiles.length === 0
-          ? 'None of these apps has MCP settings on this machine.'
-          : `Read ${readFiles.map((file) => file.agent).join(', ')}: ${fileServers} MCP ${fileServers === 1 ? 'server' : 'servers'}.`,
-    });
+    // No answer is not a sign-out, so the login the scan before found is still offered.
+    const ghLogin = gh.login ?? (gh.unknown ? (this.last?.ghLogin ?? null) : null);
+    this.last = { checkedAt: new Date(this.now()).toISOString(), sources, ghLogin, usedBy };
+  }
 
-    // Dusk's own settings files
-    const settingsFileServices = SETTINGS_FILE_SERVICES.filter((id) => this.settingsFileHasKey(id));
-    sources.push({
-      source: 'settings_files',
-      label: 'Settings files',
-      state: settingsFileServices.length > 0 ? 'found' : 'none',
-      summary:
-        settingsFileServices.length > 0
-          ? `Found a key for ${settingsFileServices.map((id) => getConnectorCatalogEntry(id)?.name ?? id).join(' and ')}.`
-          : 'No key in linear.env or plane.env.',
-    });
-
-    this.last = {
-      checkedAt: new Date(this.now()).toISOString(),
-      sources,
-      ghLogin: gh.login,
-      mcpServers: [...mcp.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 200),
-      settingsFileServices: [...settingsFileServices],
-    };
-    return this.last;
+  /** What `gh` says about its sign-in. An answer that cannot be read is not a sign-out. */
+  private ghSignIn(): Promise<GhSignIn> {
+    return (this.deps.ghSignIn ?? (() => ghSignIn()))().catch(() => ({ installed: true, login: null, unknown: true }));
   }
 
   private settingsFileHasKey(id: SettingsFileService) {
@@ -198,15 +142,25 @@ export class ConnectorSetup {
     }
   }
 
-  /** The methods a service can be connected with on this host now, best first. */
+  private settingsFileReady(id: SettingsFileService) {
+    return this.settingsFileHasKey(id) && (this.deps.settingsFileUsable?.(id) ?? true);
+  }
+
+  /** The ways a tool can be connected on this computer now, best first. */
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
     if (id === 'github' && this.last?.ghLogin) methods.push('gh_cli');
-    // Only what the check the user started found: the settings files are not read before it.
-    if (isSettingsFileService(id) && this.last?.settingsFileServices.includes(id)) methods.push('settings_file');
+    if (isSettingsFileService(id) && this.settingsFileReady(id)) methods.push('settings_file');
     if (apiKeyService(id)) methods.push('api_key');
     if (this.deps.oauthManager.isOAuthConfigured(id)) methods.push('oauth');
     return methods;
+  }
+
+  /** Whether the list shows this tool: there is a way to connect it here, or a connection is stored. */
+  private offered(id: string): boolean {
+    if (this.methods(id).length > 0) return true;
+    const state = toolState(this.service(id));
+    return state === 'connected' || state === 'sign_in_again';
   }
 
   service(id: string): ConnectorSetupService {
@@ -214,48 +168,78 @@ export class ConnectorSetup {
     if (!entry) throw new ConnectorSetupError(404, 'Unknown service.');
     const state = this.deps.connectorStore.getConnector(id);
     const meta = this.deps.tokenStore.getTokenMetadata(id, this.now());
-    const authMode = meta.authMode ?? state?.authMode ?? null;
-    const tokenless = authMode !== null && TOKENLESS_AUTH_MODES.has(authMode);
+    let authMode = meta.authMode ?? state?.authMode ?? null;
+    let accountLabel = meta.accountLabel ?? state?.accountLabel ?? null;
     let status = state?.status ?? 'disconnected';
+    const tokenless = authMode !== null && TOKENLESS_AUTH_MODES.has(authMode);
     if (meta.hasToken && meta.isExpired) status = 'expired';
-    else if (!meta.hasToken && !tokenless && status === 'connected') status = 'expired';
+    else if (!meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
     // A local demo stand-in is not an account.
-    if (authMode === 'local_demo') status = 'disconnected';
-    const usedBy = [...new Set((this.last?.mcpServers ?? []).filter((s) => s.serviceId === id).flatMap((s) => s.usedBy))];
+    if (authMode === 'local_demo') [status, authMode, accountLabel] = ['disconnected', null, null];
+    // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
+    if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
+      [status, authMode, accountLabel] = ['disconnected', null, null];
+    }
+    // The key in linear.env or plane.env wins over any other way in, so while Dusk reads with it,
+    // it is the connection, also when nobody pressed Connect.
+    if (isSettingsFileService(id) && this.fileKeyInUse(id) && !(authMode === 'settings_file' && status === 'expired')) {
+      [status, authMode, accountLabel] = ['connected', 'settings_file', `${id}.env`];
+    }
+    // Some sign-in answers name no account, and the store then keeps a stand-in name.
+    if (accountLabel === `${entry.name} OAuth`) accountLabel = null;
+    let intake: ToolIntake | null = null;
+    if (status === 'connected' || status === 'error') {
+      const read = this.deps.read?.(id) ?? null;
+      if (read === 'refused') status = 'expired';
+      else intake = read;
+    }
     return {
       id,
       name: entry.name,
       blurb: SETUP_BLURBS[id] ?? entry.description,
       sendPolicy: entry.sendPolicy,
       status,
-      authMode: authMode === 'local_demo' ? null : authMode,
-      accountLabel: authMode === 'local_demo' ? null : (meta.accountLabel ?? state?.accountLabel ?? null),
+      authMode,
+      accountLabel,
       methods: this.methods(id),
       apiKey: apiKeyService(id)?.form ?? null,
       ghLogin: id === 'github' ? (this.last?.ghLogin ?? null) : null,
-      usedBy,
+      usedBy: [...(this.last?.usedBy.get(id) ?? [])],
+      intake,
     };
   }
 
+  /** Whether Dusk reads this tracker with the key in its own settings file now. */
+  private fileKeyInUse(id: SettingsFileService): boolean {
+    return this.settingsFileReady(id) && !this.deps.connectorStore.isFileKeyIgnored(id);
+  }
+
+  /**
+   * The person chose an account by hand, so a key in linear.env or plane.env no longer wins over it.
+   * With no key there, nothing is noted: to the readers that note alone means a Disconnect.
+   */
+  holdFileKey(id: string): void {
+    if (isSettingsFileService(id) && this.settingsFileHasKey(id)) {
+      this.deps.connectorStore.setFileKeyIgnored(id, new Date(this.now()).toISOString());
+    }
+  }
+
   overview(): ConnectorSetupResponse {
-    const listed = SETUP_SERVICE_ORDER.filter((id) => getConnectorCatalogEntry(id));
-    const services = listed.map((id) => this.service(id));
-    // Services the check found on this machine come first, in their usual order.
-    const found = (s: ConnectorSetupService) =>
-      s.usedBy.length > 0 || s.methods.includes('gh_cli') || s.methods.includes('settings_file');
-    services.sort((a, b) => Number(found(b)) - Number(found(a)));
+    const services = SETUP_SERVICE_ORDER.filter((id) => getConnectorCatalogEntry(id) && this.offered(id)).map((id) => this.service(id));
+    const rank = { connected: 0, sign_in_again: 0, found: 1, not_connected: 2 };
+    services.sort((a, b) => rank[toolState(a)] - rank[toolState(b)]);
+    const { last } = this;
     return {
       services,
-      plan: MACHINE_CHECK_PLAN.map((item) => ({ ...item })),
-      lastCheck: this.last,
-      t3Reachable: this.deps.t3?.online() ?? false,
+      lastCheck: last && { checkedAt: last.checkedAt, sources: last.sources },
+      scanDue: !last || this.now() - Date.parse(last.checkedAt) > SCAN_FRESH_MS,
+      computer: (this.deps.computer ?? thisComputer)(),
     };
   }
 
   async connect(id: string, request: ConnectRequest): Promise<ConnectorSetupService> {
     const entry = getConnectorCatalogEntry(id);
     if (!entry || !(SETUP_SERVICE_ORDER as readonly string[]).includes(id)) throw new ConnectorSetupError(404, 'Unknown service.');
-    const nowIso = new Date(this.now()).toISOString();
     // Taken before anything is awaited. A Disconnect or another account connected while the check
     // runs moves it on, and then this check's account is not saved over the one there now.
     const generation = this.deps.connectorStore.getGeneration(id);
@@ -267,15 +251,19 @@ export class ConnectorSetup {
 
     if (request.method === 'gh_cli') {
       if (id !== 'github') throw new ConnectorSetupError(400, 'Only GitHub connects through the GitHub CLI.');
-      const gh = await (this.deps.ghSignIn ?? (() => ghSignIn()))().catch(() => ({ installed: false, login: null }));
+      const gh = await this.ghSignIn();
+      if (gh.unknown) throw new ConnectorSetupError(502, 'The GitHub CLI did not answer. Try again.');
+      // The row and the scan's result follow what `gh` says now, so a sign-in that is gone is not offered again.
+      if (this.last) {
+        this.last = { ...this.last, ghLogin: gh.login, sources: this.last.sources.map((s) => (s.source === 'gh_cli' ? ghResult(gh) : s)) };
+      }
       if (!gh.login) {
         throw new ConnectorSetupError(409, gh.installed
-          ? 'The GitHub CLI is not signed in. Run gh auth login, then try again.'
-          : 'The GitHub CLI is not installed on this machine.');
+          ? 'The GitHub CLI is not signed in. Run gh auth login in a terminal, then scan again. Or connect with a token.'
+          : 'The GitHub CLI is not on this computer. Connect with a token.');
       }
       assertSameAccount();
-      this.saveTokenless(id, 'gh_cli', gh.login, nowIso);
-      if (this.last) this.last = { ...this.last, ghLogin: gh.login };
+      this.saveTokenless(id, 'gh_cli', gh.login);
       return this.service(id);
     }
 
@@ -283,7 +271,10 @@ export class ConnectorSetup {
       if (!isSettingsFileService(id) || !this.settingsFileHasKey(id)) {
         throw new ConnectorSetupError(409, `There is no ${entry.name} key in ${id}.env.`);
       }
-      this.saveTokenless(id, 'settings_file', `${id}.env`, nowIso);
+      if (!this.settingsFileReady(id)) {
+        throw new ConnectorSetupError(409, `The key in ${id}.env needs an address and a workspace in ${BRAND.name}'s settings. Or connect with a key here.`);
+      }
+      this.saveTokenless(id, 'settings_file', `${id}.env`);
       return this.service(id);
     }
 
@@ -309,6 +300,7 @@ export class ConnectorSetup {
         : `${entry.name} answered with an error (HTTP ${response.status}). Check the details and try again.`);
     }
     assertSameAccount();
+    const nowIso = new Date(this.now()).toISOString();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
     this.deps.tokenStore.setToken({
       connectorId: id,
@@ -339,6 +331,8 @@ export class ConnectorSetup {
       metadata: {},
       updatedAt: nowIso,
     });
+    // Only once the key is stored: if that fails, the settings file is still read.
+    this.holdFileKey(id);
     this.deps.connectorStore.recordHealthEvent({
       connectorId: id,
       eventType: 'reauthenticated',
@@ -349,8 +343,9 @@ export class ConnectorSetup {
     return this.service(id);
   }
 
-  private saveTokenless(id: string, authMode: 'gh_cli' | 'settings_file', account: string, nowIso: string) {
+  private saveTokenless(id: string, authMode: 'gh_cli' | 'settings_file', account: string) {
     const entry = getConnectorCatalogEntry(id)!;
+    const nowIso = new Date(this.now()).toISOString();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
     // A key stored earlier for this service is replaced by the new way in.
     this.deps.tokenStore.deleteToken(id);
