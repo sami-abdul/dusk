@@ -112,6 +112,19 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
     return false;
   }
   if (
+    value.people !== undefined &&
+    !isValidArrayOf(
+      value.people,
+      (p) =>
+        typeof p.id === 'string' &&
+        typeof p.name === 'string' &&
+        typeof p.workspace === 'string' &&
+        isValidArrayOf(p.conversations, (c) => typeof c.itemId === 'string' && typeof c.next === 'string')
+    )
+  ) {
+    return false;
+  }
+  if (
     !isValidArrayOf(
       value.health,
       (h) => typeof h.id === 'string' && typeof h.name === 'string' && typeof h.state === 'string'
