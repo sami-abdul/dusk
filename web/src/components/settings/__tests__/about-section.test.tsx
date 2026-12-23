@@ -41,12 +41,13 @@ describe('the notices', () => {
 describe('the version that runs', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('is asked for again when the server has started anew, and an answer from before does not count', async () => {
+  it('is asked for again when the server has started anew, and shows only what the server that runs has said', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
-    const answers: ((name: string) => Promise<void>)[] = [];
-    vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => {
-      answers.push((name) => act(async () => resolve(Response.json({ version: { name, changed: false }, updateCommand: 'sh scripts/update.sh' }))));
+    const answers: ((name: string | null) => Promise<void>)[] = [];
+    vi.stubGlobal('fetch', () => new Promise<Response>((resolve, reject) => {
+      answers.push((name) => act(async () => (name === null ? reject(new TypeError('no answer'))
+        : resolve(Response.json({ version: { name, changed: false }, updateCommand: 'sh scripts/update.sh' })))));
     }));
     let seen: ReturnType<typeof useAbout>;
     const Page = ({ serverStart }: { serverStart: string }) => {
@@ -63,12 +64,19 @@ describe('the version that runs', () => {
     await show('first');
     expect(answers).toHaveLength(1);
 
+    // An answer that was asked for before the last start comes late.
     await show('second');
-    expect(seen!.about).toBeNull();
     await show('third');
     await answers[2]!('2026-12-24 (new)');
     await answers[1]!('2026-12-23 (old)');
     expect(seen!.about?.version?.name).toBe('2026-12-24 (new)');
+
+    await show('fourth');
+    await answers[3]!(null);
+    expect(seen!).toMatchObject({ about: null, failed: true });
+    await act(async () => seen!.tryAgain());
+    await answers[4]!('2026-12-24 (new)');
+    expect(seen!).toMatchObject({ about: { version: { name: '2026-12-24 (new)' } }, failed: false });
     await act(async () => root.unmount());
   });
 });

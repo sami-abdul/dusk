@@ -50,11 +50,14 @@ export function useAbout(serverStart?: string) {
   const [tries, setTries] = useState(0);
   useEffect(() => {
     let isOver = false;
-    setAbout(null);
     setFailed(false);
     apiFetch<AboutResponse>('/api/about', { signal: AbortSignal.timeout(READ_TIMEOUT_MS) }).then(
       (answer) => { if (!isOver) setAbout(answer); },
-      () => { if (!isOver) setFailed(true); },
+      () => {
+        if (isOver) return;
+        setAbout(null);
+        setFailed(true);
+      },
     );
     return () => { isOver = true; };
   }, [serverStart, tries]);
