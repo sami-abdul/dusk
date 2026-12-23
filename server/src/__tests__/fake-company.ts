@@ -31,8 +31,10 @@ export interface FakeOdd {
   grants?: string;
   /** No session can be renewed. */
   noRenewal?: boolean;
-  /** Refuses every `https` return address at registration, also where the company allows them. */
-  noHttpsReturn?: boolean;
+  /** Refuses every `https` return address at registration, also where the company allows them. A text is the reason it gives. */
+  noHttpsReturn?: boolean | string;
+  /** Registers an app with one return address only, and gives this reason when there are more. */
+  oneReturn?: string;
   /** Lets the person in, and then turns every read down. */
   forbidReads?: boolean;
   /** Turns one tool down with a status. */
@@ -128,8 +130,10 @@ export class FakeCompany {
     const loopback = (uri: string) => /^http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(uri);
     const httpsOk = (this.id === 'linear' || this.id === 'gitlab') && !this.odd.noHttpsReturn;
     if (!Array.isArray(redirects) || redirects.some((uri) => !loopback(uri) && !(httpsOk && uri.startsWith('https://')))) {
-      return { status: 400, body: { error: 'invalid_redirect_uri', error_description: 'Not allowed.' } };
+      const error = typeof this.odd.noHttpsReturn === 'string' ? this.odd.noHttpsReturn : 'invalid_redirect_uri';
+      return { status: 400, body: { error, error_description: 'Not allowed.' } };
     }
+    if (this.odd.oneReturn && redirects.length > 1) return { status: 400, body: { error: this.odd.oneReturn } };
     if (body.application_type !== (redirects.every(loopback) ? 'native' : 'web') || typeof body.client_name !== 'string') {
       return { status: 400, body: { error: 'invalid_client_metadata' } };
     }

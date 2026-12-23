@@ -66,7 +66,9 @@ export function createLinkedAccountsProvider(
     if (signIn && cred?.via === 'sign_in' && cred.generation !== undefined) {
       return { generation: cred.generation, signedIn: signedInTracker(signIn, tracker, cred.generation) };
     }
-    return runtime.connectorStore.getConnector(tracker)?.status === 'expired' ? { waiting: true } : null;
+    return runtime.connectorStore.getConnector(tracker)?.status === 'expired'
+      ? { waiting: true, generation: runtime.connectorStore.getGeneration(tracker) }
+      : null;
   };
   const attempted = new Map<string, string>();
   return {

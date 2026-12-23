@@ -123,18 +123,27 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     if (linear) pins.set('linear', linearFileKey ? { fromFile: true, key: linearFileKey } : { fromFile: false, key: null, generation: linked?.linear?.generation });
     // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
     const signedIn = new Map<Tracker, SignedInTracker>();
+    // An account that waits for a new sign-in keeps the rows read with it, as in Needs You.
+    const waiting = new Set<Tracker>();
     for (const tracker of ['plane', 'linear'] as const) {
       const access = linked?.[tracker];
-      if (!access?.signedIn || !enabled(tracker) || (tracker === 'plane' ? planeFileKey : linearFileKey)) continue;
-      signedIn.set(tracker, access.signedIn);
-      accounts.set(tracker, linkedId(access.generation, null));
+      if (!access || !enabled(tracker) || (tracker === 'plane' ? planeFileKey : linearFileKey)) continue;
+      const account = linkedId(access.generation, null);
+      const readWith = previous.get(tracker)?.account;
+      if (access.signedIn) {
+        signedIn.set(tracker, access.signedIn);
+        accounts.set(tracker, account);
+      } else if (access.waiting && readWith && (readWith === account || readWith.startsWith(account + ':'))) {
+        waiting.add(tracker);
+        accounts.set(tracker, readWith);
+      }
     }
-    return { plane, linear, accounts, pins, signedIn };
+    return { plane, linear, accounts, pins, signedIn, waiting };
   }
 
   async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number; stale: boolean }> {
     const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
-    const { plane, linear, accounts, pins, signedIn } = chooseKeys();
+    const { plane, linear, accounts, pins, signedIn, waiting } = chooseKeys();
     // Every request of a read, retries included, goes out only while the account it started with is
     // still the one connected; a Disconnect or a new account stops the read at its next request.
     const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
@@ -144,6 +153,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     }
     if (linear) sources.set('linear', () => readLinear(config, linear, pinned('linear')));
     for (const [tracker, account] of signedIn) sources.set(tracker, () => readSignedIn(config, tracker, account));
+    for (const tracker of waiting) {
+      sources.set(tracker, () => Promise.reject(new TrackerReadError('The tracker waits for a new sign-in', 'signed_out')));
+    }
     const configured = [...sources.keys()];
     // Rows read with another account, or a tracker no longer read, are never shown again.
     for (const [tracker, cached] of previous) {

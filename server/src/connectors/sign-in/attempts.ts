@@ -58,8 +58,14 @@ export class SignInRequestError extends Error {
   }
 }
 
+/** A registration that was turned down, which can be for its return address. Not every service gives the standard's own reason. */
+const turnedDown = (error: unknown) =>
+  error instanceof ServiceError && (error.problem === 'return_address' || error.problem === 'refused');
+
 /** One trip to the company's page and back. */
 interface Flow {
+  /** Names the cookie of this trip. Each has its own, so two presses at once take nothing from each other. */
+  id: string;
   state: string;
   verifier: string;
   redirectUri: string;
@@ -108,7 +114,7 @@ export interface SignInAttemptsDeps extends OAuthDeps {
 
 /** What the browser is shown or where it goes next. */
 export type OpenAnswer =
-  | { show: 'company'; address: string; explain: boolean; cookie: { attempt: string; value: string } }
+  | { show: 'company'; address: string; explain: boolean; cookie: { trip: string; value: string } }
   | { show: 'too_old' | 'finishing' }
   | { show: 'connected'; account: string | null }
   | { show: 'failed'; problem: SignInProblem };
@@ -125,8 +131,8 @@ export interface ReturnQuery {
   iss?: string;
 }
 
-/** What the browser holds for this attempt, from its cookie. */
-export type BrowserValue = (attempt: string) => string | undefined;
+/** What the browser holds for one trip, from its cookie. */
+export type BrowserValue = (trip: string) => string | undefined;
 
 export class SignInAttempts {
   private readonly attempts = new Map<string, Attempt>();
@@ -174,7 +180,7 @@ export class SignInAttempts {
   }
 
   /** The panel's link was opened: finds the way to the company's page. */
-  async open(id: SignInServiceId, ticket: string | undefined, browser: BrowserValue): Promise<OpenAnswer> {
+  async open(id: SignInServiceId, ticket: string | undefined): Promise<OpenAnswer> {
     this.dropOld();
     const attempt = [...this.attempts.values()].find((one) => one.service === id && sameSecret(ticket, one.ticket));
     if (!attempt) return { show: 'too_old' };
@@ -187,11 +193,9 @@ export class SignInAttempts {
       const issuer = await this.issuer(id);
       const expected = attempt.back;
       const way = await this.wayBack(attempt, issuer);
-      const known = browser(attempt.id);
       const flow: Flow = {
-        state: generateOAuthState(), verifier: generateCodeVerifier(), redirectUri: way.redirectUri, issuer, app: way.app,
-        browser: attempt.flows.some((one) => sameSecret(known, one.browser)) ? known! : secret(),
-        endsAt: this.deps.now() + FLOW_MS, finishing: null,
+        id: secret(), state: generateOAuthState(), verifier: generateCodeVerifier(), redirectUri: way.redirectUri, issuer, app: way.app,
+        browser: secret(), endsAt: this.deps.now() + FLOW_MS, finishing: null,
       };
       attempt.flows = [...attempt.flows, flow].slice(-MOST_FLOWS);
       attempt.back = way.back;
@@ -203,7 +207,7 @@ export class SignInAttempts {
         }),
         // The panel said something else before the press.
         explain: way.back !== expected,
-        cookie: { attempt: attempt.id, value: flow.browser },
+        cookie: { trip: flow.id, value: flow.browser },
       };
     } catch (error) {
       const problem = problemOf(error);
@@ -219,7 +223,7 @@ export class SignInAttempts {
     const found = this.flow(id, query.state);
     if (!found) return { show: 'unknown' };
     const { attempt, flow } = found;
-    if (!sameSecret(browser(attempt.id), flow.browser)) return { show: 'other_browser' };
+    if (!sameSecret(browser(flow.id), flow.browser)) return { show: 'other_browser' };
     await this.finish(attempt, flow, query);
     return this.answerOf(attempt);
   }
@@ -315,6 +319,7 @@ export class SignInAttempts {
     const { service: id, origin } = attempt;
     const here = origin + returnPath(id);
     const local = isLoopbackUrl(new URL(origin));
+    let httpsRefused = false;
     if (!local && attempt.back === 'here' && this.returnsHere(id, origin)) {
       const name = `${id}:https`;
       const known = this.deps.tokenStore.getRegistration(name);
@@ -323,8 +328,8 @@ export class SignInAttempts {
         try {
           return { redirectUri: here, back: 'here', app: await this.registration(name, attempt, issuer, here, [here]) };
         } catch (error) {
-          if (!(error instanceof ServiceError) || error.problem !== 'return_address') throw error;
-          this.onlyLocal.add(id);
+          if (!turnedDown(error)) throw error;
+          httpsRefused = true;
         }
       }
     }
@@ -333,6 +338,8 @@ export class SignInAttempts {
     // Both names of this computer, so opening Dusk by the other one needs no second registration.
     const both = ['127.0.0.1', 'localhost'].map((host) => `http://${host}:${port}${returnPath(id)}`);
     const app = await this.registration(`${id}:loopback`, attempt, issuer, redirectUri, [...new Set([...both, redirectUri])]);
+    // Noted only now: a service that turns every registration down says nothing about the address.
+    if (httpsRefused) this.onlyLocal.add(id);
     return { redirectUri, app, back: local ? 'here' : 'paste' };
   }
 
@@ -352,7 +359,7 @@ export class SignInAttempts {
     const service = this.deps.services[attempt.service];
     const making = registerApp(this.deps, service, issuer, addresses)
       .catch((error: unknown) => {
-        if (!(error instanceof ServiceError) || error.problem !== 'return_address' || addresses.length < 2) throw error;
+        if (!turnedDown(error) || addresses.length < 2) throw error;
         return registerApp(this.deps, service, issuer, [needed]);
       })
       .then((app) => {
@@ -373,9 +380,11 @@ export class SignInAttempts {
     // Agreed in two tabs: the first one counts.
     const running = attempt.flows.find((one) => one.finishing && attempt.state === 'finishing');
     if (running) return running.finishing!;
+    // Taken before the wait for another sign-in, so a Disconnect during that wait counts too.
+    const disconnects = this.deps.connectorStore.getDisconnectCount(attempt.service);
     Object.assign(attempt, { state: 'finishing', problem: null, pressedAt: null, stuck: 0 });
     const before = this.storing.get(attempt.service) ?? Promise.resolve();
-    flow.finishing = before.then(() => this.connect(attempt, flow, query)).then(
+    flow.finishing = before.then(() => this.connect(attempt, flow, query, disconnects)).then(
       (account) => {
         Object.assign(attempt, { state: 'connected', account });
       },
@@ -387,7 +396,7 @@ export class SignInAttempts {
     return flow.finishing;
   }
 
-  private async connect(attempt: Attempt, flow: Flow, query: ReturnQuery): Promise<string> {
+  private async connect(attempt: Attempt, flow: Flow, query: ReturnQuery, disconnects: number): Promise<string> {
     const { service: id } = attempt;
     const service = this.deps.services[id];
     const { connectorStore } = this.deps;
@@ -398,7 +407,6 @@ export class SignInAttempts {
       if (query.error === 'unauthorized_client' || query.error === 'invalid_client') this.forget(id, flow);
       throw new SignInFailed(RETURNED_ERRORS[query.error ?? ''] ?? 'not_understood');
     }
-    const disconnects = connectorStore.getDisconnectCount(id);
     const generation = connectorStore.getGeneration(id);
     let grant: Grant;
     try {

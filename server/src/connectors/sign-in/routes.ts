@@ -17,7 +17,7 @@ export const SIGN_IN_RETURN_ROUTE = '/api/connectors/:id/sign-in/return';
 const WAIT_MS = 20_000;
 /** As long as one trip to the company's page may take. */
 const COOKIE_SEC = 15 * 60;
-const cookieName = (attempt: string) => `command_inbox_signin_${attempt}`;
+const cookieName = (trip: string) => `command_inbox_signin_${trip}`;
 
 const startSchema = z.object({ origin: z.string().min(1).max(300) }).strict();
 const pasteSchema = z.object({ address: z.string().min(1).max(8_192) }).strict();
@@ -36,8 +36,8 @@ function queryOf(req: FastifyRequest): Record<string, string | undefined> {
 
 function browserValue(req: FastifyRequest): BrowserValue {
   const cookies = (req.headers.cookie ?? '').split(';').map((part) => part.trim());
-  return (attempt) => {
-    const start = `${cookieName(attempt)}=`;
+  return (trip) => {
+    const start = `${cookieName(trip)}=`;
     return cookies.find((cookie) => cookie.startsWith(start))?.slice(start.length);
   };
 }
@@ -80,12 +80,12 @@ export function registerSignInRoutes(app: FastifyInstance, { attempts, waitMs = 
   // GET /api/connectors/:id/sign-in/open: the panel's link, which goes on to the company's page
   page(SIGN_IN_OPEN_ROUTE, async (id, req, reply) => {
     const { ticket } = queryOf(req);
-    const answer = await attempts.open(id, ticket, browserValue(req));
+    const answer = await attempts.open(id, ticket);
     if (answer.show === 'company') {
       const secure = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
       reply.header(
         'Set-Cookie',
-        `${cookieName(answer.cookie.attempt)}=${answer.cookie.value}; HttpOnly; SameSite=Lax; Path=/api/connectors; Max-Age=${COOKIE_SEC}${secure}`
+        `${cookieName(answer.cookie.trip)}=${answer.cookie.value}; HttpOnly; SameSite=Lax; Path=/api/connectors; Max-Age=${COOKIE_SEC}${secure}`
       );
       if (!answer.explain) return reply.code(303).headers(PAGE_HEADERS).header('Location', answer.address).send();
     }

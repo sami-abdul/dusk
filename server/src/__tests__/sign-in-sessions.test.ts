@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ConnectorProbeResponse } from '@dusk/shared/types';
+import type { ConnectorProbeResponse, TrackerSnapshot } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SIGN_IN_SERVICE_IDS } from '../connectors/sign-in/services.js';
 import { Browser, startSignInApp, type SignInApp } from './sign-in-app.js';
@@ -126,6 +126,11 @@ describe('when a session cannot be renewed', () => {
     const cards = () => dusk.store.listCards('open').filter((card) => !card.id.startsWith('auto-health:')).map((card) => card.title).sort();
     const before = cards();
     expect(before.length).toBeGreaterThan(0);
+    const board = async () => {
+      await browser.ask('POST', '/api/workstreams/tracker/refresh');
+      return (await browser.ask<TrackerSnapshot>('GET', '/api/workstreams/tracker')).body.workstreams.flatMap(({ issues }) => issues.map(({ issueKey }) => issueKey)).sort();
+    };
+    const shown = await board();
 
     dusk.companies[id].endSessions();
     for (let round = 0; round < 3; round++) {
@@ -135,7 +140,11 @@ describe('when a session cannot be renewed', () => {
     expect((await browser.connector(id)).status).toBe('expired');
     expect(signInCards()).toEqual([expect.stringMatching(/^Sign in to (Linear|Jira|Plane|GitLab)/)]);
     expect(cards()).toEqual(before);
-    if (id === 'linear' || id === 'plane') expect(rows(id)).toEqual(['WEB-1', 'WEB-2']);
+    if (id === 'linear' || id === 'plane') {
+      expect(rows(id)).toEqual(['WEB-1', 'WEB-2']);
+      expect(shown).toEqual(['WEB-1', 'WEB-2']);
+      expect(await board()).toEqual(shown);
+    }
 
     expect((await browser.signIn(id)).page.body).toContain('is connected');
     await sync();

@@ -755,7 +755,7 @@ export function ConnectorsView({
               onConnect={(request) => void handleConnectWith(connector, request)}
               onSignIn={() => void handleConnect(connector)}
               onSignedIn={() => {
-                setConnectOpen(null);
+                setConnectOpen((prev) => (prev === connector.id ? null : prev));
                 void refreshOverview();
               }}
             />

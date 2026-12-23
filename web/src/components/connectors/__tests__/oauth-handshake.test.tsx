@@ -106,9 +106,9 @@ describe('Connectors OAuth sign-in window', () => {
     vi.unstubAllGlobals();
   });
 
-  async function mount() {
+  async function mount(initialOverview: ConnectorsOverviewResponse | null = OVERVIEW) {
     function Capture() {
-      view = ConnectorsView({ workspaces: [], initialOverview: OVERVIEW });
+      view = ConnectorsView({ workspaces: [], initialOverview });
       return null;
     }
     root = createRoot({
@@ -165,6 +165,22 @@ describe('Connectors OAuth sign-in window', () => {
     });
     expect(overviewCalls()).toBe(1);
     expect(vi.mocked(toast.success).mock.calls).toEqual([['Linear connected']]);
+  });
+
+  it('leaves the open panel of one tool alone when another finishes its sign-in', async () => {
+    const [linear] = OVERVIEW.connectors;
+    const connectors = [{ ...linear, status: 'expired', authMode: 'remote_oauth' }, { ...linear, id: 'jira', name: 'Jira' }];
+    const services = connectors.map(({ id, name, status, authMode }) => ({ id, name, status, authMode, methods: ['sign_in'], usedBy: [] }));
+    http.mockImplementation(async (url) => Response.json(url === '/api/connectors/setup' ? { services } : { ...OVERVIEW, connectors }));
+    await mount(null);
+    await act(settle);
+    const panel = (id: string) => findPropNode('id', `connect-panel-${id}`, view) as { onSignedIn(): void } | undefined;
+    await act(async () => findPropNode('data-connect-connector', 'jira', view)?.onClick?.());
+    // Linear's sign-in ran out, so its panel is there without a press.
+    await act(async () => panel('linear')!.onSignedIn());
+    expect(panel('jira')).toBeDefined();
+    await act(async () => panel('jira')!.onSignedIn());
+    expect(panel('jira')).toBeUndefined();
   });
 
   it('accepts an opener message only from its own origin', async () => {

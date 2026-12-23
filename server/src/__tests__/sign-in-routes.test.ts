@@ -46,6 +46,13 @@ describe('one press on the computer Dusk runs on', () => {
     expect(dusk.companies.jira.count('POST /register')).toBe(1);
   });
 
+  it.each(['invalid_redirect_uri', 'invalid_client_metadata'])('a company that takes one return address and refuses two with %s', async (reason) => {
+    await start();
+    dusk.companies.plane.odd = { oneReturn: reason };
+    expect((await new Browser(dusk).signIn('plane')).page.body).toContain('Plane is connected');
+    expect([...dusk.companies.plane.apps.values()].map((app) => app.redirects)).toEqual([[`${HERE}/api/connectors/plane/sign-in/return`]]);
+  });
+
   it('registers once and asks only for reading', async () => {
     await start();
     const browser = new Browser(dusk);
@@ -122,6 +129,15 @@ describe('Dusk open from another device', () => {
     const { body } = await phone.paste('linear', panel.attempt, back);
     expect(body.state).toBe('connected');
     // Known from now on, so the next panel says it before the press.
+    expect((await phone.panel('linear')).status.back).toBe('paste');
+  });
+
+  it('also when the company gives another reason than the standard for turning the address down', async () => {
+    await start();
+    dusk.companies.linear.odd = { noHttpsReturn: 'invalid_client_metadata' };
+    const phone = new Browser(dusk, REMOTE);
+    const panel = await phone.panel('linear');
+    expect(words((await phone.visit(panel.openPath, 'same-origin')).body)).toMatch(/^One more step on this device/);
     expect((await phone.panel('linear')).status.back).toBe('paste');
   });
 
@@ -438,6 +454,41 @@ describe('when it does not work, the person reads why and what to press', () => 
     expect((await browser.status('jira', attempt)).state).toBe('connected');
     expect(dusk.companies.jira.count('POST /token')).toBe(1);
     expect(dusk.companies.jira.liveSessions).toHaveLength(1);
+  });
+
+  it('pressed twice at the same moment: either tab finishes it', async () => {
+    for (const used of [0, 1]) {
+      if (used) await dusk.close();
+      await start();
+      const browser = new Browser(dusk);
+      const { attempt, openPath } = await browser.panel('linear');
+      const tabs = await Promise.all([browser.press(openPath), browser.press(openPath)]);
+      expect((await browser.visit(tabs[used], 'cross-site')).body).toContain('Linear is connected');
+      expect((await browser.status('linear', attempt)).state).toBe('connected');
+    }
+  });
+
+  it('disconnected while a sign-in waits for another one to end: neither connects', async () => {
+    await start();
+    const [one, two] = [new Browser(dusk), new Browser(dusk, `http://localhost:${PORT}`)];
+    const [first, second] = [await one.panel('linear'), await two.panel('linear')];
+    const [backOne, backTwo] = [await one.press(first.openPath), await two.press(second.openPath)];
+    let waiting: Promise<unknown> | null = null;
+    dusk.companies.linear.odd = {
+      wait: async (_, tool) => {
+        if (tool !== 'ListIssues' || waiting) return;
+        waiting = two.visit(backTwo, 'cross-site');
+        await vi.waitFor(async () => expect((await two.status('linear', second.attempt)).state).toBe('finishing'));
+        await one.disconnect('linear');
+      },
+    };
+    await one.visit(backOne, 'cross-site');
+    await waiting;
+    for (const [browser, { attempt }] of [[one, first], [two, second]] as const) {
+      expect((await browser.status('linear', attempt)).message).toBe('Linear was disconnected while you signed in, so nothing was connected.');
+    }
+    expect((await one.connector('linear')).status).toBe('disconnected');
+    expect(dusk.companies.linear.liveSessions).toEqual([]);
   });
 
   it('what is pasted and is not the last page is turned down, with what to copy instead', async () => {

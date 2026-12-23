@@ -1,5 +1,5 @@
 import type { ConnectorSetupService, SignInStartResponse, SignInState, SignInStatus } from '@dusk/shared';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import {
@@ -271,6 +271,15 @@ describe('the panel under a row', () => {
     const onlyKey = await show({ id: 'slack', name: 'Slack', methods: ['api_key'] });
     expect(order(onlyKey.markup())).toEqual(['api_key']);
     expect(byAttr(onlyKey.view(), 'data-onb-key-field', 'apiKey').autoFocus).toBe(false);
+  });
+
+  it('keeps the key form when a key that was typed before is taken out to type another', async () => {
+    const panel = await mount(() => {
+      const [values, onValues] = useState<ConnectValues>({ apiKey: 'lin_api_half' });
+      return ConnectPanel({ id: 'panel', service: service({}), values, onValues, busy: false, error: null, onConnect: vi.fn(), onSignIn: vi.fn(), onSignedIn: vi.fn() });
+    });
+    await type(byAttr(panel.view(), 'data-onb-key-field', 'apiKey'), '');
+    expect(byAttr(panel.view(), 'data-onb-key-field', 'apiKey').value).toBe('');
   });
 
   it('has one main button, whichever sign-in this install has', async () => {

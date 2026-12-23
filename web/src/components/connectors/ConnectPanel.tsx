@@ -40,7 +40,8 @@ export function ConnectPanel({
   const signsIn = methods.includes('sign_in') || methods.includes('oauth');
   // A key is the second way where there is a sign-in. What was typed before stays in view.
   const [keyAsked, setKeyAsked] = useState(false);
-  const keyOpen = !signsIn || keyAsked || Object.values(values).some(Boolean);
+  const [keyTyped] = useState(() => Object.values(values).some(Boolean));
+  const keyOpen = !signsIn || keyAsked || keyTyped;
   return (
     <div className="onb-svc-panel" id={id} data-onb-connect-panel={service.id}>
       {methods.length === 0 && <p className="onb-svc-sub">Sign-in for {service.name} is not available yet.</p>}
