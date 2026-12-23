@@ -103,6 +103,17 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
   return environmentId && threadId && askId ? `t3-ask:${environmentId}:${threadId}:${askId}` : null;
 }
 
+/**
+ * Every key a card's alert takes in the push log. A card alerts only while none of them is taken. A
+ * failed run takes one by its ID, so it alerts once, whether T3's list or the agent's report on the
+ * run is seen first.
+ */
+function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
+  const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
+  const run = env?.runId ? `t3-run:${env.environmentId}:${env.threadId}:${env.runId}` : null;
+  return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
+}
+
 export class PushService {
   private keys: VapidKeys | null = null;
 
@@ -145,9 +156,7 @@ export class PushService {
   wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
     if (!this.keys) return false;
     if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
-    const alias = askPushAlias(card, this.config.t3EnvironmentId);
-    const keys = [pushKey(card), ...(alias ? [alias] : [])];
-    if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
+    if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
     return this.store.listPushSubscriptions().length > 0;
   }
 
@@ -156,11 +165,9 @@ export class PushService {
     const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
     if (!verdict.shouldSend) return false;
 
-    const dedupeKey = pushKey(card);
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. The keys are claimed before the first await, so only one of them sends.
-    const alias = askPushAlias(card, this.config.t3EnvironmentId);
-    const keys = alias ? [dedupeKey, alias] : [dedupeKey];
+    const keys = alertKeys(card, this.config.t3EnvironmentId);
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
 
     const subs = this.store.listPushSubscriptions();

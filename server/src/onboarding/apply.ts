@@ -1,4 +1,5 @@
 import type { Store } from '../db.js';
+import { setPersonTimeZone } from '../person-time.js';
 import { PushService } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import type { MaintenanceModelConfig, OnboardingPreferences } from './types.js';
@@ -20,9 +21,11 @@ export function maintenanceToAutomationPatch(
 
 /**
  * Applies committed quiet hours to the live runtime config. The push gate and the snapshot both
- * read this object, so the change takes effect without a restart.
+ * read this object, so the change takes effect without a restart. The zone they were saved in is
+ * also where the person's days start and end.
  */
 export function applyQuietHours(config: RuntimeConfig, preferences: OnboardingPreferences | null, at = new Date()): void {
+  setPersonTimeZone(preferences?.quietHours.timezone ?? null);
   if (!preferences) return;
   config.quietHoursPkt = quietHoursToPkt(preferences.quietHours, at);
 }

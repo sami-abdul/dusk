@@ -113,12 +113,8 @@ export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): bool
   return isOperatorRootThread(config, { ...thread, createdBy: thread.createdBy === undefined ? 'user' : thread.createdBy });
 }
 
-/**
- * The ask a confirmed reply answers, as the reply checks it against a fresh read, with when a person
- * last wrote in its thread, as T3's list says.
- */
-export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'>
-  & { content?: Pick<AskContent, 'runId' | 'runStartedAt'>; humanAt?: string | null };
+/** The ask a confirmed reply answers, as the reply checks it against a fresh read. */
+export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId' | 'runStartedAt'> };
 
 export class T3HostAdapter {
   readonly manager: RouteManager;

@@ -832,21 +832,14 @@ export function runMovedOn(runs: readonly RunMark[], run: RunRef): boolean {
 /**
  * Checks, against messages read from T3 just now, that an ask is still the one the thread waits on.
  * A reply goes out only when this holds. Every message T3 sent counts, however many followed the ask,
- * and `runs`, the run list of the same read, says when the ask's run started. T3 sends only a thread's
- * latest messages, so a closing block the agent worked on long after is no longer among them. Then all
- * of them must be newer than the ask, and `humanAt`, when a person last wrote as T3's list says, must
- * show that nobody answered in between.
+ * and `runs`, the run list of the same read, says when the ask's run started.
  */
-export function stillOpenIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf; humanAt?: string | null },
+export function stillOpenIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf },
   messages: readonly Message[], runs: Iterable<RunStart> = []): boolean {
   // A runtime request is answered in T3, never through a reply.
   if (ask.kind === 'request') return false;
   const evidence = emptyEvidence();
   noteWindow(evidence, messages, Infinity);
-  if (ask.kind === 'closing' && !evidence.marks.some((m) => m.id === ask.askId)) {
-    const askAt = time(ask.askAt);
-    const wrote = time(ask.humanAt);
-    if (evidence.windowStart === null || evidence.windowStart <= askAt || wrote === -Infinity || wrote > askAt) return false;
-  }
+  if (ask.kind === 'closing' && !evidence.marks.some((m) => m.id === ask.askId)) return false;
   return closureOf({ ...ask, kind: ask.kind }, evidence, true, runs) === null;
 }
