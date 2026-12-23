@@ -4,7 +4,7 @@ import type { InboxCard } from '../types.js';
 /** The alert for a check that stands for one connection, such as Linear or the T3 history reader. */
 export function connectorAlert(
   check: { id: string; summary: string },
-  text: { title: string; ask: string; sender: string },
+  text: { title: string; ask: string; sender: string; next?: string },
   workspace: string,
   nowIso: string
 ): Omit<InboxCard, 'id' | 'updatedAt'> {
@@ -18,7 +18,7 @@ export function connectorAlert(
     status: 'open',
     title: text.title,
     summary: check.summary,
-    body: `${check.summary}\n\nOpen Health to inspect and repair this connector.`,
+    body: `${check.summary}\n\n${text.next ?? 'Open Health to inspect and repair this connector.'}`,
     recommendedDefault: null,
     defaultDeadlinePkt: null,
     dueAt: null,

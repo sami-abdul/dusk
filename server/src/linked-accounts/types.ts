@@ -40,9 +40,12 @@ export interface LinkedHttpRequest {
 }
 
 export interface LinkedHttpResponse {
-  retryAfterMs?: number;
   status: number;
   body: unknown;
+  /** How long the service asked to be left alone, when it refused the request for that. */
+  retryAfterMs?: number;
+  /** How many items the whole list holds, when the service says so beside a page of it. */
+  total?: number;
 }
 
 /** The one door readers use to reach a service. Tests pass a fake; nothing in a test reaches a network. */
@@ -50,6 +53,12 @@ export type LinkedHttp = (req: LinkedHttpRequest) => Promise<LinkedHttpResponse>
 
 /** Runs `gh api <path>` with the GitHub CLI's own sign-in until `signal` stops it. Null when `gh` is not installed. */
 export type GhApi = (path: string, signal?: AbortSignal) => Promise<LinkedHttpResponse | null>;
+
+/**
+ * What came of renewing a sign-in. Only a `refused` one needs the person. `later` means the service did
+ * not answer, so nobody knows yet whether the sign-in still holds.
+ */
+export type Renewal = 'new' | 'refused' | 'later';
 
 /** One thing at a service that needs the user. */
 export interface LinkedItem {
@@ -77,7 +86,19 @@ export interface LinkedItem {
   urgent?: boolean;
 }
 
-export interface LinkedReadResult {
+/** What a read could not take in. What it holds counts all the same. */
+export interface ReadGaps {
+  /** Why it ended before it had everything, in words that follow the service's name. */
+  cutShort?: string;
+  /** Items the service listed that could not be used. What is stored for them stays as it is. */
+  skippedIds?: string[];
+  /** How many more could not be used and do not say which they are, so any item missing here may be one of them. */
+  unnamed?: number;
+  /** How long the service asked to be left alone. */
+  waitMs?: number;
+}
+
+export interface LinkedReadResult extends ReadGaps {
   /** Acknowledge reader progress only after sync stores the rows and cards. */
   afterStored?: () => void;
   /** A partial read can only resolve these conversation keys or individual Comms IDs. */
@@ -85,7 +106,7 @@ export interface LinkedReadResult {
   items: LinkedItem[];
   /** Set when the service refused the credential, so the user must sign in again. */
   authFailed?: boolean;
-  /** Any other failure, in words. Items from a failed read are left as they were. */
+  /** Any other failure, in words that follow the service's name. Items from a failed read are left as they were. */
   error?: string | null;
   /** Set when the service had more than one page held, so an item missing here may still be open. */
   truncated?: boolean;

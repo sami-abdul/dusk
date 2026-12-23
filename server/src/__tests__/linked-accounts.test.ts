@@ -604,8 +604,8 @@ describe('new installs with no settings files', () => {
 
   it('a signed-out GitHub CLI reads as a refused sign-in, not a server error', async () => {
     const { parseGhApiOutput } = await import('../adapters/gh-api.js');
-    expect(parseGhApiOutput('', 'To get started with GitHub CLI, please run:  gh auth login', 4).status).toBe(401);
-    expect(parseGhApiOutput('', 'connection reset', 1).status).toBe(500);
+    expect(parseGhApiOutput('', 'To get started with GitHub CLI, please run:  gh auth login', 4)?.status).toBe(401);
+    expect(parseGhApiOutput('', 'connection reset', 1)).toBeNull();
     expect(parseGhApiOutput('HTTP/2.0 200 OK\r\n\r\n{"items":[]}', '', 0)).toEqual({ status: 200, body: { items: [] } });
     const ghApi: GhApi = async () => ({ status: 401, body: null });
     const res = await readGitHub(cred('github', { via: 'gh_cli', token: null }), { http: fakeHttp(() => ({ status: 500, body: null })).http, ghApi });

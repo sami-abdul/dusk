@@ -8,6 +8,7 @@ import {
   linkedItemFingerprint,
   linkedItemCard,
   linkedItemWorkspace,
+  readSummary,
   signInAlertCard,
   type NewCard,
 } from './cards.js';
@@ -17,17 +18,31 @@ import type {
   LinkedCredentialSource,
   LinkedHttp,
   LinkedReader,
+  LinkedReadResult,
+  Renewal,
 } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
+import { jsonHttp } from './ask.js';
 import { timedRead } from './timed-read.js';
 
 const MAX_ITEMS_PER_ACCOUNT = 30;
-/** The longest one request may take, and the longest every request of one account together. */
-const REQUEST_TIMEOUT_MS = 20_000;
+/** The longest every request of one account may take together. */
 const ACCOUNT_TIMEOUT_MS = 60_000;
 const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
+
+/** How one account's read went, for what is said about it over time. */
+export interface ReadReport {
+  /** Whether it took in everything the service lists, apart from items it could name and not use. */
+  whole: boolean;
+  /** Set when items without a name are all that keeps it from being whole. */
+  unnamedOnly: boolean;
+  /** Whether the service answered at all. */
+  reached: boolean;
+  /** How long the service asked to be left alone. */
+  waitMs?: number;
+}
 
 export interface LinkedFeedResult {
   /** Settles once every read behind this result has really stopped, also one that ran out of time. */
@@ -37,6 +52,8 @@ export interface LinkedFeedResult {
   comms?: import('../types.js').CommsItem[];
   scanned?: Map<string, string[]>;
   health: HealthCheck[];
+  /** How each connector that was read went. One that waits for a new sign-in is not among them. */
+  reads: Map<string, ReadReport>;
   alertCards: NewCard[];
   /** Every item read this pass, shown as a card or not. A card whose item is here stays open. */
   seenFingerprints: Set<string>;
@@ -70,6 +87,8 @@ export interface LinkedFeedDeps {
    * generation the read started on, it files nothing once that has changed, and returns false.
    */
   onAuthFailed?: (connectorId: string, summary: string, generation?: number) => boolean | void;
+  /** Renews a sign-in its service refused. */
+  renew?: (connectorId: string) => Promise<Renewal>;
   /** The connector's generation now. Without it, no read counts as changed. */
   generation?: (connectorId: string) => number;
   route: (connectorId: string) => WorkspaceRoute;
@@ -77,48 +96,33 @@ export interface LinkedFeedDeps {
   ghApi?: GhApi;
 }
 
-/** Fetch with a time limit and no redirects. The answer's body is JSON or null. */
-export const fetchLinkedHttp: LinkedHttp = async (req) => {
-  const limit = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  const res = await fetch(req.url, {
-    method: req.method,
-    headers: req.headers,
-    body: req.body,
-    redirect: 'error',
-    signal: req.signal ? AbortSignal.any([req.signal, limit]) : limit,
-  });
-  let body: unknown = null;
-  try {
-    body = await res.json();
-  } catch {
-    body = null;
-  }
-  const retry = res.headers.get('retry-after');
-  const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : undefined;
-  return { status: res.status, body, retryAfterMs };
-};
+/** The door to every service but the trackers. */
+export const fetchLinkedHttp: LinkedHttp = jsonHttp((...args) => fetch(...args));
 
 /** One account's read, stopped when its time is up or the caller no longer wants it. */
 function readAccount(
   reader: LinkedReader, cred: LinkedCredential, ctx: Parameters<LinkedReader>[1], limitMs: number | undefined, outer?: AbortSignal
 ) {
-  return timedRead(
+  let reached = false;
+  const read = timedRead(
     limitMs ?? (cred.connectorId === 'slack' ? SLACK_BUDGET_MS : ACCOUNT_TIMEOUT_MS),
-    (signal) => reader(cred, {
-      signal,
-      async http(req) {
+    (signal) => {
+      const until = async <T>(send: () => Promise<T>) => {
         signal.throwIfAborted();
-        const result = await ctx.http({ ...req, signal });
+        const answer = await send();
         signal.throwIfAborted();
-        return result;
-      },
-      ghApi(path) {
-        signal.throwIfAborted();
-        return ctx.ghApi(path, signal);
-      },
-    }),
+        reached ||= answer !== null;
+        return answer;
+      };
+      return reader(cred, {
+        signal,
+        http: (req) => until(() => ctx.http({ ...req, signal })),
+        ghApi: (path) => until(() => ctx.ghApi(path, signal)),
+      });
+    },
     outer
   );
+  return { ...read, reached: () => reached };
 }
 
 export function refusedSummary(connectorId: string): string {
@@ -132,6 +136,20 @@ export interface LinkedCollectOptions {
   signal?: AbortSignal;
   /** The longest one account may take. */
   limitMs?: number;
+}
+
+/** What is filed for an account whose read brought nothing, and says why. Its cards stay as they were. */
+export function failedFeed(connectorId: string, error: string, reached: boolean, nowIso = new Date().toISOString()): LinkedFeedResult {
+  return {
+    cards: [], alertCards: [], seenFingerprints: new Set(), settledConnectorIds: new Set(), settledScopes: new Map(),
+    signInConnectorIds: new Set(), generations: new Map(), changedConnectorIds: new Set(), legacyFingerprints: new Map(),
+    reads: new Map([[connectorId, { whole: false, unnamedOnly: false, reached }]]),
+    health: [failedRow(connectorId, error, nowIso)],
+  };
+}
+
+function failedRow(connectorId: string, error: string, nowIso: string): HealthCheck {
+  return linkedHealthCheck(connectorId, 'degraded', `${connectorName(connectorId)} ${error}. Its cards stay as they were.`, nowIso);
 }
 
 /**
@@ -148,6 +166,7 @@ export async function collectLinkedAccounts(
   const cards: NewCard[] = [];
   const comms: import('../types.js').CommsItem[] = [];
   const health: HealthCheck[] = [];
+  const reports = new Map<string, ReadReport>();
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
   const settledScopes = new Map<string, string>();
@@ -173,19 +192,27 @@ export async function collectLinkedAccounts(
   const linkedIds = new Set(creds.map((c) => c.connectorId));
 
   const ended: Promise<void>[] = [];
-  const reads = await Promise.all(
-    creds.map(async (cred: LinkedCredential) => {
-      try {
-        const read = readAccount(deps.readers[cred.connectorId], cred, ctx, limitMs, signal);
-        ended.push(read.ended);
-        return { cred, res: await read.answer };
-      } catch (err) {
-        return { cred, res: { items: [], error: (err as Error).name === 'TimeoutError' ? 'timed out' : 'could not be read' } };
-      }
-    })
-  );
+  const readOnce = async (cred: LinkedCredential): Promise<{ cred: LinkedCredential; res: LinkedReadResult; reached: boolean }> => {
+    const read = readAccount(deps.readers[cred.connectorId], cred, ctx, limitMs, signal);
+    ended.push(read.ended);
+    try {
+      return { cred, res: await read.answer, reached: read.reached() };
+    } catch (err) {
+      const error = (err as Error).name === 'TimeoutError' ? 'did not answer in time' : 'could not be read';
+      return { cred, res: { items: [], error }, reached: read.reached() };
+    }
+  };
+  const reads = await Promise.all(creds.map(async (cred) => {
+    const first = await readOnce(cred);
+    if (!first.res.authFailed || cred.via !== 'oauth' || !deps.renew) return first;
+    // A sign-in can run out during a read. A renewed one gets one more try before anyone is asked.
+    const renewal = await deps.renew(cred.connectorId);
+    if (renewal === 'later') return { ...first, res: { items: [], error: 'could not be reached' } };
+    const renewed = renewal === 'new' ? deps.credentials.list(cred.connectorId).find((c) => c.connectorId === cred.connectorId) : undefined;
+    return renewed ? readOnce(renewed) : first;
+  }));
 
-  for (const { cred, res } of reads) {
+  for (const { cred, res, reached } of reads) {
     const id = cred.connectorId;
     // The user disconnected or linked another account while this one was read: what it read, or
     // a refusal of its old credential, says nothing about the account linked now.
@@ -206,8 +233,13 @@ export async function collectLinkedAccounts(
       raiseSignIn(id, summary);
       continue;
     }
+    const { cutShort, skippedIds = [], unnamed = 0, waitMs } = res;
+    const complete = !res.error && !cutShort;
+    reports.set(id, {
+      whole: complete && unnamed === 0, unnamedOnly: complete && unnamed > 0 && !res.truncated && !res.scanned, reached, waitMs,
+    });
     if (res.error) {
-      health.push(linkedHealthCheck(id, 'degraded', `${connectorName(id)} ${res.error}. Its cards stay as they were.`, nowIso));
+      health.push(failedRow(id, res.error, nowIso));
       continue;
     }
     if (res.afterStored) acknowledgements.set(id, res.afterStored);
@@ -249,15 +281,15 @@ export async function collectLinkedAccounts(
         if (olds.length) legacy.set(fingerprint, { fingerprint: olds[0], fingerprints: olds, url: item.url });
       }
     }
+    for (const externalId of skippedIds) seen.add(linkedItemFingerprint({ connectorId: id, externalId }));
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;
+    if (res.scope) settledScopes.set(id, res.scope);
     if (res.scanned) scanned.set(id, res.scanned);
-    else if (!res.truncated) {
-      settled.add(id);
-      if (res.scope) settledScopes.set(id, res.scope);
-    }
-    health.push(
-      linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)
-    );
+    else if (!res.truncated && !cutShort && unnamed === 0) settled.add(id);
+    const holds = count === 1 ? '1 item needs you.' : `${count} items need you.`;
+    health.push(linkedHealthCheck(
+      id, cutShort || unnamed > 0 || skippedIds.length > 0 ? 'degraded' : 'ok', readSummary(connectorName(id), holds, res), nowIso
+    ));
   }
 
   // Every account waiting for a new sign-in reaches Needs You, read here or by a tracker collector.
@@ -275,7 +307,7 @@ export async function collectLinkedAccounts(
 
   return {
     ended: Promise.all(ended),
-    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
+    cards, comms, scanned, health, reads: reports, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
     generations, changedConnectorIds: changed, legacyFingerprints: legacy,
     afterStored() {
       for (const [id, acknowledge] of acknowledgements) if (!changed.has(id)) acknowledge();

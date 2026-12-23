@@ -5,7 +5,13 @@ import type { LinkedHttp, LinkedHttpResponse } from './types.js';
 const REQUEST_LIMIT_MS = 20_000;
 /** The wait after too many requests when the service does not say how long, and the longest one that is kept. */
 const USUAL_WAIT_MS = 60_000;
-const LONGEST_WAIT_MS = 60 * 60_000;
+export const LONGEST_WAIT_MS = 60 * 60_000;
+
+/** An answer is only taken for what it proves to be: an object, a text that says something, a list. */
+export const rec = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+export const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
+export const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 /**
  * How long an answer asks to be left alone, or undefined when it does not. `Retry-After` counts first.
@@ -58,13 +64,17 @@ export class ReadStopped extends Error {
   readonly refused: boolean;
   /** The program that asks is not on this device. */
   readonly missing: boolean;
+  /** The HTTP status, when that is what ended it. */
+  readonly status?: number;
+  /** How long the service asked to be left alone. */
   readonly waitMs?: number;
 
-  constructor(why: string, { refused = false, missing = false, waitMs }: { refused?: boolean; missing?: boolean; waitMs?: number } = {}) {
+  constructor(why: string, { refused = false, missing = false, status, waitMs }: Partial<Pick<ReadStopped, 'refused' | 'missing' | 'status' | 'waitMs'>> = {}) {
     super(why);
     this.name = 'ReadStopped';
     this.refused = refused;
     this.missing = missing;
+    this.status = status;
     this.waitMs = waitMs;
   }
 }
@@ -72,10 +82,25 @@ export class ReadStopped extends Error {
 /** A success whose body is not what it should be, such as a cut-off answer, is a failed read, never an empty one. */
 export const UNREADABLE = 'sent an answer that could not be read';
 
+/** Waits, or rejects with the signal's reason as soon as that fires. */
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
 /** GitHub answers too many requests with 403 as well, which is not a refused sign-in. */
 function tooMany({ status, body, retryAfterMs: asked }: LinkedHttpResponse): boolean {
-  const message = (body as { message?: unknown } | null)?.message;
-  return status === 429 || (status === 403 && (asked !== undefined || /rate limit|abuse detection/i.test(String(message ?? ''))));
+  return status === 429 || (status === 403 && (asked !== undefined || /rate limit|abuse detection/i.test(str(rec(body).message) ?? '')));
 }
 
 /** One answer of a service, or a `ReadStopped` that says why the read ends here. */
@@ -90,8 +115,9 @@ export async function ask(send: () => Promise<LinkedHttpResponse | null>): Promi
     throw err;
   }
   if (!res) throw new ReadStopped('is not on this device', { missing: true });
-  if (tooMany(res)) throw new ReadStopped('got too many requests and asked for a pause', { waitMs: res.retryAfterMs ?? USUAL_WAIT_MS });
-  if (res.status === 401 || res.status === 403) throw new ReadStopped(`refused the sign-in with HTTP ${res.status}`, { refused: true });
-  if (res.status < 200 || res.status >= 300) throw new ReadStopped(`answered with HTTP ${res.status}`, { waitMs: res.retryAfterMs });
+  const { status } = res;
+  if (tooMany(res)) throw new ReadStopped('got too many requests and asked for a pause', { status, waitMs: res.retryAfterMs ?? USUAL_WAIT_MS });
+  if (status === 401 || status === 403) throw new ReadStopped(`refused the sign-in with HTTP ${status}`, { refused: true, status });
+  if (status < 200 || status >= 300) throw new ReadStopped(`answered with HTTP ${status}`, { status, waitMs: res.retryAfterMs });
   return res;
 }

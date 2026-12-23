@@ -1489,7 +1489,7 @@ export class SyncEngine {
    */
   async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean }): Promise<DashboardSnapshot> {
     const startedAt = performance.now();
-    const accounts = opts?.accounts === false ? null : this.accountReads.start({ notify: notifyPush });
+    const accounts = opts?.accounts === false ? null : this.accountReads.start({ notify: notifyPush, timed: opts?.cached });
     const snapshot = await this.syncT3(notifyPush, Boolean(opts?.cached));
     if (!accounts || this.closing) return snapshot;
     this.watchT3During(accounts, notifyPush);

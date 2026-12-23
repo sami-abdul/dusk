@@ -1,5 +1,5 @@
 import { OAuthPkceError } from '../connectors/oauth-pkce.js';
-import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
+import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
@@ -7,7 +7,7 @@ import { connectorCredentialSource } from './credentials.js';
 import { collectLinkedAccounts, refusedSummary, type LinkedCollectOptions, type LinkedFeedResult } from './feed.js';
 import { messageReaders } from './messages.js';
 import { CODE_HOST_READERS, linearAuthorization } from './readers.js';
-import type { GhApi, LinkedCredentialSource, LinkedHttp, LinkedReader } from './types.js';
+import type { GhApi, LinkedCredentialSource, LinkedHttp, LinkedReader, Renewal } from './types.js';
 
 export * from './types.js';
 export * from './cards.js';
@@ -19,8 +19,13 @@ export * from './readers.js';
 export interface LinkedAccountsProvider {
   /** Every connector that is read as an account, connected or not. Linear and Plane have readers of their own. */
   connectorIds(): readonly string[];
-  /** Renew expired grants before the readers take their credential snapshots. */
-  refreshExpired(only?: string): Promise<void>;
+  /**
+   * Renews an account's sign-in when it has run out, before the readers take it. False when its service
+   * did not answer: the account cannot be read now, and nobody has to sign in again for that.
+   */
+  refreshExpired(connectorId: string): Promise<boolean>;
+  /** Renews a sign-in its service refused during a read. */
+  renew(connectorId: string): Promise<Renewal>;
   /** Linear and Plane keys from linked accounts, for the tracker collectors. */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null };
   /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
@@ -57,34 +62,34 @@ export function createLinkedAccountsProvider(
     ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
     ...opts.readers,
   };
-  const attempted = new Map<string, string>();
+  /** Sign-ins whose service said they are over. One is not sent again until it is a new one, or has a new end. */
+  const over = new Map<string, string>();
+  const renew = async (id: string): Promise<Renewal> => {
+    const state = runtime.connectorStore.getConnector(id);
+    const token = runtime.tokenStore.getToken(id);
+    if (!getConnectorCatalogEntry(id)?.oauth?.supportsRefresh || state?.authMode !== 'oauth_pkce' || !token?.refreshToken ||
+        (state.status !== 'connected' && state.status !== 'expired')) return 'refused';
+    const grant = `${runtime.connectorStore.getGeneration(id)}:${token.expiresAt}`;
+    if (over.get(id) === grant) return 'refused';
+    try {
+      await runtime.oauthManager.refreshToken(id);
+      return 'new';
+    } catch (err) {
+      const said = err instanceof OAuthPkceError ? String(err.details?.providerError ?? err.code) : null;
+      if (said === null || /^(?:HTTP (?:408|429|5\d\d)|server_error|temporarily_unavailable)$/.test(said)) return 'later';
+      if (said === 'invalid_grant' || said === 'SCOPE_ESCALATION') over.set(id, grant);
+      return 'refused';
+    }
+  };
   return {
     connectorIds: () => Object.keys(readers),
-    async refreshExpired(only) {
-      // Refresh before the tracker and messaging readers take their credential snapshots.
-      // A missing or rejected refresh token still goes through the sign-in alert path.
-      await Promise.all(CONNECTOR_CATALOG.map(async entry => {
-        if (only !== undefined && entry.id !== only) return;
-        if (!readers[entry.id] && entry.id !== 'linear' && entry.id !== 'plane') return;
-        const state = runtime.connectorStore.getConnector(entry.id);
-        if (!entry.oauth?.supportsRefresh || state?.authMode !== 'oauth_pkce' ||
-            (state.status !== 'connected' && state.status !== 'expired')) return;
-        const token = runtime.tokenStore.getToken(entry.id);
-        if (token?.refreshToken && token.expiresAt && Date.parse(token.expiresAt) <= (opts.now ?? Date.now)()) {
-          // Do not retry a refused grant on every poll. A new sign-in or expiry permits renewal.
-          const grant = runtime.connectorStore.getGeneration(entry.id) + ':' + token.expiresAt;
-          if (attempted.get(entry.id) === grant) return;
-          attempted.set(entry.id, grant);
-          try {
-            await runtime.oauthManager.refreshToken(entry.id);
-          } catch (err) {
-            const refused = err instanceof OAuthPkceError &&
-              (err.details?.providerError === 'invalid_grant' || err.code === 'SCOPE_ESCALATION');
-            if (!refused) attempted.delete(entry.id);
-          }
-        }
-      }));
+    async refreshExpired(id) {
+      const token = runtime.tokenStore.getToken(id);
+      if (!token?.refreshToken || !token.expiresAt || Date.parse(token.expiresAt) > (opts.now ?? Date.now)()) return true;
+      // One that already waits for a new sign-in goes on waiting for it.
+      return (await renew(id)) !== 'later' || runtime.connectorStore.getConnector(id)?.status === 'expired';
     },
+    renew,
     trackerAccess() {
       const all = credentials.list();
       const linear = all.find((c) => c.connectorId === 'linear');
@@ -142,6 +147,7 @@ export function createLinkedAccountsProvider(
           }
           return runtime.healthMonitor.fileRecoveryAlertIfCurrent(id, generation, 'token_revoked', summary);
         },
+        renew,
         generation: (id) => runtime.connectorStore.getGeneration(id),
         route: (id) => runtime.connectorStore.getWorkspaceRoute(id),
         http: opts.http,

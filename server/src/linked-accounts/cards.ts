@@ -3,7 +3,7 @@ import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { classifyWorkspace } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import type { LinkedItem } from './types.js';
+import type { LinkedItem, ReadGaps } from './types.js';
 
 export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
 
@@ -119,6 +119,16 @@ export function signInAlertCard(connectorId: string, summary: string, workspace:
     appliedRuleIds: [],
     metadata: { checkId },
   };
+}
+
+/** What Health says about a read that came back. `holds` says what it holds, in a sentence of its own. */
+export function readSummary(name: string, holds: string, { cutShort, skippedIds = [], unnamed = 0 }: ReadGaps): string {
+  const odd = skippedIds.length + unnamed;
+  return [
+    holds,
+    cutShort && `${name} ${cutShort}, so the rest of its list stays as it was.`,
+    odd > 0 && `${odd === 1 ? '1 more came' : `${odd} more came`} in a form that could not be read.`,
+  ].filter(Boolean).join(' ');
 }
 
 export function linkedHealthCheck(
