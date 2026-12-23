@@ -296,10 +296,10 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
 }
 
 /**
- * How long ago T3 must have last taken a machine's pairing for its end to alert. Sooner, another address of
- * the machine may still be tried, and this device's own pairing is renewed without the operator.
+ * How long a machine must have refused its pairing before that alerts. Sooner, another address of it may still be
+ * tried, and Dusk may renew the pairing by itself: this device's own, at most once in five minutes.
  */
-const SIGNED_OUT_MS = 60_000;
+const REFUSED_MS = 6 * 60_000;
 
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
   const summary = 'Pair ' + adapter.host.name + ' again';
@@ -689,7 +689,11 @@ export class EnvironmentAggregator {
    * machine that must be connected again, since nothing it asks arrives until then.
    */
   pushable(): InboxCard[] {
-    return this.feed().cards.filter((card) => !isHostAlert(card) || Date.now() - Date.parse(card.askCreatedAt) > SIGNED_OUT_MS);
+    const refusedLong = (card: InboxCard) => {
+      const since = this.hosts.get((card.metadata.environment as EnvironmentSource).environmentId)?.adapter.refusedSince;
+      return since != null && Date.now() - since > REFUSED_MS;
+    };
+    return this.feed().cards.filter((card) => !isHostAlert(card) || refusedLong(card));
   }
 
   /**

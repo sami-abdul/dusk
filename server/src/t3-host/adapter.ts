@@ -125,6 +125,8 @@ export class T3HostAdapter {
   /** When the connection was last there. A machine this inbox just took up counts from now. */
   private lastConnectedAt = Date.now();
   private lost = false;
+  /** Since when the machine counts as signed out, as far as this run of the server saw. Null while it does not. */
+  refusedSince: number | null = null;
   private lastSyncedAt: string | null = null;
   private hints: Target[] = [];
   /** Whether the server advertises peer links. Asking one that does not closes the socket. */
@@ -274,6 +276,7 @@ export class T3HostAdapter {
         catch { this.manager.drop(next, true); return; }
       }
     }
+    this.refusedSince = this.status === 'sign_in' ? this.refusedSince ?? Date.now() : null;
     this.event();
   }
 

@@ -893,46 +893,55 @@ describe('A question or an approval on another machine', () => {
 });
 
 describe('A machine that ended its pairing', () => {
-  it('alerts once when T3 has refused it for a minute, and again when a later pairing ends', async () => {
+  it('alerts once for each time, when T3 still refuses it after some minutes', async () => {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'));
     let inbox = await dusk(t3);
     await inbox.shows('Header colour');
+    let ahead = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + ahead);
     const status = async (wanted: string) => vi.waitFor(async () => {
       await inbox.app.inject({ method: 'POST', url: '/api/environments/probe-all' });
       expect((await inbox.feed()).environments).toMatchObject([{ status: wanted }]);
     }, { timeout: 5000 });
-    const sync = async () => { await inbox.sync.syncNow(true); await new Promise((resolve) => setTimeout(resolve, 100)); };
     const end = async () => { t3.state.signedOut = true; t3.drop(); await status('sign_in'); };
+    const connect = async () => { t3.state.signedOut = false; await status('online'); };
+    /** What alerts in a sync so many minutes later. */
+    const alerts = async (minutes: number) => {
+      ahead += minutes * 60_000;
+      await inbox.sync.syncNow(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return inbox.alerts.splice(0);
+    };
 
-    const before = Date.now();
+    // It refuses for a moment only, and once more much later.
     await end();
+    expect(await alerts(1)).toEqual([]);
+    await connect();
+    expect(await alerts(7)).toEqual([]);
+    const ended = new Date();
+    await end();
+    expect(await alerts(0)).toEqual([]);
+    // The card is as old as the end of the pairing, not as the machine.
     const [card] = (await inbox.feed()).cards;
     expect(card.id).toBe('@signin/studio');
-    // The card is as old as the end of the pairing, not as the machine.
-    expect(Math.abs(Date.parse(card.askCreatedAt) - before)).toBeLessThan(60_000);
-    await sync();
-    expect(inbox.alerts).toEqual([]);
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + 120_000);
-    await sync();
-    await sync();
-    expect(inbox.alerts).toEqual(['@signin/studio']);
+    expect(Math.abs(new Date(card.askCreatedAt).getTime() - ended.getTime())).toBeLessThan(60_000);
+    expect(await alerts(7)).toEqual(['@signin/studio']);
+    expect(await alerts(7)).toEqual([]);
     await inbox.close();
     inbox = await dusk(t3, inbox.dbPath);
     await status('sign_in');
-    await sync();
-    expect(inbox.alerts).toEqual([]);
+    expect(await alerts(7)).toEqual([]);
 
-    // The person connected it again, and that pairing ended too.
-    clock.mockRestore();
-    t3.state.signedOut = false;
-    await status('online');
-    await end();
-    await sync();
-    expect(inbox.alerts).toEqual([]);
-    vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + 120_000);
-    await sync();
-    expect(inbox.alerts).toEqual(['@signin/studio']);
+    // The person connected it again. That pairing ends too, while Dusk is not running.
+    await connect();
+    await inbox.close();
+    t3.state.signedOut = true;
+    ahead += 10 * 60_000;
+    inbox = await dusk(t3, inbox.dbPath);
+    await status('sign_in');
+    expect(await alerts(0)).toEqual([]);
+    expect(await alerts(7)).toEqual(['@signin/studio']);
   }, 20_000);
 });
 
