@@ -714,7 +714,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!adapter.host.enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
       if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Connections, then send again.`, 409);
       if (!adapter.canReply) {
-        return new HostError(`${name} can be read, but not answered. Open Settings, Connections and press Allow replies.`, 403);
+        return new HostError(`${name} can be read, but not answered. Open Settings, Connections to allow replies.`, 403);
       }
       return adapter.status === 'online' ? null : unreachable(name);
     },

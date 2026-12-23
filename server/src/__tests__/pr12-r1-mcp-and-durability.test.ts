@@ -1889,7 +1889,7 @@ describe('durable client request IDs', () => {
             ? 'Could not verify whether a native T3 prompt is waiting because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.'
             : 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
           dispatchFailedBeforeDelivery: true,
-          ...(status === 'locked' && /\/(reply|decide)$/.test(action.url) && { repeat: true }),
+          ...(status === 'locked' && /\/(reply|decide|take-default)$/.test(action.url) && { repeat: true }),
         });
       }
       expect(reserve).not.toHaveBeenCalled();
