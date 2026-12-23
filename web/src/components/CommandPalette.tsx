@@ -158,7 +158,7 @@ export function CommandPalette({
         id: 'act_sync',
         group: 'Action',
         label: 'Sync all connectors & threads now',
-        sublabel: 'Refresh T3, wattson-t3, Plane, Linear, and vault logs',
+        sublabel: 'Read T3, your trackers and your messages again',
         icon: RefreshCw,
         onSelect: () => {
           onSyncNow();
@@ -181,12 +181,14 @@ export function CommandPalette({
       });
     }
 
-    if (onNewWorkstream && (!q || 'new start launch thread'.includes(q))) {
+    // A new thread needs a project, and only T3's history reader names them. Most computers have none.
+    const projects = snapshot.projects?.length ?? 0;
+    if (onNewWorkstream && projects > 0 && (!q || 'new start launch thread'.includes(q))) {
       out.push({
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
-        sublabel: `Launch a new T3 thread across ${snapshot.projects?.length ?? 0} active projects`,
+        sublabel: projects === 1 ? 'In your T3 project' : `In one of your ${projects} T3 projects`,
         icon: Plus,
         onSelect: () => {
           onNewWorkstream();
