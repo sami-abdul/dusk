@@ -82,18 +82,27 @@ export const threadRun = z.object({
 export const threadRequest = z.object({
   id, kind: requestKind, status: z.enum(['pending', 'resolved', 'expired', 'cancelled']), createdAt: moment, resolvedAt: moment.nullable(),
 });
-/** T3's order of messages: by when each was begun, and by ID within one moment. */
-export const placeOf = (message: { id: string; createdAt: string }) => `${message.createdAt} ${message.id}`;
-const ordered = <T>(place: (one: T) => string | number) => (all: T[]) => all.every((one, i) => i === 0 || place(all[i - 1]) < place(one));
+/**
+ * Whether messages stand as T3 lists them: turn by turn, and in a turn by when each was begun. A message
+ * that waited for its turn stands after the turn it waited for, though it was written before that was over.
+ */
+export function inTurns(messages: { runId: string | null; createdAt: string }[], runs: { id: string; ordinal: number }[]): boolean {
+  const ordinals = new Map(runs.map((run) => [run.id, run.ordinal]));
+  const turn = (one: { runId: string | null }) => ordinals.get(one.runId ?? '');
+  const known = messages.filter((one) => turn(one) !== undefined);
+  return known.every((one, i) => i === 0 || turn(known[i - 1])! < turn(one)!
+    || (turn(known[i - 1]) === turn(one) && known[i - 1].createdAt <= one.createdAt));
+}
+const once = (all: { id: string }[]) => new Set(all.map((one) => one.id)).size === all.length;
 /** Everything T3 can say about a thread. What a read did not ask for is there as an empty list. */
 export const threadRead = z.object({
   thread, runtimeRequests: z.array(threadRequest),
-  runs: z.array(threadRun).refine(ordered((run) => run.ordinal), 'come in the order they were asked for'),
-  messages: z.array(threadMessage).refine(ordered(placeOf), 'come in the order they were begun, and by ID within one moment'),
+  runs: z.array(threadRun).refine((all) => all.every((run, i) => i === 0 || all[i - 1].ordinal < run.ordinal), 'come in the order they were asked for'),
+  messages: z.array(threadMessage).refine(once, 'come once each'),
   attempts: list, nodes: list, subagents: list, providerSessions: list, providerThreads: list, providerTurns: list, plans: list,
   turnItems: list, checkpointScopes: list, checkpoints: list, contextHandoffs: list, contextTransfers: list, visibleTurnItems: list,
   updatedAt: moment,
-});
+}).refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun');
 const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
@@ -189,8 +198,8 @@ export interface T3UnderTest {
   threads: { open: string; archived: string; deleted: string };
   /** A machine this T3 links to with full access, or null when there is none. */
   linked: string | null;
-  /** What the agent will say in the next turn of a thread, one message each. */
-  answers(threadId: string, texts: string[]): Promise<void>;
+  /** What the agent will say in the next turn of a thread, one message each, and how many milliseconds it works before each. */
+  answers(threadId: string, texts: string[], pause?: number): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
 }
@@ -364,14 +373,10 @@ const ASKED: Record<string, object> = {
   [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
 };
 
-/** The state of a thread's newest turn, once it is over. */
-async function finished(line: Line, stream: string, runs = 1) {
-  return line.until('the end of the turn', () => {
-    const seen = line.values(stream).filter((one) => one.kind === 'event' && /^run\.(created|updated)$/.test(one.event.type));
-    const over = new Set(seen.filter((one) => !(LIVE_STATES as readonly string[]).includes(one.event.payload.status)).map((one) => one.event.payload.id));
-    return over.size >= runs && over;
-  }, 60_000);
-}
+/** Waits until the turn that a message started is over. The one before it can still have news then. */
+const over = (line: Line, stream: string, messageId: string) => line.until('the end of the turn', () => line.values(stream)
+  .flatMap(({ projection, event }) => projection?.runs ?? (event.type.startsWith('run.') ? [event.payload] : []))
+  .some((run) => run.userMessageId === messageId && !(LIVE_STATES as readonly string[]).includes(run.status)), 60_000);
 
 /* ---------- The checks ---------- */
 
@@ -571,7 +576,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const sent = message(open, 'Go on, please.');
       const { sequence } = await line.value(COMMAND, sent);
       assert.ok(Number.isInteger(sequence) && sequence > 0);
-      await finished(line, stream);
+      await over(line, stream, sent.messageId);
       const row = await line.until('the end of the turn in the list', () => {
         const last = line.values(rows).filter((one) => one.kind === 'thread.updated' && one.thread.id === open).at(-1)?.thread;
         return last?.status === 'completed' && last;
@@ -604,6 +609,26 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
+    name: 'keeps a message that comes during a turn until that is over, and lists it after that turn with the time it was written',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const stream = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
+      await line.until('the thread so far', () => line.values(stream)[0]);
+      await t3.answers(open, ['The big ones.', 'And the small ones.'], 1000);
+      await line.value(COMMAND, message(open, 'Which chairs are there?'));
+      await line.until('the first answer', () => line.values(stream).some(({ event }) => event?.payload.text === 'The big ones.'), 60_000);
+      await t3.answers(open, ['Four.']);
+      const sent = message(open, 'And how many?', { dispatchMode: { type: 'queue_after_active' } });
+      await line.value(COMMAND, sent);
+      const waiting = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread while a message waits');
+      assert.deepEqual([waiting.runs.at(-1)!.status, waiting.runs.at(-1)!.userMessageId, waiting.messages.at(-1)!.id], ['queued', sent.messageId, sent.messageId]);
+      await over(line, stream, sent.messageId);
+      const { messages } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after both turns');
+      assert.deepEqual(messages.slice(-5).map((one) => one.text), ['Which chairs are there?', 'The big ones.', 'And the small ones.', 'And how many?', 'Four.']);
+      assert.ok(messages.at(-2)!.createdAt < messages.at(-3)!.createdAt, 'it keeps the time it was written');
+    }),
+  },
+  {
     name: 'takes a command once, whatever a second one with its ID says',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
@@ -613,7 +638,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const sent = message(open, 'Only once, please.');
       const first = await line.value(COMMAND, sent);
       assert.deepEqual(await line.value(COMMAND, { ...sent, messageId: randomUUID(), text: 'Twice?' }), first);
-      await finished(line, stream);
+      await over(line, stream, sent.messageId);
       const said = (await line.value(THREAD, readOf(open))).messages.map((one: Json) => one.text);
       assert.deepEqual(said.slice(-2), ['Only once, please.', 'Once.']);
     }),
@@ -627,13 +652,10 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
         const stream = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
         await line.until('the thread so far', () => line.values(stream)[0]);
         await t3.answers(open, ['One.', 'Two.', 'Three.', 'Four.']);
-        await line.value(COMMAND, message(open, 'Count, please.'));
+        const sent = message(open, 'Count, please.');
+        await line.value(COMMAND, sent);
         await onLine(t3, token, async (other) => {
-          const watching = other.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
-          await other.until('the end of the turn', () => {
-            const last = other.values(watching).flatMap((one) => one.projection?.runs ?? (/^run\./.test(one.event?.type) ? [one.event.payload] : [])).at(-1);
-            return last?.status === 'completed';
-          }, 60_000);
+          await over(other, other.request(WATCH, { threadId: open, acceptBoundedSnapshot: true }), sent.messageId);
         });
         const chunks = () => line.frames.filter((one) => one._tag === 'Chunk' && one.requestId === stream).length;
         const held = chunks();

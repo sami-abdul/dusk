@@ -33,7 +33,7 @@ export async function run({ report, rig, scene, dusk }) {
       code: async (scopes) => (await rig.code(machine, { label: 'Contract', scopes })).credential,
       threads: { open: await thread('Count the chairs'), archived: await thread('Count the tables', 'archived'), deleted: await thread('Count the lamps', 'deleted') },
       linked: machine === 'laptop' ? scene.ids.studio : null,
-      answers: async (threadId, texts) => rig.script(machine, threadId, texts.map((say) => ({ say }))),
+      answers: async (threadId, texts, pause = 0) => rig.script(machine, threadId, texts.flatMap((say) => [{ wait: pause }, { say }])),
       readRepositories: async () => {
         await sleep(REPOSITORIES_AFTER);
         await (await rig.client(machine)).list();

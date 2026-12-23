@@ -19,6 +19,7 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - `/api/auth/session` always answers 200, with `authenticated: false` when the token is not good.
 - A socket ticket is good for five minutes and for more than one socket. Without a token it is refused with 401.
 - `/api/auth/clients/revoke` needs `access:write`: 403, `insufficient_scope`, and `requiredScope` names it. It ends the open sockets of that session too.
+- A session that is over closes its sockets at that moment, with 1000. Then `/api/auth/session` says `authenticated: false`, a ticket is refused with 401 and `credentialFailureReason: session_expired`, and a ticket from before opens nothing.
 - The socket refuses a wrong ticket with 401, and another protocol or none with 426, `orchestration_protocol_incompatible`.
 
 ### Methods and what they need
@@ -37,7 +38,7 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 ### Linked machines
 
 - `peerLinks.pairClient` gives a code, or `unsupported` with `link_access`, `unreachable`, `version` or `refused`. An unknown link, one that has ended and a T3 with linking turned off are a `PeerLinkError` with `unknown_link`, `expired` or `disabled`.
-- T3 looks in this order: turned off, unknown, ended, less than full access, not reached, other T3 too old.
+- T3 looks in this order: turned off, unknown, ended, less than full access, not reached, other T3 too old. Every access below `full-access` gets `link_access`.
 - T3 0.1.11 and older offer `peerLinks` and answer `peerLinks.list`. They do not know `peerLinks.names` and `peerLinks.pairClient`, which came with 0.1.12 and `linkClientPairing`, and answer them as any unknown method.
 
 ### The list of threads
@@ -52,17 +53,19 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 ### One thread
 
 - `getThreadProjection` always has `thread`, without the status fields of the list, and every other list, empty when nobody asked for it.
-- Turns come in the order they were asked for. Messages come in the order they were begun, and by ID within one moment, so two of them never change places between two reads.
+- Turns come in the order they were asked for. Messages come turn by turn, and in a turn in the order they stand there. So two messages of one moment, which T3 often has, never change places between two reads.
+- A message that waits for its turn comes last, and later after the turn it waited for. It keeps the time it was written, so it can be older than the message above it.
 - Every message of the agent names its turn in `runId`, but in the thread of a subagent, where it is `null`. An older copy of a message has the same `createdAt`, an earlier `updatedAt` and `streaming: true`.
+- An agent's message is done when the next one begins or the turn ends, and its `updatedAt` is that moment. When a person writes into the running turn, the message above theirs is done a moment after theirs was written.
 - `subscribeThread` sends a `snapshot` with `projection`, then one `event` for each step.
-- The steps of a turn: `run.created` with starting, the person's `message.updated`, `run.updated` with running, the agent's `message.updated` while it writes and when it is done, `run.updated` with completed. `checkpoint.captured` and one more `run.updated` follow later.
+- The steps of a turn: `run.created` with starting, the person's `message.updated`, `run.updated` with running, the agent's `message.updated` while it writes and when it is done, `run.updated` with completed. `checkpoint.captured` and one more `run.updated` with completed follow up to a second later, also when the next turn has begun by then.
 
 ### Commands
 
 - The same `commandId` again gives the same `sequence` and no second message, whatever the second command says.
 - T3 tells of the turn that a message starts before it answers the command.
 - A text above 120,000 characters is refused with `OrchestrationV2DispatchCommandError`. A blank one is taken.
-- `start_immediately` during a turn waits in the queue. A settled thread is taken up again and runs.
+- `queue_after_active` and `start_immediately` both wait in the queue during a turn. `steer_active` goes into the running turn, whose `userMessageId` is that message from then on. A settled thread is taken up again and runs.
 - An archived, a deleted and an unknown thread take no message, each with its own words.
 
 ### Streams and restarts
