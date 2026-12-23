@@ -6,7 +6,7 @@ import { createSourceAdapters, HostAdapterRegistry, type HostAdapterSet } from '
 import { collectHealthAndUsage } from '../collectors/health.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
-import { VoiceService, type VoiceServiceOptions } from '../services/voice.js';
+import type { VoiceServiceOptions } from '../services/voice.js';
 import type { RuntimeConfig } from '../types.js';
 
 const NONE = { quota: false, watch: false, vault: false, voice: false };
@@ -48,8 +48,8 @@ function t3OnlyConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
   return { ...loadConfig(home), t3EnvironmentId: 'env-test', t3HistoryBin: history, ...overrides };
 }
 
-const voiceFiles = (): Required<Pick<VoiceServiceOptions, 'pythonBin' | 'scriptPath' | 'ffmpegBin'>> => ({
-  pythonBin: inHome('voice', 'python'), scriptPath: inHome('voice', 'worker.mjs'), ffmpegBin: inHome('voice', 'ffmpeg'),
+const voiceFiles = (): Required<Pick<VoiceServiceOptions, 'pythonBin' | 'scriptPath'>> => ({
+  pythonBin: inHome('voice', 'python'), scriptPath: inHome('voice', 'worker.mjs'),
 });
 
 async function start(overrides: Partial<RuntimeConfig> = {}) {
@@ -88,7 +88,7 @@ function installVault(dir: string) {
   ].join('\n'));
 }
 
-function installVoice({ ffmpegExit = 0 } = {}) {
+function installVoice(answer: Record<string, unknown> = { text: 'take the default', duration_seconds: 1.5, model: 'test' }) {
   const files = voiceFiles();
   write(files.scriptPath, `
     import readline from 'node:readline';
@@ -96,11 +96,10 @@ function installVoice({ ffmpegExit = 0 } = {}) {
     readline.createInterface({ input: process.stdin }).on('line', (line) => {
       const job = JSON.parse(line);
       if (job.cmd === 'shutdown') process.exit(0);
-      console.log(JSON.stringify({ id: job.id, text: 'take the default', duration_seconds: 1.5, model: 'test' }));
+      console.log(JSON.stringify({ id: job.id, ...${JSON.stringify(answer)} }));
     });
   `);
   fs.symlinkSync(process.execPath, files.pythonBin);
-  write(files.ffmpegBin, `#!/bin/sh\nfor last in "$@"; do :; done\nprintf RIFF > "$last"\nexit ${ffmpegExit}\n`, 0o700);
 }
 
 function dictate(app: NonNullable<typeof running>['app']) {
@@ -272,35 +271,10 @@ describe('a tool that is installed but broken', () => {
 
   it('answers a failed dictation without internal details', async () => {
     const { app } = await start();
-    installVoice({ ffmpegExit: 1 });
+    installVoice({ error: `Invalid data found when processing input: ${home}` });
     const response = await dictate(app);
     expect(response.statusCode).toBe(500);
     expect(response.json()).toEqual({ error: 'Voice transcription failed' });
-  });
-});
-
-describe('dictation setup', () => {
-  it('needs ffmpeg, from the operator\'s own folder or from PATH', () => {
-    installVoice();
-    const { pythonBin, scriptPath } = voiceFiles();
-    const onPath = inHome('tools');
-    fs.mkdirSync(onPath);
-    vi.stubEnv('HOME', home);
-    vi.stubEnv('PATH', onPath);
-    // This computer may have one of its own, in a folder where every tool is looked for.
-    const stat = fs.statSync;
-    vi.spyOn(fs, 'statSync').mockImplementation(((file: string) => stat(file.startsWith(home) ? file : `${home}${file}`)) as typeof fs.statSync);
-    const voice = new VoiceService(home, { pythonBin, scriptPath });
-    expect(voice.getStatus().available).toBe(false);
-
-    write(path.join(onPath, 'ffmpeg'), '', 0o700);
-    expect(voice.getStatus().available).toBe(true);
-    fs.rmSync(path.join(onPath, 'ffmpeg'));
-    // One that was fetched and never made a program does not hide the one on PATH.
-    write(inHome('.local', 'bin', 'ffmpeg'), '', 0o600);
-    expect(voice.getStatus().available).toBe(false);
-    fs.chmodSync(inHome('.local', 'bin', 'ffmpeg'), 0o700);
-    expect(voice.getStatus().available).toBe(true);
   });
 });
 
