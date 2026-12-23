@@ -4,9 +4,12 @@ import {
   askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutLinkMarks, withoutSmallTalk,
 } from '../collectors/comms.js';
 import type { Store } from '../db.js';
-import type { CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, RuntimeConfig } from '../types.js';
+import type {
+  CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary, RuntimeConfig,
+} from '../types.js';
 import type { LinkedWork } from './linked-work.js';
-import type { CommsPeople, StoredRow } from './people.js';
+import { withoutSlackMarks, type CommsPeople, type PersonDetails, type StoredRow } from './people.js';
+import type { CommsSummaries, KeptSummary } from './summaries.js';
 
 /** Of someone with a long history, what is open and the newest conversations are read. */
 const READ_OPEN = 50;
@@ -19,9 +22,22 @@ const LISTED_WRITERS = 6;
 /** Messages this close together say one thing: "The login is broken", "Can you look at it?". */
 const ONE_THING_MS = 10 * 60_000;
 
+/** Names one message among all of a person's. */
+export const messageKey = (itemId: string, messageId: string) => `${itemId}/${messageId}`;
+
+export type Side = 'waitingOnYou' | 'waitingOnThem';
 type Said = { message: CommsMessage; asks: string[] };
-/** An open point with the sender's name apart, so the status line can quote it. */
-type Point = CommsOpenPoint & { sender: string | null };
+/** An open point that Dusk found itself. */
+export interface FoundPoint extends CommsOpenPoint {
+  /** Its name stands apart, so the status line can quote the point. */
+  sender: string | null;
+  /** The text before it was cut. */
+  whole: string;
+  /** Whether it holds a question or a request, and not only something they said. */
+  asks: boolean;
+  /** The messages it was read from. */
+  sources: string[];
+}
 
 const ms = (at: string | null | undefined) => Date.parse(at ?? '') || 0;
 const oldestFirst = (a: { at: string | null }, b: { at: string | null }) => ms(a.at) - ms(b.at);
@@ -33,7 +49,7 @@ const inOneLine = (texts: string[]) =>
   texts.map((text, index) => (index < texts.length - 1 && !/[\p{P}\p{Extended_Pictographic}]$/u.test(text.trim()) ? `${text.trim()}.` : text.trim())).join(' ');
 
 /** Cuts a text to one line of `max` characters that still holds the question, when there is one. */
-function clipAsk(text: string, max: number): string {
+export function clipAsk(text: string, max: number): string {
   const whole = clipLine(text, Infinity);
   if (Array.from(whole).length <= max) return whole;
   const asks = clipLine(askingParts(whole).join(' '), Infinity) || whole;
@@ -46,18 +62,19 @@ function clipAsk(text: string, max: number): string {
 }
 
 /** What one conversation leaves open, one point for each thing. */
-function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage) => string | null): Point[] {
-  const points: Point[] = [];
-  const add = (from: CommsMessage, text: string, part = 0) => points.push({
-    id: [itemId, from.id, part].join('/'), text: clipAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null, sender: senderOf(from),
+function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage) => string | null): FoundPoint[] {
+  const points: FoundPoint[] = [];
+  const add = (from: CommsMessage, text: string, { part = 0, all = [from], asks = true } = {}) => points.push({
+    id: [itemId, from.id, part].join('/'), text: clipAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null,
+    sender: senderOf(from), whole: text, asks, sources: all.map(({ id }) => messageKey(itemId, id)),
   });
   let lead: CommsMessage[] = [];
-  const close = () => {
+  const close = (asks = false) => {
     if (lead.length > 0) {
       const whole = inOneLine(lead.map(({ text }) => text));
       // After a long story only the question fits.
       const asking = Array.from(whole).length > POINT_CHARS ? lead.find(({ text }) => askingParts(text).length > 0) : undefined;
-      add(asking ?? lead[0], asking?.text ?? whole);
+      add(asking ?? lead[0], asking?.text ?? whole, { all: lead, asks });
     }
     lead = [];
   };
@@ -69,30 +86,46 @@ function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage
     if (asks.length > 1 || (asks.length === 1 && asks[0] !== message.text && askingParts(message.text).some((part) => part !== asks[0]))) {
       // Two questions are two points, and one that was answered already is none.
       close();
-      asks.forEach((ask, part) => add(message, ask, part));
+      asks.forEach((ask, part) => add(message, ask, { part }));
       continue;
     }
     // "Can you look at it?" says little without the rest.
     lead.push({ ...message, text: withoutSmallTalk(message.text) || message.text });
-    if (asks.length > 0) close();
+    if (asks.length > 0) close(true);
   }
   close();
   return points;
 }
 
+const shown = ({ id, text, at, itemId, messageId, sender }: FoundPoint): CommsOpenPoint =>
+  ({ id, text: sender ? `${sender}: ${text}` : text, at, itemId, messageId });
+
+/**
+ * The summary with its lists made whole. What a plan leaves out is still open, so every point that was
+ * found comes after its own ones, but for those it has dealt with. It is still your turn, so your side
+ * is never empty when something was found there.
+ */
+function withFound({ dealtWith, ...summary }: KeptSummary, found: Record<Side, FoundPoint[]>): CommsSummary {
+  const both = (side: Side) => [...summary[side], ...found[side].filter(({ id }) => !dealtWith.includes(id)).map(shown)];
+  const onYou = both('waitingOnYou');
+  return { ...summary, waitingOnYou: onYou.length > 0 ? onYou : found.waitingOnYou.map(shown), waitingOnThem: both('waitingOnThem') };
+}
+
 const quoted = (text: string) => `“${clipAsk(text, QUOTE_CHARS)}”`;
 
+/** `listed` is how much waits for the operator, and `only` their own words when it is one thing. */
 function statusOf(
-  person: CommsPerson, onYou: Point[], onThem: Point[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
+  person: CommsPerson, listed: number, only: FoundPoint | undefined, onThem: FoundPoint[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
 ): CommsAbout['status'] {
   const isGroup = person.kind === 'group';
   if (person.next === 'you') {
-    const [first] = onYou;
     const drafted = draft ? ' A draft is ready.' : '';
     const answered = wroteSince ? 'You wrote since, but this is still open.' : 'You have not answered.';
-    const line = !first ? `They wrote. ${answered}`
-      : onYou.length === 1 ? `${first.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(first.text)) ? 'asked' : 'wrote'}: ${quoted(first.text)} ${answered}`
-      : `${onYou.length > 9 ? 'Many' : onYou.length} things ${isGroup ? 'in this chat' : 'from them'} wait for your answer.`;
+    const where = isGroup ? ' in this chat' : '';
+    const line = listed === 0 ? `They wrote. ${answered}`
+      : only ? `${only.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(only.text)) ? 'asked' : 'wrote'}: ${quoted(only.text)} ${answered}`
+      : listed === 1 ? `One thing${where} waits for you.`
+      : `${listed > 9 ? 'Many' : listed} things${where} wait for you.`;
     return { line: line + drafted, since: person.waitingSince, tone: 'attention' };
   }
   if (person.next === 'draft') {
@@ -132,18 +165,17 @@ const DRAFT_SENT_BACK = 'You asked for changes';
 export interface AboutDeps {
   store: Store;
   people: CommsPeople;
+  summaries: CommsSummaries;
   linkedWork: LinkedWork;
   config: Pick<RuntimeConfig, 'operatorNames'>;
 }
 
-/**
- * What Dusk knows about one person, from its own database and without a model. Takes a person's or a
- * conversation's ID. What it does not know is left out.
- */
-export function aboutPerson(id: string, { store, people, linkedWork, config }: AboutDeps): CommsAbout | null {
-  const found = people.detailsOf(id);
-  if (!found) return null;
-  const { person, own } = found;
+/** The newest conversation. Without one, whatever there is. */
+const talkWith = ({ conversations }: CommsPerson) =>
+  conversations.find(({ kind, next }) => kind !== 'call' && next !== 'draft') ?? conversations[0];
+
+/** What is open with someone on both sides, and the conversations it was read from. */
+export function openWith({ person, own }: PersonDetails, { store, people, config }: Pick<AboutDeps, 'store' | 'people' | 'config'>) {
   const isGroup = person.kind === 'group';
   // Whoever is not the other side: in a group nobody, else the team, unless the person is one of them.
   const team = isGroup ? [] : teamBesides(people.teamOf(person.workspace), own.map(({ row }) => row.name));
@@ -151,20 +183,33 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
   const chats = person.conversations.filter(({ kind }) => kind === 'chat');
   const drafts = person.conversations.filter(({ kind }) => kind === 'draft');
   const waiting = chats.filter(({ next }) => next === 'you').slice(0, READ_OPEN);
-  const talk = person.conversations.find(({ kind, next }) => kind !== 'call' && next !== 'draft') ?? person.conversations[0];
-  const ids = [...waiting, ...chats.slice(0, READ_RECENT), ...drafts, talk].map(({ itemId }) => itemId);
+  const ids = [...waiting, ...chats.slice(0, READ_RECENT), ...drafts, talkWith(person)].map(({ itemId }) => itemId);
   const items = new Map<string, CommsItem>();
-  for (const { item } of store.readCommsInOrder(new Set(ids))) items.set(item.id, item);
+  for (const { item } of store.readCommsInOrder(new Set(ids))) items.set(item.id, withoutSlackMarks(item));
 
   const isSomeoneElse = teamOrMachine(team);
   const isTheirs = (message: CommsMessage) => !message.isOperator && message.external !== false && !isSomeoneElse(message.sender);
   // In a group, and for a teammate's question, a point says who wrote it.
   const senderOf = (message: CommsMessage) => (isGroup || !isTheirs(message) ? commsDisplayName(message.sender) || null : null);
   const openIn = new Map(own.map(({ row, open }) => [row.itemId, open]));
-  const onYou = waiting.flatMap(({ itemId }) => toPoints(itemId, openIn.get(itemId) ?? [], senderOf)).sort(oldestFirst);
-  const onThem = askedOfThem(person, own, items, isTheirs, [person.name, ...config.operatorNames], team);
+  const waitingOnYou = waiting.flatMap(({ itemId }) => toPoints(itemId, openIn.get(itemId) ?? [], senderOf)).sort(oldestFirst);
+  const waitingOnThem = askedOfThem(person, own, items, isTheirs, [person.name, ...config.operatorNames], team);
+  return { items, isTheirs, waitingOnYou, waitingOnThem };
+}
 
-  const pending = drafts.find(({ next }) => next === 'draft');
+/**
+ * What Dusk knows about one person, from its own database. It asks no model: a summary that tidying
+ * wrote before is shown while it is about their messages as they are. Takes a person's or a
+ * conversation's ID. What it does not know is left out.
+ */
+export function aboutPerson(id: string, { store, people, summaries, linkedWork, config }: AboutDeps): CommsAbout | null {
+  const found = people.detailsOf(id);
+  if (!found) return null;
+  const { person, own } = found;
+  const isGroup = person.kind === 'group';
+  const { items, isTheirs, waitingOnYou: onYou, waitingOnThem: onThem } = openWith(found, { store, people, config });
+
+  const pending = person.conversations.find(({ kind, next }) => kind === 'draft' && next === 'draft');
   const draftItem = pending && items.get(pending.itemId);
   const draft = draftItem ? {
     itemId: draftItem.id,
@@ -172,24 +217,31 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
     madeAt: draftItem.updatedAt,
     line: clipLine(withoutCodeMarks(draftItem.fullText || draftItem.preview), LINE_CHARS),
   } : null;
+  const calls = linkedWork.callsOf(found);
+  const kept = summaries.about(found, calls, (itemId) => items.get(itemId));
+  const summary = kept && withFound(kept, { waitingOnYou: onYou, waitingOnThem: onThem });
+
+  // The page lists the points of the summary when there is one, so the status line speaks of those.
+  const listed = summary?.waitingOnYou ?? onYou;
+  const [first] = listed;
+  // A plan's point is in its own words. Theirs are in the point that was found in the same message.
+  const only = listed.length === 1
+    ? onYou.find(({ id }) => id === first.id) ?? onYou.find(({ sources }) => sources.includes(messageKey(first.itemId, first.messageId ?? '')))
+    : undefined;
   // Also on another channel, or with a draft confirmed as sent that the chat does not show yet.
-  const askedAt = onYou.length === 1 ? ms(onYou[0].at) : 0;
+  const askedAt = ms(only?.at);
   const wroteSince = askedAt > 0 && own.some(({ yoursAt }) => ms(yoursAt) > askedAt);
 
-  const names = linkedWork.namesOf(isGroup ? [] : own, found.fullNames);
-  // Filed under their name, or with a title that names them.
-  const calls = [...own.filter(({ row }) => row.kind === 'call'), ...found.calls.filter(({ row }) => linkedWork.isNamedIn(row.name, names))];
-  const shown = ({ sender, ...point }: Point): CommsOpenPoint => ({ ...point, text: sender ? `${sender}: ${point.text}` : point.text });
   return {
     personId: person.id,
-    status: statusOf(person, onYou, onThem, draft, items.get(talk.itemId), wroteSince),
+    status: statusOf(person, listed.length, only, onThem, draft, items.get(talkWith(person).itemId), wroteSince),
     facts: factsOf(person, own, isGroup ? [...items.values()] : [], isTheirs),
     waitingOnYou: onYou.map(shown),
     waitingOnThem: onThem.map(shown),
     draft,
     calls: { next: null, last: lastCall(store, calls) },
-    work: linkedWork.of(person.workspace, own, names),
-    summary: null,
+    work: linkedWork.of(person.workspace, own, linkedWork.namesOf(isGroup ? [] : own, found.fullNames)),
+    summary,
   };
 }
 
@@ -202,7 +254,7 @@ function wasSentBack(store: Store, draftId: string): boolean {
 function askedOfThem(
   person: CommsPerson, own: readonly StoredRow[], items: ReadonlyMap<string, CommsItem>, isTheirs: (message: CommsMessage) => boolean,
   names: string[], team: string[]
-): Point[] {
+): FoundPoint[] {
   // A linked account files one conversation per message, and what was sent from here is with the message it answers.
   type Placed = CommsMessage & { itemId: string };
   const threads = new Map<string, { messages: Placed[]; key: string | null; channelGroup: string; open: boolean }>();
