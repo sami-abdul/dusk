@@ -64,10 +64,14 @@ export interface CommsPerson {
   waitingSince: string | null;
 }
 
-/** `GET /api/comms/items/:id`: one stored conversation, and the person it belongs to. */
+/**
+ * `GET /api/comms/items/:id`: one stored conversation, and the person it belongs to. Also takes a
+ * `CommsPerson.id`, which leads to that person's first conversation.
+ */
 export interface CommsItemResponse {
   item: CommsItem;
-  personId: string;
+  /** Null when there is nothing of them to list, as for a draft that was replaced and stands alone. */
+  person: CommsPerson | null;
 }
 
 /** Something one side waits for, and the message that says so. */

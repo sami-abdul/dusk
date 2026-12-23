@@ -17,7 +17,7 @@ interface ParsedFrontmatter {
   account: string;
 }
 
-function isOperatorSender(
+export function isOperatorSender(
   sender: string,
   operatorNames: string[],
   operatorEmail?: string
@@ -1041,7 +1041,10 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
   let pending: PendingAsk[] = [];
   let lastExternal: CommsMessage | undefined;
   let resolution: 'handled_by_team' | 'acknowledged' | null = null;
+  // What they said without asking, since the last answer that `lastExternal` knows of.
+  let statements: number[] = [];
   for (const [messageIndex, message] of messages.entries()) {
+    if (!lastExternal) statements = [];
     const { text, sender, isOperator } = message;
     if (isBridgeStubText(text)) continue;
     if (!isOperator && (isAutomatedSender(sender) || message.automatedEvidence)) continue;
@@ -1101,6 +1104,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
           const withdrawn = new Set(matches);
           pending = pending.filter((ask) => !withdrawn.has(ask));
         }
+        statements = statements.filter((index) => senderIdentity(messages[index].sender) !== senderIdentity(sender));
         // A withdrawal only takes back what its sender said. Someone else's message still waits.
         const othersWaiting = Boolean(lastExternal && senderIdentity(lastExternal.sender) !== senderIdentity(sender));
         if (!othersWaiting) {
@@ -1130,6 +1134,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
         ) {
           lastExternal = message;
         }
+        if (externalSender && !isInternalComment && !asks.length) statements.push(messageIndex);
         continue;
       }
     }
@@ -1239,7 +1244,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     }
   }
   return {
-    pending, resolution, hasUnansweredExternal: Boolean(lastExternal),
+    pending, resolution, statements: lastExternal ? statements : [], hasUnansweredExternal: Boolean(lastExternal),
     lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1,
     lastExternalSender: lastExternal?.sender ?? null,
   };
@@ -2338,26 +2343,17 @@ export function classifyStoredCommsItem(
 
 /**
  * The stored messages that still wait for the operator, oldest first, by the rules that make the
- * conversation wait. Each comes with its open questions. When the rules read no question, as in a
- * request without a question mark in a language they do not know, that is everything since the
- * operator last wrote that is more than a thank-you.
+ * conversation wait. Each comes with its open questions. A message without one counts too: "the login
+ * is broken", or a request in a language in which the rules read no questions.
  */
 export function openMessages(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): { message: CommsMessage; asks: string[] }[] {
   const messages = messagesForAttention(item.conversationKey, item.messages ?? []);
-  const asked = new Map<CommsMessage, string[]>();
-  for (const { messageIndex, text } of conversationReplies(messages, teamMemberNames, operatorNames).pending) {
-    const message = messages[messageIndex];
-    asked.set(message, [...(asked.get(message) ?? []), text]);
-  }
-  if (asked.size > 0) return [...asked].map(([message, asks]) => ({ message, asks }));
-  const withClient = messages.some((message) => message.external === true);
-  const spoken = withClient ? messages.filter((message) => message.external !== false) : messages;
-  return spoken.slice(spoken.findLastIndex((message) => message.isOperator) + 1)
-    .filter((message) => !isBridgeStubText(message.text) && !message.automatedEvidence &&
-      !isAutomatedSender(message.sender) && !isClosingAcknowledgment(message.text, operatorNames))
-    .map((message) => ({ message, asks: [] }));
+  const { pending, statements } = conversationReplies(messages, teamMemberNames, operatorNames);
+  const open = new Map<number, string[]>(statements.map((index) => [index, []]));
+  for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
+  return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => ({ message: messages[index], asks }));
 }
 
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {

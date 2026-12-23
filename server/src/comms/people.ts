@@ -1,6 +1,6 @@
-import { groupCommsRows, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
+import { commsItemIdOf, groupCommsRows, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
 import { isWaitingOnOperator } from '@dusk/shared/sorting';
-import { openMessages } from '../collectors/comms.js';
+import { isOperatorSender, openMessages } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type { CommsItem, CommsPerson, RuntimeConfig } from '../types.js';
 
@@ -30,7 +30,7 @@ export class CommsPeople {
     if (changed === 'all') this.rows.clear();
     else for (const id of changed) this.rows.delete(id);
     for (const { order, item } of this.store.readCommsInOrder(changed)) {
-      this.rows.set(item.id, { order, row: readCommsRow(item, this.waitingSince(item)) });
+      this.rows.set(item.id, { order, row: this.read(item) });
     }
     const inOrder = [...this.rows.values()].sort((a, b) => a.order - b.order);
     this.groups = groupCommsRows(inOrder.map(({ row }) => row));
@@ -38,10 +38,13 @@ export class CommsPeople {
     return this.groups;
   }
 
-  private waitingSince(item: CommsItem): string | null {
-    if (!isWaitingOnOperator(item)) return null;
-    const team = this.config.workspaces.find((workspace) => workspace.id === item.workspace)?.teamMemberNames;
-    return openMessages(item, this.config.operatorNames, team).find(({ message }) => message.sentAt)?.message.sentAt ?? null;
+  private read(item: CommsItem): CommsRow {
+    const team = this.config.workspaces.find((workspace) => workspace.id === item.workspace)?.teamMemberNames ?? [];
+    const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
+    return readCommsRow(item, {
+      waitingSince: open.find(({ message }) => message.sentAt)?.message.sentAt,
+      isTeammate: (sender) => isOperatorSender(sender, team),
+    });
   }
 
   /** The people of the workspaces that are shown, newest first. */
@@ -52,8 +55,13 @@ export class CommsPeople {
       (person.conversations.some(({ next }) => next === 'you' || next === 'draft') || others-- > 0));
   }
 
-  /** The person a stored conversation belongs to, also one that is not listed, such as a replaced draft. */
-  personIdOf(itemId: string): string | null {
-    return this.current().personOf.get(itemId) ?? null;
+  /**
+   * The person of a stored conversation, also when the list leaves them out. Takes a person's ID too,
+   * also one from before two rows became one.
+   */
+  personOf(id: string): CommsPerson | null {
+    const { people, personOf } = this.current();
+    const personId = personOf.get(commsItemIdOf(id));
+    return people.find((person) => person.id === personId) ?? null;
   }
 }

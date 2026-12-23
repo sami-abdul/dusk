@@ -111,6 +111,18 @@ describe('people in the snapshot', () => {
     expect(await wait(say(1, 'Can you send the plan?'), say(2, 'Sent it now.', true), say(3, 'Thanks!'), say(5, 'Bitte schick mir noch die Rechnung.')))
       .toBe(at(5));
     expect(await wait(say(1, 'Hola'), say(2, 'Hola, dime', true), say(6, 'Necesito la factura'), say(8, 'Gracias'))).toBe(at(6));
+    // What they said without asking counts too, until it is answered or taken back.
+    expect(await wait(say(1, 'The login is broken.'), say(9, 'Any update?'))).toBe(at(1));
+    expect(await wait(say(1, 'The login is broken.'), say(2, 'Fixed now.', true), say(9, 'Can you send the invoice?'))).toBe(at(9));
+    expect(await wait(say(1, 'The login is broken.'), say(2, 'Never mind, it works again.'), say(9, 'Can you send the invoice?'))).toBe(at(9));
+  });
+
+  it('does not count a teammate\'s words as something you owe an answer', async () => {
+    running.config.workspaces[0].teamMemberNames = ['Lee Park'];
+    const say = (minute: number, sender: string, text: string) => ({ id: `t-${minute}`, sender, isOperator: false, sentAt: at(minute), text });
+    const messages = [say(1, 'Lee Park', 'Der Plan ging am Montag raus.'), say(5, 'Dana Reyes', 'Wir brauchen auch noch die Rechnung.')];
+    const item = stored({ state: 'needs_reply', waitReason: null, conversationKey: 'whatsapp:dana-reyes', messages });
+    expect(findCommsPerson(await people(), item.id)!.person).toMatchObject({ kind: 'person', waitingSince: at(5) });
   });
 
   it('reads everything again after a read that failed', () => {
@@ -159,10 +171,14 @@ describe('one stored conversation', () => {
     const linked = stored({ id: `linked:slack:${'a'.repeat(64)}`, channel: 'Slack', conversationKey: 'C100', subject: '#launch' });
     const list = await people();
     const dana = findCommsPerson(list, chat.id)!.person;
-    for (const [item, personId] of [[chat, dana.id], [old, dana.id], [linked, findCommsPerson(list, linked.id)!.person.id]] as const) {
+    for (const [item, person] of [[chat, dana], [old, dana], [linked, findCommsPerson(list, linked.id)!.person]] as const) {
       const { status, body, cache } = await get<CommsItemResponse>(`/api/comms/items/${encodeURIComponent(item.id)}`);
-      expect([status, body.item.id, body.personId, cache]).toEqual([200, item.id, personId, 'private, no-store']);
+      expect([status, body.item.id, body.person, cache]).toEqual([200, item.id, person, 'private, no-store']);
+      // An ID a page kept from before this conversation joined the person.
+      expect((await get<CommsItemResponse>(`/api/comms/items/${encodeURIComponent(`person_${item.id}`)}`)).body.person).toEqual(person);
     }
+    const alone = stored({ contact: 'Max Vogel', direction: 'outbound_draft', state: 'archived', conversationKey: null });
+    expect((await get<CommsItemResponse>(`/api/comms/items/${alone.id}`)).body.person).toBeNull();
     expect((await get('/api/comms/items/comm_missing')).status).toBe(404);
   });
 });

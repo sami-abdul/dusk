@@ -1,3 +1,4 @@
+import { commsItemIdOf } from '@dusk/shared/comms-people';
 import type { FastifyInstance } from 'fastify';
 import type { ContextService } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -16,11 +17,10 @@ export function registerCommsPeopleRoutes(app: FastifyInstance, { store, people,
   app.get('/api/comms/items/:id', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { id } = req.params as { id: string };
-    const item = store.getCommsById(id);
-    const personId = item && people.personIdOf(item.id);
-    if (!item || !personId || contexts.getState().hiddenWorkspaceIds.includes(item.workspace)) {
+    const item = store.getCommsById(commsItemIdOf(id));
+    if (!item || contexts.getState().hiddenWorkspaceIds.includes(item.workspace)) {
       return reply.code(404).send({ error: 'This conversation is no longer in Comms.' });
     }
-    return { item, personId } satisfies CommsItemResponse;
+    return { item, person: people.personOf(item.id) } satisfies CommsItemResponse;
   });
 }
