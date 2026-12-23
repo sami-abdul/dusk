@@ -4,6 +4,9 @@ import readline from 'node:readline/promises';
 
 export const say = (...lines) => console.log(lines.join('\n'));
 
+/** A few things in one sentence: "a, b and c". */
+export const inWords = (things) => things.join(', ').replace(/, ([^,]*)$/, ' and $1');
+
 /** Ends a command with one line for the person, after what was begun is put back. */
 export class Stop extends Error {
   constructor(line, code = 1) {
@@ -37,16 +40,16 @@ function onSignal() {
 
 // ---- Questions and steps ----
 
-/** Asks before anything changes. Without a terminal to ask in, only `--yes` goes on. */
-export async function agree(question, yes) {
+/** Asks before anything changes. Enter means `usual`. Without a terminal to ask in, only `--yes` goes on. */
+export async function agree(question, yes, usual = 'yes') {
   if (yes) return true;
   if (!process.stdin.isTTY) throw new Stop('Nothing was changed. Run it again with --yes to go on.', 2);
   const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
   terminal.on('SIGINT', onSignal);
   const closed = new Promise((resolve) => terminal.once('close', () => resolve('no')));
   try {
-    const answer = await Promise.race([terminal.question(`${question} [Y/n] `, { signal: stopped }), closed]);
-    return /^\s*(y(es)?)?\s*$/i.test(answer);
+    const answer = await Promise.race([terminal.question(`${question} ${usual === 'yes' ? '[Y/n]' : '[y/N]'} `, { signal: stopped }), closed]);
+    return /^y(es)?$/i.test(answer.trim() || usual);
   } catch (err) {
     throw stopped.reason ?? err;
   } finally {
@@ -83,8 +86,8 @@ export function helpOf(name) {
   return lines.slice(0, lines.findIndex((line) => !line.startsWith('#'))).map((line) => line.replace(/^# ?/, '')).join('\n');
 }
 
-/** The options after the command. An unknown one ends it with its help. */
-export function options(known, help) {
+/** The options after the command, and up to `most` other words in `rest`. Anything else ends it with its help. */
+export function options(known, help, most = 0) {
   const given = { rest: [] };
   const args = process.argv.slice(2);
   while (args.length) {
@@ -95,8 +98,9 @@ export function options(known, help) {
       process.exit(0);
     }
     if (kind === undefined && arg.startsWith('-')) throw new Stop(`There is no option ${arg}.\n\n${help}`, 2);
+    if (kind === undefined && given.rest.length === most) throw new Stop(`This is one word too many: ${arg}\n\n${help}`, 2);
     if (kind === undefined) given.rest.push(arg);
-    else if (kind === 'value' && !args.length) throw new Stop(`${arg} needs a value.\n\n${help}`, 2);
+    else if (kind === 'value' && !args[0]) throw new Stop(`${arg} needs a value.\n\n${help}`, 2);
     else given[arg.slice(2)] = kind === 'value' ? args.shift() : true;
   }
   return given;

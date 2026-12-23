@@ -58,7 +58,7 @@ export const TOKENLESS_AUTH_MODES: ReadonlySet<ConnectorAuthMode> = new Set(['gh
  * tool's name of that day with "OAuth" behind it, which says nothing about the account.
  */
 export function accountName(label: string | null, authMode: ConnectorAuthMode | null): string | null {
-  return authMode === 'oauth_pkce' && label?.endsWith(' OAuth') ? null : label;
+  return authMode === 'local_demo' || (authMode === 'oauth_pkce' && label?.endsWith(' OAuth')) ? null : label;
 }
 
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;

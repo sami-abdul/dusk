@@ -386,6 +386,25 @@ export function buildFallbackProviderCatalog(
 /** What the list says under a plan that cannot serve now. A plan that can, or that nobody checked, says nothing. */
 const CANNOT_SERVE: Partial<Record<ProviderCatalogStatus, string>> = { limited: 'Out of room', signed_out: 'Signed out' };
 
+/**
+ * What tells a plan from the others of its company where there is little room: "Work" of "Claude Work"
+ * beside "Claude Home". The logo says the rest. Words that another plan has too do not stand alone.
+ */
+export function shortPlanName(name: string, others: string[]): string {
+  const plans = others.map((other) => other.toLowerCase());
+  // An id such as "claude-slot-2" has no spaces to cut at.
+  const words = name.match(/^[\w-]+$/.test(name) ? /[^_-]+[_-]*/g : /\S+\s*/g) ?? [];
+  const cuts = words.slice(1).map((_, i) => [words.slice(0, i + 1), words.slice(i + 1)].map((part) => part.join(''))).reverse();
+  const count = (text: string, brackets: RegExp) => text.match(brackets)?.length ?? 0;
+  const endings = cuts.filter(([start, end]) => {
+    const shared = start.toLowerCase().replace(/[\s_-]+$/, '');
+    return /^[\p{L}\p{N}([]/u.test(end) && count(end, /[([]/g) === count(end, /[)\]]/g)
+      && plans.some((plan) => plan.startsWith(shared) && !/^[\p{L}\p{N}]/u.test(plan.slice(shared.length)))
+      && !plans.some((plan) => plan.includes(end.toLowerCase()));
+  }).map(([, end]) => end);
+  return endings.find((end) => end.length > 2) ?? endings[0] ?? name;
+}
+
 /** In a full row this chip gives way before the lane beside it, so neither slides under the send button. */
 const PILL_BOX = 'inline-block min-w-11 max-w-[230px] shrink-[9999] @min-[36rem]/composer:max-w-[320px]';
 
@@ -692,8 +711,11 @@ export function ModelEffortPicker({
   // "Claude · Opus 5.5": the vendor is left out where the plan's name already says it.
   const vendorSaid = Boolean(committedEntry?.label.toLowerCase().includes(modelParts.prefix.slice(0, -1).toLowerCase()));
   // Two accounts at one company: the logo alone does not say which of them is in use.
-  const sharesLogo =
-    committedEntry !== null && entries.some((entry) => entry !== committedEntry && planLogo(entry.provider) === planLogo(committedEntry.provider));
+  const sameLogo = committedEntry
+    ? entries.filter((entry) => entry !== committedEntry && planLogo(entry.provider) === planLogo(committedEntry.provider))
+    : [];
+  const sharesLogo = sameLogo.length > 0;
+  const shortName = committedEntry && shortPlanName(committedEntry.label, sameLogo.map((entry) => entry.label));
   const effortBadgeLabel = effort ? normalizeEffortLabel(effort) : null;
 
   const panelBody = (
@@ -983,7 +1005,14 @@ export function ModelEffortPicker({
               {committedEntry && (
                 // A long name gives way here before the model does. In a narrow reply box the logo stands for it.
                 <span data-pill-plan className={cn('flex min-w-7 shrink-[9999]', pill && !sharesLogo && '@max-[36rem]/composer:hidden')}>
-                  <span className="truncate">{committedEntry.label}</span>
+                  {pill && shortName !== committedEntry.label ? (
+                    <>
+                      <span className="truncate @max-[36rem]/composer:hidden">{committedEntry.label}</span>
+                      <span className="truncate @min-[36rem]/composer:hidden">{shortName}</span>
+                    </>
+                  ) : (
+                    <span className="truncate">{committedEntry.label}</span>
+                  )}
                   <span className="shrink-0 whitespace-pre"> · </span>
                 </span>
               )}

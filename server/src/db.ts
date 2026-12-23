@@ -577,6 +577,22 @@ export class Store {
       UPDATE comms_items SET channel = 'Missive' WHERE LOWER(channel) = 'missive' AND channel != 'Missive';
       UPDATE comms_items SET channel = 'Calls' WHERE LOWER(channel) IN ('call', 'calls') AND channel != 'Calls';
     `);
+
+    // Outlook was once called "Outlook / Zoho Mail". Its sign-in card, and the row in Health the card is
+    // made from, take the new name here, so one marked done is not taken for a new ask and opened again.
+    this.db.exec(`
+      UPDATE cards SET
+        title = REPLACE(title, 'Outlook / Zoho Mail', 'Outlook'),
+        summary = REPLACE(summary, 'Outlook / Zoho Mail', 'Outlook'),
+        body = REPLACE(body, 'Outlook / Zoho Mail', 'Outlook'),
+        sender = REPLACE(sender, 'Outlook / Zoho Mail', 'Outlook'),
+        items_json = REPLACE(items_json, 'Outlook / Zoho Mail', 'Outlook')
+      WHERE fingerprint = 'auto-health:linked:outlook-zoho';
+      UPDATE health_checks SET
+        name = REPLACE(name, 'Outlook / Zoho Mail', 'Outlook'),
+        summary = REPLACE(summary, 'Outlook / Zoho Mail', 'Outlook')
+      WHERE id = 'linked:outlook-zoho';
+    `);
   }
 
   getMeta(key: string): string | null {

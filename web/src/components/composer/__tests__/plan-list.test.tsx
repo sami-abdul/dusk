@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { ModelEffortPicker, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
+import { ModelEffortPicker, shortPlanName, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 
 const plan = (providerId: string, provider: string, label: string, status: ProviderCatalogEntry['status'] = 'ok'): ProviderCatalogEntry => ({
@@ -61,6 +61,35 @@ describe('the button that opens the list', () => {
     expect(show({ entries: two })).not.toMatch(narrow);
     // The other plans of the list still have a logo of their own.
     expect(show({ entries: two, providerId: 'codex', model: 'codex-model' })).toMatch(narrow);
+  });
+
+  it('keeps what tells two plans of one company apart where there is little room', () => {
+    const two = [plan('a', 'claudeAgent', 'Claude Work'), plan('b', 'claudeAgent', 'Claude Home')];
+    const html = show({ entries: two, providerId: 'a', model: 'a-model' });
+    expect(html).toMatch(/<span class="truncate @max-\[36rem\]\/composer:hidden">Claude Work<\/span><span class="truncate @min-\[36rem\]\/composer:hidden">Work<\/span>/);
+    expect(html).toContain('title="Claude Work · Claude Work Model · High"');
+  });
+
+  it.each([
+    ['claude-slot-2', ['claude-slot-1', 'Home'], 'slot-2'],
+    ['Claude Max (US East)', ['Claude Pro', 'Claude Max (US West)'], '(US East)'],
+    ['Claude dana-work@northwind.example', ['Claude dana-home@northwind.example'], 'dana-work@northwind.example'],
+    ['Claude Work', ['Claude'], 'Work'],
+    ['claude-work', ['claude'], 'work'],
+    ['Claude - Work', ['Claude Home'], 'Work'],
+    ['Claude 2', ['Claude 1'], '2'],
+    // Words that also stand in the name of another plan are not enough by themselves.
+    ['Claude Max Work', ['Claude Max Home', 'Claude Pro Work'], 'Max Work'],
+    ['Claude Work', ['Claude Home', 'Work'], 'Claude Work'],
+    ['Claude Code', ['Claude Code 2'], 'Claude Code'],
+    ['Claude Code 2', ['Claude Code'], 'Code 2'],
+    // Nothing is left out where the first word differs, or where nothing else would be left.
+    ['Studio Claude', ['Home Claude'], 'Studio Claude'],
+    ['Claudette Work', ['Claude Home'], 'Claudette Work'],
+    ['Claude', ['Claude Work'], 'Claude'],
+    ['Claude', ['Claude'], 'Claude'],
+  ])('shortens %s beside %j to %s', (name, others, short) => {
+    expect(shortPlanName(name, others)).toBe(short);
   });
 
   it('shows no plan while a new thread uses the choice of its project', () => {
