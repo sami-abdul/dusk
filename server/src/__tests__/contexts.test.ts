@@ -11,6 +11,7 @@ import type {
   TrackerSnapshot, WorkspaceDefinition,
 } from '../types.js';
 import { listContexts } from '../contexts/service.js';
+import { personToday } from '../person-time.js';
 import type { TrackerWorkspace } from '../workstreams/sources.js';
 
 type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
