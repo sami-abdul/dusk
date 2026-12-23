@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, api, BASE, buildApp, INSTALL, UNINSTALL, waitFor } from '../lib/app.mjs';
-import { answerCard, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
+import { answerCard, goToStep, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { cardOf, cards, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
@@ -41,27 +41,18 @@ export default async function run(report, { repo, out, home, temp }) {
   });
   const ground = `A built copy of ${APP}, and Chrome`;
 
-  const t3Step = async () => {
-    await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    for (let i = 0; i < 6; i++) {
-      await page.waitForTimeout(800);
-      if ((await page.locator('[data-onb-no-local], [data-onb-local-connect], [data-onb-local-retry]').count()) > 0) return;
-      const button = page.locator('[data-onb-step] :is([data-onb-continue], [data-onb-finish])');
-      if ((await button.innerText()).includes('Scan')) return;
-      await button.click();
-    }
-    throw new Error(`The step about T3 did not come. On the screen:\n${await words()}`);
-  };
-  await report.point('Setup on a Mac without T3', async () => {
-    await t3Step();
-    const button = page.locator('[data-onb-step] [data-onb-continue]');
-    if ((await button.innerText()).includes('Scan')) await button.click();
+  /** What setup's step about T3 says of this Mac, which is the first one in its list. */
+  const saysOfThisMac = async (name) => {
     await page.waitForTimeout(3000);
-    await shot('1-no-t3');
-    const state = await page.locator('[data-onb-no-local]').first().getAttribute('data-onb-no-local', { timeout: 5000 }).catch(() => null);
-    const said = await words();
-    check(state === 'not_installed', `Setup shows "${state}", not that T3 is missing. On the screen:\n${said}`);
-    return said;
+    await shot(name);
+    return (await page.locator('[data-onb-machine]').first().innerText({ timeout: 10_000 })).replace(/\s+/g, ' ').trim();
+  };
+  const press = () => page.locator('[data-onb-step] [data-onb-continue]').click({ timeout: 10_000 });
+  await report.point('Setup on a Mac without T3', async () => {
+    await goToStep(page, BASE, '[data-onb-machine]');
+    const said = await saysOfThisMac('1-no-t3');
+    check(/not installed/.test(said), `Setup does not say that T3 is missing. On the screen:\n${await words()}`);
+    return await words();
   }, { needs: ground });
 
   await report.point("T3 for Mac from its maker's release", async () => {
@@ -73,11 +64,9 @@ export default async function run(report, { repo, out, home, temp }) {
   const installed = "T3 for Mac from its maker's release";
 
   await report.point('Setup when T3 is there and was never opened', async () => {
-    await page.locator('[data-onb-local-retry]').first().click({ timeout: 10_000 });
-    await page.waitForTimeout(3000);
-    await shot('2-never-opened');
-    const state = await page.locator('[data-onb-no-local]').first().getAttribute('data-onb-no-local', { timeout: 5000 }).catch(() => null);
-    check(state === 'not_opened', `Setup shows "${state}". On the screen:\n${await words()}`);
+    await press();
+    const said = await saysOfThisMac('2-never-opened');
+    check(/not been opened/.test(said), `Setup does not say that T3 was never opened. On the screen:\n${await words()}`);
     return await words();
   }, { needs: [installed, 'Setup on a Mac without T3'] });
 
@@ -133,12 +122,8 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point(`${APP} finds T3 and pairs by itself`, async () => {
     if (!(await machine(thisMac))) {
-      const again = page.locator('[data-onb-local-retry]').first();
-      if ((await again.count()) > 0) await again.click();
-      else {
-        await t3Step();
-        await page.locator('[data-onb-step] [data-onb-continue]').click();
-      }
+      if ((await page.locator('[data-onb-machine]').count()) === 0) await goToStep(page, BASE, '[data-onb-machine]');
+      await press();
     }
     const from = Date.now();
     let seconds;

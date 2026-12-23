@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { api, BASE, job, listener, waitFor } from '../lib/app.mjs';
-import { answerCard, installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
+import { answerCard, installBrowsers, openPage, realFaults, walkSetup } from '../lib/browsers.mjs';
 import { agree, build, said, takeAway, watchSilence } from '../lib/commands.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
@@ -354,9 +354,8 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('The page met no fault', () => {
     fs.writeFileSync(path.join(out, 'page-faults.txt'), faults.join('\n'));
-    // A restart cuts what the open page asks for just then, and it asks again.
-    const real = faults.filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
-    check(real.length === 0, [...new Set(real)].join('\n'));
+    const real = realFaults(faults);
+    check(real.length === 0, real.join('\n'));
   }, { needs: ready });
 
   await browser?.close();

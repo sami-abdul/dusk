@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, api, BASE, buildApp, waitFor } from '../lib/app.mjs';
-import { answerCard, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
+import { answerCard, goToStep, installBrowsers, openPage, realFaults, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
 import { SecondT3, STUDIO } from '../lib/second-t3.mjs';
@@ -85,37 +85,24 @@ export default async function run(report, { repo, out, home, temp }) {
   const ground = `A fresh ${APP}, and Chrome`;
 
   await report.point('Setup shows the second machine and connects it', async () => {
-    const pressed = [];
-    const press = async (button, name) => {
-      const label = (await button.innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
-      await shot(`1-setup-${pressed.length + 1}`);
-      await button.click({ timeout: 10_000 });
-      pressed.push(name ? `"${label}" at ${name}` : `"${label}"`);
+    const lost = (name) => async (err) => {
+      await shot(name);
+      throw new Error(`${err.message}\nOn the screen:\n${await words()}`);
     };
-    await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
-    const until = Date.now() + 90_000;
-    while (Date.now() < until && !['online', 'degraded'].includes((await machine(isStudio))?.status)) {
-      await page.waitForTimeout(900);
-      const step = Number(await page.locator('[data-onb-step]').getAttribute('data-onb-step'));
-      const main = page.locator('[data-onb-step] [data-onb-continue]');
-      const own = page.locator(`[data-onb-machine="${studioId}"] button`).first();
-      if (step > 2) {
-        // Setup went on without the second machine. A person who wants it goes back.
-        if (!(await machine(isStudio))) await press(page.getByRole('button', { name: 'Back', exact: true }));
-      } else if (step === 2 && (await own.count()) > 0 && (await own.isEnabled())) await press(own, 'Studio');
-      else if (step === 1 || !(await machine(thisMac))) {
-        if ((await main.getAttribute('aria-disabled')) !== 'true' && (await main.isEnabled())) await press(main);
-      }
-    }
-    const seconds = await machineIs(isStudio, 'online', 20).catch(async (err) => {
-      await shot('1-not-connected');
-      throw new Error(`${err.message}\nPressed: ${pressed.join(', ')}. On the screen:\n${await words()}`);
-    });
+    const from = Date.now();
+    await goToStep(page, BASE, `[data-onb-machine="${studioId}"]`).catch(lost('1-not-listed'));
+    const listed = ((Date.now() - from) / 1000).toFixed(1);
+    await shot('1-listed');
+    const main = page.locator('[data-onb-step] [data-onb-continue]');
+    const label = (await main.innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
+    await main.click({ timeout: 10_000 });
+    const first = await machineIs(thisMac, 'online', 60).catch(lost('1-not-connected'));
+    const second = await machineIs(isStudio, 'online', 60).catch(lost('1-not-connected'));
+    await page.locator('[data-onb-step="3"]').waitFor({ timeout: 20_000 }).catch(lost('2-stays-on-step-2'));
     await page.waitForTimeout(1500);
     await shot('2-connected');
     const now = await machine(isStudio);
-    return `Pressed ${pressed.join(', ')}. "${now.name}" was online ${seconds.toFixed(1)} s later, over ${now.routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}.\n${await words()}`;
+    return `Both were listed ${listed} s after the page was opened. One press on "${label}" connected this Mac after ${first.toFixed(1)} s and "${now.name}" ${second.toFixed(1)} s later, over ${now.routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}, and setup went on.\n${await words()}`;
   }, { needs: ground });
   const connected = 'Setup shows the second machine and connects it';
 
@@ -242,7 +229,8 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('The page met no fault', () => {
     fs.writeFileSync(path.join(out, 'page-faults.txt'), faults.join('\n'));
-    check(faults.length === 0, [...new Set(faults)].join('\n'));
+    const real = realFaults(faults);
+    check(real.length === 0, real.join('\n'));
   }, { needs: connected });
 
   await browser?.close();

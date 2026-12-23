@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { ADDRESS, answers, BASE } from '../lib/app.mjs';
+import { ADDRESS, answers, api, BASE } from '../lib/app.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
@@ -106,6 +106,20 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('Setup from start to end in Chrome', () => walk('chrome'), {
     needs: ['Chrome and WebKit are there', `${APP} answers on that address`],
   });
+
+  await report.point('Health says how full the memory is, as macOS does', async () => {
+    const { state, summary } = (await api('/api/snapshot')).health.find((one) => one.id === 'host:local-resources');
+    const [, used, all] = /RAM ([\d.]+)\/(\d+) GiB/.exec(summary);
+    const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
+    const free = Number(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_level'));
+    const lines = `${APP}: ${summary}, ${state}. macOS: ${free}% free.`;
+    fs.writeFileSync(path.join(out, 'memory.txt'), [
+      lines, read('/usr/bin/vm_stat'), read('/usr/bin/memory_pressure', '-Q'),
+      `Node.js: ${read('/usr/local/bin/node', '-p', "[process.version, os.totalmem(), os.freemem(), process.availableMemory()].join(' ')")}`,
+    ].join('\n\n'));
+    check(Math.abs((1 - used / all) * 100 - free) < 15 && (state === 'ok') === (free > 8), lines);
+    return lines;
+  }, { needs: `${APP} answers on that address` });
 
   await report.point(`Ctrl+C in Terminal stops ${APP}`, async () => {
     const status = await terminal.interrupt();

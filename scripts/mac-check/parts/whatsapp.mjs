@@ -8,7 +8,7 @@ import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { api, BASE, buildApp, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
-import { installApp, openApp } from '../lib/mac-apps.mjs';
+import { giveFullDiskAccess, installApp, openApp } from '../lib/mac-apps.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { clickOn, lookAtScreen } from '../lib/screen.mjs';
@@ -17,7 +17,6 @@ import { sleep, Terminal } from '../lib/terminal.mjs';
 export const title = 'WhatsApp on the Mac';
 
 const WHATSAPP = '/Applications/WhatsApp.app';
-const PERMISSIONS = '/Library/Application Support/com.apple.TCC/TCC.db';
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
@@ -137,9 +136,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: [runs, 'WhatsApp is there and was never opened'] });
 
   await report.point(`The permission, given while ${APP} runs`, async () => {
-    // What the switch in System Settings writes. Its list is the only place that needs a password.
-    const row = `INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('kTCCServiceSystemPolicyAllFiles', '${node}', 1, 2, 4, 1, 0, 'UNUSED', 0, CAST(strftime('%s','now') AS INTEGER));`;
-    execFileSync('sudo', ['sqlite3', PERMISSIONS, row], { stdio: 'pipe' });
+    giveFullDiskAccess(node);
     const { pid } = job();
     const from = Date.now();
     let now;

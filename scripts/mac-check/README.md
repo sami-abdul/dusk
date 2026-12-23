@@ -28,8 +28,10 @@ It also starts by itself when a change to what sets Dusk up on a Mac reaches `ma
 | `commands` | The trial of the commands that also runs on Linux, what Safari leaves in Downloads, an install from there, and an update while Dusk runs in a Terminal window. | 15 min |
 | `tests` | Type check, build and every test of the suite. | 13 min |
 | `sign-ins` | Where Claude Code and Codex keep their sign-in when a home folder is set, with made-up entries in the Keychain. | 4 min |
+| `voice` | Dictation as the README sets it up. The Mac speaks a sentence, Chrome takes it as the microphone, and the page has to show it. | 10 min |
 | `t3` | The real T3 for Mac: found, paired, threads that ask, an answer from Dusk, both programs restarted in both orders. | 6 min |
 | `linked` | A second T3 on the same Mac, under a name and a certificate of its own, that this Mac's T3 is linked to: connected in setup, its threads and cards in Dusk, an answer from Dusk, each of the three programs restarted. | 5 min |
+| `tidying` | Claude Code from its maker with a made-up sign-in in the Keychain, in T3 for Mac and picked in setup. A stand-in on the same Mac answers for Claude: which sign-in it gets, what it gets to read, and what Dusk does with the answer. | 6 min |
 | `tools` | What Dusk finds as a login service: the GitHub CLI from Homebrew, Tailscale's app, and tools added in Claude Code, Codex, Grok Build (the app that was called Cursor) and Claude Desktop. | 10 min |
 | `whatsapp` | WhatsApp for Mac up to the code to scan, the permission Dusk needs, and made-up chats in WhatsApp's own file. | 9 min |
 

@@ -17,7 +17,7 @@ export function installBrowsers(temp) {
   }
   const { chromium, webkit } = createRequire(path.join(home, 'package.json'))('playwright');
   return {
-    chrome: { name: 'Chrome', launch: () => chromium.launch({ channel: 'chrome' }) },
+    chrome: { name: 'Chrome', launch: (options) => chromium.launch({ channel: 'chrome', ...options }) },
     safari: { name: "Safari's engine", launch: () => webkit.launch() },
   };
 }
@@ -55,12 +55,22 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   return { page, faults, notes, close: () => context.close() };
 }
 
+/** What an open page met, without what a restart cuts off: it asks for that again. Each once. */
+export const realFaults = (faults) => [...new Set(faults)].filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
+
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
+
+/** The button that leads on: the main one, or without a T3 to connect the one that goes on without. */
+async function wayOn(page) {
+  const without = page.locator('[data-onb-step] [data-onb-without]');
+  const main = page.locator(MAIN_BUTTON);
+  return (await without.count()) > 0 && /Try again/.test(await main.innerText()) ? without : main;
+}
 
 /** Waits until a step has come to rest and shows what it reads, such as the list of tools. */
 async function stepIsThere(page) {
   await page.waitForTimeout(1200);
-  await page.waitForFunction(() => !document.querySelector('[data-onb-step] [aria-busy="true"]'), null, { timeout: 30_000 });
+  await page.waitForFunction(() => !document.querySelector('[data-onb-step] :is([aria-busy="true"], [data-onb-looking])'), null, { timeout: 30_000 });
 }
 
 /** The tidying step picks no plan for the person, so the walk takes the first that can run. */
@@ -72,9 +82,10 @@ async function pickPlan(page) {
 }
 
 /**
- * Goes through setup by its main button, as someone does who takes every step as offered. It makes a
- * picture of each screen, and stops with the words on the screen when the button cannot be pressed
- * or leads nowhere. `at` runs on a step before its button is pressed, by the step's title.
+ * Goes through setup by its main button, as someone does who takes every step as offered, and goes on
+ * without T3 where there is none. It makes a picture of each screen, and stops with the words on the
+ * screen when the button cannot be pressed or leads nowhere. `at` runs on a step before its button is
+ * pressed, by the step's title.
  */
 export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
   const seen = [];
@@ -87,20 +98,20 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
     if (at[title]) await at[title](page);
     await pickPlan(page);
     await shot(`setup-${step}`);
-    const button = page.locator(MAIN_BUTTON);
-    const label = async () => (await button.innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
+    const label = async () => (await (await wayOn(page)).innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
     seen.push({ step, title, button: await label(), words: await words() });
     // A step can take two presses: one that does its work, such as a scan, and one that goes on.
     for (let press = 1, now = step; now === step; press++) {
-      const text = await button.innerText();
+      const text = await page.locator(MAIN_BUTTON).innerText();
       try {
         if (press > 3) throw new Error('three presses');
-        await button.click({ timeout: 30_000 });
+        await (await wayOn(page)).click({ timeout: 30_000 });
         now = await page.waitForFunction(
           ([from, before, main]) => {
             const at = document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none';
             const next = document.querySelector(main);
-            return at !== from || (next && next.innerText !== before && !next.disabled) ? at : null;
+            const waits = !next || next.disabled || next.getAttribute('aria-disabled') === 'true';
+            return at !== from || (!waits && next.innerText !== before) ? at : null;
           },
           [step, text, MAIN_BUTTON],
           { timeout: 30_000 },
@@ -123,7 +134,7 @@ export async function goToStep(page, base, mark) {
   for (let i = 0; i < 8; i++) {
     await stepIsThere(page);
     if ((await page.locator(mark).count()) > 0) return;
-    await page.locator(MAIN_BUTTON).click({ timeout: 30_000 });
+    await (await wayOn(page)).click({ timeout: 30_000 });
   }
   throw new Error(`Setup never showed ${mark}. On the screen:\n${(await page.locator('body').innerText()).replace(/\n{2,}/g, '\n')}`);
 }

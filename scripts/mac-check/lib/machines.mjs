@@ -10,8 +10,8 @@ const MAC = 'macos-26-intel';
 const MACHINES = [
   { name: 'readme', parts: ['readme', 'newcomer'] },
   { name: 'service', parts: ['keep-running', 'commands'] },
-  { name: 'suite', parts: ['tests', 'sign-ins'] },
-  { name: 't3', parts: ['t3', 'linked'] },
+  { name: 'suite', parts: ['tests', 'sign-ins', 'voice'] },
+  { name: 't3', parts: ['t3', 'linked', 'tidying'] },
   { name: 'apps', parts: ['whatsapp', 'tools'] },
 ];
 
