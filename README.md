@@ -126,7 +126,7 @@ Speak instead of typing. Dusk writes down what you say on the computer it runs o
 uv run --project voice voice/transcribe.py --prepare
 ```
 
-It downloads a few packages and a speech model of 145 MB, and says when dictation is ready. A microphone then appears in Dusk's text fields, with no restart.
+It downloads a few packages and a speech model of 145 MB, and says when dictation is ready. A microphone then appears in the reply field, with no restart. The plain reply box on the cards of paired machines has none yet.
 
 ## Update Dusk
 
