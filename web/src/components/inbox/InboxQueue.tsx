@@ -15,6 +15,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
+import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
@@ -276,31 +277,36 @@ function QueueList({
   const hover = useFluidHover(listRef, { axis: 'y' });
   const shownRef = useRef(false);
   const openRowInViewRef = useRef(false);
+  /** Another card opened while cards were being ticked, so its row still has to be shown. */
+  const revealOwedRef = useRef(false);
 
   const openRow = () =>
     Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-queue-row]') ?? []).find(
       (el) => el.getAttribute('data-card-id') === activeCardId
     );
-  /** Where the open row stands once it has come to rest, not where it is while it glides. */
-  const openRowInView = () => {
+  /**
+   * How far the open row stands above (below zero) or below the part of the list on the screen, and
+   * 0 when it is in view. Measured where it comes to rest, not where it is while it glides.
+   */
+  const openRowOff = () => {
     const row = openRow();
-    if (!row || !listRef.current || !scrollerRef.current) return false;
+    if (!row || !listRef.current || !scrollerRef.current) return null;
     const view = scrollerRef.current.getBoundingClientRect();
     const top = listRef.current.getBoundingClientRect().top + row.offsetTop;
-    return top >= view.top && top + row.offsetHeight <= view.bottom;
+    return top < view.top ? top - view.top : Math.max(0, top + row.offsetHeight - view.bottom);
   };
 
   const keepPlace = () => {
     const scroller = scrollerRef.current;
     // Behind an open card on a phone the list has no size, and no position to keep.
     if (!scroller?.clientHeight) return;
-    openRowInViewRef.current = openRowInView();
+    openRowInViewRef.current = openRowOff() === 0;
     if (placeKey) listScrolls.set(placeKey, { top: scroller.scrollTop, openId: activeCardId });
   };
 
   // The list stands where the person left it, and moves only to show the row of another open card,
   // or of the open card when a new priority gives it another place. While cards are being ticked it
-  // stays still: a jump, or the focus on another row, would tick the wrong one.
+  // stays still: a jump, or the focus on another row, would tick the wrong one. The row shows after that.
   const openPriority = cards.find((card) => card.id === activeCardId)?.priority;
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
@@ -309,17 +315,30 @@ function QueueList({
     const left = placeKey ? listScrolls.get(placeKey) : undefined;
     if (!shownRef.current && left) scroller.scrollTop = left.top;
     const anotherCard = shownRef.current || (placeKey !== null && left?.openId !== activeCardId);
-    if (activeCardId && anotherCard && !selectMode) revealQueueRow(activeCardId, scroller);
+    if (activeCardId && anotherCard) {
+      revealOwedRef.current = selectMode;
+      if (!selectMode) revealQueueRow(activeCardId, scroller);
+    }
     shownRef.current = true;
     keepPlace();
   }, [activeCardId, openPriority, hidden]);
+
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (selectMode || !revealOwedRef.current || !activeCardId || !scroller?.clientHeight) return;
+    revealOwedRef.current = false;
+    revealQueueRow(activeCardId, scroller);
+    keepPlace();
+  }, [selectMode]);
 
   // Cards that come in above, such as after Undo, push the open row down. When it was in view it stays
   // in view. When the person had scrolled away from it, the list stays where it is.
   const order = cards.map((card) => card.id).join('|');
   useLayoutEffect(() => {
-    if (!scrollerRef.current?.clientHeight) return;
-    if (openRowInViewRef.current && !selectMode && !openRowInView()) openRow()?.scrollIntoView({ block: 'nearest' });
+    const scroller = scrollerRef.current;
+    if (!scroller?.clientHeight) return;
+    const off = openRowOff();
+    if (openRowInViewRef.current && !selectMode && off) scroller.scrollTop += off + Math.sign(off) * 8;
     keepPlace();
   }, [order]);
 
@@ -433,6 +452,7 @@ export function InboxQueue({
   onOpenCard,
 }: InboxQueueProps) {
   const outboxBadges = useCardOutboxBadges();
+  const touch = useTouchPrimary();
   const noneSelected = batchBusy || selectedCount === 0;
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
@@ -504,6 +524,13 @@ export function InboxQueue({
               type="text"
               value={query}
               onChange={(event) => onQuery(event.target.value)}
+              onKeyDown={(event) => {
+                // Typing leaves the open card alone. Enter goes to the first hit. On a phone, where a card
+                // would cover the list, it puts the keyboard away instead.
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                if (touch) event.currentTarget.blur();
+                else if (query.trim() && !selectMode && cards.length > 0) onOpenCard(cards[0].id);
+              }}
               placeholder="Filter queue"
               aria-label="Filter queue"
               className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pr-7 pl-8 text-[12.5px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)]"

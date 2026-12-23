@@ -5,6 +5,8 @@ import { InboxView } from '@/components/InboxView';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { listPlaces } from '@/components/inbox/queue-place';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { Button } from '@/components/ui/button';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in contexts.test.tsx: the suite runs under Node, so React owns state and effects on a root
@@ -77,10 +79,10 @@ async function reload(list: InboxCard[]) {
 }
 
 /** Another view and back: the app still knows the chosen card, and the lists their places. */
-async function returnFromAnotherView(list: InboxCard[]) {
+async function returnFromAnotherView(list: InboxCard[], workspace = 'all') {
   const chosen = queue().activeCardId;
   await unmount();
-  await mount(list, 'all', chosen);
+  await mount(list, workspace, chosen);
 }
 
 function find<P>(type: (props: P) => unknown, node: ReactNode): P | null {
@@ -187,6 +189,17 @@ describe('which card opens', () => {
     expect([queue().statusTab, openCard()]).toEqual(['open', 'c']);
   });
 
+  it('keeps the open card of a workspace that was changed in another view', async () => {
+    const list = cards(['a'], ['b'], ['c', { workspace: WS.shop }], ['d', { workspace: WS.shop }]);
+    await mount(list);
+    await press('b');
+    await returnFromAnotherView(list, WS.shop);
+    expect(openCard()).toBe('c');
+    await press('d');
+    await returnFromAnotherView(list);
+    expect(openCard()).toBe('b');
+  });
+
   it('leaves the open card alone while a filter is typed, and goes to the next hit when it is done', async () => {
     const list = cards(['a'], ['b', { title: 'photos' }], ['c'], ['d', { title: 'photos' }]);
     await mount(list);
@@ -262,6 +275,18 @@ describe('a reload', () => {
     expect(queue().hiddenOnMobile).toBe(true);
     expect(openCard()).toBe('y');
   });
+
+  it('stays in Open when the card was closed elsewhere, and follows a card that came back to Open', async () => {
+    large = false;
+    await mount(list);
+    await press('b');
+    await reload(change(list, 'done', 'b'));
+    expect([queue().statusTab, queue().hiddenOnMobile]).toEqual(['open', false]);
+    await tab('later');
+    await press('y');
+    await reload(change(list, 'open', 'y'));
+    expect([queue().statusTab, openCard(), queue().hiddenOnMobile]).toEqual(['open', 'y', true]);
+  });
 });
 
 describe('a link that opens a card', () => {
@@ -276,5 +301,17 @@ describe('a link that opens a card', () => {
     expect([openCard(), queue().query, queue().statusTab]).toEqual(['x', '', 'later']);
     await act(async () => page.jump('a'));
     expect([openCard(), queue().statusTab]).toEqual(['a', 'open']);
+  });
+
+  it('leads from a card that is gone to the Open tab', async () => {
+    const warning = vi.spyOn(toast, 'warning').mockReturnValue('gone');
+    await mount(list);
+    await tab('later');
+    await act(async () => page.jump('gone'));
+    warning.mockRestore();
+    expect(openCard()).toBeNull();
+    const button = find<ComponentProps<typeof Button>>(Button, view)!;
+    await act(async () => (button.onClick as () => void)());
+    expect([queue().statusTab, openCard()]).toEqual(['open', 'a']);
   });
 });

@@ -14,6 +14,9 @@ export const listPlaces = new Map<string, ListPlace>();
 /** How far each list was scrolled, and which card was open then. */
 export const listScrolls = new Map<string, { top: number; openId: string | null }>();
 
+/** The workspace the Inbox last showed. It can change while another view is on the screen. */
+export const lastShown: { workspace: string | null } = { workspace: null };
+
 const LIST_KEY = 'ci.inbox.list';
 
 /** The workspace and the tab that were on the screen before a reload. */

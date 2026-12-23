@@ -5,6 +5,7 @@ import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import {
+  lastShown,
   listPlaces,
   openCardFor,
   recallList,
@@ -437,11 +438,13 @@ export function InboxView({
     selectedCardId || jumpRequest ? null : peekChunkReloadCardId()
   );
   const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
-    // Back from another view the tab stays as it was, also when the open card was closed meanwhile.
+    // Back from another view, or after a reload, the tab stays as it was, also when the open card was
+    // closed meanwhile. One that came back to Open takes the tab with it, as it does on the screen.
     const card = snapshot.cards.find((c) => c.id === (jumpRequest ? selectedCardId : reloadedCardId));
-    if (card) return tabOf(card);
     const { tab } = recallList();
-    return tab === 'later' || tab === 'closed' ? tab : 'open';
+    const left = tab === 'open' || tab === 'later' || tab === 'closed' ? tab : null;
+    if (card && (jumpRequest || !left || card.status === 'open')) return tabOf(card);
+    return left ?? 'open';
   });
   const [queueQuery, setQueueQuery] = useState('');
   const [threadFilter, setThreadFilter] = useState<{ threadId: string; title: string } | null>(null);
@@ -449,7 +452,7 @@ export function InboxView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(() =>
-    snapshot.cards.some((c) => c.id === reloadedCardId)
+    snapshot.cards.some((c) => c.id === reloadedCardId && tabOf(c) === statusTab)
   );
   const [missingJumpCardId, setMissingJumpCardId] = useState<string | null>(null);
   const [isLargeViewport, setIsLargeViewport] = useState(() =>
@@ -666,12 +669,11 @@ export function InboxView({
   }
 
   const placeKey = `${statusTab}|${workspaceFilter}`;
-  // Back in a workspace, its own open card counts, also when the list holds the one opened elsewhere.
-  const shownWorkspaceRef = useRef(workspaceFilter);
-  const backInWorkspace =
-    !jumpRequest && shownWorkspaceRef.current !== workspaceFilter && listPlaces.has(placeKey);
+  // Back in a workspace, its own open card counts, also when the list holds the one opened elsewhere,
+  // and also when the workspace was changed in another view.
+  const backInWorkspace = !jumpRequest && lastShown.workspace !== workspaceFilter && listPlaces.has(placeKey);
   useEffect(() => {
-    shownWorkspaceRef.current = workspaceFilter;
+    lastShown.workspace = workspaceFilter;
   }, [workspaceFilter]);
   const activeCard = missingJumpCardId
     ? null
@@ -854,6 +856,7 @@ export function InboxView({
                 variant="secondary"
                 onClick={() => {
                   setMissingJumpCardId(null);
+                  setStatusTab('open');
                   setMobileDetailOpen(false);
                 }}
               >

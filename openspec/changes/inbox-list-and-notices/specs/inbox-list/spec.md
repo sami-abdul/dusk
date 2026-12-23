@@ -26,6 +26,10 @@ Each tab SHALL keep its open card and its scroll position for each workspace whi
 - **WHEN** a person reloads the page with the last card of Later open
 - **THEN** Later shows with that card open and its row in view
 
+#### Scenario: Reload after the card was closed elsewhere
+- **WHEN** a person had a card open in Open, answers it on another device, and the page loads again
+- **THEN** Open shows, and a phone shows the list
+
 #### Scenario: Reopen
 - **WHEN** a person presses Reopen on a closed card
 - **THEN** the Open tab shows with that card open
