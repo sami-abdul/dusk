@@ -10,7 +10,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { THIS_COMPUTER } from '../own-devices.js';
-import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
@@ -949,6 +949,12 @@ describe('A machine that ended its pairing', () => {
     expect(await alerts(0)).toEqual([]);
     expect(await alerts(7)).toEqual(['@signin/studio']);
   }, 20_000);
+
+  it.each([['offline', 'sign_in'], ['healthy', 'degraded']])('with another address that is %s counts as %s', (health, status) => {
+    const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailscale', health }];
+    const host = { id: 'studio', name: 'Studio', enabled: true, activeRoute: null, routes } as Environment;
+    expect(new T3HostAdapter(host, {} as RuntimeConfig, {} as EnvironmentStore, () => undefined).status).toBe(status);
+  });
 });
 
 describe('Reads of idle threads', () => {

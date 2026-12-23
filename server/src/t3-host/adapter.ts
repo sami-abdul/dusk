@@ -19,7 +19,7 @@ import { describe, target, verifySession, type Target } from './transport.js';
 import type { EnvironmentView, LinkedEnvironment } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential,
-  type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
+  type Descriptor, type Dispatch, type Environment, type Health, type HostStatus, type Patch, type Projection, type Route,
   type ShellThread, type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way. */
@@ -216,7 +216,9 @@ export class T3HostAdapter {
   get status(): HostStatus {
     if (!this.host.enabled) return 'disabled';
     if (this.connected) return 'online';
-    if (!this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
+    // Not while one address has just taken the pairing and the rest are still asked: it is about to connect.
+    const some = (health: Health) => this.host.routes.some((r) => r.health === health);
+    if (!this.host.activeRoute && some('unauthorized') && !some('healthy')) return 'sign_in';
     if ((!this.host.activeRoute || this.selected?.mode === 'compatibility') && this.compatible()) return 'compatibility';
     return this.lost || (!this.host.activeRoute && this.host.routes.every((r) => r.health !== 'unknown'))
       ? 'degraded' : 'connecting';
