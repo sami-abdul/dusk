@@ -25,7 +25,8 @@ export type SendCheck = () => string | null;
  * tool servers, plugins, hooks or connectors, and no saved session. A version that does not know one
  * of these options stops before it sends anything. Older Codex versions pass over a `-c` setting they do
  * not know, so `--strict-config` makes them stop too. `agents.enabled` is needed next to
- * `features.multi_agent`: newer models bring their own way to start other agents.
+ * `features.multi_agent`: newer models bring their own way to start other agents. No setting takes away
+ * Codex's tool for editing files, but in the read-only sandbox every change it tries is refused.
  */
 const CLAUDE_ANSWER_ONLY = [
   '--tools', '', '--strict-mcp-config', '--no-chrome', '--disable-slash-commands', '--no-session-persistence',
