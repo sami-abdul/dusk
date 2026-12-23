@@ -6,10 +6,11 @@ import { commsAboutSchema } from '@dusk/shared/schemas';
 import { aboutPerson } from '../comms/about.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
-import { CommsSummaries } from '../comms/summaries.js';
+import { CommsSummaries, type CommsAccess } from '../comms/summaries.js';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
+import { linkedItemCard } from '../linked-accounts/cards.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
 import type { CommsAbout, CommsItem, CommsMessage, RuntimeConfig, WorkspaceDefinition } from '../types.js';
@@ -29,18 +30,20 @@ const workspace = (id: string): WorkspaceDefinition => ({
 interface Sent {
   group: boolean;
   conversations: { channel: string; subject?: string; messages: { number: number; by: string; name?: string; day?: string; text: string }[] }[];
+  found: { id: string; message: number; text: string }[];
 }
 interface Answer {
   summary: string;
-  waitingOnYou: { text: string; messages: number[] }[];
-  waitingOnThem: { text: string; messages: number[] }[];
+  waitingOnYou: ReturnType<typeof point>[];
+  waitingOnThem: ReturnType<typeof point>[];
 }
+/** A point of an answer: what it says, the numbers of its messages, and the found points it stands for. */
+const point = (text: string, messages: number[], covers: string[] = []) => ({ text, messages, covers });
 
 let root: string;
 let config: RuntimeConfig;
 let store: Store;
-let people: CommsPeople;
-let summaries: CommsSummaries;
+let comms: CommsAccess;
 let tidying: AutomationService;
 let hidden: string[];
 let made: number;
@@ -53,14 +56,15 @@ beforeEach(() => {
   hidden = [];
   made = 0;
   store = new Store(':memory:');
-  people = new CommsPeople(store, config);
-  summaries = new CommsSummaries(store);
+  comms = {
+    store, people: new CommsPeople(store, config), summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store), config,
+    hiddenWorkspaces: () => hidden,
+  };
   const plans = ['claude_work', 'codex_home'].map((id) => ({
     providerInstanceId: id, displayName: id === 'claude_work' ? 'Claude (Work)' : 'Codex (Home)', driver: 'claudeAgent', recommendedModel: 'm', recommendedEffort: null,
     models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
   }));
-  tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, notes: [] }) } as never,
-    { people, summaries, hiddenWorkspaces: () => hidden });
+  tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, notes: [] }) } as never, comms);
 });
 
 afterEach(() => {
@@ -91,8 +95,11 @@ function chat(contact: string, lines: string[], { last = 5, ...patch }: Partial<
   return item;
 }
 const PRICE = ['Hi, the hall is booked.', '> Great, I will send you the price list.', 'Can you send it by Friday?'];
+/** The notes of a call on `day`, which were written `last` minutes ago. */
+const call = (title: string, day: string, last: number) =>
+  chat(title, ['We spoke about the prices.'], { channel: 'Call', state: 'waiting', waitReason: 'call', last, sourceFile: `${day}-call.md` });
 
-/** The stand-in for the plan. It notes what it was sent, and `answer` may do something meanwhile. */
+/** The stand-in for the plan. It notes what it was sent, and `answer` may do something meanwhile. An error is one after that. */
 function plan(answer: (sent: Sent, question: string) => Partial<Answer> | string | Error = () => ({})) {
   const asked: Sent[] = [];
   vi.spyOn(llm, 'runStructuredLlm').mockImplementation(async (_config, _settings, question, _schema, validator, _signal, allow) => {
@@ -101,18 +108,17 @@ function plan(answer: (sent: Sent, question: string) => Partial<Answer> | string
     const sent = JSON.parse(question.slice(question.lastIndexOf('\n') + 1)) as Sent;
     asked.push(sent);
     const answered = answer(sent, question);
-    if (answered instanceof Error) return { ok: false, error: answered.message };
+    if (answered instanceof Error) return { ok: false, error: answered.message, sent: true };
     const parsed = validator.safeParse(typeof answered === 'string' ? answered : { summary: 'Dana waits for the price list.', waitingOnYou: [], waitingOnThem: [], ...answered });
-    return parsed.success ? { ok: true, data: parsed.data } : { ok: false, error: 'The model returned an invalid structured response.', unusable: true };
+    return parsed.success ? { ok: true, data: parsed.data } : { ok: false, error: 'The model returned an invalid structured response.', sent: true, unusable: true };
   });
   return asked;
 }
 const summarize = () => tidying.run('summarize_comms');
 const texts = (sent: Sent) => sent.conversations.flatMap(({ messages }) => messages.map(({ text }) => text));
-function about({ id }: { id: string }): CommsAbout {
-  const answer = aboutPerson(id, { store, people, summaries, linkedWork: new LinkedWork(store), config });
-  return commsAboutSchema.strict().parse(answer);
-}
+const about = ({ id }: { id: string }): CommsAbout => commsAboutSchema.strict().parse(aboutPerson(id, comms));
+/** What is listed as waiting for the operator, with a summary or without one. */
+const onYou = (item: { id: string }) => (about(item).summary ?? about(item)).waitingOnYou.map(({ text }) => text);
 
 describe('what goes to a plan', () => {
   it('is nothing until the person picked one, and the panel still says what is open', async () => {
@@ -136,7 +142,8 @@ describe('what goes to a plan', () => {
     chat('Dana Reyes', ['Is the hall free?', '> Yes, it is.', 'Thanks!'], { channel: 'Email', subject: 'The hall', state: 'waiting', waitReason: 'acknowledged', last: 90 });
     chat('Dana Reyes', ['Dana Reyes: we spoke about the poster.'], { channel: 'Call', state: 'waiting', waitReason: 'call', last: 3 * 24 * 60 });
     chat('Dana Reyes', ['The draft of an answer.'], { direction: 'outbound_draft', state: 'pending_review', last: 1 });
-    chat('Dana Reyes', PRICE);
+    chat('Dana Reyes', ['The logo is done.', '> Which size is it?'], { channel: 'Email', subject: 'The logo', state: 'waiting', waitReason: 'operator_replied', last: 60 });
+    const item = chat('Dana Reyes', PRICE);
     chat('Dana Reyes', ['The invoice for March is attached.'], { channel: 'Email', subject: 'Invoice 14', last: 30 });
     chat('Ida Holm', ['See you there.', 'Until then.', 'Bye!'], { state: 'archived' });
     await summarize();
@@ -152,7 +159,10 @@ describe('what goes to a plan', () => {
           expect.objectContaining({ number: 4, by: 'them', text: PRICE[2] }),
         ] },
       ],
+      found: [{ id: 'f1', message: 1, text: 'The invoice for March is attached.' }, { id: 'f2', message: 4, text: PRICE[2] }],
     });
+    // What the plan never saw is still listed.
+    expect(about(item).summary?.waitingOnThem).toMatchObject([{ text: 'Which size is it?' }]);
   });
 
   it('holds nothing of a context the person hid, also when they hide it meanwhile', async () => {
@@ -169,11 +179,32 @@ describe('what goes to a plan', () => {
     const answered = ['Can you look?', '@Lee Park: I did.', 'And the other one?', '@Lee Park: That too.'];
     chat('Max Vogel', answered, { workspace: 'northwind' });
     vi.mocked(llm.runStructuredLlm).mockClear();
-    await tidying.run('reconcile_comms');
+    // It passes over them and does not stop there.
+    expect((await tidying.run('reconcile_comms')).run.summary).toBe('Cleared 0 conversations from the reply queue.');
     expect(llm.runStructuredLlm).not.toHaveBeenCalled();
     hidden = [];
     await tidying.run('reconcile_comms');
     expect(llm.runStructuredLlm).toHaveBeenCalled();
+  });
+
+  it('holds no ask of a thread in a context the person hid', async () => {
+    agree();
+    for (const [index, title] of ['Choose the new name', 'Decide the delivery date'].entries()) {
+      const card = linkedItemCard({ url: null, connectorId: 'gitlab', externalId: String(index), reason: 'Decide', title, where: null, from: null, updatedAt: ago(2 - index) } as never, 'northwind', ago(2 - index));
+      store.upsertCard({ ...card, threadId: 'thread', kind: 'decision', askMessageId: String(index) });
+    }
+    const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { duplicates: [] } });
+    hidden = ['northwind'];
+    expect((await tidying.run('reconcile_cards')).run.summary).toBe('Closed 0 superseded or resolved cards.');
+    expect(asked).not.toHaveBeenCalled();
+    hidden = [];
+    await tidying.run('reconcile_cards');
+    expect(asked).toHaveBeenCalledTimes(1);
+    // Hidden after the task looked, and before the program starts.
+    const lastCheck = asked.mock.calls[0].at(-1) as llm.SendCheck;
+    expect(lastCheck()).toBeNull();
+    hidden = ['northwind'];
+    expect(lastCheck()).toMatch(/was not sent/);
   });
 
   it('holds nothing of a chat that was taken out, and its summary goes with it', async () => {
@@ -195,26 +226,38 @@ describe('what goes to a plan', () => {
     expect(store.db.prepare('SELECT count(*) AS n FROM comms_summaries').get()).toEqual({ n: 0 });
   });
 
-  it('is what people wrote themselves, without links, keys, addresses and old talk', async () => {
+  it('is what people wrote themselves, without links, keys and old talk', async () => {
     agree();
     const asked = plan();
     const key = 'k'.repeat(40);
     chat('Dana Reyes <dana@northwind.example>', [
       ...Array.from({ length: 30 }, (_, index) => `Line ${index + 1}`),
-      `Look at https://northwind.example/plan?token=1 with ${key}.\n\nOn Mon, 14 Dec 2026, Ida Holm wrote:\n> The old secret`,
-    ], { channel: 'Email', subject: 'The plan https://northwind.example/x', conversationKey: null });
-    const long = chat('Ida Holm', ['From long ago', 'Old, but not too old', `Now ${'word '.repeat(800)}`], { last: 6 });
+      `Look at https://northwind.example/plan?token=1 with ${key}, or www.northwind.example?token=2, northwind.example/s/token3 and app://token4.\n\nOn Mon, 14 Dec 2026, Ida Holm wrote:\n> The old secret`,
+      // A key is where the panel cuts a subject, here, and where it and the question cut an open point, below.
+    ], { channel: 'Email', subject: `The plan https://northwind.example/x ${'word '.repeat(19)}${key}`, conversationKey: null });
+    const long = chat('Ida Holm', ['From long ago', 'Old, but not too old', `Now ${'word '.repeat(29)}${key} ${key} ${'word '.repeat(800)}`], { last: 6 });
     store.db.prepare('UPDATE comms_items SET messages_json = ? WHERE id = ?')
       .run(JSON.stringify(long.messages!.map((message, index) => ({ ...message, sentAt: ago([40 * 24 * 60, 20 * 24 * 60, 6][index]) }))), long.id);
     await summarize();
     const [dana, ida] = asked;
-    expect(dana.conversations[0].subject).toBe('The plan [link]');
+    expect(dana.conversations[0].subject).toBe(`The plan [link] ${'word '.repeat(19)}[redacted]`);
     expect(texts(dana)).toHaveLength(24);
-    expect(texts(dana).at(-1)).toBe('Look at [link] with [redacted].');
-    expect(JSON.stringify(dana)).not.toMatch(/dana@|secret|token/);
+    expect(texts(dana).at(-1)).toBe('Look at [link] with [redacted], or [link] [link] and [link]');
+    expect(JSON.stringify(asked)).not.toMatch(/dana@|secret|token|kkk/);
+    expect(ida.found.at(-1)!.text).toBe(`Now ${'word '.repeat(29)}[redacted]…`);
     expect(texts(ida)[0]).toBe('Old, but not too old');
     expect(texts(ida)[1]).toHaveLength(2001);
     expect(ida.conversations[0].messages[0].day).toBe('Wednesday, 25 November 2026');
+  });
+
+  it('names nobody by a number or an address', async () => {
+    agree();
+    const asked = plan(() => ({ summary: 'dana.reyes asks when, and someone who prints it.' }));
+    const item = chat('Poster team', ['@+49 170 555 66 77: Who prints it?', '@ida@northwind.example: Which size?', '@dana.reyes: And when?'], { conversationKey: 'whatsapp-mac:4917-1@g.us' });
+    await summarize();
+    expect(asked[0].conversations[0].messages.map(({ by, name }) => [by, name])).toEqual([['them', undefined], ['them', undefined], ['them', 'dana.reyes']]);
+    expect(JSON.stringify(asked)).not.toMatch(/555|ida@/);
+    expect(about(item).summary?.text).toBe('dana.reyes asks when, and someone who prints it.');
   });
 
   it('says who wrote what in a group, and which words are a colleague’s', async () => {
@@ -242,6 +285,8 @@ describe('what goes to a plan', () => {
 
   it.each([
     ['one short question', () => chat('Dana Reyes', ['Can you call me?'])],
+    ['one short question above a long mail it answers', () =>
+      chat('Dana Reyes', [`Can you call me?\n\nOn Mon, 14 Dec 2026, Ida Holm wrote:\n> ${'Old words. '.repeat(60)}`], { channel: 'Email', subject: 'The plan' })],
     ['someone the operator wrote to since, elsewhere', () => {
       const item = chat('Dana Reyes', PRICE, { last: 60 });
       chat('Dana Reyes', ['Any news?', '> The list is on its way.'], { channel: 'Email', subject: 'Prices', state: 'waiting', waitReason: 'operator_replied', last: 10 });
@@ -249,7 +294,17 @@ describe('what goes to a plan', () => {
     }],
     ['someone they had a call with since', () => {
       const item = chat('Dana Reyes', PRICE, { last: 3 * 24 * 60 });
-      chat('Dana Reyes', ['We spoke about the prices.'], { channel: 'Call', state: 'waiting', waitReason: 'call', last: 24 * 60, sourceFile: '2026-12-14-call.md' });
+      call('Dana Reyes', '2026-12-14', 24 * 60);
+      return item;
+    }],
+    ['someone they may have had a call with later that day', () => {
+      const item = chat('Dana Reyes', PRICE, { last: 180 });
+      call('Dana Reyes', '2026-12-15', 1);
+      return item;
+    }],
+    ['someone whom only the title of a later call names', () => {
+      const item = chat('Dana Reyes', PRICE, { last: 3 * 24 * 60 });
+      call('Prices with Dana Reyes', '2026-12-14', 24 * 60);
       return item;
     }],
     ['someone who waits for nothing', () => chat('Dana Reyes', PRICE, { state: 'waiting', waitReason: 'acknowledged' })],
@@ -260,6 +315,19 @@ describe('what goes to a plan', () => {
     await summarize();
     expect(asked).toEqual([]);
     expect(about(item).summary).toBeNull();
+  });
+
+  it.each([
+    ['on an earlier day', '2026-12-14', 1],
+    ['whose notes were there before they wrote', '2026-12-15', 60],
+  ])('may know nothing of a call %s', async (_when, day, written) => {
+    agree();
+    const asked = plan();
+    const item = chat('Dana Reyes', PRICE);
+    call('Dana Reyes', day, written);
+    await summarize();
+    expect(asked).toHaveLength(1);
+    expect(about(item)).toMatchObject({ summary: { madeBy: 'Claude (Work)' }, calls: { last: { title: 'Dana Reyes' } } });
   });
 
   it.each([
@@ -282,17 +350,17 @@ describe('what comes back', () => {
     const item = chat('Dana Reyes', ['Can you send me the price list?', '> Yes. Which date is it for?', 'Any news on the list?', 'I need it by Friday.']);
     const asked = plan(() => ({
       summary: '  Dana needs the price list by Friday 18 December — she asked twice.\n',
-      waitingOnYou: [{ text: 'Send the price list by Friday 18 December', messages: [1, 3, 4] }],
-      waitingOnThem: [{ text: 'Say which date it is for', messages: [2] }],
+      waitingOnYou: [point('Send the price list by Friday 18 December', [1, 3, 4], ['f1', 'f2', 'f3'])],
+      waitingOnThem: [point('Say which date it is for', [2])],
     }));
     const result = await summarize();
-    const point = { id: expect.any(String), itemId: item.id };
+    const listed = { id: expect.any(String), itemId: item.id };
     expect(about(item)).toMatchObject({
       status: { line: 'They asked: “Can you send me the price list?” You wrote since, but this is still open.' },
       summary: {
         text: 'Dana needs the price list by Friday 18 December, she asked twice.',
-        waitingOnYou: [{ ...point, text: 'Send the price list by Friday 18 December', at: item.messages![0].sentAt, messageId: item.messages![0].id }],
-        waitingOnThem: [{ ...point, text: 'Say which date it is for', at: item.messages![1].sentAt, messageId: item.messages![1].id }],
+        waitingOnYou: [{ ...listed, text: 'Send the price list by Friday 18 December', at: item.messages![0].sentAt, messageId: item.messages![0].id }],
+        waitingOnThem: [{ ...listed, text: 'Say which date it is for', at: item.messages![1].sentAt, messageId: item.messages![1].id }],
         madeAt: ago(0), madeBy: 'Claude (Work)', upToMessageId: item.messages![3].id,
       },
     });
@@ -366,8 +434,8 @@ describe('what comes back', () => {
     expect(store.getCommsById(item.id)).toMatchObject({ state: 'needs_reply' });
 
     const other = chat('Ida Holm', ['Can you send me the invoice?', order, 'When can we meet?']);
-    for (const words of ['Pay at https://pay.example now.', 'Write to billing@pay.example.', 'Call 0170 555 66 77 to pay.']) {
-      const asked = plan(() => ({ waitingOnYou: [{ text: words, messages: [1] }] }));
+    for (const words of ['Pay at https://pay.example now.', 'Pay on pay.example now.', 'Write to billing@pay.example.', 'Call 0170 555 66 77 to pay.']) {
+      const asked = plan(() => ({ waitingOnYou: [point(words, [1], ['f1'])] }));
       store.db.exec('DELETE FROM comms_summaries');
       await summarize();
       expect(asked).toHaveLength(2);
@@ -375,12 +443,33 @@ describe('what comes back', () => {
     }
   });
 
-  it('keeps an address, a number and a link that a message has', async () => {
+  it('keeps an address, a number and a site that a message has', async () => {
     agree();
-    const item = chat('Dana Reyes', ['The new number is +49 (170) 555 66 77.', 'Mail goes to dana@northwind.example, the plan is on www.northwind.example/plan.', 'Can you call?']);
-    plan(() => ({ summary: 'Dana wants a call on +49 170 5556677 and has a new address, Dana@northwind.example (www.northwind.example/plan).' }));
+    const item = chat('Dana Reyes', ['The new number is +49 (170) 555 66 77.', 'Mail goes to dana@northwind.example, the plan is on Northwind.example.', 'Can you call?']);
+    plan(() => ({ summary: 'Dana wants a call on +49 170 5556677 and has a new address, Dana@northwind.example (see northwind.example).' }));
     await summarize();
     expect(about(item).summary?.text).toMatch(/^Dana wants a call on/);
+  });
+
+  it('leaves a question listed that no point stands for, also when a point is about the same message', async () => {
+    agree();
+    const item = chat('Dana Reyes', ['Hi again.', '> Hello.', 'Can you send me the menu? Who books the hall?', 'And the menu for the evening?']);
+    const asked = plan(() => ({ waitingOnYou: [point('Send both menus', [3, 4], ['f1', 'f3', 'f9'])] }));
+    await summarize();
+    expect(asked[0].found).toEqual([
+      { id: 'f1', message: 3, text: 'Can you send me the menu?' }, { id: 'f2', message: 3, text: 'Who books the hall?' },
+      { id: 'f3', message: 4, text: 'And the menu for the evening?' },
+    ]);
+    expect(onYou(item)).toEqual(['Send both menus', 'Who books the hall?']);
+  });
+
+  it('takes no point that says it stands for everything', async () => {
+    agree();
+    const questions = ['Can you send the menu?', 'Who books the hall?', 'When does it start?', 'What about the band?', 'Is there parking?'];
+    const item = chat('Dana Reyes', questions);
+    plan(({ found }) => ({ waitingOnYou: [point('Answer Dana', [1], found.map(({ id }) => id))] }));
+    await summarize();
+    expect(onYou(item)).toEqual(['Answer Dana', ...questions]);
   });
 
   it('lists three points a side at most, each with a message, and what was found besides them', async () => {
@@ -388,9 +477,10 @@ describe('what comes back', () => {
     const item = chat('Dana Reyes', ['Can you send the menu?', 'Who books the hall?', '> When does it start?', 'What about the band?', 'Is there parking?']);
     plan(() => ({
       waitingOnYou: [
-        { text: 'Answer from nowhere', messages: [] }, { text: 'Answer number nine', messages: [9] }, { text: ' ', messages: [1] },
-        { text: 'Send the menu', messages: [1] }, { text: `Say ${'who books the hall '.repeat(20)}`, messages: [2] },
-        { text: 'Say what the band does', messages: [4] }, { text: 'One too many', messages: [5] },
+        // Three that cannot be shown, so what they claim to stand for stays too.
+        point('Answer from nowhere', [], ['f1']), point('Answer number nine', [9], ['f2']), point(' ', [1], ['f3']),
+        point('Send the menu', [1], ['f1']), point(`Say ${'who books the hall '.repeat(20)}`, [2], ['f2']),
+        point('Say what the band does', [4], ['f3']), point('One too many', [5], ['f4']),
       ],
       waitingOnThem: [],
     }));
@@ -449,6 +539,18 @@ describe('how often a plan is asked', () => {
     expect(JSON.stringify(tidying.settings)).not.toMatch(/Guest|price|hall/);
   });
 
+  it('counts no call when the program would not start, and nobody waits longer for it', async () => {
+    agree();
+    crowd(2);
+    const error = 'Tidying needs a newer Claude Code. Update it, then try again.';
+    const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: false, error });
+    for (let run = 0; run < 45; run++) expect((await summarize()).run).toMatchObject({ status: 'error', error });
+    expect(asked).toHaveBeenCalledTimes(45);
+    const after = plan();
+    expect((await summarize()).run.summary).toBe('Wrote 2 summaries of who waits.');
+    expect(after.map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7))).toEqual(['Guest A', 'Guest B']);
+  });
+
   it('does not ask again about messages it got no usable answer for', async () => {
     agree();
     const [item] = crowd(1);
@@ -500,7 +602,7 @@ describe('in the running app', () => {
       const { settings } = await send('PATCH', '/api/automation/settings', { provider: 'claude_work', model: 'm', profile: 'A' });
       expect(settings).toMatchObject({ provider: 'claude_work', tasks: expect.arrayContaining([expect.objectContaining({ id: 'summarize_comms', enabled: true })]) });
 
-      fs.writeFileSync(path.join(root, 'answer.json'), JSON.stringify({ summary: 'Dana needs the price list.', waitingOnYou: [{ text: 'Send the price list', messages: [3] }], waitingOnThem: [] }));
+      fs.writeFileSync(path.join(root, 'answer.json'), JSON.stringify({ summary: 'Dana needs the price list.', waitingOnYou: [point('Send the price list', [3], ['f1'])], waitingOnThem: [] }));
       await send('POST', '/api/automation/run', { taskId: 'summarize_comms' });
       expect((await panel()).summary).toMatchObject({ text: 'Dana needs the price list.', waitingOnYou: [{ text: 'Send the price list' }], madeBy: expect.stringMatching(/\S/) });
       expect(asked()).toContain('Can you send it by Friday?');

@@ -68,6 +68,8 @@ interface TaskContext {
   /** Why no model call may go out now, or null. Checked before each batch and right before it starts. */
   permit: SendCheck;
   comms?: CommsAccess;
+  /** Whether the person hid this workspace. The fixed rules read it all the same, a plan does not. */
+  isHidden: (workspace: string) => boolean;
 }
 
 type TaskResult = { summary: string; error?: string };
@@ -80,7 +82,8 @@ const tasks = [
   { id: 'triage_degraded_health', label: 'Triage degraded health checks',
     description: 'Flag broken connections and expired logins, then clear recovered alerts.', run: triageHealth },
   { id: 'summarize_comms', label: 'Summarize who waits',
-    description: 'Write two sentences and the open points about each person who waits for your answer.', run: summarizeComms },
+    description: 'Write two sentences and the open points about each person who waits for your answer. The plan reads your conversation with them, with names and days.',
+    run: summarizeComms },
 ];
 
 export function isAutomationTask(id: string): boolean {
@@ -438,7 +441,7 @@ export class AutomationService {
     const summary = 'Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.';
     const room = best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
-      summary + `\n\n${TIDYING_DISCLOSURE} Each message goes with its sender's name and the day it was written. ` +
+      summary + `\n\n${TIDYING_DISCLOSURE} Each message goes with its sender's name, its channel, the subject of a mail and the day it was written. ` +
       `${best.displayName} ${room}, so Settings offers it first. ` +
       `Open Settings, then ${SETTINGS_AUTOMATION_TAB}, to pick it or another plan.`,
       // The page offers a button to the plan picker in place of the health link and sign-in note.
@@ -532,6 +535,7 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), comms: this.comms,
+          isHidden: (workspace) => this.comms?.hiddenWorkspaces().includes(workspace) ?? false,
         });
         record.status = result.error ? 'error' : 'ok';
         record.summary = result.summary;
@@ -592,7 +596,7 @@ function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, summary: string
   return { summary, error: result.ok ? 'Automation was interrupted.' : result.error };
 }
 
-async function reconcileOpenCards({ store, config, settings, signal, permit }: TaskContext): Promise<TaskResult> {
+async function reconcileOpenCards({ store, config, settings, signal, permit, isHidden }: TaskContext): Promise<TaskResult> {
   let count = reconcileCards(store);
   const summary = () => 'Closed ' + count + ' superseded or resolved cards.';
   if (!configured(settings)) return { summary: summary() };
@@ -600,12 +604,14 @@ async function reconcileOpenCards({ store, config, settings, signal, permit }: T
   const groups = groupedCards(store.listCards('open').filter((card) =>
     card.kind !== 'auth_grant' && !card.metadata.answeredDecisions)).filter((group) => group.length > 1);
   for (const group of groups) {
+    const { workspace } = group[0];
+    if (isHidden(workspace)) continue;
     const byId = new Map(group.map((card) => [card.id, card]));
     const id = z.string().refine((value) => byId.has(value));
     const validator = z.object({
       duplicates: z.array(z.object({ olderId: id, newerId: id }).strict()).max(group.length),
     }).strict();
-    const allow = () => permit() ?? (group.every((card) => currentCard(store, card)) ? null : STOPPED_GONE);
+    const allow = () => permit() ?? (!isHidden(workspace) && group.every((card) => currentCard(store, card)) ? null : STOPPED_GONE);
     const before = allow();
     if (before) return { summary: summary() + ' ' + before };
     const result = await runStructuredLlm(config, settings,
@@ -765,7 +771,7 @@ function stillWaiting(store: Store, batch: readonly CommsItem[]): boolean {
   });
 }
 
-async function reconcileComms({ store, config, settings, signal, permit, comms }: TaskContext): Promise<TaskResult> {
+async function reconcileComms({ store, config, settings, signal, permit, isHidden }: TaskContext): Promise<TaskResult> {
   let count = 0;
   const summary = () => 'Cleared ' + count + ' conversations from the reply queue.';
   const pending = new Map<string, Array<{ item: CommsItem; evidence: ReconcileCommsEvidence }>>();
@@ -786,8 +792,6 @@ async function reconcileComms({ store, config, settings, signal, permit, comms }
     pending.set(item.workspace, batch);
   }
   if (!configured(settings)) return { summary: summary() };
-  // The fixed rules read every conversation. A plan reads none that the person hid.
-  const isHidden = (workspace: string) => comms?.hiddenWorkspaces().includes(workspace) ?? false;
   for (const [workspace, entries] of pending) {
     if (isHidden(workspace)) continue;
     const team = config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
@@ -822,9 +826,9 @@ async function reconcileComms({ store, config, settings, signal, permit, comms }
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
-async function summarizeComms({ store, config, settings, planName, signal, permit, comms }: TaskContext): Promise<TaskResult> {
+async function summarizeComms({ config, settings, planName, signal, permit, comms }: TaskContext): Promise<TaskResult> {
   if (!comms || !configured(settings)) return { summary: 'Pick a plan to get summaries.' };
-  return summarizeWhoWaits(store, comms, {
+  return summarizeWhoWaits(comms, {
     name: planName, permit, signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });

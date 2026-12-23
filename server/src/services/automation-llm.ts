@@ -13,10 +13,11 @@ export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 
 /**
  * A failed call. `refused` marks a call the send check stopped before any process started: the run
- * ends quietly with the reason, it is not an error. `unusable` marks an answer that broke its rules:
- * the same question would most likely get such an answer again.
+ * ends quietly with the reason, it is not an error. `sent` says that the text may have gone out.
+ * `unusable` marks an answer that broke its rules: the same question would most likely get such an
+ * answer again.
  */
-export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; refused?: true; unusable?: true };
+export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; refused?: true; sent?: true; unusable?: true };
 
 /** Why a call may not go out now, or null when it may. Called right before the process starts. */
 export type SendCheck = () => string | null;
@@ -83,11 +84,10 @@ const CODEX_SYSTEM_SETTINGS: [file: string, words: RegExp][] = [
 const managedTools = (name: string) =>
   `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another subscription.`;
 
-/** What to tell the person about a program that did not answer. Its own words stay out of it. */
-function whyItStopped(stderr: string, name: string): string {
+/** What to tell the person about a program that would not start with these options, or null. Its own words stay out of it. */
+function whyItRefused(stderr: string, name: string): string | null {
   if (UNKNOWN_OPTION.test(stderr)) return `Tidying needs a newer ${name}. Update it, then try again.`;
-  if (MANAGED_TOOLS.test(stderr)) return managedTools(name);
-  return 'The automation provider failed or timed out.';
+  return MANAGED_TOOLS.test(stderr) ? managedTools(name) : null;
 }
 
 const CODEX_ROUTING = /\b(model_provider|openai_base_url|chatgpt_base_url|cli_auth_credentials_store)\b["']?\s*=/;
@@ -138,10 +138,10 @@ async function codexSettings(file: string): Promise<string> {
 }
 
 function execute(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
-  return new Promise<{ ok: boolean; stdout: string; stderr: string }>((resolve) => {
+  return new Promise<{ ok: boolean; started: boolean; stdout: string; stderr: string }>((resolve) => {
     const child = execFile(binary, args, {
       cwd, env, signal, shell: false, timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }, (error, stdout, stderr) => resolve({ ok: !error, stdout, stderr }));
+    }, (error, stdout, stderr) => resolve({ ok: !error, started: child.pid !== undefined, stdout, stderr }));
     // A program that stops early closes its input. How it ended is what counts, and the line above has it.
     child.stdin?.on('error', () => {});
     child.stdin?.end(prompt);
@@ -209,8 +209,9 @@ export async function runStructuredLlm<T>(
     if (late) return { ok: false, error: late, refused: true };
     const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
     if (!run.ok) {
-      if (signal?.aborted) return { ok: false, error: 'Automation was interrupted.' };
-      return { ok: false, error: whyItStopped(run.stderr, codex ? 'Codex' : 'Claude Code') };
+      const why = signal?.aborted ? null : whyItRefused(run.stderr, codex ? 'Codex' : 'Claude Code');
+      const error = signal?.aborted ? 'Automation was interrupted.' : why ?? 'The automation provider failed or timed out.';
+      return { ok: false, error, ...(run.started && !why ? { sent: true } : {}) };
     }
     let answered = false;
     try {
@@ -223,7 +224,7 @@ export async function runStructuredLlm<T>(
     } catch {
       // Invalid or non-JSON results fail closed.
     }
-    return { ok: false, error: 'The model returned an invalid structured response.', ...(answered ? { unusable: true } : {}) };
+    return { ok: false, error: 'The model returned an invalid structured response.', sent: true, ...(answered ? { unusable: true } : {}) };
   } catch {
     if (signal?.aborted) return { ok: false, error: 'Automation was interrupted.' };
     return { ok: false, error: 'The automation provider failed or timed out.' };

@@ -120,7 +120,7 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 - **THEN** the thread is linked to neither
 
 ### Requirement: Summary Inside The Tidying Promise
-A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL send the text of their messages without links and keys, and with each its channel, the subject of a mail, the name of its writer and the day it was written, and nothing else about the person. Dusk SHALL make one summary per state of these conversations, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary SHALL be shown only while these conversations are as they were when it was made. Text in a message SHALL be treated as data, and a summary SHALL NOT change who has the next move or close a conversation. An open point that Dusk finds in a message the summary does not mention SHALL stay listed.
+A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL send the text of their messages without links and keys, and with each its channel, the subject of a mail, the name of its writer and the day it was written, and nothing else about the person. A writer whom Dusk knows only by a number or an address SHALL go without a name. Dusk SHALL make one summary per state of these conversations, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary SHALL be shown only while these conversations are as they were when it was made. Text in a message SHALL be treated as data, and a summary SHALL NOT change who has the next move or close a conversation. An open point that Dusk finds itself SHALL stay listed unless a point of the summary says that it stands for it, and one point SHALL stand for four of them at most. No tidying task SHALL send anything of a hidden workspace to a plan.
 
 #### Scenario: Not agreed
 - **WHEN** the person did not agree to background tidying
@@ -148,16 +148,20 @@ A summary SHALL be made only when the person agreed to background tidying, on a 
 - **THEN** they are not sent again
 
 #### Scenario: A question the plan leaves out
-- **WHEN** Dusk finds an open question in the messages, and the summary does not mention that message
-- **THEN** the panel lists the question after the points of the summary, and the status line counts it
+- **WHEN** a message asks two questions, and the summary has a point for one of them
+- **THEN** the panel lists the other one after the points of the summary, and the status line counts it
 
 #### Scenario: A link nobody sent
-- **WHEN** an answer holds a link, an address or a long number that is in none of the messages
+- **WHEN** an answer holds a link, a site, an address or a long number that is in none of the messages
 - **THEN** the answer is not used
 
 #### Scenario: Answered another way
 - **WHEN** a person waits for an answer by WhatsApp, and the operator has written them by email since, or had a call with them
 - **THEN** no summary is made, because it would not know of that answer
+
+#### Scenario: A call on the same day
+- **WHEN** the notes of a call were written after the newest message, and name the day of that message and no time
+- **THEN** no summary is made, because the call may have been after the message
 
 #### Scenario: One short question
 - **WHEN** all that waits is one short message
@@ -166,6 +170,7 @@ A summary SHALL be made only when the person agreed to background tidying, on a 
 #### Scenario: The day is full
 - **WHEN** the plan was asked forty times within 24 hours
 - **THEN** no further summary is asked for until the oldest of these calls is a day old, and the panel shows the facts
+- **AND** a program that would not start, so that nothing was sent, does not count
 
 ### Requirement: No Names In Logs
 Dusk SHALL NOT write a contact's name, address, number or message text to a log when it groups people, answers for a person or makes a summary.

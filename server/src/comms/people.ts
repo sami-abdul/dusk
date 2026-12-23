@@ -17,6 +17,8 @@ export interface StoredRow {
   firstAt: string | null;
   theirsAt: string | null;
   yoursAt: string | null;
+  /** When the newest contact in it was. The record of a call says no time, so there it is the latest possible one. */
+  lastContact: number;
   /** The T3 thread that wrote a draft. */
   threadId: string | null;
   /** The messages that wait for an answer, with what they ask. */
@@ -34,6 +36,13 @@ interface WorkspaceRows {
 export type PersonDetails = { person: CommsPerson; own: StoredRow[] } & WorkspaceRows;
 
 const isOpen = ({ next }: CommsPersonConversation) => next === 'you' || next === 'draft';
+
+/** A call was on the day in the name of its file, and before the file was written. */
+function latestCallTime(item: CommsItem): number {
+  const written = Date.parse(item.lastActivityAt ?? item.updatedAt);
+  const day = commsCallDay(item);
+  return day ? Math.min(written, Date.parse(`${day}T24:00`)) : written;
+}
 
 function listed(person: CommsPerson): CommsPerson {
   const onChannel = new Map<string, number>();
@@ -96,12 +105,16 @@ export class CommsPeople {
     // In a group everyone but the operator is the other side.
     const isNotThem = row.group ? teamOrMachine([]) : isSomeoneElse;
     const sentDraft = row.kind === 'draft' && item.state === 'approved' ? item.updatedAt : null;
+    const firstAt = said[0]?.sentAt ?? (row.kind === 'call' ? commsCallDay(item) : sentDraft);
+    const theirsAt = said.findLast((message) => !message.isOperator && !isNotThem(message.sender))?.sentAt ?? null;
+    const yoursAt = item.linkedReply?.answer?.at ?? said.findLast((message) => message.isOperator)?.sentAt ?? sentDraft;
     return {
       order,
       row,
-      firstAt: said[0]?.sentAt ?? (row.kind === 'call' ? commsCallDay(item) : sentDraft),
-      theirsAt: said.findLast((message) => !message.isOperator && !isNotThem(message.sender))?.sentAt ?? null,
-      yoursAt: item.linkedReply?.answer?.at ?? said.findLast((message) => message.isOperator)?.sentAt ?? sentDraft,
+      firstAt,
+      theirsAt,
+      yoursAt,
+      lastContact: row.kind === 'call' ? latestCallTime(item) : Math.max(...[firstAt, theirsAt, yoursAt].map((at) => Date.parse(at ?? '') || 0)),
       threadId: row.kind === 'draft' ? item.threadId : null,
       open,
     };
