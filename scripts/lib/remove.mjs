@@ -135,7 +135,10 @@ async function remove(p, given) {
   });
 
   say('', `${APP} is removed.`);
-  if (copy) say(`What is yours is in ${copy}`, `To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${copy}"`);
+  if (copy) {
+    say(`What is yours is in ${copy}`, `To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${copy}"`,
+      'It holds your access to connected accounts too. Delete it when you no longer need it.');
+  }
   if (code.stays) say('', `The code is still in ${p.root}, because ${code.stays}.`);
   else if (fs.existsSync(p.root)) say('', `These files did not come with ${APP} and are still in ${p.root}:`, ...list(leftIn(p.root)));
   if (shared) say('', `Your settings stay, because ${APP} in ${shared} uses them.`);

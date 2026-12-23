@@ -84,10 +84,10 @@ async function install() {
   expect(await type('sh scripts/install.sh --yes'), /runs at http:\/\/127\.0\.0\.1:8470 and starts by itself whenever you log in/, 'The end');
 }
 
-/** What is in the home folder, without what pnpm, npm and Node.js keep for every project. */
-const atHome = () => ['', '.config', '.config/systemd/user', '.local/share', 'Library/LaunchAgents', 'Library/Logs']
+/** What is in the home folder, without what pnpm and npm keep for every project and without the system's own folders. */
+const atHome = (but) => ['', '.config', '.config/systemd/user', '.local/share', 'Library/LaunchAgents', 'Library/Logs']
   .flatMap((name) => (fs.existsSync(path.join(home, name)) ? fs.readdirSync(path.join(home, name)).map((one) => path.join(name, one)) : []))
-  .filter((name) => !/^(\.cache|\.npm|\.config\/pnpm|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
+  .filter((name) => name !== but && !/^(\.cache|\.npm|\.config\/(pnpm|systemd)|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
 
 function expect(seen, wanted, what) {
   if (wanted instanceof RegExp ? !wanted.test(seen) : seen !== wanted) throw new Error(`${what} should be ${wanted}, and is: ${seen}`);
@@ -181,7 +181,7 @@ try {
     kept = /What is yours is in (.*)/.exec(await type('sh scripts/remove.sh --yes'))?.[1];
     expect(await build(), null, 'The build that answers');
     expect(fs.existsSync(folder), false, 'Whether the folder is there');
-    expect(atHome().replace(path.basename(kept), '').trim(), before, 'What is in the home folder');
+    expect(atHome(path.basename(kept)), before, 'What is in the home folder');
   });
   await step('takes that copy back in a new install, and is removed with it', async () => {
     folder = path.join(home, 'my inbox');

@@ -37,13 +37,14 @@ function target(from, named) {
   return to;
 }
 
-/** Puts the folder in its new place. To another disk it is copied, and the old one stays until all is well. */
+/** Puts the folder in its new place. To another disk it is copied whole, and the old one stays until all is well. */
 async function bring(from, to) {
   try {
     fs.renameSync(from, to);
   } catch (err) {
     if (err.code !== 'EXDEV') throw err;
     await run('cp', ['-RPp', from, to]);
+    await run('sync', []);
   }
 }
 

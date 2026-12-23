@@ -80,7 +80,7 @@ A new install starts with two workspaces, Work and Personal. Anything no workspa
 scripts/keep-running.sh install
 ```
 
-On macOS this writes a launchd agent to `~/Library/LaunchAgents/command-inbox.plist`, with logs in `~/Library/Logs/command-inbox.log`. On Linux it writes a systemd user unit to `~/.config/systemd/user/command-inbox.service`; read its logs with `journalctl --user -u command-inbox -f`, and run `loginctl enable-linger` once if Dusk should keep running after you log out. Neither needs `sudo`. The service restarts Dusk if it stops, and runs the `node` and `PATH` of the shell you installed it from, so run install again after changing Node.js or moving the checkout.
+On macOS this writes a launchd agent to `~/Library/LaunchAgents/command-inbox.plist`, with logs in `~/Library/Logs/command-inbox.log`. On Linux it writes a systemd user unit to `~/.config/systemd/user/command-inbox.service`; read its logs with `journalctl --user -u command-inbox -f`, and run `loginctl enable-linger` once if Dusk should keep running after you log out. Neither needs `sudo`. The service restarts Dusk if it stops, and runs the `node` and `PATH` of the shell you installed it from, so run install again after changing Node.js. To move the folder, use [the command for it](#move-start-over-or-remove-dusk).
 
 ```bash
 scripts/keep-running.sh status
@@ -134,6 +134,30 @@ sh ~/dusk-new/scripts/update.sh --folder ~/dusk
 ```
 
 Afterwards you can delete `~/dusk-new`. Your inbox stays in `~/dusk/data`.
+
+## Move, start over or remove Dusk
+
+Each of these commands says what it will do and asks before it changes anything. Run it in Dusk's folder.
+
+To move Dusk with its inbox, name a folder that is not there yet. The login service then starts it from there.
+
+```bash
+sh scripts/move.sh ~/apps/dusk
+```
+
+To begin with an empty inbox, run this. The inbox you have now goes to `backups/`, and your settings stay. It ends with the command that takes the old inbox back.
+
+```bash
+sh scripts/start-over.sh
+```
+
+To take Dusk off this computer, run this. It deletes the login service, the code, your inbox and your settings, and first copies what is yours to one folder in your home folder. Files in Dusk's folder that did not come with it stay, and so does a git checkout with work that is nowhere else. At the end it names what only you can remove, such as the access you gave in T3 Code.
+
+```bash
+sh scripts/remove.sh
+```
+
+`sh scripts/remove.sh --keep-nothing` keeps no copy.
 
 ## Stack
 
