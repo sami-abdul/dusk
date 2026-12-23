@@ -6,9 +6,9 @@
 
 ## 2. Install and update
 
-- [ ] 2.1 Version folders, the pointer, the version in an archive, and changed files
-- [ ] 2.2 `install.sh` and `update.sh`, for a checkout and an archive, under launchd, systemd and a terminal
-- [ ] 2.3 Going back by itself, `update.sh --back`, and finishing after an interruption
+- [x] 2.1 Version folders, the pointer, the version in an archive, and changed files
+- [x] 2.2 `install.sh` and `update.sh`, for a checkout and an archive, under launchd, systemd and a terminal
+- [x] 2.3 Going back by itself, `update.sh --back`, and finishing after an interruption
 
 ## 3. Move, start over, remove
 
