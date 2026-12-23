@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -239,6 +239,30 @@ describe('Keeping Dusk running', () => {
     expect(removed.out).toContain('Removed the command-inbox service');
     expect(removed.code).toBe(0);
   });
+
+  it.each([['Darwin', 'launchd agent'], ['Linux', 'systemd user service']] as const)(
+    'says on %s that the copy in a terminal has to stop before the service can run',
+    (system, service) => {
+      const s = scratch();
+      const data = path.join(s.checkout, 'data');
+      mkdirSync(data);
+      const install = (pid: number, parent: number | null) => {
+        writeFileSync(path.join(data, 'running.json'), JSON.stringify({ pid, url: 'http://127.0.0.1:8470', build: null, parent }));
+        return s.run(system, 'install');
+      };
+      const waits = install(process.pid, process.ppid);
+      expect(waits.code).toBe(0);
+      expect(waits.out).toContain(`The ${service} command-inbox starts ${BRAND.name} when you log in.`);
+      expect(waits.out).toContain(`${BRAND.name} still runs in a terminal now. Press Ctrl+C there`);
+      expect(waits.out).not.toContain('now runs as');
+
+      const runs = `${BRAND.name} now runs as the ${service} command-inbox`;
+      // The service's own copy has no terminal, and a note stays behind when the power goes.
+      expect(install(process.pid, null).out).toContain(runs);
+      const gone = spawnSync('true').pid;
+      expect(install(gone, gone).out).toContain(runs);
+    },
+  );
 
   it('says what launchd said, and what to do, when the job never loads', () => {
     const s = scratch(true, 1);
