@@ -24,6 +24,13 @@ describe('The page for somebody who is not let in', () => {
     expect(html).not.toContain('tailscaleUsers');
   });
 
+  it.each(['sam@example.com', null])('says how to start it again instead of asking for a restart, for %s', (login) => {
+    const html = page(login);
+    expect(html).toContain('>sh scripts/start.sh</code>');
+    expect(html).toContain('>scripts/keep-running.sh install</code>');
+    expect(html).not.toMatch(/restart/i);
+  });
+
   it('writes a login with quotes and markup in it as text', () => {
     const html = page('"x"]<img src=x onerror=alert(1)>');
     expect(html).not.toContain('<img');
