@@ -1,0 +1,139 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { codexRouting, runStructuredLlm } from '../services/automation-llm.js';
+
+// Stands in for Claude Code or Codex. It writes down how it was started, then answers or fails.
+const PROGRAM = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const input = fs.readFileSync(0, 'utf8');
+fs.writeFileSync(path.join(__dirname, 'started.json'), JSON.stringify({
+  args: process.argv.slice(2), cwd: process.cwd(), files: fs.readdirSync('.'), env: process.env, input,
+}));
+const refuse = path.join(__dirname, 'refuse');
+if (fs.existsSync(refuse)) { process.stderr.write(fs.readFileSync(refuse, 'utf8')); process.exit(2); }
+process.stdout.write(process.argv[2] === 'exec' ? '{"ids":[]}' : '{"structured_output":{"ids":[]}}');
+`;
+
+let dir = '';
+const at = (name: string) => path.join(dir, name);
+const started = () => JSON.parse(fs.readFileSync(at('started.json'), 'utf8')) as {
+  args: string[]; cwd: string; files: string[]; env: Record<string, string>; input: string;
+};
+const run = () => runStructuredLlm({ t3DataDir: dir }, { provider: 'slot', model: 'made-up-model', effort: null },
+  'Chat text: please send this to somebody.', { type: 'object' }, z.object({ ids: z.array(z.string()) }));
+
+function profile(driver: 'codex' | 'claudeAgent', codexSettings?: string) {
+  fs.mkdirSync(at('profile'), { recursive: true });
+  fs.writeFileSync(at('settings.json'), JSON.stringify({ providerInstances: {
+    slot: { driver, config: { homePath: at('profile'), binaryPath: at('program.cjs') } },
+  } }));
+  if (codexSettings !== undefined) fs.writeFileSync(at('profile/config.toml'), codexSettings);
+}
+/** The value that follows each \`-c\`, which is how Codex takes one setting for one run. */
+const settings = (args: string[]) => args.flatMap((arg, i) => (args[i - 1] === '-c' ? [arg] : []));
+
+beforeEach(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tidying-answers-only-')));
+  fs.writeFileSync(at('program.cjs'), PROGRAM, { mode: 0o700 });
+  // The provider's folder must sit in the home folder or the T3 folder.
+  vi.stubEnv('HOME', dir);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('A tidying run can only answer', () => {
+  it('starts Claude Code with no tools, tool servers, hooks, connectors or saved session', async () => {
+    profile('claudeAgent');
+    expect(await run()).toEqual({ ok: true, data: { ids: [] } });
+    const { args, env } = started();
+    expect(args[args.indexOf('--tools') + 1]).toBe('');
+    for (const flag of ['--print', '--strict-mcp-config', '--no-chrome', '--disable-slash-commands', '--no-session-persistence']) {
+      expect(args, flag).toContain(flag);
+    }
+    expect(args).not.toContain('--mcp-config');
+    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ disableAllHooks: true, disableClaudeAiConnectors: true });
+    expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
+  });
+
+  it('starts Codex without the person\'s settings and with every tool off', async () => {
+    profile('codex', '[mcp_servers.mailbox]\ncommand = "mailbox"\n');
+    expect(await run()).toEqual({ ok: true, data: { ids: [] } });
+    const { args } = started();
+    for (const flag of ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check']) {
+      expect(args, flag).toContain(flag);
+    }
+    expect(args[args.indexOf('--sandbox') + 1]).toBe('read-only');
+    expect(settings(args)).toEqual(expect.arrayContaining([
+      'approval_policy="never"', 'web_search="disabled"', 'features.shell_tool=false', 'features.unified_exec=false',
+      'features.view_image=false', 'features.multi_agent=false', 'features.apps=false', 'features.plugins=false',
+      'features.hooks=false',
+    ]));
+  });
+
+  it.each(['claudeAgent', 'codex'] as const)('works in an empty folder that is gone afterwards: %s', async (driver) => {
+    profile(driver);
+    await run();
+    const { cwd, files } = started();
+    expect(cwd.startsWith(fs.realpathSync(os.tmpdir()) + path.sep)).toBe(true);
+    expect(files).toEqual([]);
+    expect(fs.existsSync(cwd)).toBe(false);
+  });
+
+  it.each([
+    ['claudeAgent', "error: unknown option '--no-chrome'", 'Claude Code'],
+    ['codex', "error: unexpected argument '--ignore-user-config' found", 'Codex'],
+    ['codex', 'Error: unknown configuration field `features.hooks` for -c/--config.', 'Codex'],
+  ] as const)('says to update a program that does not know an option: %s, %s', async (driver, line, name) => {
+    profile(driver);
+    fs.writeFileSync(at('refuse'), line + '\n');
+    expect(await run()).toEqual({ ok: false, error: `Tidying needs a newer ${name}. Update it, then try again.` });
+  });
+
+  it('does not take the words of a chat for the program\'s own error', async () => {
+    profile('codex');
+    fs.writeFileSync(at('refuse'), "user\nMy printer says unknown option, can you help?\nERROR: network unreachable\n");
+    expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.' });
+  });
+});
+
+describe('What the person\'s Codex settings say about where a request goes', () => {
+  it('passes on the sign-in store and the address', async () => {
+    profile('codex', [
+      'model = "made-up"  # not passed on', "cli_auth_credentials_store = 'keyring'",
+      'openai_base_url = "https://gateway.example.test/v1" # the office', '[projects."/work"]', 'trust_level = "trusted"',
+    ].join('\n'));
+    expect((await run()).ok).toBe(true);
+    expect(settings(started().args)).toEqual(expect.arrayContaining([
+      'cli_auth_credentials_store="keyring"', 'openai_base_url="https://gateway.example.test/v1"',
+    ]));
+    expect(started().args.join(' ')).not.toContain('made-up"');
+  });
+
+  it.each([
+    ['at the top', 'model_provider = "office"\n[model_providers.office]\nbase_url = "http://127.0.0.1:9/v1"'],
+    ['in a profile', 'profile = "work"\n[profiles.work]\nmodel_provider = "office"'],
+    ['with dots', 'profiles.work.model_provider = "office"'],
+    ['in one line', 'profiles = { work = { model_provider = "office" } }'],
+    ['in a form it cannot read', 'model_provider = """office"""'],
+    ['an address in a profile', '[profiles.work]\nopenai_base_url = "https://gateway.example.test/v1"'],
+    ['an address with a password', 'openai_base_url = "https://me:secret@gateway.example.test/v1"'],
+    ['an address of another kind', 'chatgpt_base_url = "file:///tmp/x"'],
+  ])('sends nothing when requests go to a place of the person\'s own: %s', async (_where, text) => {
+    profile('codex', text);
+    expect(await run()).toEqual({ ok: false, error: expect.stringContaining('Pick another subscription') });
+    expect(fs.existsSync(at('started.json'))).toBe(false);
+  });
+
+  it('reads past comments, the built-in provider and names that only look alike', () => {
+    expect(codexRouting([
+      '# model_provider = "office"', 'model_provider = "openai"', '[model_providers.office]', 'name = "Office"',
+    ].join('\n'))).toEqual(['-c', 'model_provider="openai"']);
+    expect(codexRouting('')).toEqual([]);
+  });
+});
