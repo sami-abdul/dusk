@@ -12,7 +12,7 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
-import { KeptThreads } from './t3-kept-threads.js';
+import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2949,54 +2949,63 @@ const T3_CHANGE_MARK_COLUMNS = [
 
 /** How long answers kept against an unchanged fingerprint are reused before everything is read again. */
 export const T3_KEPT_READ_MAX_AGE_MS = 5 * 60_000;
-/** The same while T3 wrote nothing at all: its files are as they were, so a read would say the same. */
-export const T3_UNCHANGED_READ_MAX_AGE_MS = 60 * 60_000;
 
 /**
  * Answers of T3 history reads kept against one fingerprint. They are reused while the fingerprint
- * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them, or for
- * `T3_UNCHANGED_READ_MAX_AGE_MS` while T3's files did not change since. Both are timed on the
- * monotonic clock, so a wall clock moved back cannot keep them. Each answer is kept as the reader
- * printed it and parsed again on every use, so a caller that changes its rows changes only its own
- * copy. A read that failed is never kept, and drops the rest, so the next pass reads everything,
- * also when the database file did not change since.
+ * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them. While T3's files
+ * did not change since that read, another one would say the same, and they are reused until the
+ * oldest row they go with is an hour old. Both are timed on the monotonic clock, so a wall clock
+ * moved back cannot keep them. Each answer is kept as the reader printed it and parsed again on every
+ * use, so a caller that changes its rows changes only its own copy. A read that failed is never kept,
+ * and drops the rest, so the next pass reads everything, also when the database file did not change since.
  */
 export class T3KeptReads {
   private mark: string | null = null;
-  /** T3's files as they were just before the fingerprint was read. Null when T3 was writing to them. */
+  /** T3's files as they were just before these answers were read. Null when T3 was writing to them. */
   private files: string | null = null;
-  private since = 0;
+  /** The same for the last time the fingerprint was read and still held. */
+  private markFiles: string | null = null;
+  /** When the first of these answers was read. */
+  startedAt = 0;
+  private oldest = 0;
   private readonly answers = new Map<string, string>();
   /** How often a kept answer stood for a read. */
   reused = 0;
   /** Whether a read failed or a pass threw since the last pass that started from a fingerprint. */
   owed = false;
 
-  /** Whether the answers were read under `mark` and are young enough to reuse. */
+  /**
+   * Whether the answers were read under `mark` and are young enough to reuse. `files` are T3's as they
+   * were just before `mark` was read.
+   */
   holds(mark: string | null, files: string | null = null, now = performance.now()): boolean {
-    if (mark === null || this.mark !== mark) return false;
-    const age = now - this.since;
-    const unchanged = files !== null && files === this.files;
-    return age >= 0 && age < (unchanged ? T3_UNCHANGED_READ_MAX_AGE_MS : T3_KEPT_READ_MAX_AGE_MS);
+    if (mark === null || this.mark !== mark || now < this.startedAt) return false;
+    if (files !== null) this.markFiles = files;
+    return files !== null && files === this.files ? now - this.oldest < T3_READ_ALL_MS : now - this.startedAt < T3_KEPT_READ_MAX_AGE_MS;
   }
 
-  /** The fingerprint the answers were read under, when T3 wrote nothing since: reading it again would say the same. */
+  /** The fingerprint of these answers, when T3 wrote nothing since it was last read: a read would say the same. */
   markWhile(files: string | null): string | null {
-    return files !== null && files === this.files ? this.mark : null;
+    return files !== null && files === this.markFiles ? this.mark : null;
   }
 
   /** Drops every answer and keeps new ones under `mark`, which null stops. */
   start(mark: string | null, files: string | null = null, now = performance.now()): void {
     this.mark = mark;
-    this.files = files;
-    this.since = now;
+    this.files = this.markFiles = files;
+    this.startedAt = this.oldest = now;
     this.answers.clear();
     this.owed = false;
   }
 
+  /** These answers are used with rows read at `at`, so all of them are read again when those are. */
+  goWith(at: number): void {
+    this.oldest = Math.min(this.oldest, at);
+  }
+
   /** Drops every answer, so the next pass reads everything, whether or not the database changed. */
   reset(): void {
-    this.start(null, null, 0);
+    this.start(null);
     this.owed = true;
   }
 
@@ -6734,7 +6743,7 @@ function windowStart(lengthMs: number, step = 5 * 60_000, now = Date.now()): str
 }
 
 const keptThreadsOf = new WeakMap<RuntimeConfig, KeptThreads<RawCollectedMsgRow>>();
-const withEventLog = new Map<string, boolean>();
+const withEventLog = new Set<string>();
 /** The next read reads the messages of every thread again, whatever T3 recorded. */
 export function forgetKeptThreads(config: RuntimeConfig): void {
   keptThreadsOf.delete(config);
@@ -6744,20 +6753,19 @@ export function forgetKeptThreads(config: RuntimeConfig): void {
 
 /**
  * Whether T3 numbers its changes in the log this reads, can look the newest one of a thread up by its
- * index, and numbers the changes of its own tables. Asked once for each reader and database, and again
- * after a read of the threads failed. A question that fails is asked again next time.
+ * index, and numbers the changes of its own tables. A yes counts until a read of the threads fails, a
+ * no only as long as the other answers of a pass, because an update of T3 can bring the log.
  */
 async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
   const profile = readerProfileKey(config);
   if (!profile) return false;
-  const known = withEventLog.get(profile);
-  if (known !== undefined) return known;
-  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{ n: number }>(
+  if (withEventLog.has(profile)) return true;
+  const { rows } = await runT3Sql<{ n: number }>(
     config, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('idx_orchestration_events_agent_stream_sequence', 'effect_sql_migrations')", 1
-  ));
-  if (error || rows.length !== 1 || typeof rows[0].n !== 'number') return false;
-  withEventLog.set(profile, rows[0].n === 2);
-  return rows[0].n === 2;
+  );
+  if (rows[0]?.n !== 2) return false;
+  withEventLog.add(profile);
+  return true;
 }
 
 /**
@@ -7023,7 +7031,9 @@ async function readT3History(
   // Only the threads T3 wrote to since they were read are read again.
   const keptThreads = keptThreadsOf.get(config) ?? new KeptThreads<RawCollectedMsgRow>();
   keptThreadsOf.set(config, keptThreads);
-  keptThreads.readFrom(`${readerProfileKey(config)}\0${topThreads[0]?.tables_version}`);
+  if (keptThreads.startOver(`${readerProfileKey(config)}\0${topThreads[0]?.tables_version}`, keptReads?.startedAt ?? performance.now())) {
+    deepThreadScanCache.clear();
+  }
   const keptAnswers = new Map<string, { rows: RawCollectedMsgRow[]; scanned: number }>();
   const threadKeys = new Map<string, string>();
   const withMessages = topThreads.filter((thread) => {
@@ -7042,6 +7052,7 @@ async function readT3History(
     else threadKeys.set(id, key);
     return !kept;
   });
+  if (keptAnswers.size > 0) keptReads?.goWith(keptThreads.since);
   const msgSelectColumns = `
           m.message_id,
           m.thread_id,

@@ -497,6 +497,21 @@ describe('reads of T3 history while threads run', () => {
     expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-question']));
   });
 
+  it('reads the fingerprint once more when T3 stops writing, and not on every 30-second sync after that', async () => {
+    seedOpenAsks();
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    fs.utimesSync(file('statev2.sqlite'), new Date(hour), new Date(hour));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(hour + 500);
+    await startServer();
+    clock.mockReturnValue(hour + 30_000);
+    const sync = () => server!.sync.syncNow(true, { cached: true });
+    expect((await readsDuring(sync)).map(isMark)).toEqual([true]);
+    expect(await readsDuring(sync)).toEqual([]);
+    // What was read while T3 wrote still counts for five minutes, and not for an hour.
+    moveClocks(0, 6 * 60_000);
+    expect((await readsDuring(sync)).length).toBeGreaterThan(4);
+  });
+
   it('reads everything on the first pass of a new server', async () => {
     seedOpenAsks();
     await startServer();

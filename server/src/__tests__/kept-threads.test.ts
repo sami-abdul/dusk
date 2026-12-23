@@ -126,15 +126,28 @@ describe('messages of threads T3 did not change', () => {
     expect(await threadsReadBy(() => read(warm))).toEqual([]);
   });
 
-  // While T3 writes nothing, everything is read again after an hour. The rows were read some seconds
-  // into the read before, so that hour finds them a little under an hour old.
-  it('are read again by the read that follows a quiet hour', async () => {
+  // The threads read in a busy time are of many ages. Each on its own would grow too old at another
+  // moment of the quiet hour after it, and be read at every sync from then on.
+  it('are read again together, an hour after the oldest of them, and none before that in a quiet time', async () => {
     const start = performance.now();
-    const clock = vi.spyOn(performance, 'now').mockReturnValue(start + 20_000);
+    const clock = vi.spyOn(performance, 'now');
+    const kept = new T3KeptReads();
+    /** The sync of every 30 seconds, so many minutes after the first, and with T3's files as they are then. */
+    const sync = (minute: number, files: string, seconds = 1) => threadsReadBy(async () => {
+      clock.mockReturnValue(start + minute * 60_000);
+      if (!kept.holds(files, files)) kept.start(files, files);
+      // It comes to the threads a moment after it began.
+      clock.mockReturnValue(start + minute * 60_000 + seconds * 1000);
+      await withT3KeptReads(kept, () => read(warm));
+    });
     forgetKeptThreads(warm);
-    await read(warm);
-    clock.mockReturnValue(start + 60 * 60_000);
-    expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
+    expect((await sync(0, 'busy', 20)).length).toBeGreaterThan(12);
+    const id = waiting()[3];
+    change(id, "UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = ?", newest(id, 'user').run);
+    expect(await sync(40, 'quiet')).toEqual([id]);
+    for (const minute of [41, 56, 59]) expect(await sync(minute, 'quiet')).toEqual([]);
+    expect((await sync(60, 'quiet')).length).toBeGreaterThan(12);
+    for (const minute of [61, 100, 119]) expect(await sync(minute, 'quiet')).toEqual([]);
   });
 
   it('are read again after T3 updated itself, which can change them without a number', async () => {
@@ -148,12 +161,40 @@ describe('messages of threads T3 did not change', () => {
     expect(after).toEqual(await read(server()));
   });
 
+  it('are read again after such an update also where they lie far back in a long thread', async () => {
+    const id = waiting()[3];
+    const ask = newest(id, 'assistant').id;
+    const at = new Date().toISOString();
+    for (let n = 0; n < 70; n++) {
+      change(id, `INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (?, ?, 'assistant', 0, ?, ?, '{"text":"Still at it.","createdBy":"agent"}')`, `later-${n}`, id, at, at);
+    }
+    /** Whether its card is found again, once it is on the list. */
+    const waits = async () => (await collectFromT3(warm, new Map(), new Set(), [id])).cards.some((card) => card.threadId === id);
+    expect(await waits()).toBe(true);
+    t3.prepare("UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.text', 'All done.') WHERE message_id = ?").run(ask);
+    t3.exec("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (180, 'ShorterTexts')");
+    expect(await waits()).toBe(false);
+  });
+
   it('are read as before by the very read that finds the numbers gone, so nobody hears of a broken reader', async () => {
     t3.exec('ALTER TABLE orchestration_events RENAME TO events_before; DROP INDEX idx_orchestration_events_agent_stream_sequence');
     let after: Awaited<ReturnType<typeof read>> | undefined;
     expect((await threadsReadBy(async () => { after = await read(warm); })).length).toBeGreaterThan(12);
     expect(after!.t3Error).toBeNull();
     expect(after).toEqual(await read(server()));
+  });
+
+  it('are kept from the first read after an update that brought T3 its numbers', async () => {
+    const index = 'idx_orchestration_events_agent_stream_sequence';
+    const { sql } = t3.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(index) as { sql: string };
+    t3.exec(`DROP INDEX ${index}`);
+    forgetKeptThreads(warm);
+    await read(warm);
+    expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
+    t3.exec(sql);
+    await read(warm);
+    expect(await threadsReadBy(() => read(warm))).toEqual([]);
   });
 
   it('are read again when only the time of the thread moved, as for a change noted in a way Dusk does not know', async () => {
