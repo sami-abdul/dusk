@@ -12,7 +12,8 @@ import { T3Client } from './t3.mjs';
 
 const exec = promisify(execFile);
 const HERE = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-export const STATE = process.env.T3_RIG_HOME ?? path.join(os.homedir(), '.cache', 't3-rig');
+// Docker takes a relative path in a mount for the name of a volume.
+export const STATE = path.resolve(process.env.T3_RIG_HOME ?? path.join(os.homedir(), '.cache', 't3-rig'));
 /** The machines a rig can have, in this order. Every rig has the first two. */
 export const MACHINES = ['laptop', 'studio', 'office', 'attic'];
 export const ROUTES = ['lan', 'tailscale', 'connect'];
@@ -33,6 +34,15 @@ export async function docker(args, options = {}) {
   }
 }
 
+/** The command that holds a lock, or 0 when the lock names none. */
+function holder(dir) {
+  try {
+    return Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8')) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Removes a dead command's lock. One command does this at a time, so none removes a lock that another just took. */
 function clearLock(dir, pid) {
   const turn = `${dir}.clear`;
@@ -42,9 +52,7 @@ function clearLock(dir, pid) {
     return false;
   }
   try {
-    if (Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8')) === pid) fs.rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // Another command removed it first.
+    if (holder(dir) === pid) fs.rmSync(dir, { recursive: true, force: true });
   } finally {
     fs.rmdirSync(turn);
   }
@@ -55,22 +63,30 @@ function clearLock(dir, pid) {
 async function locked(name, task) {
   fs.mkdirSync(STATE, { recursive: true });
   const dir = path.join(STATE, `.${name}.lock`);
-  for (let tries = 0; ; tries++) {
+  // An hour, as long as the image may take to build.
+  const until = Date.now() + 3_600_000;
+  for (let nameless = 0; ;) {
     try {
       fs.mkdirSync(dir);
       fs.writeFileSync(path.join(dir, 'pid'), String(process.pid));
       break;
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      let pid = 0;
+      const pid = holder(dir);
+      // A command names itself right after it takes the lock. One that did not in five seconds was killed in between.
+      nameless = pid ? 0 : nameless + 1;
+      let dead = nameless > 50;
       try {
-        pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'));
-        process.kill(pid, 0);
+        if (pid) process.kill(pid, 0);
       } catch (gone) {
         // The command that held the lock has ended without giving it back.
-        if (pid && gone.code === 'ESRCH' && clearLock(dir, pid)) continue;
+        dead = gone.code === 'ESRCH';
       }
-      if (tries > 6000) throw new RigError(`Another rig command has held ${dir} for ten minutes.`);
+      if (dead && clearLock(dir, pid)) {
+        nameless = 0;
+        continue;
+      }
+      if (Date.now() > until) throw new RigError(`Another rig command has held ${dir} for an hour.`);
       await sleep(100);
     }
   }
@@ -117,7 +133,9 @@ const KEPT = path.join(STATE, 'programs');
 function keep({ version, file }) {
   const own = path.join(KEPT, version, 't3');
   fs.mkdirSync(path.dirname(own), { recursive: true });
-  if (file !== own && !(fs.existsSync(own) && fs.statSync(own).size === fs.statSync(file).size)) {
+  const [from, copy] = [fs.statSync(file), fs.statSync(own, { throwIfNoEntry: false })];
+  // By time too: a program a person built again can have the size it had.
+  if (file !== own && !(copy?.size === from.size && copy.mtimeMs >= from.mtimeMs)) {
     const half = `${own}.${process.pid}`;
     fs.copyFileSync(file, half, fs.constants.COPYFILE_FICLONE);
     fs.renameSync(half, own);
@@ -261,7 +279,11 @@ export class Rig {
     say(`Rig ${this.name}: ${names.map((machine) => `T3 ${wanted[machine].version} on ${label(machine)}`).join(', ')}`);
     await this.#certificates();
     for (const which of this.networks) await this.#network(which);
-    for (const machine of names) this.#prepareHome(machine);
+    for (const machine of names) {
+      this.#prepareHome(machine);
+      // Every start is without faults: cut addresses are back, and a slow line is fast again.
+      this.slow(machine, 0);
+    }
     if (dusk) await this.installDusk(dusk, say);
     // A rig that had more machines before must not leave them running.
     for (const machine of MACHINES.slice(count)) await docker(['rm', '-f', this.container(machine)]).catch(() => undefined);
@@ -441,7 +463,8 @@ export class Rig {
   stopT3(machine) { return this.#stop(machine, 't3'); }
 
   async #answers(url, seconds, what, machine, program) {
-    const until = Date.now() + seconds * 1000;
+    const from = Date.now();
+    const until = from + seconds * 1000;
     while (Date.now() < until) {
       try {
         const answer = await fetch(url, { signal: AbortSignal.timeout(3000) });
@@ -449,7 +472,8 @@ export class Rig {
       } catch {
         // Not yet.
       }
-      if (!(await this.running(machine, program))) break;
+      // On a busy host the first look can come before the program has written its number.
+      if (Date.now() - from > 3000 && !(await this.running(machine, program))) break;
       await sleep(250);
     }
     const log = await this.exec(machine, ['tail', '-n', '25', `${HOME}/${program}.log`]).catch(() => '');
@@ -701,6 +725,8 @@ export class Rig {
    * made through its page's interface for a person's.
    */
   async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', plan, approvals = false, wait = true }) {
+    // T3's command has no option for it, and T3 allows every command in the threads it starts.
+    if (approvals && by !== 'user') throw new RigError('A thread an agent started never asks for approval in T3. Leave out --by agent or --approve.');
     const client = await this.client(machine);
     const projectId = await this.project(machine, project);
     const [instanceId, model] = plan ? [await this.plan(machine, plan), 'gpt-5.6'] : ['agent', 'default'];
@@ -795,6 +821,7 @@ export class Rig {
   }
 
   async find(machine, wanted) {
+    if (!wanted) throw new RigError('Name a thread by its ID or by a part of its title.');
     const { threads, archivedThreads = [] } = await (await this.client(machine)).threads();
     const all = [...threads, ...archivedThreads];
     const hits = all.filter((one) => one.id === wanted || one.title.toLowerCase() === wanted.toLowerCase());
@@ -840,11 +867,13 @@ const run = (command, args, cwd) => new Promise((resolve, reject) => {
   child.on('close', (code) => (code === 0 ? resolve(out) : reject(new RigError(`${command} ${args.join(' ')} failed:\n${out.slice(-3000)}`))));
 });
 
+const hasBuild = (folder) => ['server/dist/start.js', 'web/dist/index.html'].every((file) => fs.existsSync(path.join(folder, file)));
+
 /** A built Dusk: a folder a person built, or a commit built once and kept. */
 export async function duskBuild(source, say = () => undefined) {
   if (fs.existsSync(source) && fs.statSync(source).isDirectory()) {
     const folder = path.resolve(source);
-    if (!fs.existsSync(path.join(folder, 'server', 'dist', 'start.js')) || !fs.existsSync(path.join(folder, 'web', 'dist', 'index.html'))) {
+    if (!hasBuild(folder)) {
       throw new RigError(`${folder} is not built. Run pnpm install and pnpm build there first, or name a commit.`);
     }
     const commit = await exec('git', ['-C', folder, 'describe', '--always', '--dirty', '--abbrev=9']).then((r) => r.stdout.trim(), () => 'no commit');
@@ -864,5 +893,6 @@ export async function duskBuild(source, say = () => undefined) {
     await run('pnpm', ['build'], folder);
     fs.writeFileSync(path.join(folder, '.built'), commit);
   });
+  if (!hasBuild(folder)) throw new RigError(`${BRAND.name} at ${commit.slice(0, 9)} is too old for the rig: its build has no server/dist/start.js.`);
   return { folder, label: `commit ${commit.slice(0, 9)}` };
 }

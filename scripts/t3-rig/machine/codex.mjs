@@ -119,7 +119,10 @@ async function turn(threadId, turnId, input) {
     notify('account/rateLimits/updated', { rateLimits: limits() });
     notify('turn/completed', { threadId, turn: turnOf(turnId, status, error, from) });
   };
-  const { used, week } = plan();
+  const { used, week, signedOut } = plan();
+  if (signedOut) {
+    return end('failed', { message: 'You are not signed in.', codexErrorInfo: 'unauthorized', additionalDetails: null, misalignment: null });
+  }
   if (used >= 100 || week >= 100) {
     return end('failed', { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded', additionalDetails: null, misalignment: null });
   }
