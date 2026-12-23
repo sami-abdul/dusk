@@ -102,7 +102,9 @@ export const projection = z.object({
 });
 export type Projection = z.infer<typeof projection>;
 export const streamEvent = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('snapshot'), threads: z.array(shellThread) }),
+  // T3's full thread list. `unread` names the threads it holds in a row that could not be read: they
+  // did not leave the list, so what is known of them stays.
+  z.object({ type: z.literal('snapshot'), threads: z.array(shellThread), unread: z.array(threadId).optional() }),
   z.object({ type: z.literal('thread.updated'), thread: shellThread }),
   z.object({ type: z.literal('thread.removed'), threadId }),
   z.object({ type: z.literal('catalog'), providers: z.array(provider) }),
