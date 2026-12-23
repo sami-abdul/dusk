@@ -114,6 +114,10 @@ Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL stor
 - **WHEN** the service cannot be reached while a session is renewed
 - **THEN** the row stays connected, and the renewal is tried again
 
+#### Scenario: Dusk closes during a renewal
+- **WHEN** Dusk is closed or started again while a session is being renewed
+- **THEN** the new session is stored first, and the person is not asked to sign in again
+
 #### Scenario: Renewal refused
 - **WHEN** the service refuses to renew
 - **THEN** the row says to sign in again and shows the sign-in at once, one alert appears in Needs You, and what was read stays on screen
