@@ -9,6 +9,7 @@ import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 
+export * from './contracts/access.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';

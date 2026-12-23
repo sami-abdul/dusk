@@ -18,7 +18,7 @@ A page or an alert that a sign-in left behind carries the same mark, so there is
 
 ## The sign-in
 
-- The code: 32 random bytes in the link, or 8 characters to type. Only their hashes are stored. One code at a time, one use, ten minutes.
+- The code: 32 random bytes in the link, or 8 characters to type. One code at a time, one use, ten minutes. It lives in the server's memory and is never stored, so a restart ends it. A screen that opens shows the code there is while nobody used it and at least two minutes are left. So the setup and Settings, open at the same time, do not end each other's code.
 - The link carries the code after `#`, which a browser does not send to any server. The page takes it out of the address bar before anything else, and spends it on a press. A camera that opens links to preview them does not spend it.
 - The page sends a random name for its own try with the code. When the answer gets lost, the same code with the same name works once more within its ten minutes and gives a new secret to the same row. Anybody else with that code is refused.
 - The answer sets a cookie with 32 random bytes. The server keeps the hash. The access token never leaves the server.
@@ -30,7 +30,7 @@ A page or an alert that a sign-in left behind carries the same mark, so there is
 
 ## The cookie
 
-`HttpOnly`, `SameSite=Strict`, for the whole address. Over https it is `Secure` and its name starts with `__Host-`, so no other name on the same network can set or replace it. Behind Tailscale the server itself speaks http, so it takes the scheme from the proxy's header, and only on a connection from this computer. A proxy on another computer cannot be told from a visitor who writes the header himself. The cookie then keeps its plain name and is still marked `Secure`.
+`HttpOnly`, `SameSite=Strict`, for the whole address. Each copy has a name of its own for it, since two copies on one computer would otherwise sign each other's browsers out. Over https it is `Secure` and its name starts with `__Host-`, so no other name on the same network can set or replace it. Behind Tailscale the server itself speaks http, so it takes the scheme from the proxy's header, and only on a connection from this computer. A proxy on another computer cannot be told from a visitor who writes the header himself. The cookie then keeps its plain name and is still marked `Secure`.
 
 Cookies do not know ports. Another service on the same name, such as one that Tailscale carries at port 8443, gets this cookie with every request. That is why it holds nothing but a random value: no access token, nothing of the person's, and it can be signed out.
 
@@ -50,7 +50,7 @@ On a copy without an access token the owner's Tailscale devices need no code. A 
 
 ## Nothing stays on the phone
 
-At the first refusal the page forgets what it holds: the storage of the tab and of the browser except the choice of light or dark, every cache, and the alerts that still stand on the phone. Then it loads itself again, which is the one sure way to empty its memory, and shows the sign-in. Answers of the API are marked `no-store`, so the browser keeps none either.
+At the first refusal the page forgets what it holds: the storage of the tab and of the browser except the choice of light or dark, every cache, and the alerts that still stand on the phone. Then it loads itself again, which is the one sure way to empty its memory, and shows the sign-in. Answers of the API are marked `no-store`, media too, so the browser keeps none either.
 
 Two refusals are no signing out, and typed text has to survive them. Tailscale did not answer, so nobody knows whose device it is. Or the browser still brings the cookie from before this update. The server marks both with `Retry-After`. The page then asks for the sign-in and keeps the text.
 

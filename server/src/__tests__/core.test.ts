@@ -692,11 +692,11 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       const login = await app.inject({
         method: 'POST',
         url: '/api/auth/session',
-        payload: { token: 'test-secret-token-123' },
+        payload: { typed: 'test-secret-token-123' },
       });
       expect(login.statusCode).toBe(200);
       const setCookie = String(login.headers['set-cookie'] ?? '');
-      expect(setCookie).toContain('command_inbox_session=');
+      expect(setCookie).toContain('command_inbox_sign_in_');
       expect(setCookie).toContain('HttpOnly');
 
       const cookiePair = setCookie.split(';')[0];

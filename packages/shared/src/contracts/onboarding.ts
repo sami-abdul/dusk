@@ -4,7 +4,7 @@ import { BRAND } from '../brand.js';
  * The six-screen first run. Phase 3 owns this file.
  *
  * Progress is stored on the server, so a phone and a desktop see the same state. No record here has
- * a field for a credential, and the pairing code's secret never leaves the server.
+ * a field for a credential.
  */
 
 /** The screens, in the order they are shown. Step numbers in the API are 1-based. */
@@ -227,30 +227,6 @@ export interface ScanPreviewResult {
   connecting?: boolean;
 }
 
-/** A single-use phone pairing code. `payload` is the deep link inside the QR code. */
-export interface MobilePairSession {
-  shortCode: string;
-  expiresAt: string;
-  ttlSeconds: number;
-  payload: string;
-  qr: {
-    version: number;
-    size: number;
-    /** One string per row, `1` for a dark module, without the quiet zone. */
-    modules: string[];
-    svgDataUri: string;
-  };
-  install: { appStore: string | null; testFlight: string | null; android: string | null };
-}
-
-/**
- * `POST /api/onboarding/mobile-pair-redeem`, sent by the phone app. `code` is the QR deep link's
- * secret or the typed short code. A code works once, until it expires or a newer code replaces it.
- */
-export interface MobilePairRedeemRequest {
-  code: string;
-}
-
 /** `GET /api/onboarding/state`. */
 export interface OnboardingStateDto {
   status: OnboardingStatus;
@@ -265,9 +241,10 @@ export interface OnboardingStateDto {
   preferences: OnboardingPreferences;
   committedPreferences: OnboardingPreferences | null;
   mobile: {
+    /** A phone signed in with a code. */
     paired: boolean;
     nudgeDismissed: boolean;
-    /** Show the sidebar's mobile pairing pill. */
+    /** Show the side bar's reminder of a phone. */
     showPill: boolean;
   };
   environment: {

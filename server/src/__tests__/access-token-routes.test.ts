@@ -57,7 +57,7 @@ describe('The token check follows the matched route', () => {
     for (const [method, url] of [
       ['POST', '/api/health'], ['DELETE', '/api/health'],
       ['GET', '/api/auth/session'], ['DELETE', '/api/auth/session'],
-      ['GET', '/api/onboarding/mobile-pair-redeem'],
+      ['GET', '/api/access'], ['POST', '/api/access/code'],
     ] as const) {
       expect((await app.inject({ method, url })).statusCode, `${method} ${url}`).toBe(401);
     }

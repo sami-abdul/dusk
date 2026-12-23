@@ -6,7 +6,7 @@ Types and rules that the server and the web app have to agree on.
 |---|---|
 | `@dusk/shared` | Everything below except the schemas |
 | `@dusk/shared/brand` | Product name, links, colours, logo, install manifest |
-| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for environments, onboarding, connectors, contexts, tracker workstreams and the people in Comms |
+| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, environments, onboarding, connectors, contexts, tracker workstreams and the people in Comms |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
 | `@dusk/shared/sorting` | Queue order, deadlines, urgency and badge counts |
@@ -22,7 +22,7 @@ Types and rules that the server and the web app have to agree on.
 - **No Node or browser APIs.** The build has neither set of types, so using one fails to compile.
 - **Zod stays behind `/schemas`.** The web app does not import that path, so its bundle holds no validation library.
 - **A type and its schema change together.** `pnpm typecheck` fails when they differ.
-- **Each feature edits its own contract files** in `src/contracts/`: `environments`, `onboarding`, `connectors`, `contexts`, `workstreams` or `comms`. All but `connectors` have a `.schema.ts` beside them.
+- **Each feature edits its own contract files** in `src/contracts/`: `access`, `environments`, `onboarding`, `connectors`, `contexts`, `workstreams` or `comms`. All but `connectors` have a `.schema.ts` beside them.
 - **Never give a contract a credential field.** Schemas drop fields they do not know, which keeps a token that was attached by mistake out of a response.
 
 `dist/` is built by `pnpm install` and by the root scripts. After an edit, run `pnpm build:shared` or keep `pnpm dev` running.

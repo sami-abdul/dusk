@@ -27,7 +27,7 @@ The last screen of setup and Settings SHALL show a code that a phone's camera op
 
 ### Requirement: A code signs in once
 
-Each code SHALL work once, for ten minutes, and SHALL stop working when a newer one is made. The page SHALL take the code out of the address before it does anything else, and SHALL spend it only when the person presses the button. Signing in SHALL set a cookie that scripts cannot read, and SHALL NOT return the access token. When the answer to a sign-in is lost, the same page SHALL be able to ask again with the same code.
+Each code SHALL work once, for ten minutes, and SHALL stop working when a newer one is made. A screen that opens SHALL show the code there is while it is unused and has at least two minutes left. The page SHALL take the code out of the address before it does anything else, and SHALL spend it only when the person presses the button. Signing in SHALL set a cookie that scripts cannot read, and SHALL NOT return the access token. When the answer to a sign-in is lost, the same page SHALL be able to ask again with the same code.
 
 #### Scenario: First sign-in
 
@@ -132,8 +132,13 @@ The cookie of a sign-in SHALL hold a random value and nothing else. Over https i
 
 #### Scenario: Somebody copies the database
 
-- **WHEN** somebody reads the server's stored sign-ins and codes
-- **THEN** they hold hashes, and none of them opens Dusk
+- **WHEN** somebody reads the server's stored sign-ins
+- **THEN** they hold hashes, none of them opens Dusk, and no code is among them
+
+#### Scenario: Two copies on one computer
+
+- **WHEN** a browser is signed in to two copies that run on one computer at different ports
+- **THEN** both stay signed in
 
 ### Requirement: The sign-in page says where to find the code
 

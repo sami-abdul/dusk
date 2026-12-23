@@ -1,0 +1,118 @@
+import { isPhone, signInName, type AccessState, type PhoneCodeResponse } from '@dusk/shared/types';
+import { signInRequestSchema } from '@dusk/shared/schemas';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { tailscaleBin } from '../adapters/tailscale.js';
+import type { Store } from '../db.js';
+import type { LivePages } from '../live-pages.js';
+import type { OnboardingStore } from '../onboarding/index.js';
+import type { Visitor } from '../own-devices.js';
+import type { SyncEngine } from '../sync.js';
+import type { OwnAddress } from './own-address.js';
+import { PhoneCode, sameText } from './phone-code.js';
+import { encodeQr, qrRows } from './qr.js';
+import type { SignIns } from './sign-ins.js';
+import { cameFrom, schemeOf, WrongTries } from './wrong-tries.js';
+
+export interface AccessRouteDeps {
+  signIns: SignIns;
+  address: OwnAddress;
+  apiToken: string | null;
+  visitor: (req: FastifyRequest) => Promise<Visitor>;
+  store: Pick<Store, 'recordAudit'>;
+  onboarding: Pick<OnboardingStore, 'phoneSignedIn'>;
+  pages: Pick<LivePages, 'letGo'>;
+  sync: Pick<SyncEngine, 'announce'>;
+}
+
+/** How a phone or another browser signs in, and the list of those that did. */
+export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps): void {
+  const { signIns, address, apiToken, visitor, store, onboarding, pages, sync } = deps;
+  const code = new PhoneCode();
+  const wrong = new WrongTries(true);
+
+  const state = (req: FastifyRequest): AccessState => {
+    const newest = code.newest;
+    return {
+      signIns: signIns.list(signIns.accepts(req.headers.cookie)),
+      code: newest && { id: newest.id, usedBy: newest.usedBy },
+      tailscaleOpens: !apiToken && tailscaleBin() !== null,
+    };
+  };
+
+  // The one route besides the health route that answers somebody who is not let in.
+  app.post('/api/auth/session', async (req, reply) => {
+    const sent = (req.body ?? {}) as Record<string, unknown>;
+    // A page from before the update calls the access token `token`.
+    const body = signInRequestSchema.parse(typeof sent.token === 'string' ? { typed: sent.token } : sent);
+    // Asked for first: between looking at a code and using it, nobody else may use it.
+    const as = apiToken ? null : (await visitor(req)).as;
+    const who = cameFrom(req);
+    // Nobody can guess the link's code, so it is never closed and never counted.
+    if (body.typed !== undefined && wrong.closed(who)) {
+      reply.header('Retry-After', '60');
+      return reply.code(429).send({ error: 'Too many wrong tries. Wait a minute, then try again.' });
+    }
+    const found = code.find(body);
+    // A used code still works for the page that used it, whose answer may have got lost, as long as it was not signed out.
+    const usable = found && (!found.usedBy || found.usedBy === signIns.madeBy(body.tryId)) ? found : null;
+    if (!usable && !(apiToken && body.typed !== undefined && sameText(body.typed, apiToken))) {
+      if (body.typed !== undefined && !found) wrong.add(who);
+      return reply.code(401).send({
+        error: body.link !== undefined || found
+          ? 'This code was used already or is too old. Show a new one, then try again.'
+          : `That does not work. Check the code${apiToken ? ' or the access token' : ''}, then try again.`,
+      });
+    }
+    const { device = 'other', browser = 'other' } = body;
+    const made = signIns.make({
+      device, browser, tryId: body.tryId, instead: signIns.accepts(req.headers.cookie),
+      tailscaleDevice: as?.kind === 'tailscale' ? as.value : null,
+    });
+    if (usable) usable.usedBy = made.id;
+    if (usable && isPhone(device)) onboarding.phoneSignedIn();
+    if (made.isNew) {
+      store.recordAudit({
+        action: 'signed_in', targetType: 'sign_in', targetId: made.id, summary: `${signInName({ device, browser })} signed in`,
+        detail: usable ? 'With a code.' : 'With the access token.',
+      });
+      sync.announce();
+    }
+    // Other tabs of a browser that signed in again hold the sign-in it had before.
+    pages.letGo();
+    reply.header('Set-Cookie', [
+      signIns.cookie(made.secret, schemeOf(req)),
+      // The cookie from before the update opens nothing any more.
+      'command_inbox_session=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0',
+    ]);
+    return { ok: true };
+  });
+
+  app.get('/api/access', async (req) => state(req));
+
+  app.post('/api/access/code', async (): Promise<PhoneCodeResponse> => {
+    const found = await address.forPhone();
+    if ('missing' in found) return { code: null, missing: found.missing };
+    const { id, link, letters, until } = code.show();
+    return {
+      code: {
+        id, address: found.address, typed: `${letters.slice(0, 4)}-${letters.slice(4)}`,
+        secondsLeft: Math.round((until - Date.now()) / 1000),
+        // What follows the # stays in the browser: no server and no proxy ever gets it.
+        qr: qrRows(encodeQr(`${found.address}/#code=${link}`, { errorCorrection: 'M' })),
+      },
+      missing: null,
+    };
+  });
+
+  app.delete('/api/access/sign-ins/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const ended = signIns.end(id);
+    if (ended) {
+      // Alerts ask the same rule before each one, so there is nothing to clear for them.
+      pages.letGo();
+      store.recordAudit({ action: 'signed_out', targetType: 'sign_in', targetId: id, summary: `${signInName(ended)} signed out`, detail: null });
+      sync.announce();
+    }
+    return state(req);
+  });
+}

@@ -61,25 +61,25 @@ export function parseTailnetPeers(raw: unknown): TailnetPeer[] {
   return out;
 }
 
-/** What `tailscale status --json` says, or null when Tailscale is missing, stopped or slow. */
-async function readStatus(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<unknown> {
+/** The JSON a `tailscale` command answers with. Undefined when Tailscale is missing, stopped or slow. */
+export async function askTailscale(args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<unknown> {
   const bin = tailscaleBin(env);
-  if (!bin) return null;
+  if (!bin) return undefined;
   try {
-    const { stdout } = await promisify(execFile)(bin, ['status', '--json'], {
+    const { stdout } = await promisify(execFile)(bin, args, {
       timeout: 5000, maxBuffer: 32 * 1024 * 1024, signal,
       // On a Mac the command can be the app itself, which opens its window unless a terminal starts it.
       env: { ...env, TAILSCALE_BE_CLI: '1' },
     });
     return JSON.parse(stdout);
   } catch {
-    return null;
+    return undefined;
   }
 }
 
 /** The tailnet's online peers, or none when Tailscale is missing, stopped or slow. */
 export async function tailnetPeers(signal: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<TailnetPeer[]> {
-  return parseTailnetPeers(await readStatus(env, signal));
+  return parseTailnetPeers(await askTailscale(['status', '--json'], env, signal));
 }
 
 /** Who is behind each address of the tailnet, as this machine's own Tailscale has it. */
@@ -136,5 +136,5 @@ export function parseTailnetPeople(raw: unknown): TailnetPeople | null {
 
 /** Whose devices are on the tailnet, or null when Tailscale is missing, stopped or slow. */
 export async function tailnetPeople(env: NodeJS.ProcessEnv = process.env): Promise<TailnetPeople | null> {
-  return parseTailnetPeople(await readStatus(env));
+  return parseTailnetPeople(await askTailscale(['status', '--json'], env));
 }

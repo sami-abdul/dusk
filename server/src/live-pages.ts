@@ -52,7 +52,12 @@ class Page {
   private stateDue = false;
   private waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
 
-  constructor(private readonly raw: ServerResponse, private readonly state: () => Buffer | null) {}
+  constructor(
+    private readonly raw: ServerResponse,
+    private readonly state: () => Buffer | null,
+    /** Whether whoever opened the page would still be let in. */
+    readonly mayStay: () => boolean
+  ) {}
 
   /** The state as it is now, or for a busy connection, as it is once it takes more. */
   sendState(): void {
@@ -132,14 +137,15 @@ export class LivePages {
     return this.pages.size;
   }
 
-  open(req: IncomingMessage, raw: ServerResponse): void {
+  /** `mayStay` is the rule in front of the API, asked again about whoever opened the page. */
+  open(req: IncomingMessage, raw: ServerResponse, mayStay: () => boolean = () => true): void {
     raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    const page = new Page(raw, this.state);
-    const heartbeat = setInterval(() => page.heartbeat(), HEARTBEAT_MS);
+    const page = new Page(raw, this.state, mayStay);
+    const heartbeat = setInterval(() => (page.mayStay() ? page.heartbeat() : page.end()), HEARTBEAT_MS);
     const left = () => {
       clearInterval(heartbeat);
       if (!this.pages.delete(page)) return;
@@ -169,6 +175,11 @@ export class LivePages {
 
   send<K extends keyof LiveEvents>(event: K, payload: LiveEvents[K]): void {
     for (const page of this.pages) page.send(event, payload);
+  }
+
+  /** Ends the pages of everybody who would not be let in any more, such as a phone that was signed out. */
+  letGo(): void {
+    for (const page of this.pages) if (!page.mayStay()) page.end();
   }
 
   /** Ends every stream, as the server closes. */

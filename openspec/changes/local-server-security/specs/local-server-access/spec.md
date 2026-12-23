@@ -78,7 +78,7 @@ A copy without an access token listens on its own computer only, but another pro
 
 ### Requirement: Alerts go only where the page would open
 
-The server SHALL keep with a browser's alert subscription who the browser was let in as: its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in and each time its connection comes back. When that fails, it SHALL try again a few times with growing waits, and after that only when the page is seen again or the network is back. The page SHALL NOT give a subscription that was made for another key, because no alert reaches it. While alerts may not reach a browser that has them on, Settings SHALL say so there, with a button that turns them on again.
+The server SHALL keep with a browser's alert subscription who the browser was let in as: the ID of its sign-in, its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in and each time its connection comes back. When that fails, it SHALL try again a few times with growing waits, and after that only when the page is seen again or the network is back. The page SHALL NOT give a subscription that was made for another key, because no alert reaches it. While alerts may not reach a browser that has them on, Settings SHALL say so there, with a button that turns them on again.
 
 #### Scenario: The owner's browsers
 
@@ -87,7 +87,7 @@ The server SHALL keep with a browser's alert subscription who the browser was le
 
 #### Scenario: Somebody who is not let in any more
 
-- **WHEN** a person is taken out of `tailscaleUsers`, a device leaves the tailnet or changes hands, or the access token changes
+- **WHEN** a person is taken out of `tailscaleUsers`, a device leaves the tailnet or changes hands, a browser is signed out, or the access token changes
 - **THEN** no alert goes to their browser, and Settings does not count it
 - **AND** a new device that took over the address of an old one does not bring the old one's alerts back
 

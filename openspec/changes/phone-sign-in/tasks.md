@@ -1,11 +1,11 @@
 ## 1. Server
 
-- [ ] 1.1 Sign-ins: make, accept, slide, list, end; ended by another access token; work without one
-- [ ] 1.2 The rule in front of the API and of every alert knows a sign-in, and a proxied request that asks for this computer is a stranger
-- [ ] 1.3 The address: from the settings, or from Tailscale with no setting and no restart; an old name is forgotten
-- [ ] 1.4 One route signs in with a code or the token; wrong tries are limited and cannot lock the owner out
-- [ ] 1.5 The list and signing out, which ends streams and alerts and keeps the device out
-- [ ] 1.6 The phone's code as a link, or what is missing; the old phone routes are gone
+- [x] 1.1 Sign-ins: make, accept, slide, list, end; ended by another access token; work without one
+- [x] 1.2 The rule in front of the API and of every alert knows a sign-in, and a proxied request that asks for this computer is a stranger
+- [x] 1.3 The address: from the settings, or from Tailscale with no setting and no restart; an old name is forgotten
+- [x] 1.4 One route signs in with a code or the token; wrong tries are limited and cannot lock the owner out
+- [x] 1.5 The list and signing out, which ends streams and alerts and keeps the device out
+- [x] 1.6 The phone's code as a link, or what is missing; the old phone routes are gone
 
 ## 2. Pages
 
