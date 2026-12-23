@@ -1,0 +1,30 @@
+import type { CommsAbout } from '@dusk/shared';
+import { useEffect, useMemo, useState } from 'react';
+import { aboutFromPage } from '@/lib/comms-about';
+import { useCommsAbout, type AboutRead } from './useCommsAbout';
+import type { OpenView } from './useOpenConversation';
+
+/** A quick answer takes the place of nothing, so walking through people does not flicker. */
+const GRACE_MS = 400;
+
+/** Changes with everything that can change what is known about them. */
+const stampOf = ({ person }: OpenView, synced: string) =>
+  [synced, person.next, person.lastActivityAt, ...person.conversations.map(({ itemId, next }) => `${itemId}=${next}`)].join('|');
+
+/**
+ * What the panel shows of the open person: the server's answer, or what the page knows when that
+ * takes long, fails or does not exist. Null for the short moment before either.
+ */
+export function useShownAbout(view: OpenView | null, synced: string): Omit<AboutRead, 'about'> & { about: CommsAbout | null } {
+  const personId = view?.person.id ?? null;
+  const { about, state, retry } = useCommsAbout(personId, view ? stampOf(view, synced) : synced);
+  const waits = about === null && state === 'loading';
+  const [late, setLate] = useState<string | null>(null);
+  useEffect(() => {
+    if (!waits || !personId) return;
+    const timer = setTimeout(() => setLate(personId), GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [waits, personId]);
+  const own = useMemo(() => (view ? aboutFromPage(view.person, view.threads, view.status) : null), [view]);
+  return { about: about ?? (waits && late !== personId ? null : own), state, retry };
+}
