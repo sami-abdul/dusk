@@ -830,6 +830,8 @@ async function main() {
       await goTo('settings');
       await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors tab');
       await cdp.waitFor(`Boolean(document.querySelector('[data-open-add-remote-mcp]'))`, 'Connectors section');
+      // The panel above the button grows once it knows its state, and moves the button from under the pointer.
+      await cdp.waitFor(`document.querySelector('[data-whatsapp-panel]').dataset.state !== 'loading'`, 'WhatsApp panel');
       await cdp.pointerClick('[data-open-add-remote-mcp]', 'Add Remote MCP');
       await cdp.waitFor(`Boolean(document.querySelector(${q(REMOTE_MCP)}))`, 'remote MCP dialog open');
       await cdp.waitFor(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`, 'focus moves into the dialog');
