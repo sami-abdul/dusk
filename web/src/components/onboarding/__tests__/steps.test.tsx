@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
-import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { ToolList } from '../../connectors/ToolRow';
 import type { Tools, ToolsApi } from '../../connectors/useTools';
 import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
@@ -21,7 +20,6 @@ import {
 } from '../onboarding-types';
 import { phoneAddress } from '../phone-address';
 import { PhoneDialog, PhoneReminder } from '../PhoneReminder';
-import { PhoneSteps } from '../PhoneSteps';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { T3SetupMap } from '../T3SetupMap';
 import { TidyingStep } from '../TidyingStep';
@@ -829,31 +827,14 @@ describe('screen 2: T3 Connect sign-in', () => {
 
 describe('Dusk on a phone', () => {
   it.each([
-    ['the address in the settings', 'https://studio.example.ts.net', 'http://127.0.0.1:8470', 'https://studio.example.ts.net'],
-    ['the one in the settings first, since only that one may change things', 'https://studio.example.ts.net', 'http://studio.example.ts.net:8470', 'https://studio.example.ts.net'],
-    ['the address this page is open at', 'http://127.0.0.1:8470', 'https://studio.example.ts.net', 'https://studio.example.ts.net'],
-    ['nothing on a new install', 'http://127.0.0.1:8470', 'http://localhost:8470', null],
-    ['nothing for a server that listens everywhere', 'http://0.0.0.0:8470', 'http://[::1]:8470', null],
-    ['nothing without a word in the settings', undefined, 'http://127.0.0.1:8470', null],
-    ['nothing for a word that is no address', 'studio', '', null],
-  ])('finds %s', (_, configured, page, expected) => {
-    expect(phoneAddress(configured, page)).toBe(expected);
-  });
-
-  it.each([
-    ['the phone itself', true, 'https://studio.example.ts.net', false],
-    ['a phone that opened another address', true, 'http://studio.example.ts.net:8470', true],
-    ['a tablet', false, 'https://studio.example.ts.net', true],
-  ])('on %s, asks to open the address: %s', async (_, phone, origin, asked) => {
-    const matches = (query: string) => query === '(pointer: coarse)' || (phone && query === PHONE_QUERY);
-    Object.assign(win, {
-      matchMedia: (query: string) => ({ matches: matches(query), addEventListener() {}, removeEventListener() {} }),
-      location: { origin },
-    });
-    vi.stubGlobal('navigator', { maxTouchPoints: 5 });
-    const steps = await mount(() => PhoneSteps({ address: 'https://studio.example.ts.net' }));
-    expect(steps.markup()).toContain('Add to Home Screen');
-    expect(steps.markup().includes('https://studio.example.ts.net')).toBe(asked);
+    ['the address in the settings', 'https://studio.example.ts.net/', 'https://studio.example.ts.net'],
+    ['an address on the local network', 'http://192.168.1.20:8470', 'http://192.168.1.20:8470'],
+    ['nothing on a new install', 'http://127.0.0.1:8470', null],
+    ['nothing for a server that listens everywhere', 'http://0.0.0.0:8470', null],
+    ['nothing without a word in the settings', undefined, null],
+    ['nothing for a word that is no address', 'studio', null],
+  ])('finds %s', (_, configured, expected) => {
+    expect(phoneAddress(configured)).toBe(expected);
   });
 
   it('opens the steps from the reminder, and hides the reminder on request', async () => {

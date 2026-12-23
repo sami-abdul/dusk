@@ -72,7 +72,7 @@ The last screen SHALL turn on alerts for asks that block an agent and for urgent
 
 #### Scenario: Pairing code used again
 - **WHEN** a QR code that has been used or has expired is scanned
-- **THEN** pairing is refused and the operator can create a new code
+- **THEN** pairing is refused, and the server can make a new code
 
 #### Scenario: Phone redeems a code before it has a session
 - **WHEN** the phone app sends a fresh code to the host, which requires an API token, without one

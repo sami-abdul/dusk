@@ -975,8 +975,6 @@
 ol.onb-phone-how + .onb-phone-how { margin-top: 6px; }
 ol.onb-phone-how { list-style: decimal; padding-left: 17px; display: flex; flex-direction: column; gap: 5px; }
 .onb-phone-how li::marker { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
-/* One step alone needs no number. */
-.onb-phone-how li:only-child { list-style: none; margin-left: -17px; }
 .onb-phone-address { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
 .onb-phone-address > :first-child { min-width: 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; user-select: all; }
 
