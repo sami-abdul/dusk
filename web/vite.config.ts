@@ -4,9 +4,10 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { brandShell } from './vite/brand-shell';
+import { compressedCopies } from './vite/compressed-copies';
 
 export default defineConfig({
-  plugins: [brandShell(), react(), tailwindcss()],
+  plugins: [brandShell(), react(), tailwindcss(), compressedCopies()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
