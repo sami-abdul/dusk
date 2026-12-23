@@ -136,6 +136,17 @@ describe('Keeping Dusk running', () => {
     expect(existsSync(plist)).toBe(false);
   });
 
+  it('says on macOS when the Node.js the service starts with is gone', () => {
+    const s = scratch();
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    expect(s.run('Darwin', 'status').out).toContain('The command-inbox service is loaded');
+    const plist = path.join(s.home, 'Library', 'LaunchAgents', 'command-inbox.plist');
+    writeFileSync(plist, readFileSync(plist, 'utf8').replace(process.execPath, '/gone/R&amp;D/node'));
+    const { out } = s.run('Darwin', 'status');
+    expect(out).toContain('its Node.js is gone from /gone/R&D/node. Run: scripts/keep-running.sh install');
+    expect(out).not.toContain('is loaded');
+  });
+
   it('never stops a launchd job it did not load, even when its own plist does not exist', () => {
     const s = scratch();
     const plist = path.join(s.home, 'Library', 'LaunchAgents', 'command-inbox.plist');

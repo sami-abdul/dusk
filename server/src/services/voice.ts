@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { isFile } from '../adapters/files.js';
+import { commandPath, isFile } from '../adapters/files.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -77,12 +77,12 @@ export class VoiceService {
     this.jobTimeoutMs = opts?.jobTimeoutMs ?? WORKER_JOB_TIMEOUT_MS;
   }
 
-  /** The operator's own copy, then `PATH`. Looked up on each use, so installing it needs no restart. */
+  /** The operator's own copy, then `PATH` and the usual folders. Looked up on each use, so installing it needs no restart. */
   private findFfmpeg(): string | null {
     if (this.ffmpegBin !== undefined) return isFile(this.ffmpegBin) ? this.ffmpegBin : null;
     const folders = [
       path.join(os.homedir(), '.local', 'bin'),
-      ...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean),
+      ...commandPath().split(path.delimiter),
     ];
     return folders.map((dir) => path.join(dir, 'ffmpeg')).find(isFile) ?? null;
   }

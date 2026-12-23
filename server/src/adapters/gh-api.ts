@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import type { GhApi } from '../linked-accounts/types.js';
+import { commandPath } from './files.js';
 
 const READ_TIMEOUT_MS = 10_000;
 
@@ -9,7 +10,10 @@ export const runGhApi: GhApi = (path) =>
     execFile(
       'gh',
       ['api', '--include', path],
-      { timeout: READ_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
+      {
+        timeout: READ_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+      },
       (error, stdout, stderr) => {
         const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
         if (err && err.code === 'ENOENT') return resolve(null);

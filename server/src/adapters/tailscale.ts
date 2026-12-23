@@ -64,7 +64,11 @@ export async function tailnetPeers(signal: AbortSignal, env: NodeJS.ProcessEnv =
   const bin = tailscaleBin(env);
   if (!bin) return [];
   try {
-    const { stdout } = await promisify(execFile)(bin, ['status', '--json'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024, signal });
+    const { stdout } = await promisify(execFile)(bin, ['status', '--json'], {
+      timeout: 5000, maxBuffer: 4 * 1024 * 1024, signal,
+      // On a Mac the command can be the app itself, which opens its window unless a terminal starts it.
+      env: { ...env, TAILSCALE_BE_CLI: '1' },
+    });
     return parseTailnetPeers(JSON.parse(stdout));
   } catch {
     return [];

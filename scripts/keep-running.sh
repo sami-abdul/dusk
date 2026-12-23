@@ -315,11 +315,22 @@ uninstall_mac() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
+# The Node.js the plist starts: the first text of its ProgramArguments.
+mac_node() {
+  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n 1p |
+    sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'
+}
+
 status_mac() {
-  local plist
+  local plist node
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
     echo "No $NAME service is installed. Run: scripts/keep-running.sh install"
+    return 0
+  fi
+  node="$(mac_node "$plist")"
+  if [ -n "$node" ] && [ ! -x "$node" ]; then
+    echo "The $NAME service cannot start $APP: its Node.js is gone from $node. Run: scripts/keep-running.sh install"
     return 0
   fi
   if "$LAUNCHCTL" print "gui/$(id -u)/$NAME" >/dev/null 2>&1; then
