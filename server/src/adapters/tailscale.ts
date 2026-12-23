@@ -6,8 +6,8 @@ import { isFile } from './files.js';
 
 /**
  * Tailscale, which only some hosts have. Dusk reads `tailscale status --json` to find the user's
- * other machines, and only when the user asks it to look. Without the command it finds nothing and
- * says nothing.
+ * other machines, when the user asks it to look, and to learn whose device a request came from, when
+ * one came over the tailnet. Without the command it finds nothing and says nothing.
  */
 
 /** Where the command lives on the usual installs. `TAILSCALE_BIN` names another, such as in tests. */
@@ -59,14 +59,68 @@ export function parseTailnetPeers(raw: unknown): TailnetPeer[] {
   return out;
 }
 
+/** What `tailscale status --json` says, or null when Tailscale is missing, stopped or slow. */
+async function readStatus(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<unknown> {
+  const bin = tailscaleBin(env);
+  if (!bin) return null;
+  try {
+    const { stdout } = await promisify(execFile)(bin, ['status', '--json'], {
+      timeout: 5000, maxBuffer: 32 * 1024 * 1024, signal,
+      // Started by a service, the program inside the Mac app opens the app unless this is set.
+      env: { ...env, TAILSCALE_BE_CLI: '1' },
+    });
+    return JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+}
+
 /** The tailnet's online peers, or none when Tailscale is missing, stopped or slow. */
 export async function tailnetPeers(signal: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<TailnetPeer[]> {
-  const bin = tailscaleBin(env);
-  if (!bin) return [];
-  try {
-    const { stdout } = await promisify(execFile)(bin, ['status', '--json'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024, signal });
-    return parseTailnetPeers(JSON.parse(stdout));
-  } catch {
-    return [];
+  return parseTailnetPeers(await readStatus(env, signal));
+}
+
+/** Who is behind each address of the tailnet, as this machine's own Tailscale has it. */
+export interface TailnetPeople {
+  /** This machine's own addresses. */
+  self: ReadonlySet<string>;
+  /** The person each device belongs to, by address. A tagged device belongs to nobody and is left out. */
+  people: ReadonlyMap<string, { id: number; login: string }>;
+  /** The person this machine belongs to, or null when that is not one person. */
+  owner: number | null;
+}
+
+const device = z.object({
+  UserID: z.number().int().positive(),
+  TailscaleIPs: z.array(z.string()).max(8),
+  Tags: z.array(z.string()).nullish(),
+});
+const everybody = z.object({
+  Self: device,
+  Peer: z.record(z.string(), z.unknown()).nullish(),
+  User: z.record(z.string(), z.object({ LoginName: z.string().max(320) }).catch({ LoginName: '' })).nullish(),
+});
+
+/** The people in a `tailscale status --json` answer, or null when it does not name this machine. */
+export function parseTailnetPeople(raw: unknown): TailnetPeople | null {
+  const parsed = everybody.safeParse(raw);
+  if (!parsed.success) return null;
+  const { Self, Peer, User } = parsed.data;
+  const people = new Map<string, { id: number; login: string }>();
+  const ids = new Set<number>();
+  for (const entry of Object.values(Peer ?? {})) {
+    const peer = device.safeParse(entry);
+    if (!peer.success || peer.data.Tags?.length) continue;
+    const id = peer.data.UserID;
+    ids.add(id);
+    for (const ip of peer.data.TailscaleIPs) people.set(ip, { id, login: User?.[id]?.LoginName ?? '' });
   }
+  // A tagged machine has no owner of its own. With one person on the tailnet it can only be theirs.
+  const owner = Self.Tags?.length ? (ids.size === 1 ? [...ids][0] : null) : Self.UserID;
+  return { self: new Set(Self.TailscaleIPs), people, owner };
+}
+
+/** Whose devices are on the tailnet, or null when Tailscale is missing, stopped or slow. */
+export async function tailnetPeople(env: NodeJS.ProcessEnv = process.env): Promise<TailnetPeople | null> {
+  return parseTailnetPeople(await readStatus(env));
 }

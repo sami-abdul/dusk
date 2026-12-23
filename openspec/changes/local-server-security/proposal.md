@@ -7,7 +7,11 @@ Dusk runs on the person's own computer, holds their sign-ins for mail and tools,
 One small pull request for each fault, worst first. Each has a test that fails without the fix.
 
 - **Access token.** The server decides which few routes are open from the route that will answer the request, and from nothing else. Every other route needs the token, whatever the request looks like.
+- **Private on a tailnet.** A copy without a token that Tailscale Serve publishes opens only on the devices of the person who owns the computer. Until now everybody on the tailnet could open it.
 
 ## Impact
 
 - `server/src/index.ts`: the check in front of the API.
+- `server/src/own-devices.ts` and `server/src/adapters/tailscale.ts`: whose device a request came from.
+- `web/src/App.tsx`: what somebody sees who is not let in.
+- A new setting `tailscaleUsers`, for people the owner lets in by their Tailscale login.

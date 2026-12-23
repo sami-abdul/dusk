@@ -44,6 +44,7 @@ import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { NotLetIn } from '@/components/NotLetIn';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
@@ -504,6 +505,32 @@ export function App() {
     return () => setUnauthorizedHandler(null);
   }, []);
 
+  // Why the server does not let this page in: it asks for the token, or this device is not the owner's.
+  const [lock, setLock] = useState<{ asksForToken: boolean; login: string | null } | null>(null);
+  useEffect(() => {
+    if (!authRequired) {
+      setLock(null);
+      return;
+    }
+    const controller = new AbortController();
+    let current = true;
+    const giveUp = window.setTimeout(() => controller.abort(), 10_000);
+    void api
+      .getHealth(controller.signal)
+      .then((health) => ({ asksForToken: health.authRequired, login: health.tailscaleLogin ?? null }))
+      // Without an answer, the token form is the one thing that can still help.
+      .catch(() => ({ asksForToken: true, login: null }))
+      .then((next) => {
+        window.clearTimeout(giveUp);
+        if (current) setLock(next);
+      });
+    return () => {
+      current = false;
+      window.clearTimeout(giveUp);
+      controller.abort();
+    };
+  }, [authRequired]);
+
   // Clear any pending overlays and toasts whenever authentication lock activates.
   useEffect(() => {
     if (!authRequired) return;
@@ -943,7 +970,7 @@ export function App() {
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && (
+      {sseDisconnected && !authRequired && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -1151,7 +1178,20 @@ export function App() {
             </AnimatePresence>
 
             <div className="min-h-0 flex-1 overflow-hidden">
-            {authRequired ? (
+            {authRequired && !lock ? (
+              // Still loading until the server has said which of the two it is, so no wrong form flashes up.
+              <AppBootSkeleton />
+            ) : authRequired && !lock?.asksForToken ? (
+              <div className="flex h-full items-center justify-center p-8">
+                <NotLetIn
+                  login={lock?.login ?? null}
+                  onRetry={() => {
+                    setAuthRequired(false);
+                    setAuthNonce((n) => n + 1);
+                  }}
+                />
+              </div>
+            ) : authRequired ? (
               <div className="flex h-full items-center justify-center p-8">
                 <form
                   onSubmit={async (e) => {

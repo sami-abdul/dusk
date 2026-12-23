@@ -1,5 +1,5 @@
 import { pr11Api } from './pr11-api';
-import type { DecisionSelection } from '@dusk/shared';
+import type { DecisionSelection, HealthResponse } from '@dusk/shared';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
@@ -376,6 +376,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
+  /** Answers without a sign-in, so the page can ask it why everything else is refused. */
+  getHealth: (signal?: AbortSignal) => apiFetch<HealthResponse>('/api/health', { signal }),
   getSnapshot: (signal?: AbortSignal) =>
     apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
       assertSnapshotResult

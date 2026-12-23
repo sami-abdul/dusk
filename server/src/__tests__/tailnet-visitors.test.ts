@@ -1,0 +1,258 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../index.js';
+import { apiRoutes, OPEN } from './api-routes.js';
+
+const HOST = 'laptop.example.ts.net';
+const OWNER = 11, COLLEAGUE = 22, GUEST = 33, TAGS = 99;
+
+let dir = '';
+let app: Awaited<ReturnType<typeof createApp>>['app'];
+/** Each route whose own code would have run. */
+let ran: string[] = [];
+const at = (name: string) => path.join(dir, name);
+
+/** What `tailscale status --json` says on the owner's laptop. */
+function tailnet(change: { self?: object; peers?: object } = {}) {
+  const peer = (UserID: number, last: number, extra = {}) => ({
+    HostName: `device-${last}`, DNSName: `device-${last}.example.ts.net.`, UserID,
+    TailscaleIPs: [`100.64.0.${last}`, `fd7a:115c:a1e0::${last}`], Online: true, ...extra,
+  });
+  return {
+    BackendState: 'Running',
+    Self: { ...peer(OWNER, 1), ...change.self },
+    Peer: change.peers ?? {
+      phone: peer(OWNER, 2),
+      colleague: peer(COLLEAGUE, 3),
+      guest: peer(GUEST, 4, { ShareeNode: true }),
+      server: peer(TAGS, 5, { Tags: ['tag:server'] }),
+    },
+    User: {
+      [OWNER]: { ID: OWNER, LoginName: 'dana@example.com', DisplayName: 'Dana Reyes' },
+      [COLLEAGUE]: { ID: COLLEAGUE, LoginName: 'sam@example.com', DisplayName: 'Sam' },
+      [GUEST]: { ID: GUEST, LoginName: 'guest@example.net', DisplayName: 'Guest' },
+      [TAGS]: { ID: TAGS, LoginName: 'tagged-devices', DisplayName: 'Tagged Devices' },
+    },
+  };
+}
+const says = (status: object) => fs.writeFileSync(at('status.json'), JSON.stringify(status));
+const asked = () => fs.readFileSync(at('asked'), 'utf8').length;
+
+/** The headers Tailscale Serve sends with a request from this address. */
+const serve = (address: string, login?: string) => ({
+  host: HOST, 'x-forwarded-host': HOST, 'x-forwarded-proto': 'https', 'x-forwarded-for': address,
+  ...(login ? {
+    'tailscale-user-login': login, 'tailscale-user-name': 'Somebody', 'tailscale-user-profile-pic': '',
+    'tailscale-headers-info': 'https://tailscale.com/s/serve-headers',
+  } : {}),
+});
+
+async function start(config: { apiToken?: string; tailscaleUsers?: string[] } = {}, stopBeforeRoutes = true) {
+  ({ app } = await createApp({
+    dbPath: ':memory:', disableTimer: true, webDistDir: at('page'),
+    configOverride: {
+      port: 8471, host: '127.0.0.1', tailscaleUrl: `https://${HOST}`, apiToken: null,
+      t3EnvironmentId: 'env-test', t3DataDir: dir, t3HistoryBin: at('no-t3-history'),
+      wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+      linearEnvFile: at('no-linear.env'), planeEnvFile: at('no-plane.env'), ...config,
+    },
+    connectors: { vaultDir: null, masterKey: crypto.randomBytes(32) },
+  }));
+  if (!stopBeforeRoutes) return;
+  // Comes after the check and before the route's own code, which never starts here.
+  app.addHook('preHandler', async (req, reply) => {
+    if (!req.routeOptions.url?.startsWith('/api/')) return;
+    ran.push(`${req.method} ${req.routeOptions.url}`);
+    return reply.code(204).send();
+  });
+}
+const open = async (headers: Record<string, string>) =>
+  (await app.inject({ method: 'GET', url: '/api/snapshot', headers })).statusCode;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tailnet-visitors-'));
+  ran = [];
+  fs.mkdirSync(at('page'));
+  fs.writeFileSync(at('page/index.html'), '<!doctype html><title>Page</title>');
+  fs.writeFileSync(at('asked'), '');
+  // Stands in for the `tailscale` command and counts how often it is asked.
+  fs.writeFileSync(at('tailscale'), [
+    '#!/bin/sh', `printf . >> '${at('asked')}'`, '[ "$1 $2" = "status --json" ] || exit 2',
+    '[ "$TAILSCALE_BE_CLI" = 1 ] || exit 3', `cat '${at('status.json')}'`,
+  ].join('\n'), { mode: 0o700 });
+  says(tailnet());
+  vi.stubEnv('COMMAND_INBOX_CONFIG', at('none.json'));
+  vi.stubEnv('TAILSCALE_BIN', at('tailscale'));
+});
+
+afterEach(async () => {
+  await app.close();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('Without a token only the owner\'s devices get in', () => {
+  const colleague = serve('100.64.0.3', 'sam@example.com');
+
+  it('runs no closed route for a colleague on the same tailnet', async () => {
+    await start();
+    await app.ready();
+    for (const { method, url } of apiRoutes(app)) {
+      const res = await app.inject({ method: method as 'GET', url: url.replace(/:\w+/g, 'x'), headers: colleague });
+      expect(res.statusCode, `${method} ${url}`).toBe(OPEN.includes(`${method} ${url}`) ? 204 : 401);
+    }
+    expect([...new Set(ran)].sort()).toEqual([...OPEN].sort());
+  });
+
+  it.each([
+    ['a guest the computer was shared with', serve('100.64.0.4', 'guest@example.net')],
+    ['a tagged server', serve('100.64.0.5')],
+    ['a device Tailscale does not name', serve('100.64.0.77', 'dana@example.com')],
+    ['a colleague with a made-up login', serve('100.64.0.3', 'dana@example.com')],
+    ['a colleague who asks for this computer\'s own address', { ...colleague, host: '127.0.0.1:8471' }],
+    ['Funnel', { ...serve('203.0.113.9'), 'tailscale-funnel-request': '?1' }],
+    ['Funnel with an address of the owner', { ...serve('100.64.0.2'), 'tailscale-funnel-request': '?1' }],
+    ['another proxy', { host: HOST, 'x-forwarded-for': '203.0.113.9', 'x-forwarded-proto': 'https' }],
+    ['another proxy that keeps this computer\'s address', { host: '127.0.0.1:8471', 'x-real-ip': '203.0.113.9' }],
+    ['another proxy in front of the owner\'s address', { ...serve('100.64.0.2'), 'cf-connecting-ip': '203.0.113.9' }],
+    ['a list of addresses', serve('100.64.0.2, 203.0.113.9', 'dana@example.com')],
+    ['a text in place of an address', serve('dana@example.com', 'dana@example.com')],
+    ['the published address without a proxy\'s headers', { host: HOST }],
+  ])('keeps out %s', async (_who, headers) => {
+    await start();
+    expect(await open(headers)).toBe(401);
+    expect(ran).toEqual([]);
+  });
+
+  it.each([
+    ['this computer', { host: '127.0.0.1:8471' }],
+    ['this computer by name', { host: 'localhost:8471' }],
+    ['this computer through its published address', serve('100.64.0.1')],
+    ['the owner\'s phone', serve('100.64.0.2', 'dana@example.com')],
+    ['the owner\'s phone over IPv6', serve('fd7a:115c:a1e0::2', 'dana@example.com')],
+  ])('lets in %s', async (_who, headers) => {
+    await start();
+    expect(await open(headers as Record<string, string>)).toBe(204);
+  });
+
+  it('asks Tailscale nothing for a request from this computer', async () => {
+    await start();
+    await open({ host: '127.0.0.1:8471' });
+    expect(asked()).toBe(0);
+  });
+
+  it('lets in the people the owner names, whatever the case of their login', async () => {
+    await start({ tailscaleUsers: ['Sam@Example.com'] });
+    expect(await open(colleague)).toBe(204);
+    expect(await open(serve('100.64.0.2', 'dana@example.com'))).toBe(204);
+    expect(await open(serve('100.64.0.4', 'guest@example.net'))).toBe(401);
+  });
+
+  it('names a visitor their own login in the open answer, and nobody else\'s', async () => {
+    await start({}, false);
+    const health = async (headers: Record<string, string>) =>
+      (await app.inject({ method: 'GET', url: '/api/health', headers })).json();
+    expect(await health(colleague)).toMatchObject({ ok: true, authRequired: false, tailscaleLogin: 'sam@example.com' });
+    // The login in the header is not believed.
+    expect(await health(serve('100.64.0.3', 'dana@example.com'))).toMatchObject({ tailscaleLogin: 'sam@example.com' });
+    expect(await health(serve('203.0.113.9', 'dana@example.com'))).not.toHaveProperty('tailscaleLogin');
+    expect(await health({ host: '127.0.0.1:8471' })).not.toHaveProperty('tailscaleLogin');
+  });
+
+  it('still serves the page and a CORS preflight, which run no route', async () => {
+    await start();
+    expect((await app.inject({ method: 'GET', url: '/', headers: colleague })).body).toContain('<title>Page</title>');
+    const preflight = await app.inject({ method: 'OPTIONS', url: '/api/snapshot',
+      headers: { ...colleague, origin: `https://${HOST}`, 'access-control-request-method': 'GET' } });
+    expect(preflight.statusCode).toBe(204);
+    expect(ran).toEqual([]);
+  });
+
+  it('keeps asking for the token when one is set, also from the owner\'s phone', async () => {
+    const phone = serve('100.64.0.2', 'dana@example.com');
+    await start({ apiToken: 'a-made-up-access-token' });
+    expect(await open(phone)).toBe(401);
+    expect(await open({ host: '127.0.0.1:8471' })).toBe(401);
+    expect(await open({ ...phone, authorization: 'Bearer a-made-up-access-token' })).toBe(204);
+  });
+});
+
+describe('A computer that carries a tag belongs to nobody', () => {
+  const tagged = { UserID: TAGS, Tags: ['tag:server'] };
+  const { phone, colleague, server } = tailnet().Peer as Record<string, object>;
+
+  it('lets in the only person on the tailnet', async () => {
+    says(tailnet({ self: tagged, peers: { phone, server } }));
+    await start();
+    expect(await open(serve('100.64.0.2', 'dana@example.com'))).toBe(204);
+    expect(await open(serve('100.64.0.1'))).toBe(204);
+    expect(await open(serve('100.64.0.5'))).toBe(401);
+  });
+
+  it('lets in nobody by itself when there are two people, and then those the settings name', async () => {
+    says(tailnet({ self: tagged, peers: { phone, colleague, server } }));
+    await start();
+    expect(await open(serve('100.64.0.2', 'dana@example.com'))).toBe(401);
+    await app.close();
+    await start({ tailscaleUsers: ['dana@example.com'] });
+    expect(await open(serve('100.64.0.2', 'dana@example.com'))).toBe(204);
+    expect(await open(serve('100.64.0.3', 'sam@example.com'))).toBe(401);
+  });
+});
+
+describe('When Tailscale does not answer', () => {
+  const phone = serve('100.64.0.2', 'dana@example.com');
+  const MINUTE = 60_000;
+  let now = 0;
+  beforeEach(() => {
+    now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+  });
+
+  it.each([
+    ['is not installed', () => fs.rmSync(at('tailscale'))],
+    ['answers with something else', () => fs.writeFileSync(at('status.json'), 'Tailscale is stopped.')],
+    ['names no computer', () => says({ BackendState: 'NeedsLogin' })],
+  ])('refuses everybody but this computer: %s', async (_how, broken) => {
+    broken();
+    await start();
+    expect(await open(phone)).toBe(401);
+    expect(await open({ host: '127.0.0.1:8471' })).toBe(204);
+  });
+
+  it('keeps a device of the owner in for an hour after the last answer', async () => {
+    await start();
+    expect(await open(phone)).toBe(204);
+    fs.rmSync(at('status.json'));
+    now += 50 * MINUTE;
+    expect(await open(phone)).toBe(204);
+    now += 15 * MINUTE;
+    expect(await open(phone)).toBe(401);
+    says(tailnet());
+    now += MINUTE;
+    expect(await open(phone)).toBe(204);
+  });
+
+  it('asks once for many requests at the same time, and not for every try of a stranger', async () => {
+    await start();
+    await Promise.all(Array.from({ length: 20 }, () => open(serve('100.64.0.77'))));
+    expect(asked()).toBe(1);
+    await open(serve('100.64.0.77'));
+    expect(asked()).toBe(1);
+    now += 10_000;
+    await open(serve('100.64.0.77'));
+    expect(asked()).toBe(2);
+  });
+
+  it('lets a new phone of the owner in without a restart', async () => {
+    await start();
+    expect(await open(serve('100.64.0.9'))).toBe(401);
+    says(tailnet({ peers: { tablet: { HostName: 'tablet', UserID: OWNER, TailscaleIPs: ['100.64.0.9'], Online: true } } }));
+    now += 10_000;
+    expect(await open(serve('100.64.0.9'))).toBe(204);
+  });
+});

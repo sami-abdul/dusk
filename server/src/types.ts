@@ -12,6 +12,11 @@ export interface RuntimeConfig {
   port: number;
   host: string;
   tailscaleUrl: string;
+  /**
+   * Tailscale logins of other people whose devices may open a copy that has no access token. The owner's
+   * own devices need no entry, unless this machine carries a tag and more than one person has devices.
+   */
+  tailscaleUsers?: string[];
   apiToken: string | null;
   t3EnvironmentId: string;
   /**

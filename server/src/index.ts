@@ -94,6 +94,7 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
+import { OwnDevices } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard } from './services/preferences.js';
 import {
@@ -1012,6 +1013,11 @@ export async function createApp(opts?: {
   }
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
   const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
+  const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
+  const visitor = (req: FastifyRequest) => {
+    const asked = extractHostnameFromHostHeader(req.headers.host);
+    return ownDevices.visitor(req.headers, asked === null || isLoopbackHost(asked));
+  };
 
   const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
   await app.register(cors, {
@@ -1076,15 +1082,16 @@ export async function createApp(opts?: {
     if (origin && !allowedOrigins.has(origin)) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
-    if (config.apiToken && !OPEN_ROUTES.has(`${req.method} ${route}`)) {
+    if (OPEN_ROUTES.has(`${req.method} ${route}`)) return;
+    // Without a token, this computer and the owner's own devices need nothing more.
+    if (config.apiToken || !(await visitor(req)).own) {
       const authHeader = req.headers.authorization ?? '';
       const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
       const cookies = parseCookieHeader(req.headers.cookie);
-      const expectedCookie = computeSessionCookieValue(config.apiToken);
-      const bearerOk = Boolean(bearerToken) && timingSafeEquals(bearerToken, config.apiToken);
+      const token = config.apiToken || null;
+      const bearerOk = token !== null && timingSafeEquals(bearerToken, token);
       const cookieOk =
-        Boolean(cookies.command_inbox_session) &&
-        timingSafeEquals(cookies.command_inbox_session, expectedCookie);
+        token !== null && timingSafeEquals(cookies.command_inbox_session ?? '', computeSessionCookieValue(token));
       // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
       // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
       // authenticated start route set for this exact pending state.
@@ -1638,12 +1645,17 @@ export async function createApp(opts?: {
   };
 
   // Health probe
-  app.get('/api/health', async (): Promise<HealthResponse> => ({
-    ok: true,
-    syncedAt: sync.buildSnapshot().syncedAt,
-    authRequired: Boolean(config.apiToken),
-    capabilities: hostAdapters.capabilities(),
-  }));
+  app.get('/api/health', async (req): Promise<HealthResponse> => {
+    // For the page of somebody who is not let in. It names nobody but the visitor.
+    const login = config.apiToken ? null : (await visitor(req)).login;
+    return {
+      ok: true,
+      syncedAt: sync.buildSnapshot().syncedAt,
+      authRequired: Boolean(config.apiToken),
+      ...(login ? { tailscaleLogin: login } : {}),
+      capabilities: hostAdapters.capabilities(),
+    };
+  });
 
   // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
   app.post('/api/auth/session', async (req, reply) => {

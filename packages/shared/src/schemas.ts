@@ -445,6 +445,7 @@ export const healthResponseSchema = z.object({
   ok: z.boolean(),
   syncedAt: z.string(),
   authRequired: z.boolean(),
+  tailscaleLogin: z.string().optional(),
   capabilities: hostCapabilitiesSchema.optional(),
 }) satisfies z.ZodType<HealthResponse>;
 

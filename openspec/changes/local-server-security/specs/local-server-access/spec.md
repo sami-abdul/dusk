@@ -2,7 +2,7 @@
 
 ### Requirement: The token check follows the matched route
 
-When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route, the sign-in route and the redemption of a phone's one-time pairing code SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request SHALL be refused, and a route added later SHALL need the token unless it is added to that short list.
+When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route, the sign-in route and the redemption of a phone's one-time pairing code SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request to the API SHALL be refused, and a route added later SHALL need the token unless it is added to that short list. Two kinds of answers need no token, because they hold nothing of the person's and never run a route's own code: the files of the page itself, and the answer to a browser's CORS preflight.
 
 #### Scenario: No token on any other route
 
@@ -23,3 +23,45 @@ When an access token is set, the server SHALL decide whether a request needs it 
 
 - **WHEN** a request without the token reaches a tool's sign-in callback
 - **THEN** it completes only with the one-time cookie and state that the signed-in start gave, and the server answers 401 to any other
+
+#### Scenario: The page's files and a CORS preflight
+
+- **WHEN** a request without the token asks for a file of the page, or is a browser's CORS preflight
+- **THEN** it is answered
+- **AND** no route's own code runs
+
+### Requirement: Without a token only the owner's devices get in
+
+A copy without an access token listens on its own computer only, but another program there, such as Tailscale Serve, can publish it to every device of a tailnet or to the internet. The server SHALL take a request as sent from the computer itself only when it asks for a loopback address and carries no header that a proxy adds. Any other request SHALL run a route outside the short list only when Tailscale on that computer reports that it came from a device of the owner: the computer itself, a device signed in as the person who owns the computer, or a device of a person named in the `tailscaleUsers` setting. For a computer that carries a tag and so belongs to nobody, the owner is the one person with devices on the tailnet, when there is exactly one. A name or an address in the request SHALL count only as far as Tailscale confirms it, and when the server cannot find out, it SHALL refuse. The page SHALL then say that this copy is private and what its owner can do.
+
+#### Scenario: The owner's phone
+
+- **WHEN** a person publishes their copy with Tailscale Serve and opens it on their own phone
+- **THEN** it works with nothing to set up, as it did before
+
+#### Scenario: Somebody else on the tailnet
+
+- **WHEN** a partner, a colleague, a guest or a tagged server opens the published address
+- **THEN** no route outside the short list runs
+- **AND** the page says that this copy is private, names the login the visitor has in Tailscale, and shows nothing of the person's
+
+#### Scenario: The internet
+
+- **WHEN** a request arrives through Tailscale Funnel or through a proxy other than Tailscale Serve
+- **THEN** no route outside the short list runs
+
+#### Scenario: A made-up name
+
+- **WHEN** a request names the owner's login in a header but came from somebody else's device
+- **THEN** no route outside the short list runs
+
+#### Scenario: Tailscale does not answer
+
+- **WHEN** the server cannot ask Tailscale who a device belongs to
+- **THEN** a device it has not seen before is refused
+- **AND** a device of the owner that got in during the last hour still gets in
+
+#### Scenario: A copy with a token
+
+- **WHEN** an access token is set
+- **THEN** every request needs it, whichever device sent it
