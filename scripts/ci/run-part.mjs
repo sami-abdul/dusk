@@ -5,7 +5,7 @@
  *   node scripts/ci/run-part.mjs <folder> <part> [<part> ...]
  *
  * A part is `types`, `build`, a package with tests (`packages/shared`, `web`, `server`), or a share of
- * a package's test files, such as `server:2/4`.
+ * a package's test files, such as `server:1/2`. Ends with 1 when a part failed, after running them all.
  *
  * The log on GitHub is public. It gets test names, counts and short error messages. What the program
  * under test prints goes to a file on the machine and stays there.
@@ -15,131 +15,97 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { brokenTests, share, shortText, strayError } from './answer.mjs';
+import { faults, share, shortText, withSecondTry } from './answer.mjs';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-/** More failing files than this is a real fault, not a slow machine. They are not run again. */
-const SECOND_TRY_LIMIT = 6;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '../..');
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-checks-'));
 
-const [folder, ...parts] = process.argv.slice(2);
+const [folder, ...rest] = process.argv.slice(2);
+const parts = rest.join(' ').split(' ').filter(Boolean);
 if (!folder || parts.length === 0) {
   console.error('usage: run-part.mjs <folder> <part> [<part> ...]');
   process.exit(2);
 }
 fs.mkdirSync(folder, { recursive: true });
 
-let allPassed = true;
 for (const part of parts) {
   const started = Date.now();
-  const result = { part, ...run(part) };
+  const result = { part, ...(part === 'types' ? command('typecheck') : part === 'build' ? command('build') : testPackage(part)) };
   result.seconds = Math.round((Date.now() - started) / 1000);
   fs.writeFileSync(path.join(folder, `${part.replace(/[^a-z0-9]+/gi, '-')}.json`), JSON.stringify(result));
-  allPassed &&= result.ok;
-  report(result);
+  if (!result.ok) process.exitCode = 1;
+  print(result);
 }
-process.exit(allPassed ? 0 : 1);
-
-function run(part) {
-  if (part === 'types') return command('typecheck');
-  if (part === 'build') return command('build');
-  const [dir, which = '1/1'] = part.split(':');
-  const [index, count] = which.split('/').map(Number);
-  const cwd = path.join(root, dir);
-  const listed = capture(cwd, ['list', '--filesOnly', '--json']);
-  if (listed.code !== 0) return { ok: false, trouble: 'the list of test files could not be read' };
-  const all = JSON.parse(listed.out).map((entry) => entry.file);
-  const sized = all.map((file) => ({ file, size: fs.statSync(file).size }));
-  const mine = share(sized, index, count);
-  const first = tests(cwd, mine);
-  let failed = first.failed;
-  let secondTry = [];
-  let trouble = first.trouble;
-  const again = [...new Set(failed.map((test) => test.file))];
-  if (failed.length > 0 && !trouble && again.length <= SECOND_TRY_LIMIT) {
-    const second = tests(cwd, again.map((file) => path.join(root, file)), ['--no-file-parallelism']);
-    if (second.failed.length === 0 && !second.trouble) secondTry = failed;
-    failed = second.failed;
-    trouble = second.trouble;
-  }
-  return {
-    ok: failed.length === 0 && !trouble,
-    trouble,
-    failed,
-    secondTry,
-    tests: first.tests,
-    files: { all: all.map(relative), ran: first.ran },
-    slowFiles: first.slowFiles,
-    slowTests: first.slowTests,
-  };
-}
+fs.rmSync(scratch, { recursive: true, force: true });
 
 /** One of the commands the README names, such as `pnpm build`. */
 function command(script) {
-  const { code, log } = quietly('pnpm', ['run', script], root);
+  const { code, output } = quietly('pnpm', ['run', script], root);
   if (code === 0) return { ok: true };
-  const lines = log.split('\n').filter((line) => /error|ERR_/i.test(line)).slice(0, 10).map((line) => shortText(line, root));
-  return { ok: false, trouble: `pnpm ${script} failed`, details: lines };
+  const details = output.split('\n').filter((line) => /error|ERR_/i.test(line)).slice(0, 10).map((line) => shortText(line, root));
+  return { ok: false, trouble: `pnpm ${script} failed${details[0] ? `, ${details[0]}` : ''}`, details };
 }
 
-/** Runs the given test files and returns what each did. */
-function tests(cwd, files, flags = []) {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-ci-')), 'report.json');
-  const { code, log } = quietly(
-    path.join(cwd, 'node_modules/.bin/vitest'),
-    ['run', '--silent', '--reporter=dot', '--reporter=json', `--outputFile.json=${file}`, ...flags, ...files],
-    cwd,
-  );
-  if (!fs.existsSync(file)) {
-    return { failed: [], tests: 0, ran: [], slowFiles: [], slowTests: [], trouble: `the tests ended with code ${code} and no report` };
-  }
-  const report = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const failed = brokenTests(report, root);
-  return {
-    failed,
-    tests: report.numTotalTests,
-    ran: report.testResults.map((entry) => relative(entry.name)),
-    ...slow(report),
-    trouble: code !== 0 && failed.length === 0 ? strayError(log, root) : undefined,
+function testPackage(part) {
+  const [name, which = '1/1'] = part.split(':');
+  const [index, count] = which.split('/').map(Number);
+  const cwd = path.join(root, name);
+  const vitest = path.join(cwd, 'node_modules/.bin/vitest');
+
+  const list = quietly(vitest, ['list', '--filesOnly', `--json=${path.join(scratch, 'files.json')}`], cwd);
+  if (list.code !== 0) return { ok: false, trouble: 'the list of test files could not be read' };
+  const all = JSON.parse(fs.readFileSync(path.join(scratch, 'files.json'), 'utf8')).map((entry) => entry.file);
+
+  const run = (files, alone) => {
+    const report = path.join(scratch, 'report.json');
+    fs.rmSync(report, { force: true });
+    const flags = ['--silent', `--reporter=${path.join(here, 'reporter.mjs')}`, ...(alone ? ['--no-file-parallelism'] : [])];
+    const { code, output } = quietly(vitest, ['run', ...flags, ...files.map((file) => path.join(root, file))], cwd, { CHECKS_REPORT: report });
+    const why = `vitest ended with code ${code} and named no test: ${shortText(output.match(/^.*(Error|No test).*$/m)?.[0] ?? 'no reason given', root)}`;
+    if (!fs.existsSync(report)) return { faults: [], ran: [], tests: 0, slowFiles: [], slowTests: [], trouble: why };
+    const seen = JSON.parse(fs.readFileSync(report, 'utf8'));
+    const found = faults(seen, root);
+    return {
+      faults: found,
+      ran: seen.files.map((entry) => relative(entry.file)),
+      tests: seen.files.reduce((sum, entry) => sum + entry.tests.length, 0),
+      ...slow(seen),
+      trouble: code !== 0 && found.length === 0 ? why : undefined,
+    };
   };
+  const mine = share(all.map((file) => ({ file, size: fs.statSync(file).size })), index, count);
+  const { faults: failed, ran, ...rest } = withSecondTry(mine.map(relative), run);
+  return { ok: failed.length === 0 && !rest.trouble, ...rest, failed, files: { all: all.map(relative), ran } };
 }
 
 /** Files and tests that took over a second, the slowest first. */
 function slow(report) {
   const over = (list) => list.filter((entry) => entry.seconds > 1).sort((a, b) => b.seconds - a.seconds);
-  const seconds = (ms) => Math.round((ms ?? 0) / 100) / 10;
   return {
-    slowFiles: over(report.testResults.map((file) => ({ file: relative(file.name), seconds: seconds(file.endTime - file.startTime) }))),
-    slowTests: over(
-      report.testResults.flatMap((file) =>
-        file.assertionResults.map((test) => ({ file: relative(file.name), name: test.fullName, seconds: seconds(test.duration) })),
-      ),
-    ),
+    slowFiles: over(report.files.map(({ file, seconds }) => ({ file: relative(file), seconds }))),
+    slowTests: over(report.files.flatMap(({ file, tests }) => tests.map(({ name, seconds }) => ({ file: relative(file), name, seconds })))),
   };
 }
 
-function capture(cwd, args) {
-  const done = spawnSync(path.join(cwd, 'node_modules/.bin/vitest'), args, { cwd, encoding: 'utf8', maxBuffer: 1 << 26 });
-  return { code: done.status, out: done.stdout };
-}
-
-function quietly(program, args, cwd) {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-ci-')), 'output.log');
+function quietly(program, args, cwd, env = {}) {
+  const file = path.join(scratch, 'output.log');
   const out = fs.openSync(file, 'w');
-  const done = spawnSync(program, args, { cwd, stdio: ['ignore', out, out] });
+  const { status } = spawnSync(program, args, { cwd, stdio: ['ignore', out, out], env: { ...process.env, ...env } });
   fs.closeSync(out);
-  return { code: done.status ?? 1, log: fs.readFileSync(file, 'utf8') };
+  return { code: status ?? 1, output: fs.readFileSync(file, 'utf8') };
 }
 
 function relative(file) {
   return path.relative(root, file);
 }
 
-function report(result) {
-  const count = result.tests === undefined ? '' : `, ${result.tests} tests in ${result.files.ran.length} files`;
+function print(result) {
+  const count = result.files ? `, ${result.tests} tests in ${result.files.ran.length} files` : '';
   console.log(`${result.ok ? 'passed' : 'FAILED'}: ${result.part}${count}, ${result.seconds} s`);
   if (result.trouble) console.log(`  ${result.trouble}`);
   for (const line of result.details ?? []) console.log(`  ${line}`);
-  for (const test of result.failed ?? []) console.log(`  failed: ${test.where} ${test.name}\n    ${test.message}`);
-  for (const test of result.secondTry ?? []) console.log(`  passed on the second try: ${test.where} ${test.name}\n    ${test.message}`);
+  for (const fault of result.failed ?? []) console.log(`  failed: ${fault.where} ${fault.name}\n    ${fault.message}`);
+  for (const fault of result.secondTry ?? []) console.log(`  passed on the second try: ${fault.where} ${fault.name}\n    ${fault.message}`);
   for (const { file, seconds } of (result.slowFiles ?? []).slice(0, 5)) console.log(`  ${seconds} s ${file}`);
 }

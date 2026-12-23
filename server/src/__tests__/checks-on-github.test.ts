@@ -1,0 +1,158 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+
+/* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const { decide, faults, share, shortText, withSecondTry } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+
+const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
+const everything = () => [passed('types'), passed('build'), passed('web', ['w']), passed('packages/shared', ['p']), passed('server:1/2', ['a', 'b'])];
+const fault = (file: string, name = 'does it') => ({ file, where: `${file}:1`, name, message: 'no' });
+
+describe('the shares of a package', () => {
+  const files = Array.from({ length: 23 }, (_, i) => ({ file: `f${i}`, size: (i * 37) % 90 }));
+
+  it('hold every test file exactly once, however many there are', () => {
+    for (const count of [1, 2, 3, 7, 30]) {
+      const all = Array.from({ length: count }, (_, i) => share(files, i + 1, count)).flat();
+      expect(all.sort()).toEqual(files.map(({ file }) => file).sort());
+    }
+  });
+
+  it('are the same on every machine, whatever order the files are listed in', () => {
+    expect(share([...files].reverse(), 2, 3)).toEqual(share(files, 2, 3));
+  });
+
+  it('carry about the same load', () => {
+    const load = (index: number) => files.filter(({ file }) => share(files, index, 3).includes(file)).reduce((sum, { size }) => sum + size, 0);
+    expect(Math.max(load(1), load(2), load(3)) - Math.min(load(1), load(2), load(3))).toBeLessThan(90);
+  });
+});
+
+describe('the answer for a commit', () => {
+  it('is a pass when every part passed and every test file ran', () => {
+    expect(decide(everything())).toMatchObject({ ok: true, line: '4 tests passed, types and build fine' });
+  });
+
+  it.each(['types', 'build', 'web', 'packages/shared', 'server:1/2'])('is a failure when %s never reported', (part) => {
+    const answer = decide(everything().filter((result) => result.part !== part));
+    expect(answer.ok).toBe(false);
+    expect(answer.trouble).toEqual([`${part.split(':')[0]}: did not finish`]);
+  });
+
+  it('is a failure when no part reported', () => {
+    expect(decide([]).ok).toBe(false);
+  });
+
+  it('is a failure when one share of the server tests is missing', () => {
+    const half = { part: 'server:1/2', ok: true, tests: 1, files: { all: ['a', 'b', 'c'], ran: ['a'] } };
+    const answer = decide([...everything().slice(0, 4), half]);
+    expect(answer).toMatchObject({ ok: false, trouble: ['server: 2 of 3 test files did not run'] });
+  });
+
+  it('names the first failing test in the status and all of them in the list', () => {
+    const failed = [fault('b', 'keeps the draft'), fault('b', 'sends it once')];
+    const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a', 'b']), ok: false, failed }]);
+    expect(answer).toMatchObject({ ok: false, line: '2 tests failed: keeps the draft', failed });
+  });
+
+  it('says what broke when the types or the build fail', () => {
+    const answer = decide([{ part: 'types', ok: false, trouble: 'pnpm typecheck failed' }, ...everything().slice(1)]);
+    expect(answer).toMatchObject({ ok: false, line: 'types: pnpm typecheck failed' });
+  });
+
+  it('is a failure when a part failed and gave no reason', () => {
+    expect(decide([{ part: 'types', ok: false }, ...everything().slice(1)])).toMatchObject({ ok: false, trouble: ['types: failed without a reason'] });
+  });
+
+  it('stays a pass and counts the tests that needed a second try', () => {
+    const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a']), secondTry: [fault('a')] }]);
+    expect(answer).toMatchObject({ ok: true, line: '3 tests passed, types and build fine; 1 passed on the second try', secondTry: [fault('a')] });
+  });
+
+  it('fits in a commit status', () => {
+    const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a']), ok: false, failed: [fault('a', 'x'.repeat(300))] }]);
+    expect(answer.line).toHaveLength(140);
+  });
+});
+
+describe('a second try', () => {
+  it('runs only the failing files again, alone, and keeps the names of what passed then', () => {
+    const run = vi.fn().mockReturnValueOnce({ faults: [fault('b', 'one'), fault('b', 'two')], tests: 9 }).mockReturnValueOnce({ faults: [fault('b', 'two')], tests: 2 });
+    expect(withSecondTry(['a', 'b', 'c'], run)).toEqual({ faults: [fault('b', 'two')], trouble: undefined, secondTry: [fault('b', 'one')], tests: 9 });
+    expect(run.mock.calls).toEqual([[['a', 'b', 'c'], false], [['b'], true]]);
+  });
+
+  it('is not needed when nothing failed', () => {
+    const run = vi.fn().mockReturnValue({ faults: [], tests: 9 });
+    expect(withSecondTry(['a'], run)).toEqual({ faults: [], secondTry: [], tests: 9 });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not given to more than six failing files', () => {
+    const seven = Array.from({ length: 7 }, (_, i) => fault(`f${i}`));
+    const run = vi.fn().mockReturnValue({ faults: seven });
+    expect(withSecondTry(['a'], run).faults).toHaveLength(7);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not given when the tests could not run, and counts as failed when it cannot run itself', () => {
+    const broken = vi.fn().mockReturnValue({ faults: [], trouble: 'no report' });
+    expect(withSecondTry(['a'], broken).trouble).toBe('no report');
+    expect(broken).toHaveBeenCalledTimes(1);
+    const later = vi.fn().mockReturnValueOnce({ faults: [fault('a')] }).mockReturnValueOnce({ faults: [], trouble: 'no report' });
+    expect(withSecondTry(['a'], later)).toMatchObject({ trouble: 'no report', secondTry: [] });
+  });
+});
+
+describe('what went wrong in a test run', () => {
+  const file = '/work/dusk/server/src/a.test.ts';
+  const entry = (more: object) => ({ files: [{ file, passed: false, seconds: 1, tests: [], setup: [], ...more }], stray: [] });
+
+  it('names a failing test with its line, and no folder of the machine', () => {
+    const error = { message: 'expected 1 to be 2', stack: `Error: expected 1 to be 2\n    at lib.js:3:1\n    at ${file}:41:7` };
+    expect(faults(entry({ tests: [{ name: 'sums > adds', state: 'failed', ...error }, { name: 'fine', state: 'passed' }] }), '/work/dusk')).toEqual([
+      { file: 'server/src/a.test.ts', where: 'server/src/a.test.ts:41', name: 'sums > adds', message: 'expected 1 to be 2' },
+    ]);
+  });
+
+  it('covers a test that never ended, cleanup, a file that did not load, and an error outside any test', () => {
+    const names = (report: object) => faults(report, '/work/dusk').map(({ name, message }: { name: string; message: string }) => `${name}: ${message}`);
+    expect(names(entry({ tests: [{ name: 'waits', state: 'pending' }] }))).toEqual(['waits: never ended']);
+    expect(names(entry({ setup: [{ name: 'sums', message: 'boom', stack: '' }] }))).toEqual(['sums (setup or cleanup): boom']);
+    expect(names(entry({ setup: [{ name: '', message: 'Cannot find x', stack: '' }] }))).toEqual(['(the whole file): Cannot find x']);
+    expect(names(entry({}))).toEqual(['(the whole file): failed without a message']);
+    expect(names({ files: [], stray: [{ file, message: 'nobody caught this', stack: '' }] })).toEqual(['(outside any test): nobody caught this']);
+  });
+
+  it('is one short line', () => {
+    expect(shortText('\u001b[31mfirst\u001b[39m in /work/dusk/web/a.ts\nsecond', '/work/dusk')).toBe('first in web/a.ts');
+    expect(shortText('y'.repeat(500), '/work/dusk')).toHaveLength(200);
+  });
+});
+
+const workflowFolder = path.join(root, '.github/workflows');
+describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repository', () => {
+  const names = fs.existsSync(workflowFolder) ? fs.readdirSync(workflowFolder) : [];
+  const workflows = names.map((name) => [name, fs.readFileSync(path.join(workflowFolder, name), 'utf8').replace(/(^|\s)#.*$/gm, '')]);
+
+  it.each(workflows)('%s uses only GitHub\'s own actions, each at a full commit hash', (_name, text) => {
+    const uses = [...text.matchAll(/^[ -]*uses:\s*(\S+)/gm)].map((match) => match[1]);
+    expect(uses.length).toBeGreaterThan(0);
+    for (const action of uses) expect(action).toMatch(/^actions\/[\w./-]+@[0-9a-f]{40}$/);
+  });
+
+  it.each(workflows)('%s holds no secret and never runs a fork\'s code with our rights', (_name, text) => {
+    expect(text).not.toMatch(/\bsecrets\b|pull_request_target|workflow_run|issue_comment/);
+  });
+
+  it.each(workflows)('%s starts from no permissions and gives every job a time limit', (_name, text) => {
+    expect(text).toMatch(/^permissions: \{\}$/m);
+    const jobs = text.slice(text.search(/^jobs:$/m)).split(/^ {2}(?=[\w-]+:$)/m).slice(1);
+    expect(jobs.length).toBeGreaterThan(0);
+    for (const job of jobs) expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
+  });
+});

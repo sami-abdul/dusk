@@ -1,13 +1,15 @@
 /*
- * The rules behind the answer GitHub's machines give for a commit. No input or output in here, so the
- * tests in server/src/__tests__/tests-on-github.test.ts can try every case.
+ * The rules behind the answer GitHub's machines give for a commit. No files, no processes and no
+ * network in here, so server/src/__tests__/checks-on-github.test.ts can try every case.
  */
 
-/** The parts every commit needs. A package may come in shares, such as `server:1/4`. */
+/** What every commit needs. A package may come in shares, such as `server:1/2`. */
 export const PACKAGES = ['packages/shared', 'server', 'web'];
 export const COMMANDS = ['types', 'build'];
 
-/** A commit status takes 140 characters. */
+/** More failing files than this is a real fault, not a slow machine. They are not run again. */
+const SECOND_TRY_LIMIT = 6;
+/** What GitHub takes for the text of a commit status. */
 const STATUS_LENGTH = 140;
 
 /**
@@ -25,62 +27,71 @@ export function share(files, index, count) {
   return shares[index - 1].files;
 }
 
-/** One line without colours, without the folders of the machine, and cut to a length. */
+/** The first line of a text without colours, without the folder of the checkout, and cut to a length. */
 export function shortText(text, root, length = 200) {
   const line = String(text)
-    // eslint-disable-next-line no-control-regex
     .replace(/\u001b\[[0-9;]*m/g, '')
-    .split('\n')[0]
     .replaceAll(`${root}/`, '')
-    .trim();
+    .trim()
+    .split('\n')[0];
   return line.length > length ? `${line.slice(0, length - 1)}…` : line;
 }
 
-/** The failing tests in vitest's JSON report. A file that did not load counts as one failing test. */
-export function brokenTests(report, root) {
+/**
+ * Everything that went wrong in a report of reporter.mjs, one entry for each: tests that failed or
+ * never ended, setup and cleanup, files that did not load, and errors thrown outside any test.
+ */
+export function faults(report, root) {
   const found = [];
-  for (const file of report.testResults) {
-    const name = file.name.replace(`${root}/`, '');
-    const failed = file.assertionResults.filter((test) => test.status === 'failed');
-    for (const test of failed) {
-      const text = test.failureMessages[0] ?? '';
-      const line = text.match(new RegExp(`${escape(file.name)}:(\\d+)`))?.[1];
-      found.push({ file: name, where: line ? `${name}:${line}` : name, name: test.fullName, message: shortText(text, root) });
+  const add = (file, name, { message, stack }) => {
+    const line = stack?.split(`${file}:`)[1]?.match(/^\d+/)?.[0];
+    const short = file.replace(`${root}/`, '');
+    found.push({ file: short, where: line ? `${short}:${line}` : short, name, message: shortText(message || 'no message', root) });
+  };
+  for (const { file, passed, tests, setup } of report.files) {
+    const before = found.length;
+    for (const test of tests) {
+      if (test.state === 'failed') add(file, test.name, test);
+      if (test.state === 'pending') add(file, test.name, { message: 'never ended' });
     }
-    if (failed.length === 0 && file.status !== 'passed') {
-      found.push({ file: name, where: name, name: '(the whole file)', message: shortText(file.message, root) });
-    }
+    for (const suite of setup) add(file, suite.name ? `${suite.name} (setup or cleanup)` : '(the whole file)', suite);
+    if (!passed && found.length === before) add(file, '(the whole file)', { message: 'failed without a message' });
   }
+  for (const error of report.stray) add(error.file ?? '(unknown file)', '(outside any test)', error);
   return found;
 }
 
-function escape(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Why vitest failed although every test passed: an error thrown outside any test. */
-export function strayError(log, root) {
-  const after = log.slice(Math.max(0, log.indexOf('Unhandled')));
-  const error = after.match(/^\s*\w*Error: .*$/m)?.[0];
-  const file = after.match(/originated in "([^"]+)"/)?.[1];
-  const what = error ? shortText(error, root) : 'vitest gave no reason';
-  return `every test passed, but the run failed: ${what}${file ? ` (while ${file} ran)` : ''}`;
+/**
+ * Runs test files, then the ones with a fault once more, one at a time: some tests have a time limit,
+ * and a slow machine misses it. What fails twice has failed.
+ *
+ * `run(files, alone)` returns `{ faults, trouble, ... }`. `trouble` means the tests could not be run at
+ * all, or ended badly without naming a file, so there is nothing to try again.
+ */
+export function withSecondTry(files, run) {
+  const first = run(files, false);
+  const again = [...new Set(first.faults.map((fault) => fault.file))];
+  if (first.trouble || again.length === 0 || again.length > SECOND_TRY_LIMIT) return { ...first, secondTry: [] };
+  const second = run(again, true);
+  const same = (a) => (b) => a.file === b.file && a.name === b.name;
+  return {
+    ...first,
+    faults: second.faults,
+    trouble: second.trouble,
+    secondTry: second.trouble ? [] : first.faults.filter((fault) => !second.faults.some(same(fault))),
+  };
 }
 
 /**
- * The answer for one commit. It is a pass only when every part is there, every part passed and every
- * test file ran. Anything missing is a failure.
+ * The answer for one commit, from the results of run-part.mjs. It is a pass only when every part is
+ * there, every part passed and every test file ran. Anything missing is a failure.
  */
 export function decide(results) {
-  const trouble = [];
-  const failed = [];
-  const secondTry = [];
-  let tests = 0;
+  const failed = results.flatMap((result) => result.failed ?? []);
+  const secondTry = results.flatMap((result) => result.secondTry ?? []);
+  const tests = results.reduce((sum, result) => sum + (result.tests ?? 0), 0);
+  const trouble = results.filter((result) => result.trouble).map((result) => `${result.part}: ${result.trouble}`);
   for (const result of results) {
-    if (result.trouble) trouble.push(`${result.part}: ${result.trouble}`);
-    failed.push(...(result.failed ?? []));
-    secondTry.push(...(result.secondTry ?? []));
-    tests += result.tests ?? 0;
     if (!result.ok && !result.trouble && !result.failed?.length) trouble.push(`${result.part}: failed without a reason`);
   }
   for (const name of COMMANDS) {
@@ -95,18 +106,19 @@ export function decide(results) {
     else if (missing.length > 0) trouble.push(`${name}: ${missing.length} of ${all.size} test files did not run`);
   }
   const ok = trouble.length === 0 && failed.length === 0;
-  return { ok, line: line({ ok, trouble, failed, secondTry, tests }), trouble, failed, secondTry, tests };
+  return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, failed, secondTry, tests };
 }
 
-function line({ ok, trouble, failed, secondTry, tests }) {
-  const some = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
-  const cut = (text) => (text.length > STATUS_LENGTH ? `${text.slice(0, STATUS_LENGTH - 1)}…` : text);
-  if (ok) {
-    const again = secondTry.length > 0 ? `, ${secondTry.length} on the second try` : '';
-    return cut(`${some(tests, 'test')} passed${again}, types and build fine`);
-  }
+function statusLine({ ok, trouble, failed, secondTry, tests }) {
+  const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
   const parts = [];
-  if (failed.length > 0) parts.push(`${some(failed.length, 'test')} failed: ${failed[0].name}`);
-  parts.push(...trouble);
-  return cut(parts.join('; '));
+  if (ok) {
+    parts.push(`${count(tests, 'test')} passed, types and build fine`);
+    if (secondTry.length > 0) parts.push(`${secondTry.length} passed on the second try`);
+  } else {
+    parts.push(...trouble);
+    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${failed[0].name}`);
+  }
+  const line = parts.join('; ');
+  return line.length > STATUS_LENGTH ? `${line.slice(0, STATUS_LENGTH - 1)}…` : line;
 }
