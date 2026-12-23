@@ -1,89 +1,95 @@
-import type { WhatsAppChat, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
+import type { FullDiskAccessHelp, WhatsAppChat, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { ROWS_AT_ONCE } from '../ChatPicker';
+import { WhatsAppConnectPanel } from '../WhatsAppConnectPanel';
 
 const base: WhatsAppStatusResponse = {
-  state: 'not_connected',
-  message: 'Connect to let the app read the WhatsApp chats you choose on this Mac.',
-  connected: false,
-  connectedAt: null,
-  selection: { allChats: false, chatIds: [] },
-  fullDiskAccess: null,
-  missing: [],
-  lastReadAt: null,
+  state: 'not_connected', connected: false, connectedAt: null, selection: { allChats: false, chatIds: [] },
+  fullDiskAccess: null, missing: [], lastReadAt: null,
 };
+const terminal: FullDiskAccessHelp = {
+  name: 'Terminal', path: '/System/Applications/Utilities/Terminal.app', kind: 'app', settingsUrl: 'x-apple.systempreferences:test', confirms: false, unlisted: false,
+};
+const chat = (id: string, name: string, patch: Partial<WhatsAppChat> = {}): WhatsAppChat =>
+  ({ id, name, alias: null, kind: 'person', lastMessageAt: null, archived: false, ...patch });
 
-const render = (status: WhatsAppStatusResponse, chats: WhatsAppChat[] | null = null) =>
+const render = (status: Partial<WhatsAppStatusResponse>, chats: WhatsAppChat[] | null = null, here = true) =>
   renderToStaticMarkup(
     <FluidProvider>
-      <WhatsAppConnectPanel initialStatus={status} initialChats={chats} />
+      <WhatsAppConnectPanel initial={{ status: { ...base, ...status }, chats }} here={here} />
     </FluidProvider>
   );
+const button = (html: string, attr: string) => new RegExp(`<button[^>]*${attr}[^>]*>`).exec(html)?.[0] ?? null;
 
 describe('WhatsAppConnectPanel', () => {
-  it('says it needs the Mac on another system, with nothing to press', () => {
-    const html = render({ ...base, state: 'not_mac', message: 'WhatsApp works only when the app runs on the Mac.' });
-    expect(html).toContain('data-state="not_mac"');
-    expect(html).toContain('WhatsApp works only when the app runs on the Mac.');
-    expect(html).not.toContain('data-whatsapp-connect');
+  it('has nothing to press on a computer that is no Mac', () => {
+    const html = render({ state: 'not_mac' });
+    expect(html).toContain('Run Dusk on the Mac where you use WhatsApp, and connect it there.');
+    expect(html).not.toContain('<button');
   });
 
   it('asks before reading anything', () => {
-    const html = render(base);
-    expect(html).toContain('data-whatsapp-connect');
-    expect(html).toContain('Connect WhatsApp');
+    const html = render({});
+    expect(button(html, 'data-whatsapp-connect')).not.toBeNull();
     expect(html).not.toContain('data-whatsapp-picker');
+    expect(html).not.toContain('Disconnect WhatsApp');
   });
 
-  it('lists the Full Disk Access steps with a link to the settings', () => {
-    const html = render({
-      ...base,
-      state: 'needs_full_disk_access',
-      connected: true,
-      fullDiskAccess: {
-        appName: 'Terminal',
-        executablePath: '/opt/node/bin/node',
-        settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
-        steps: ['Open System Settings.', 'Turn on Terminal.'],
-      },
-    });
-    expect(html).toContain('data-whatsapp-fda');
-    expect(html).toContain('href="x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"');
-    expect(html).toContain('<li>Turn on Terminal.</li>');
-    expect(html).toContain('Try again');
-    // The user already connected, so they can withdraw it before the read ever works.
+  it('shows one card for each step, with the first one current and the others in order', () => {
+    const html = render({ state: 'needs_full_disk_access', connected: true, fullDiskAccess: terminal });
+    expect([...html.matchAll(/data-whatsapp-step="(\w+)" data-state="(\w+)"/g)].map(([, id, place]) => `${id} ${place}`)).toEqual(
+      ['copy current', 'open next', 'add next', 'switch next', 'back next']
+    );
+    expect(html.match(/aria-current="step"/g)).toHaveLength(1);
+    expect(html).toContain('href="x-apple.systempreferences:test"');
+    expect(html).toContain(terminal.path);
+    expect(html).toContain('aria-label="The row of Terminal in the list, with its switch on"');
+    // Connected already, so it can be undone before the first read ever worked.
     expect(html).toContain('Disconnect WhatsApp');
   });
 
-  it('shows the chat picker with select all, groups and archived chats', () => {
-    const chats: WhatsAppChat[] = [
-      { id: '1@s.whatsapp.net', name: 'Alex Example', kind: 'person', lastMessageAt: '2026-12-20T11:55:00Z', archived: false },
-      { id: '2@g.us', name: 'Launch crew', kind: 'group', lastMessageAt: null, archived: false },
-      { id: '3@s.whatsapp.net', name: 'Old Friend', kind: 'person', lastMessageAt: null, archived: true },
-    ];
+  it('links nowhere on this device when the Mac is another one', () => {
+    const html = render({ state: 'needs_full_disk_access', connected: true, fullDiskAccess: terminal }, null, false);
+    expect(html).not.toContain('x-apple.systempreferences');
+    expect(html).toContain(terminal.path);
+    expect(render({ state: 'not_opened', connected: true }, null, false)).not.toContain('whatsapp://');
+  });
+
+  it('shows the question of macOS with the program it names', () => {
+    const html = render({ state: 'asking', connected: true, fullDiskAccess: { ...terminal, name: 'node', kind: 'program' } });
+    expect(html).toContain('“node” would like to access data from other apps.');
+  });
+
+  it('lists people, groups and archived chats, and marks a name they gave themselves', () => {
     const html = render(
-      { ...base, state: 'ready', connected: true, selection: { allChats: false, chatIds: ['2@g.us'] } },
-      chats
+      { state: 'ready', connected: true, selection: { allChats: false, chatIds: ['2@g.us'] } },
+      [
+        chat('1@s.whatsapp.net', '+49 1700 000001', { alias: '~Dana', lastMessageAt: '2026-12-20T11:55:00Z' }),
+        chat('2@g.us', 'Launch crew', { kind: 'group' }), chat('3@s.whatsapp.net', 'Lee Park', { archived: true }),
+      ]
     );
-    expect(html).toContain('data-whatsapp-picker');
-    expect(html).toContain('All chats, including new ones');
     expect(html).toContain('1 of 3 chosen');
-    expect(html).toContain('data-whatsapp-chat="2@g.us"');
+    expect(html).toContain('~Dana');
     expect(html).toContain('>Group<');
     expect(html).toContain('>Archived<');
-    expect(html).toContain('Disconnect WhatsApp');
     // Nothing changed yet, so there is nothing to save.
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-whatsapp-save/);
+    expect(button(html, 'data-whatsapp-save')).toContain('disabled=""');
+    // The list is one Tab stop: only one of its boxes is in the order.
+    expect(html.match(/<li><label[^>]*><input type="checkbox" tabindex="0"/gi)).toHaveLength(1);
   });
 
   it('counts every chat when all are chosen', () => {
-    const chats: WhatsAppChat[] = [
-      { id: '1@s.whatsapp.net', name: 'A', kind: 'person', lastMessageAt: null, archived: false },
-      { id: '2@s.whatsapp.net', name: 'B', kind: 'person', lastMessageAt: null, archived: false },
-    ];
-    const html = render({ ...base, state: 'ready', connected: true, selection: { allChats: true, chatIds: [] } }, chats);
+    const html = render({ state: 'ready', connected: true, selection: { allChats: true, chatIds: [] } }, [chat('1@g.us', 'A'), chat('2@g.us', 'B')]);
     expect(html).toContain('2 of 2 chosen');
+    expect(html).toContain('New chats are read too.');
+  });
+
+  it('draws a part of a very long list, and counts all of it', () => {
+    const many = Array.from({ length: 5_000 }, (_, n) => chat(`${n}@g.us`, `Group ${n}`));
+    const html = render({ state: 'ready', connected: true, selection: { allChats: false, chatIds: ['4999@g.us'] } }, many);
+    expect(html.match(/data-whatsapp-chat=/g)).toHaveLength(ROWS_AT_ONCE);
+    expect(html).toContain('1 of 5,000 chosen');
   });
 });

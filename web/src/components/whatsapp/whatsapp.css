@@ -1,0 +1,141 @@
+/* WhatsApp on the Mac: the steps, the drawings of what macOS shows, and the list of chats. The same
+   panel stands in a narrow row of setup and across Settings, so it lays itself out by its own width. */
+.wa { container: wa / inline-size; display: grid; gap: 12px; text-align: left; }
+.wa-head { display: grid; gap: 4px; }
+.wa-head h3 { margin: 0; font-size: 13.5px; line-height: 19px; font-weight: 600; color: var(--ink); text-wrap: balance; }
+/* It takes the keyboard only so a screen reader goes on there. It is no control. */
+.wa .wa-head h3:focus, .wa .wa-head h3:focus-visible { outline: none; }
+.wa p { margin: 0; max-width: 64ch; font-size: 12.5px; line-height: 18px; color: var(--ink-secondary); text-wrap: pretty; }
+.wa strong { font-weight: 600; color: var(--ink); }
+.wa .wa-problem { color: var(--u-high-ink); }
+.wa .wa-problem strong { color: inherit; }
+.wa-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* In setup the panel opens under the row it belongs to. */
+.wa-in-row { margin-top: 9px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+
+/* The steps */
+.wa-steps { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.wa-step {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 6px 10px;
+  padding: 10px 12px 11px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  scroll-margin: 8px;
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+.wa-step > * { grid-column: 2; min-width: 0; }
+.wa-step > .wa-num { grid-column: 1; grid-row: 1; }
+.wa-step[data-state="current"] {
+  background: var(--surface-raised);
+  border-color: color-mix(in oklab, var(--brand) 45%, transparent);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.wa-num {
+  display: grid; place-items: center; width: 22px; height: 22px; border-radius: 99px;
+  background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink-secondary);
+  font-size: 11.5px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.wa-step[data-state="current"] .wa-num { background: var(--brand); color: var(--on-brand); }
+.wa-step[data-state="done"] .wa-num { background: var(--ok-soft); color: var(--ok-ink); }
+.wa-num svg { width: 13px; height: 13px; }
+.wa-step-title { margin: 0; font-size: 13px; line-height: 22px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.wa-step-text { display: grid; gap: 4px; }
+.wa-path {
+  display: block; padding: 5px 8px; border-radius: 7px; background: var(--surface-subtle); border: 1px solid var(--hairline);
+  font-family: var(--font-mono); font-size: 11.5px; line-height: 16px; color: var(--ink); overflow-wrap: anywhere; user-select: all;
+}
+.wa-step:not([data-state="current"]) .wa-path { background: var(--surface); }
+.wa-act { display: grid; justify-items: start; gap: 7px; }
+
+/* A done step is one line, and keeps its button for when it is needed again. */
+.wa-step[data-state="done"] { grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; padding-block: 2px; background: transparent; border-color: transparent; }
+.wa-step[data-state="done"] .wa-step-title { font-weight: 500; color: var(--ink-secondary); }
+.wa-step[data-state="done"] .wa-act { grid-column: 3; grid-row: 1; }
+
+.wa .wa-live { display: flex; align-items: baseline; gap: 8px; }
+.wa-live::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 99px; background: var(--ink-muted); }
+.wa-live[data-on]::before { background: var(--brand); }
+
+/* What macOS shows. Its blue is the system's own, in both themes. */
+.wa-mac {
+  --mac-blue: #0A7AFF;
+  display: grid; width: 100%; max-width: 250px; padding: 5px; border: 1px solid var(--hairline-strong); border-radius: 9px;
+  background: var(--surface); color: var(--ink); font-size: 11.5px; line-height: 16px; user-select: none; overflow: hidden;
+}
+.wa-mac-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 7px; border-radius: 6px; }
+.wa-mac-row[data-other] { opacity: 0.5; }
+.wa-mac-row[data-mark] { background: var(--brand-soft); }
+.wa-mac-name { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wa-mac-line { flex: 1; }
+.wa-mac-line::before { content: ""; display: block; width: 56%; height: 5px; border-radius: 99px; background: var(--hairline-strong); }
+.wa-mac-icon { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 5px; background: var(--hairline-strong); color: var(--ink); font-size: 10px; line-height: 1; font-weight: 700; }
+.wa-mac-icon svg { width: 12px; height: 12px; }
+.wa-mac-icon[data-kind] { background: #17181B; color: #F4F5F7; }
+.wa-mac-icon[data-kind="program"] { place-items: start; padding: 3px 2px; border-radius: 3px; color: #6BE58A; font-family: var(--font-mono); font-size: 6.5px; font-weight: 500; }
+.wa-mac-switch { position: relative; flex: none; width: 24px; height: 14px; border-radius: 99px; background: var(--hairline-strong); }
+.wa-mac-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 99px; background: #fff; }
+.wa-mac-switch[data-on] { background: var(--mac-blue); }
+.wa-mac-switch[data-on]::after { left: 12px; }
+.wa-mac-bar { display: flex; gap: 2px; padding: 4px 5px 0; margin-top: 3px; border-top: 1px solid var(--hairline); }
+.wa-mac-tool { display: grid; place-items: center; width: 20px; height: 18px; border-radius: 5px; color: var(--ink-muted); }
+.wa-mac-tool svg { width: 12px; height: 12px; }
+.wa-mac-tool[data-mark] { color: var(--ink); box-shadow: 0 0 0 2px var(--brand); }
+.wa-mac[data-dialog] { justify-items: center; gap: 9px; padding: 13px 14px; text-align: center; }
+.wa-mac[data-dialog] .wa-mac-icon { width: 30px; height: 30px; border-radius: 8px; font-size: 14px; }
+.wa-mac[data-dialog] .wa-mac-icon svg { width: 19px; height: 19px; }
+.wa-mac[data-dialog] .wa-mac-icon[data-kind="program"] { padding: 5px 4px; border-radius: 4px; font-size: 9px; }
+.wa-mac-text { font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
+.wa-mac-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; }
+.wa-mac-button { padding: 3px 10px; border-radius: 6px; background: var(--hairline-strong); font-weight: 500; }
+.wa-mac-button[data-blue] { background: var(--mac-blue); color: #fff; opacity: 0.55; }
+.wa-mac-button[data-mark] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--brand); }
+
+/* The chats */
+.wa-picker { display: grid; gap: 8px; }
+.wa-picker input[type="checkbox"] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--brand); cursor: pointer; }
+.wa-all { display: flex; align-items: flex-start; gap: 10px; padding: 4px 0; font-size: 12.5px; line-height: 18px; color: var(--ink); cursor: pointer; }
+.wa-all input { margin-top: 2px; }
+.wa-all > span { display: grid; }
+.wa-all > span > span { font-size: 12px; line-height: 16px; color: var(--ink-tertiary); }
+.wa-search {
+  width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 9px;
+  background: var(--surface-raised); color: var(--ink); font-size: 12.5px;
+}
+.wa-search::placeholder { color: var(--ink-tertiary); opacity: 1; }
+.wa-count { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; font-size: 12px; line-height: 16px; color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
+.wa-list { position: relative; display: block; max-height: 288px; margin: 0; padding: 0; list-style: none; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--hairline-strong) transparent; }
+.wa-list > li + li { border-top: 1px solid var(--hairline); }
+.wa-chat { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 12px; font-size: 12.5px; line-height: 18px; color: var(--ink); cursor: pointer; }
+.wa-chat:hover { background: var(--hover); }
+.wa-chat-name { display: flex; flex: 1; gap: 7px; min-width: 0; }
+.wa-chat-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wa-chat-name > .wa-chat-alias { flex: 0 100 auto; color: var(--ink-tertiary); }
+.wa-chat-note { flex: none; font-size: 11px; line-height: 14px; color: var(--ink-tertiary); }
+.wa-more { display: grid; place-items: center; padding: 4px; }
+.wa-none { display: grid; justify-items: start; gap: 8px; padding: 12px; border: 1px solid var(--hairline); border-radius: 12px; }
+.wa-save { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.wa-leave { display: grid; justify-items: start; gap: 8px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+.wa-leave > button { margin-left: -8px; }
+
+.wa :is(input, .wa-path):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* With room, a drawing stands beside the words it belongs to. */
+@container wa (min-width: 560px) {
+  .wa-step:not([data-state="done"]) { grid-template-columns: 22px minmax(0, 1fr) 250px; column-gap: 12px; padding-right: 14px; }
+  .wa-step > .wa-mac { grid-column: 3; grid-row: 1 / span 3; align-self: start; }
+  .wa-step:not(:has(> .wa-mac)) > :not(.wa-num) { grid-column: 2 / -1; }
+}
+@media (pointer: coarse) {
+  .wa button, .wa a[data-wa-go], .wa a[data-whatsapp-next] { min-height: 44px; }
+  .wa-chat, .wa-all { min-height: 44px; }
+  .wa-search { height: 44px; font-size: 16px; }
+  .wa-picker input[type="checkbox"] { width: 18px; height: 18px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wa-live[data-on]::before { animation: wa-live 1.6s ease-in-out infinite; }
+}
+@keyframes wa-live { 50% { opacity: 0.3; transform: scale(0.8); } }
