@@ -481,6 +481,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       mode,
       body.workspaceIds ?? []
     );
+    // Read again now, so the cards it already brought move to their new place.
+    if (isKnownConnectorId(id)) deps.onConnected?.(id);
     return { ok: true, connectorId: id, connectorKey, routing };
   });
 

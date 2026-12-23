@@ -18,6 +18,8 @@ import {
 } from '../connectors/index.js';
 import { linkedItemCard, signInAlertCard } from '../linked-accounts/cards.js';
 import { ruleMatchesCard } from '../services/preferences.js';
+import { accountsBench } from './fakes/bench.js';
+import { make } from './fakes/services.js';
 
 const SECRET = 'lin_api_SECRET_SHOULD_NEVER_LEAVE_1234567890';
 const tmpDirs: string[] = [];
@@ -397,6 +399,27 @@ describe('what came in from a connected tool', () => {
     await connect('linear', { method: 'api_key', values: { apiKey: SECRET } });
     await connect('github', { method: 'gh_cli' });
     expect(onConnected.mock.calls).toEqual([['linear'], ['github']]);
+  });
+
+  it('moves to the workspace the person picks for that account, without waiting for the next timed read', async () => {
+    const bench = await accountsBench();
+    try {
+      bench.services.github.review = [make.githubPull(7)];
+      await bench.connect('github');
+      const places = () => bench.store.listCards('open').map((card) => card.workspace);
+      expect(await bench.until(() => places().length === 1)).toBe(true);
+      const other = bench.config.workspaces.map((ws) => ws.id).find((id) => id !== places()[0])!;
+      const res = await bench.app.inject({
+        method: 'PATCH', url: '/api/connectors/github/routing', payload: { mode: 'selected', workspaceIds: [other] },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(await bench.until(() => places()[0] === other)).toBe(true);
+      expect(places()).toEqual([other]);
+    } finally {
+      await bench.close();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
 

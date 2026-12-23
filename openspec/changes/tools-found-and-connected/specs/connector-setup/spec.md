@@ -167,6 +167,10 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 - **WHEN** the person picks a workspace and Dusk does not store it
 - **THEN** the row says so and shows the workspace that still counts
 
+#### Scenario: Another workspace for what is already there
+- **WHEN** GitHub brought two review requests to one workspace and the person picks another one for it
+- **THEN** both cards move there with one read of GitHub that starts at once, not with the next timed one
+
 #### Scenario: Several workspaces chosen on an older version
 - **WHEN** an account goes to two workspaces and one hidden one
 - **THEN** the row names the two, counts the hidden one without naming it, and keeps them until the person picks another

@@ -721,6 +721,8 @@ export function AutomationSettingsView({
             size="compact"
             idPrefix="settings"
             aria-label="Settings sections"
+            // Without their icons the three fit beside each other on a phone.
+            className="max-sm:[&_svg]:hidden"
           >
             <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={SlidersHorizontal} data-settings-tab="general" />
             <TabsItem index={1} label="Connections" icon={Network} data-settings-tab="connections" />
