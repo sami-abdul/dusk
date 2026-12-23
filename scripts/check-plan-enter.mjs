@@ -6,9 +6,7 @@
 // a scan stubbed to list 2 or 8 of them, at 700 by 600, 390 by 844, 1280 by 860 and 700 by 320.
 // Usage: node scripts/check-plan-enter.mjs (after pnpm build).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { bootSyntheticApp, openBrowser, sleep } from './lib/synthetic-app.mjs';
+import { bootSyntheticApp, connectPlans, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
 const WIDE = { name: '1280x860', width: 1280, height: 860, scale: 1 };
 const SHORT = { name: '700x320', width: 700, height: 320, scale: 1 };
@@ -64,12 +62,7 @@ const FULLY_VISIBLE = `(el) => {
 }`;
 
 const synthetic = await bootSyntheticApp();
-fs.writeFileSync(path.join(synthetic.tmpRoot, 't3', 'userdata', 'settings.json'), JSON.stringify({
-  providerInstances: {
-    claudeAgent: { driver: 'claudeAgent', displayName: 'Claude', enabled: true },
-    codex: { driver: 'codex', displayName: 'Codex', enabled: true },
-  },
-}));
+connectPlans(synthetic);
 const browser = await openBrowser();
 const { cdp } = browser;
 await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: NO_WEBGL });
