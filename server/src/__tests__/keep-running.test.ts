@@ -16,7 +16,7 @@ afterEach(() => {
  * A scratch checkout and HOME, with fake `systemctl` and `launchctl` that only log their arguments,
  * so no real service manager is ever reached.
  */
-function scratch(built = true) {
+function scratch(built = true, waitSeconds = 30) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'keep-running-'));
   cleanup.push(dir);
   const checkout = path.join(dir, 'check out');
@@ -39,6 +39,11 @@ function scratch(built = true) {
   const loaded = path.join(dir, 'loaded');
   const bootoutFails = path.join(dir, 'bootout-fails');
   const printFails = path.join(dir, 'print-fails');
+  // A bootout answers with this code, and lets go of the label only after the number of `print`
+  // calls in `lingers`. A bootstrap answers "Input/output error" as often as `not-ready` says.
+  const bootoutCode = path.join(dir, 'bootout-code');
+  const lingers = path.join(dir, 'lingers');
+  const notReady = path.join(dir, 'not-ready');
   const padding = path.join(dir, 'padding');
   writeFileSync(padding, '\t\tSOME_ENVIRONMENT_VARIABLE => a value long enough to fill the pipe\n'.repeat(3000) + '}\n');
   const launchctl = path.join(bin, 'launchctl');
@@ -47,11 +52,15 @@ function scratch(built = true) {
     [
       '#!/bin/sh',
       `echo "launchctl $*" >> '${log}'`,
+      // Counts the number in a file down by one, and fails once it is used up or was never set.
+      'left() { [ -s "$1" ] && n=$(cat "$1") && [ "$n" -gt 0 ] && echo $((n - 1)) > "$1"; }',
+      `leaving='${path.join(dir, 'leaving')}'`,
+      `[ -e "$leaving" ] && ! left '${lingers}' && rm -f '${loaded}' "$leaving"`,
       'case "$1" in',
       // The real answer runs to several KB after the path line, so this one pads to about 200 KB.
       `  print) [ -e '${printFails}' ] && exit 5; [ -e '${loaded}' ] || exit 113; printf 'gui/501/x = {\\n\\tactive count = 1\\n\\tpath = %s\\n\\tstate = running\\n' "$(cat '${loaded}')"; cat '${padding}'; exit 0 ;;`,
-      `  bootout) [ -e '${bootoutFails}' ] && { echo 'Boot-out failed: 5: Input/output error' >&2; exit 5; }; rm -f '${loaded}'; exit 0 ;;`,
-      `  bootstrap) printf '%s' "$3" > '${loaded}'; exit 0 ;;`,
+      `  bootout) [ -e '${bootoutFails}' ] && { echo 'Boot-out failed: 5: Input/output error' >&2; exit 5; }; if [ -s '${lingers}' ]; then : > "$leaving"; else rm -f '${loaded}'; fi; exit "$(cat '${bootoutCode}' 2>/dev/null || echo 0)" ;;`,
+      `  bootstrap) left '${notReady}' && { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }; printf '%s' "$3" > '${loaded}'; exit 0 ;;`,
       'esac',
       'exit 0',
       '',
@@ -70,6 +79,7 @@ function scratch(built = true) {
           KEEP_RUNNING_OS: os,
           KEEP_RUNNING_SYSTEMCTL: path.join(bin, 'systemctl'),
           KEEP_RUNNING_LAUNCHCTL: path.join(bin, 'launchctl'),
+          KEEP_RUNNING_WAIT: String(waitSeconds),
         },
       });
       return { code: 0, out };
@@ -79,7 +89,7 @@ function scratch(built = true) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, run, runIn, calls, loaded, bootoutFails, printFails };
+  return { checkout, home, run, runIn, calls, loaded, bootoutFails, printFails, bootoutCode, lingers, notReady };
 }
 
 describe('Keeping Dusk running', () => {
@@ -168,6 +178,54 @@ describe('Keeping Dusk running', () => {
     const reinstalled = s.run('Darwin', 'install');
     expect(reinstalled.code).toBe(1);
     expect(reinstalled.out).toContain('could not stop');
+  });
+
+  it('installs right after a removal, while launchd is not ready for the same label', () => {
+    const s = scratch();
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    writeFileSync(s.lingers, '3');
+    expect(s.run('Darwin', 'uninstall').code).toBe(0);
+    expect(existsSync(s.loaded)).toBe(false);
+    writeFileSync(s.notReady, '2');
+    const installed = s.run('Darwin', 'install');
+    expect(installed.out).toContain('now runs as the launchd agent command-inbox');
+    expect(installed.code).toBe(0);
+    expect(s.calls().filter((c) => c.startsWith('launchctl bootstrap'))).toHaveLength(4);
+    expect(existsSync(s.loaded)).toBe(true);
+  });
+
+  it.each([
+    ['still stopping it', 36],
+    ['stopping it already', 37],
+    ['done with it', 3],
+  ])('goes on when launchd answers that it is %s', (_, code) => {
+    const s = scratch();
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    writeFileSync(s.bootoutCode, String(code));
+    writeFileSync(s.lingers, '2');
+    const installed = s.run('Darwin', 'install');
+    expect(installed.code, installed.out).toBe(0);
+    expect(s.run('Darwin', 'uninstall').out).toContain('Removed the command-inbox service');
+  });
+
+  it('says what launchd said, and what to do, when the job never loads', () => {
+    const s = scratch(true, 1);
+    writeFileSync(s.notReady, '99');
+    const installed = s.run('Darwin', 'install', '--name', 'dusk-test');
+    expect(installed.code).toBe(1);
+    expect(installed.out).toContain('Bootstrap failed: 5: Input/output error');
+    expect(installed.out).toContain('scripts/keep-running.sh install --name dusk-test');
+    expect(installed.out).not.toContain('now runs as');
+  });
+
+  it('keeps the plist when the job does not end in time', () => {
+    const s = scratch(true, 1);
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    writeFileSync(s.lingers, '99');
+    const removed = s.run('Darwin', 'uninstall');
+    expect(removed.code).toBe(1);
+    expect(removed.out).toContain('has not stopped');
+    expect(existsSync(path.join(s.home, 'Library', 'LaunchAgents', 'command-inbox.plist'))).toBe(true);
   });
 
   it('still owns its job when launchd says so at length, with $HOME spelled another way', () => {

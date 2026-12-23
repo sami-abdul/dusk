@@ -38,6 +38,7 @@ import {
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
@@ -595,6 +596,8 @@ export async function createApp(opts?: {
     env?: NodeJS.ProcessEnv;
     executablePath?: string;
   };
+  /** The process a restart from the page starts again. Tests replace parts of it. */
+  restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
 }) {
   const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
@@ -1634,6 +1637,8 @@ export async function createApp(opts?: {
     authRequired: Boolean(config.apiToken),
     capabilities: hostAdapters.capabilities(),
   }));
+
+  registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
   // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
   app.post('/api/auth/session', async (req, reply) => {
@@ -4611,6 +4616,9 @@ export async function createApp(opts?: {
   return { app, store, sync, config, environments };
 }
 
+/** How long the process may live on after an orderly close before it ends itself. */
+const STOP_LIMIT_MS = 3_000;
+
 export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   let closing = false;
   const shutdown = async () => {
@@ -4624,6 +4632,9 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
     } finally {
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
+      // Node.js ends only once every file open has returned, and macOS can hold one for as long as its
+      // own question about it stays on the screen. Everything is closed and stored by now.
+      setTimeout(() => process.kill(process.pid, 'SIGKILL'), STOP_LIMIT_MS).unref();
     }
   };
   process.on('SIGTERM', shutdown);

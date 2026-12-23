@@ -1,0 +1,187 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { BRAND } from '@dusk/shared/brand';
+import type { RestartStatusResponse } from '@dusk/shared/restart';
+import type { FastifyInstance } from 'fastify';
+import { isExecutableFile } from './config.js';
+
+/**
+ * Starts the program again from its own page.
+ *
+ * The server closes in order and then replaces itself with a new copy of the command it was started
+ * with. The process ID, the terminal and the environment stay, so this works the same from
+ * `pnpm start`, under launchd and under systemd, and a service manager never sees it end.
+ */
+
+/** How long an orderly close may take before the new copy starts anyway. */
+const CLOSE_LIMIT_MS = 10_000;
+
+/** The name `scripts/keep-running.sh` gives the service when no `--name` is passed. */
+const DEFAULT_SERVICE = 'command-inbox';
+
+/** The running process. Tests replace parts of it. */
+export interface RestartProcess {
+  platform: NodeJS.Platform;
+  pid: number;
+  ppid: number;
+  /** The Node.js program, with every symbolic link resolved. */
+  execPath: string;
+  execArgv: readonly string[];
+  /** The start file, then its arguments. */
+  argv: readonly string[];
+  env: NodeJS.ProcessEnv;
+  /** What Linux says about the systemd unit this process belongs to. Empty elsewhere. */
+  cgroup: string;
+  /** A parent talks to this process over a channel, as `tsx watch` and a test runner do. */
+  supervised: boolean;
+  execve?: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => never;
+}
+
+export interface RestarterOptions {
+  /** Closes the server in order. */
+  close: () => Promise<void>;
+  /** The folder the program runs from. */
+  root: string;
+  process?: Partial<RestartProcess>;
+  closeLimitMs?: number;
+}
+
+export interface Restarter {
+  status(): RestartStatusResponse;
+  /** Closes the server and starts the program again. It returns only when a stop came in between. */
+  restart(): Promise<void>;
+}
+
+function currentProcess(): RestartProcess {
+  let cgroup = '';
+  try {
+    cgroup = fs.readFileSync('/proc/self/cgroup', 'utf8');
+  } catch {
+    // Not Linux.
+  }
+  return {
+    platform: process.platform,
+    pid: process.pid,
+    ppid: process.ppid,
+    execPath: process.execPath,
+    execArgv: process.execArgv,
+    argv: process.argv.slice(1),
+    env: process.env,
+    cgroup,
+    supervised: typeof process.send === 'function',
+    execve: process.execve?.bind(process),
+  };
+}
+
+function realPath(file: string): string {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
+const quote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
+
+/** The service that keeps this process running, or `null` when it ends with its terminal. */
+function serviceOf(p: RestartProcess): { name: string; restart: string } | null {
+  if (p.env.SYSTEMD_EXEC_PID === String(p.pid)) {
+    const name = /([^/\n]+)\.service$/m.exec(p.cgroup)?.[1];
+    if (name) {
+      const manager = p.cgroup.includes('/user@') ? 'systemctl --user' : 'sudo systemctl';
+      return { name, restart: `${manager} restart ${quote(name)}` };
+    }
+  }
+  // launchd names the job. A program started from an app gets `0` or `application.<bundle ID>...`.
+  const label = p.env.XPC_SERVICE_NAME;
+  if (p.platform === 'darwin' && p.ppid === 1 && label && label !== '0' && !label.startsWith('application.')) {
+    return { name: label, restart: `launchctl kickstart -k gui/$(id -u)/${quote(label)}` };
+  }
+  return null;
+}
+
+export function createRestarter(options: RestarterOptions): Restarter {
+  const p: RestartProcess = { ...currentProcess(), ...options.process };
+  const { root, closeLimitMs = CLOSE_LIMIT_MS } = options;
+  const bootId = crypto.randomUUID();
+  const service = serviceOf(p);
+  const startFile = path.resolve(p.argv[0] ?? '');
+  // Only a start file of this checkout. A script that embeds the server must not be run again.
+  const ours = realPath(startFile).startsWith(path.join(realPath(root), 'server') + path.sep);
+  let running: Promise<void> | null = null;
+
+  /** The Node.js that runs this copy, or the one on PATH now when an update removed it. */
+  function program(): string | null {
+    if (isExecutableFile(p.execPath)) return p.execPath;
+    return (p.env.PATH ?? '').split(path.delimiter)
+      .filter((dir) => path.isAbsolute(dir))
+      .map((dir) => path.join(dir, path.basename(p.execPath)))
+      .find(isExecutableFile) ?? null;
+  }
+
+  function problem(): string | null {
+    if (!p.execve || p.supervised || !ours) return `${BRAND.name} cannot restart itself the way it was started.`;
+    if (!fs.existsSync(startFile)) return `The files ${BRAND.name} starts from are gone.`;
+    if (!program()) return `The Node.js that ${BRAND.name} runs on is gone.`;
+    return null;
+  }
+
+  function command(): string {
+    const built = fs.existsSync(startFile);
+    if (service && built && program()) return service.restart;
+    const name = !service || service.name === DEFAULT_SERVICE ? '' : ` --name ${quote(service.name)}`;
+    const start = service ? `scripts/keep-running.sh install${name}` : 'pnpm start';
+    return `cd ${quote(root)} && ${built || !ours ? '' : 'pnpm build && '}${start}`;
+  }
+
+  async function run(): Promise<void> {
+    const file = program();
+    if (problem() || !file) return;
+    let stopped = false;
+    const stop = () => { stopped = true; };
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
+    console.log(`${BRAND.name} is restarting.`);
+    const deadline = Date.now() + closeLimitMs;
+    const limit = new AbortController();
+    await Promise.race([
+      options.close().catch(() => console.error(`${BRAND.name} did not close cleanly before its restart`)),
+      delay(closeLimitMs, undefined, { signal: limit.signal }).catch(() => {}),
+    ]);
+    limit.abort();
+    // The process ID stays, so the new copy would inherit a child that is still ending and never
+    // clear it away.
+    while (process.getActiveResourcesInfo().includes('ProcessWrap') && Date.now() < deadline) await delay(50);
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+    // Someone stopped the program while it closed. The shutdown handler ends it.
+    if (stopped) return;
+    p.execve!(file, [file, ...p.execArgv, ...p.argv], p.env);
+  }
+
+  return {
+    status() {
+      const why = problem();
+      return { bootId, canRestart: why === null, problem: why, runs: service ? 'service' : 'terminal', command: command() };
+    },
+    restart: () => (running ??= run()),
+  };
+}
+
+/** Behind the server's sign-in and origin checks, like the rest of `/api`. */
+export function registerRestartRoutes(app: FastifyInstance, restarter: Restarter): void {
+  app.get('/api/restart', async (_req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return restarter.status();
+  });
+
+  app.post('/api/restart', async (_req, reply) => {
+    const status = restarter.status();
+    if (!status.canRestart) return reply.code(409).send({ error: status.problem, ...status });
+    // `close` comes once the page has this answer, or has gone away.
+    reply.raw.once('close', () => void restarter.restart());
+    return reply.code(202).send(status);
+  });
+}

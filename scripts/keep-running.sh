@@ -38,6 +38,8 @@ esac
 OS="${KEEP_RUNNING_OS:-$(uname -s)}"
 SYSTEMCTL="${KEEP_RUNNING_SYSTEMCTL:-systemctl}"
 LAUNCHCTL="${KEEP_RUNNING_LAUNCHCTL:-launchctl}"
+# How many seconds launchd gets to let a stopped job go, and then to take the new one.
+WAIT="${KEEP_RUNNING_WAIT:-30}"
 MARK="Written by scripts/keep-running.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -63,20 +65,26 @@ check_ours() {
 }
 
 # Sets LOADED_FROM to the plist launchd loaded this label from, "(no plist)" for a job that names
-# none, or nothing when no job holds the label. Any other answer from launchctl stops the script,
-# since guessing "not loaded" could report a removal that never happened.
+# none, or nothing when no job holds the label. It fails on any other answer from launchctl, since
+# guessing "not loaded" could report a removal that never happened.
 LOADED_FROM=""
 mac_loaded_from() {
   local out code=0
   out="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || code=$?
   LOADED_FROM=""
   [ "$code" -eq 113 ] && return 0
-  if [ "$code" -ne 0 ]; then
-    echo "launchctl could not say whether a $NAME job is loaded (exit $code), so nothing was changed." >&2
-    exit 1
-  fi
+  [ "$code" -eq 0 ] || return "$code"
   # No pipe here: a reader that stops early would break a long launchctl answer with SIGPIPE.
   LOADED_FROM="$(awk '/^[[:space:]]*path = /{sub(/^[[:space:]]*path = /, ""); print; f = 1; exit} END {if (!f) print "(no plist)"}' <<<"$out")"
+}
+
+# The same, for use before anything is changed.
+mac_must_say_loaded_from() {
+  local code=0
+  mac_loaded_from || code=$?
+  [ "$code" -eq 0 ] && return 0
+  echo "launchctl could not say whether a $NAME job is loaded (exit $code), so nothing was changed." >&2
+  exit 1
 }
 
 # The same file however $HOME is spelled.
@@ -90,7 +98,7 @@ canonical() {
 # already refused a file there that this script did not write.
 check_loaded_ours() {
   local plist="$1"
-  mac_loaded_from
+  mac_must_say_loaded_from
   [ -n "$LOADED_FROM" ] || return 0
   if [ "$(canonical "$LOADED_FROM")" != "$(canonical "$plist")" ]; then
     echo "launchd already runs a job named $NAME, loaded from $LOADED_FROM. It was not set up by this script, so it is left alone." >&2
@@ -101,22 +109,47 @@ check_loaded_ours() {
 
 # Stops our loaded job and waits until launchd has let it go, or says it could not.
 stop_mac() {
-  local uid tries=0
+  local uid end code=0
   uid="$(id -u)"
-  mac_loaded_from
+  mac_must_say_loaded_from
   [ -n "$LOADED_FROM" ] || return 0
-  if ! "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1; then
-    echo "launchd could not stop the $NAME job, so nothing was changed. Try again, or run: launchctl bootout gui/$uid/$NAME" >&2
-    exit 1
-  fi
-  # bootout returns before launchd has let the job go, and loading it again before then fails.
-  while mac_loaded_from && [ -n "$LOADED_FROM" ]; do
-    if [ "$tries" -ge 50 ]; then
-      echo "launchd could not stop the $NAME job in time, so nothing was changed. Try again in a moment." >&2
+  "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1 || code=$?
+  case "$code" in
+    # 36 and 37 say that launchd is still stopping it, 3 and 113 that the job is gone already.
+    0 | 3 | 36 | 37 | 113) ;;
+    *)
+      echo "launchd could not stop the $NAME job, so nothing was changed. Try again, or run: launchctl bootout gui/$uid/$NAME" >&2
+      exit 1
+      ;;
+  esac
+  # bootout can return before launchd has let the job go, and loading it again before then fails.
+  end=$((SECONDS + WAIT))
+  while ! mac_loaded_from || [ -n "$LOADED_FROM" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "The $NAME job has not stopped after $WAIT seconds, so its file was left as it is. Try again in a moment." >&2
       exit 1
     fi
     sleep 0.2
-    tries=$((tries + 1))
+  done
+}
+
+# Loads our plist. For a while after launchd let go of a label it answers "Input/output error" when
+# the same label is loaded again, so a refusal is tried again until the time is up.
+load_mac() {
+  local plist="$1" uid end said waiting=""
+  uid="$(id -u)"
+  end=$((SECONDS + WAIT))
+  until said="$("$LAUNCHCTL" bootstrap "gui/$uid" "$plist" 2>&1)"; do
+    # An answer such as "already in progress" can mean that launchd has the job after all.
+    if mac_loaded_from && [ "$(canonical "$LOADED_FROM")" = "$(canonical "$plist")" ]; then return 0; fi
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "launchd did not take the $NAME job: $said" >&2
+      echo "$APP does not run in the background now. Wait a minute, then run: scripts/keep-running.sh install --name $NAME" >&2
+      exit 1
+    fi
+    [ -n "$waiting" ] || echo "launchd is not ready for $NAME yet. Trying again for up to $WAIT seconds."
+    waiting=1
+    sleep 0.5
   done
 }
 
@@ -211,14 +244,13 @@ status_linux() {
 }
 
 install_mac() {
-  local plist node log uid
+  local plist node log
   plist="$(mac_plist)"
   check_ours "$plist"
   check_loaded_ours "$plist"
   need_build
   node="$(find_node)"
   log="$(mac_log)"
-  uid="$(id -u)"
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
   # A loaded copy of an older file would keep running the old command.
   stop_mac
@@ -255,7 +287,7 @@ install_mac() {
 </dict>
 </plist>
 EOF
-  "$LAUNCHCTL" bootstrap "gui/$uid" "$plist"
+  load_mac "$plist"
   echo "$APP now runs as the launchd agent $NAME and starts when you log in."
   echo "Logs: $log"
 }
@@ -264,7 +296,7 @@ uninstall_mac() {
   local plist
   plist="$(mac_plist)"
   check_ours "$plist"
-  mac_loaded_from
+  mac_must_say_loaded_from
   if [ ! -e "$plist" ] && [ -z "$LOADED_FROM" ]; then
     echo "No $NAME service is installed."
     return 0
