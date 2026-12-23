@@ -23,7 +23,9 @@ export type SendCheck = () => string | null;
  * How each program is started so that it can only answer. Other people wrote the text in the prompt,
  * and a model may do what a text asks, so it gets nothing to act with: no tools, none of the person's
  * tool servers, plugins, hooks or connectors, and no saved session. A version that does not know one
- * of these options stops before it sends anything.
+ * of these options stops before it sends anything. Older Codex versions pass over a `-c` setting they do
+ * not know, so `--strict-config` makes them stop too. `agents.enabled` is needed next to
+ * `features.multi_agent`: newer models bring their own way to start other agents.
  */
 const CLAUDE_ANSWER_ONLY = [
   '--tools', '', '--strict-mcp-config', '--no-chrome', '--disable-slash-commands', '--no-session-persistence',
@@ -31,12 +33,14 @@ const CLAUDE_ANSWER_ONLY = [
 ];
 const CODEX_ANSWER_ONLY = [
   '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+  '--strict-config',
   ...['approval_policy="never"', 'web_search="disabled"', 'features.shell_tool=false', 'features.unified_exec=false',
-    'features.view_image=false', 'features.multi_agent=false', 'features.apps=false', 'features.plugins=false',
-    'features.hooks=false'].flatMap((setting) => ['-c', setting]),
+    'features.view_image=false', 'features.multi_agent=false', 'agents.enabled=false', 'features.apps=false',
+    'features.plugins=false', 'features.hooks=false', 'features.goals=false',
+    'features.image_generation=false'].flatMap((setting) => ['-c', setting]),
 ];
 /** What a program says when it does not know an option it was started with. */
-const UNKNOWN_OPTION = /^error: (?:unknown option|unexpected argument|unknown configuration field)/im;
+const UNKNOWN_OPTION = /^error(?: loading config\.toml)?: (?:unknown option|unexpected argument|unknown configuration field)/im;
 
 const CODEX_ROUTING = /\b(model_provider|openai_base_url|chatgpt_base_url|cli_auth_credentials_store)\b["']?\s*=/;
 
@@ -54,13 +58,15 @@ export function codexRouting(settings: string): string[] | null {
     if (/^\s*\[/.test(line)) atTop = false;
     const name = CODEX_ROUTING.exec(line)?.[1];
     if (!name) continue;
-    const plain = /^\s*\w+\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/.exec(line);
-    const value = plain?.[1] ?? plain?.[2];
+    const plain = /^\s*(\w+)\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/.exec(line);
+    // Another setting, with the name only in its text or in the comment after it.
+    if (plain && plain[1] !== name) continue;
+    const value = plain?.[2] ?? plain?.[3];
     if (!atTop || !value) return null;
     if (name === 'model_provider' && value !== 'openai') return null;
     if (name.endsWith('_base_url')) {
       const url = URL.canParse(value) ? new URL(value) : null;
-      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search) return null;
     }
     args.push('-c', name + '=' + JSON.stringify(value));
   }

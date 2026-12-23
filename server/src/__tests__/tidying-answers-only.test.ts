@@ -65,14 +65,14 @@ describe('A tidying run can only answer', () => {
     profile('codex', '[mcp_servers.mailbox]\ncommand = "mailbox"\n');
     expect(await run()).toEqual({ ok: true, data: { ids: [] } });
     const { args } = started();
-    for (const flag of ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check']) {
+    for (const flag of ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--strict-config', '--skip-git-repo-check']) {
       expect(args, flag).toContain(flag);
     }
     expect(args[args.indexOf('--sandbox') + 1]).toBe('read-only');
     expect(settings(args)).toEqual(expect.arrayContaining([
       'approval_policy="never"', 'web_search="disabled"', 'features.shell_tool=false', 'features.unified_exec=false',
       'features.view_image=false', 'features.multi_agent=false', 'features.apps=false', 'features.plugins=false',
-      'features.hooks=false',
+      'features.hooks=false', 'agents.enabled=false', 'features.goals=false', 'features.image_generation=false',
     ]));
   });
 
@@ -89,6 +89,7 @@ describe('A tidying run can only answer', () => {
     ['claudeAgent', "error: unknown option '--no-chrome'", 'Claude Code'],
     ['codex', "error: unexpected argument '--ignore-user-config' found", 'Codex'],
     ['codex', 'Error: unknown configuration field `features.hooks` for -c/--config.', 'Codex'],
+    ['codex', 'Error loading config.toml: unknown configuration field `features.view_image` in -c/--config override', 'Codex'],
   ] as const)('says to update a program that does not know an option: %s, %s', async (driver, line, name) => {
     profile(driver);
     fs.writeFileSync(at('refuse'), line + '\n');
@@ -123,6 +124,7 @@ describe('What the person\'s Codex settings say about where a request goes', () 
     ['in a form it cannot read', 'model_provider = """office"""'],
     ['an address in a profile', '[profiles.work]\nopenai_base_url = "https://gateway.example.test/v1"'],
     ['an address with a password', 'openai_base_url = "https://me:secret@gateway.example.test/v1"'],
+    ['an address with a key', 'openai_base_url = "https://gateway.example.test/v1?key=secret"'],
     ['an address of another kind', 'chatgpt_base_url = "file:///tmp/x"'],
   ])('sends nothing when requests go to a place of the person\'s own: %s', async (_where, text) => {
     profile('codex', text);
@@ -135,5 +137,8 @@ describe('What the person\'s Codex settings say about where a request goes', () 
       '# model_provider = "office"', 'model_provider = "openai"', '[model_providers.office]', 'name = "Office"',
     ].join('\n'))).toEqual(['-c', 'model_provider="openai"']);
     expect(codexRouting('')).toEqual([]);
+    // The name is in the comment, and the value belongs to another setting.
+    expect(codexRouting('docs = "https://other.example.test" # openai_base_url = "https://old.example.test"')).toEqual([]);
+    expect(codexRouting('model = "made-up" # cli_auth_credentials_store = "file"')).toEqual([]);
   });
 });
