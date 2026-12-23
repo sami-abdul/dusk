@@ -8,7 +8,6 @@
 ## 2. Requests
 
 - [x] 2.1 A request without an answer carries plain words, and still counts as uncertain
-
 - [x] 2.2 A proxy's 502 counts as no answer, and an error of Dusk itself does not
 
 ## 3. Opening Dusk while it is stopped
