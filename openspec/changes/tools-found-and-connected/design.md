@@ -18,7 +18,9 @@ Three other pull requests build on the rows: one-press sign-in for more tools, t
 
 ## Decisions
 
-- **The scan runs by itself.** It starts when the tools step opens, unless Dusk looked in the last five minutes. What it reads is on screen before, during and after. It keeps names only, in memory, as before. A press was the other choice. The step before this one already reads T3's threads by itself, the person came to this step to connect tools, and the button was one more thing to understand. Nothing scans at start-up, in the background or from another screen.
+- **The scan asks once.** Before the person's yes, Dusk looks at no other app and does not run the GitHub CLI for the scan. The step asks with one button and one line on what Dusk looks at. The yes is stored, so the scan runs by itself from then on when the tools step or Settings, Connectors opens, unless Dusk looked in the last five minutes. The server checks for the yes, so no page can start a scan without it. The first version ran the scan without asking, because the step before this one reads T3's threads by itself. The operator asked for the question. These files belong to other apps, and the person did not come to have them read. Nothing scans at start-up, in the background or from another screen.
+- **Nothing leaves the computer during the scan.** `gh auth status` asks GitHub about the token, so the scan does not use it. It reads the account that the CLI's own settings name, with `gh config get user`, which opens no connection. GitHub is asked when the person presses "Use this sign-in", and when that connection is checked later. The CLI's own usage reports and its question for a new version are off while it answers the scan. The cost: a sign-in that GitHub no longer takes shows as found until it is pressed. The row then says so and what to do, and offers it again only when the person presses "Scan again", because the CLI's settings go on naming that account.
+- **GitHub itself says whether a sign-in works.** The press and a check of the connection run `gh api user`, with the account the readers use. `gh auth status` calls a token invalid also when GitHub cannot be reached, so an offline computer read as signed out. Only "Bad credentials" counts as a refusal. GitHub answers "Requires authentication" when the CLI sent no token, as with a locked keychain, and that says nothing about the sign-in.
 - **No T3 source.** Asking for `providers:manage` to fill one line would give Dusk rights over the person's plans. The files of the agent apps say the same thing.
 - **State is a shared pure rule.** `toolState()` in `@dusk/shared` maps a service to `connected`, `sign_in_again`, `found` or `not_connected`. A sign-in added later needs no change there.
 - **Found is not connected.** A sign-in Dusk can use as it is, the GitHub CLI's or a key in Dusk's settings file, connects from the row with one press. A tool seen in an agent app's settings belongs to that app, and Dusk does not take its key, so the row says what is still needed.
@@ -30,6 +32,6 @@ Three other pull requests build on the rows: one-press sign-in for more tools, t
 
 ## Risks / Trade-offs
 
-- The scan opens files that hold other apps' keys without a press. It always skipped every value, and the tests that look for a leaked secret stay.
-- `gh auth status` can take up to ten seconds without a network. The list does not wait for it.
+- After the yes, the scan opens files that hold other apps' keys. It always skipped every value, and the tests that look for a leaked secret stay.
+- With a token in `GH_TOKEN` or `GITHUB_TOKEN`, only GitHub knows the account. The row says that the CLI is signed in, and names the account once it is connected.
 - The first count can take as long as a full sync pass. The row says that Dusk is reading.
