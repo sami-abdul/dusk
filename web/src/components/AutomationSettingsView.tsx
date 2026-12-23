@@ -53,7 +53,7 @@ const ConnectorsView = lazy(() =>
 export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
-  general: 'Automation & cleanup, push notifications, local voice, and inbox priority rules.',
+  general: 'Automation & cleanup, alerts, voice, and inbox priority rules.',
   connections: 'Manage the machines that feed your inbox.',
   connectors: 'Bring trackers, mail and chat into the inbox, each only after you agree to its access.',
 };
@@ -478,7 +478,7 @@ export interface AutomationSettingsViewProps {
  * - Automation & Cleanup: master toggle, the tidying plan with setup's cards, schedule interval
  *   pills, "Run all now", extensible task list, collapsible recent runs
  * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
- * - Push & Local Voice notifications and faster-whisper status
+ * - Alerts, voice and faster-whisper status
  * - Priority & Noise Rules management
  */
 export function AutomationSettingsView({
@@ -523,7 +523,7 @@ export function AutomationSettingsView({
         onSnapshot(snap);
       }
     } catch (err) {
-      toast.error('Push setup failed', { description: (err as Error).message });
+      toast.error('Alerts are not on', { description: (err as Error).message });
     } finally {
       setPushAction(null);
     }
@@ -1076,11 +1076,11 @@ export function AutomationSettingsView({
           >
             <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
               <Bell className="size-4 text-[var(--brand)]" aria-hidden />
-              Push &amp; Local Voice
+              Alerts and voice
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-              Alerts fire only on unresolved human asks, faulty connectors, and subscriptions needing
-              sign-in. Quiet hours:{' '}
+              Alerts come for questions, approvals and sign-ins, and for failed runs and broken
+              connections. Quiet hours:{' '}
               <span className="font-mono">
                 {pktHourOnLocalClock(snapshot.pushStatus.quietHoursPkt.start)}-
                 {pktHourOnLocalClock(snapshot.pushStatus.quietHoursPkt.end)}
@@ -1117,7 +1117,7 @@ export function AutomationSettingsView({
                 ) : (
                   <BellRing className="size-3.5" aria-hidden />
                 )}
-                Enable Push ({snapshot.pushStatus.subscriptionCount})
+                Turn on alerts ({snapshot.pushStatus.subscriptionCount})
               </button>
               <button
                 type="button"
