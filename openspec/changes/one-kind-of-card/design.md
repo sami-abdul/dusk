@@ -37,6 +37,7 @@ The reader can be absent, fail for an hour and come back. Both readers name a th
 - Once it has failed for ten seconds, the link keeps them all, so a person can answer them over the link. A single failed check moves nothing, since it is often only a busy moment.
 - An ask that alerted by one way does not alert again by the other.
 - An ask that the link closed by inference opens again, without an alert, when the reader still lists it.
+- A newer run that failed in the same words, and that the reader has not brought yet, is not tied to the reader's card. It is still news when the link takes that card over.
 
 Threads of other machines are named `@machine/thread`, as today.
 

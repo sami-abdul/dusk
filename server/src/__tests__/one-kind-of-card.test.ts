@@ -826,6 +826,33 @@ describe('This computer, while its history reader stops and comes back', () => {
     expect(alerts(d)).toEqual([before.id, id]);
   });
 
+  it('alerts for a newer run that failed in the same words before anything showed that the reader had stopped', async () => {
+    const report = (run: number, minute: number) => ({ ...said(`build-report-${run}`, 'assistant', FAILED('Free some space on the disk'), minute), runId: `run:build:${run}` });
+    const row = { ...listed('build', 'Nightly build'), status: 'failed' };
+    const messages = [said('build-start', 'user', 'Please begin.', 0), report(1, 1)];
+    const { t3, history } = await studio([row, messages]);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    const { id } = (await d.board())['Nightly build'];
+    await vi.waitFor(() => expect(alerts(d)).toEqual([id]));
+    // The link hears of the second run at once. The reader reads nothing of it any more, and has waited its time.
+    Object.assign(READER_BOUNDS, { askWaitMs: 0 });
+    t3.hold({ ...row, latestRunId: 'run:build:2', latestRunStartedAt: at(4), latestRunCompletedAt: at(6), updatedAt: at(6),
+      latestUserMessageAt: at(4), latestUserAuthoredMessageAt: at(4), latestVisibleMessage: report(2, 6) },
+    [...messages, said('build-again', 'user', 'Try again.', 4), report(2, 6)]);
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/build-report-2': 'open' }), { timeout: 5000 });
+    await later();
+    expect((await d.board())['Nightly build']).toMatchObject({ id, status: 'open', askCreatedAt: at(1) });
+    history.breaks();
+    await check(d);
+    expect((await d.board())['Nightly build']).toMatchObject({ id, status: 'open', askCreatedAt: at(6), askMessageId: 'build-report-2' });
+    expect(stored(d)).toHaveLength(1);
+    await vi.waitFor(() => expect(alerts(d)).toEqual([id, id]));
+  });
+
   it('keeps the list through a restart, whether or not the reader reads by then', async () => {
     const { t3, history } = await studio(waiting('open', 'Open'));
     const dbPath = database();

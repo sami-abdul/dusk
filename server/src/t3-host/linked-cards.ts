@@ -169,8 +169,10 @@ export class LinkedCards {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
       askedAgain = card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt)));
-      if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, card.id);
-      askedAgain ||= card?.status === 'open' && this.failedAnew(ask, card);
+      const anew = card?.status === 'open' && this.failedAnew(ask, card);
+      // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
+      if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, anew ? null : card.id);
+      askedAgain ||= anew;
     }
     const back = card && !askedAgain ? this.comesBack(card) : null;
     if (back) card = this.store.updateCardStatus(card!.id, back.status, { snoozedUntil: back.snoozedUntil });
