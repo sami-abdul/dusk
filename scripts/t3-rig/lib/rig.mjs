@@ -689,13 +689,24 @@ export class Rig {
         try {
           const known = (await this.dusk('/api/environments')).environments.some((one) => one.id === environmentId);
           if (machine === 'laptop' && tries) await this.dusk('/api/environments/pair', { method: 'POST', body: { mode: 'local' } });
-          if (machine !== 'laptop' && !known) await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+          if (machine !== 'laptop' && !known) await this.connectLinked(environmentId);
           await this.duskOnline(machine, 30);
           break;
         } catch (error) {
           if (tries === 5) throw error;
         }
       }
+    }
+  }
+
+  /** Presses Connect for a machine Laptop's T3 links to. A build from before that button has a route of its own. */
+  async connectLinked(environmentId) {
+    await this.dusk('/api/environments/setup-map');
+    try {
+      await this.dusk('/api/environments/connect', { method: 'POST', body: { environmentIds: [environmentId] } });
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
     }
   }
 

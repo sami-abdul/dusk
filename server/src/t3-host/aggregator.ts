@@ -233,7 +233,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
 function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'request' | 'signIn' | 'askId' | 'runId'> {
   const { host, status } = adapter;
   return { environmentId: host.id, environmentName: host.name, environmentKind: host.kind,
-    activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut };
+    activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut,
+    ...(adapter.canReply ? {} : { readOnly: true }) };
 }
 
 /** The asks a thread waits on now, from what T3 has sent. */
@@ -296,7 +297,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
 }
 
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
-  const summary = 'Pair ' + adapter.host.name + ' again';
+  const summary = 'Connect ' + adapter.host.name + ' again';
   const id = '@signin/' + adapter.host.id;
   return {
     ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,

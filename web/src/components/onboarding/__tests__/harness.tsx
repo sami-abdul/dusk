@@ -184,7 +184,8 @@ export function json(body: unknown, status = 200): Response {
 
 /** A Response stand-in that needs no streams, so it works under fake timers. */
 export function reply(body: unknown, status = 200) {
-  return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  return { ok: status >= 200 && status < 300, status, headers, json: async () => body } as unknown as Response;
 }
 
 /** Lets pending promises (a stubbed fetch and what follows it) finish inside act. */

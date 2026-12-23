@@ -1,9 +1,7 @@
 import {
   ONBOARDING_STEP_IDS,
-  type HostStatus,
   type OnboardingStateDto,
   type OnboardingStepId,
-  type RouteKind,
 } from '@dusk/shared';
 
 // The API records and the rules the server also applies come from the shared contracts.
@@ -64,25 +62,6 @@ export interface OnboardingFinish {
   applied?: boolean;
   applyError?: string | null;
 }
-
-/** A machine on the connect screen's map. "This device" is always known; others come from Connections. */
-export interface OnboardingEnvironment {
-  id: string;
-  label: string;
-  detail: string;
-  routes: RouteKind[];
-  activeRoute: RouteKind;
-  online: boolean;
-}
-
-/** This device as Connections lists it: the machine reached over the local route. */
-export interface LocalMachine {
-  name: string;
-  status: HostStatus;
-}
-
-/** Where pairing this device stands after the operator continues from the connect screen. */
-export type LocalConnectState = { status: 'idle' } | { status: 'connecting' } | { status: 'failed'; message: string };
 
 export function browserTimeZone(): string | null {
   try {

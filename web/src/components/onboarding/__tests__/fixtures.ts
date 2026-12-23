@@ -1,3 +1,4 @@
+import type { MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared';
 import {
   defaultOnboardingPreferences,
   type MaintenanceModelCandidate,
@@ -110,3 +111,25 @@ export function pairSession(expiresInMs: number, now = Date.now()): MobilePairSe
     install: { appStore: null, testFlight: 'https://example.test/beta', android: null },
   };
 }
+
+/** A machine as the server lists it: this device, connected, unless told otherwise. */
+export function machine(over: Partial<Omit<SetupMapMachine, 'connection'>> & { connection?: Partial<MachineConnection> } = {}): SetupMapMachine {
+  const { connection, ...rest } = over;
+  return {
+    environmentId: 'env-here', label: 'Laptop', source: 'this_device', paired: true, routes: [{ kind: 'local', origin: null }],
+    ...rest,
+    connection: { state: 'connected', route: 'local', reason: null, fix: null, ...connection },
+  };
+}
+
+/** A machine this device's T3 links to, ready to be connected with one press. */
+export function linkedMachine(label: string, connection: Partial<MachineConnection> = {}): SetupMapMachine {
+  return machine({
+    environmentId: `env-${label.toLowerCase().replaceAll(' ', '-')}`, label, source: 'linked', paired: false,
+    routes: [{ kind: 'tailscale', origin: 'https://build.example.ts.net' }],
+    connection: { state: 'ready', route: null, fix: 'press', ...connection },
+  });
+}
+
+/** `GET /api/environments/setup-map`: this device connected and nothing else, unless told otherwise. */
+export const setupMap = (machines: SetupMapMachine[] = [machine()], looking = false): SetupMap => ({ machines, scannedAt: null, looking });

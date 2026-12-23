@@ -34,19 +34,19 @@ The first screen SHALL present invented cards that the operator can approve, ans
 - **THEN** a sample transcript is queued, and no audio is recorded, uploaded or transcribed
 
 ### Requirement: Connect Screen on Live Machines
-The connect screen SHALL draw this device and every machine already linked in Settings, Connections. In a first run it SHALL offer T3 Connect sign-in and direct pairing through the same service as Settings. Leaving a machine out or picking a route on the map SHALL apply only after setup is committed. A replay SHALL read the live machines but SHALL NOT pair or change anything, and SHALL show sample machines only when none are linked.
+The connect screen SHALL list this device, every machine in Settings, Connections and every machine T3 links to. In a first run it SHALL connect them, and take a pairing link or code for another, through the same service as Settings. A replay SHALL read the live machines but SHALL NOT pair or change anything, and SHALL show sample machines only when no other machine is known.
 
-#### Scenario: Signing in during setup
-- **WHEN** the operator starts T3 Connect sign-in on the connect screen
-- **THEN** the screen shows the code and T3's sign-in address while it waits, can be cancelled, and reports the machine it paired
+#### Scenario: Connecting during setup
+- **WHEN** the operator connects a machine on the connect screen
+- **THEN** the screen says when it is connected or why it is not, and Settings, Connections shows the same
 
 #### Scenario: Machine left out
-- **WHEN** the operator leaves a machine out on the map and then skips setup
-- **THEN** the machine stays on
+- **WHEN** the operator goes on without a machine that is connected already or not
+- **THEN** the machine stays as it was
 
 #### Scenario: Pairing in a replay
-- **WHEN** the operator tries to sign in or pair during a replay
-- **THEN** nothing is paired, and the screen says to add machines in Settings, Connections
+- **WHEN** the operator opens the connect screen during a replay
+- **THEN** nothing on it pairs or changes a machine
 
 ### Requirement: Import Preview Before Any Change
 Before anything is saved, Dusk SHALL show the workspaces it found in T3, grouped by project, with their thread and buried-ask counts, and SHALL let the operator rename and merge them. A merge that would loop SHALL be refused. Reading SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, or run on rules alone, and SHALL NOT ask for another API key.

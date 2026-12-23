@@ -36,9 +36,7 @@ import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/Loadin
 import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
-import { useOnboardingSources } from '@/components/onboarding/live-sources';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
-import type { OnboardingFinish } from '@/components/onboarding/onboarding-types';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
@@ -368,20 +366,6 @@ export function App() {
   const connectorNudges = useConnectorNudges(
     Boolean(snapshot) && !authRequired && view === 'inbox',
     snapshot?.health ?? NO_HEALTH
-  );
-  // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
-  const onboardingSources = useOnboardingSources(onboarding.mode);
-  const finishOnboarding = onboarding.finish;
-  const applyOnboardingChoices = onboardingSources.applyChoices;
-  const handleOnboardingDone = useCallback(
-    (result: OnboardingFinish) => {
-      finishOnboarding(result);
-      if (result.outcome !== 'completed') return;
-      void applyOnboardingChoices().then((problem) => {
-        if (problem) toast.error('Some machine choices were not applied', { description: problem });
-      });
-    },
-    [finishOnboarding, applyOnboardingChoices]
   );
 
   const anyOverlayOpen = Boolean(
@@ -1519,16 +1503,7 @@ export function App() {
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}
-                    onDone={handleOnboardingDone}
-                    environments={onboardingSources.environments}
-                    environmentSelection={onboardingSources.selection}
-                    onEnvironmentsChange={onboardingSources.onEnvironmentsChange}
-                    onSignInT3Connect={onboardingSources.onSignInT3Connect}
-                    onDirectPair={onboardingSources.onDirectPair}
-                    connectAvailable={onboardingSources.connectAvailable}
-                    thisDevice={onboardingSources.thisDevice}
-                    profileMessage={onboardingSources.profileMessage}
-                    onConnectLocal={onboardingSources.onConnectLocal}
+                    onDone={onboarding.finish}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
