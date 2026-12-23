@@ -817,6 +817,18 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect(state(draft.id)).toBe('pending_review');
   });
 
+  it('brings the draft back with its card when the rule that hid the card is turned off', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    const hidden = await post(`/api/cards/${encodeURIComponent(cardOf(draft.id).id)}/status`, {
+      status: 'hidden', rememberRule: { matchField: 'thread_id', matchValue: 'th-1', reason: 'Not now' },
+    });
+    expect([state(draft.id), cardOf(draft.id).status]).toEqual(['archived', 'hidden']);
+    const off = await server.app.inject({ method: 'PATCH', url: `/api/rules/${hidden.json().createdRuleId}`, payload: { active: false } });
+    expect(off.statusCode).toBe(200);
+    expect([state(draft.id), cardOf(draft.id).status]).toEqual(['pending_review', 'open']);
+  });
+
   it('does the same for many cards at once and for Undo, and never reopens a confirmed draft', async () => {
     say('m-wa', 'assistant', DANA);
     say('m-em', 'assistant', MAIL);
@@ -892,6 +904,49 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     say('m-done', 'assistant', DONE, { at: new Date(Date.now() + 1000).toISOString() });
     await sync();
     expect([state(em), cardOf(em).status]).toEqual(['pending_review', 'open']);
+  });
+
+  it('leaves it too when the agent writes more messages before the DONE than a sync reads at first', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    expect((await confirm(wa)).statusCode).toBe(200);
+    const from = Date.now() + 1000;
+    for (let i = 0; i < 70; i += 1) {
+      say(`m-step-${i}`, 'assistant', `Step ${i} is finished.`, { at: new Date(from + i).toISOString() });
+    }
+    say('m-done', 'assistant', DONE, { at: new Date(from + 1000).toISOString() });
+    await sync();
+    await sync();
+    expect([state(em), cardOf(em).status]).toEqual(['pending_review', 'open']);
+  });
+
+  it('leaves it too when the note is weeks old', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    expect((await confirm(wa)).statusCode).toBe(200);
+    server.store.db.prepare('UPDATE dispatched_replies SET created_at = ?').run(new Date(Date.now() - 20 * 86_400_000).toISOString());
+    say('m-done', 'assistant', DONE, { at: new Date(Date.now() + 1000).toISOString() });
+    await sync();
+    expect([state(em), cardOf(em).status]).toEqual(['pending_review', 'open']);
+  });
+
+  it('never takes a note that is weeks old for an answer to something else that waits', async () => {
+    say('m-ask', 'assistant', 'Two menus fit the budget.\n\nNEEDS YOU\nNeeds operator: Pick the menu for Friday\nDefault: Menu A');
+    say('m-wa', 'assistant', DANA.split('\n\nNEEDS YOU')[0]);
+    const [draft] = await start();
+    connect();
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+    await sync();
+    const waiting = () => server.store.listCards('open').map((c) => c.summary);
+    expect(waiting()).toEqual(['Pick the menu for Friday']);
+    server.store.db.prepare('UPDATE dispatched_replies SET created_at = ?').run(new Date(Date.now() - 20 * 86_400_000).toISOString());
+    say('m-step', 'assistant', 'The tables are ordered.', { at: new Date(Date.now() + 1000).toISOString() });
+    await sync();
+    expect(waiting()).toEqual(['Pick the menu for Friday']);
   });
 
   it('leaves it too when a sync that began before the note reads the DONE', async () => {

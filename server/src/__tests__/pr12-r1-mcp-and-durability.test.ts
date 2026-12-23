@@ -2668,13 +2668,17 @@ describe('durable client request IDs', () => {
       launch.mockResolvedValueOnce(failure);
       send.mockResolvedValueOnce(failure);
     }
-    expect((await submit(mutation)).statusCode).toBe(502);
+    // Each page asks for its own change. The same one from another page waits until the operator has looked.
+    const press = (id: string) => submit({
+      ...mutation, body: { ...mutation.body, ...('revisionNote' in mutation.body && { revisionNote: `Change ${id}` }) },
+    }, id);
+    expect((await press('one')).statusCode).toBe(502);
     expect(keys()).toEqual([]);
-    expect((await submit(mutation)).statusCode).toBe(504);
-    expect((await submit(mutation, 'two')).statusCode).toBe(502);
-    expect((await submit(mutation, 'three')).statusCode).toBe(502);
+    expect((await press('one')).statusCode).toBe(504);
+    expect((await press('two')).statusCode).toBe(502);
+    expect((await press('three')).statusCode).toBe(502);
     await restart();
-    for (const id of ['one', 'two', 'three']) expect((await submit(mutation, id)).statusCode).toBe(409);
+    for (const id of ['one', 'two', 'three']) expect((await press(id)).statusCode).toBe(409);
     expect(send.mock.calls.length + launch.mock.calls.length).toBe(4);
   });
 
