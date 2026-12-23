@@ -177,7 +177,7 @@ export class AccountReads {
       byWorkspace.set(item.workspace, [...(byWorkspace.get(item.workspace) ?? []), item]);
     }
     const cards = [...byWorkspace].map(([workspace, list]) => {
-      const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
+      const { trackerItemIds, ...content } = trackerTriageContent(list);
       return {
         ...content,
         fingerprint: fingerprint(workspace),

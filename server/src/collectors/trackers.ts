@@ -6,14 +6,15 @@ import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
   type TrackerEntity, type TrackerGroup,
 } from './tracker-ownership.js';
+import { personToday } from '../person-time.js';
 import type { Priority, RuntimeConfig, TrackerItem } from '../types.js';
 
 /** A tracker row with the groups its owner was worked out from. Only the server keeps them. */
 export type OwnedTrackerItem = TrackerItem & { ownerScopes: TrackerGroup[] };
 
+/** Today where the person is. It has kept the name it had when every day was read in Pakistan time. */
 export function getTodayPkt(): string {
-  const pkt = new Date(Date.now() + 5 * 3600 * 1000);
-  return pkt.toISOString().slice(0, 10);
+  return personToday();
 }
 
 function mapLinearPriority(p: number | null | undefined): Priority {

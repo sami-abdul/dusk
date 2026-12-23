@@ -17,15 +17,21 @@ import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenan
 
 const SETTINGS_KEY = 'automation_settings';
 /**
- * The plan the person picked, through Settings or setup, and the T3 profile it was picked under. A
- * saved plan that does not match it was saved by an earlier build on its own and loads as no plan,
- * so the person is asked. A pick counts only on the profile it was made under, bound or not.
+ * The newest plan the person picked, through Settings or setup, and the T3 profile it was picked
+ * under. A saved plan that does not match it was saved by an earlier build on its own and loads as no
+ * plan, so the person is asked. This record and the plan in the settings are all an earlier build
+ * reads, so both go on naming the newest pick.
  */
 const CHOSEN_KEY = 'automation_plan_chosen';
+/** The plan picked under each T3 profile. A pick counts only on the profile it was made under, bound or not. */
+const PICKS_KEY = 'automation_plan_picks';
 
 const profileOnDisk = t3ProfileOnDisk;
 
 type Plan = Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>;
+/** The pick a run starts from, and the T3 profile it was read under. */
+type Basis = Plan & { profile: string };
+const NO_PLAN: Readonly<Plan> = { provider: '', model: '', effort: null };
 const STOPPED_CHANGED = 'The plan changed during this run, so tidying stopped. The next run uses the new plan.';
 const STOPPED_GONE = 'Something in this batch changed or was removed during the run, so it was not sent.';
 /** The Needs You card raised when no subscription can run tidying. */
@@ -84,7 +90,31 @@ export const automationSettingsPatch = z.object({
   tasks: z.record(z.string().refine(isAutomationTask, 'Unknown automation task'), z.boolean()).optional(),
 }).strict();
 
-function initialSettings(store: Store): AutomationSettingsState {
+interface Picks {
+  /** The plan picked under each T3 profile, by the profile's ID. */
+  byProfile: Map<string, Plan>;
+  /** The profile of the newest pick, or null when that pick was cleared. */
+  newest: string | null;
+}
+
+function storedPicks(store: Store): Map<string, Plan> {
+  const picks = new Map<string, Plan>();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(store.getMeta(PICKS_KEY) ?? '{}');
+  } catch {
+    // An unreadable record proves no pick.
+  }
+  for (const [profile, value] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+    const parsed = automationSettingsPatch.safeParse(value);
+    if (parsed.success && parsed.data.provider && parsed.data.model) {
+      picks.set(profile, { provider: parsed.data.provider, model: parsed.data.model, effort: parsed.data.effort || null });
+    }
+  }
+  return picks;
+}
+
+function initialSettings(store: Store): { state: AutomationSettingsState; picks: Picks } {
   let saved: Partial<AutomationSettingsState> = {};
   try {
     saved = JSON.parse(store.getMeta(SETTINGS_KEY) ?? '{}') ?? {};
@@ -110,7 +140,7 @@ function initialSettings(store: Store): AutomationSettingsState {
   // Only a plan the person picked is kept. An earlier build saved one by itself on upgrade, and its
   // note may since have changed, so the record of the person's own pick decides. A plan saved before
   // that record existed is asked about once.
-  let chosen: { provider?: unknown; model?: unknown } = {};
+  let chosen: { provider?: unknown; model?: unknown; profile?: unknown } = {};
   try {
     chosen = JSON.parse(store.getMeta(CHOSEN_KEY) ?? '{}') ?? {};
   } catch {
@@ -118,10 +148,22 @@ function initialSettings(store: Store): AutomationSettingsState {
   }
   const autoPicked = Boolean(options.provider || options.model) &&
     (chosen.provider !== options.provider || chosen.model !== options.model);
-  if (autoPicked) Object.assign(options, { provider: '', model: '', effort: null });
-  return {
-    enabled: options.enabled ?? true, provider: options.provider ?? '', model: options.model ?? '',
-    effort: options.effort || null, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
+  if (autoPicked) Object.assign(options, NO_PLAN);
+  const plan: Plan = { provider: options.provider ?? '', model: options.model ?? '', effort: options.effort || null };
+  const picks: Picks = { byProfile: storedPicks(store), newest: null };
+  if (typeof chosen.profile === 'string') {
+    // An earlier build knows the newest pick only, and may have changed or cleared it since. It also
+    // moves a pick made before T3 named its profile, so the copy here must not come back over that one.
+    if (chosen.profile !== 'local') picks.byProfile.delete('local');
+    if (plan.provider && plan.model) {
+      picks.byProfile.set(chosen.profile, plan);
+      picks.newest = chosen.profile;
+    } else {
+      picks.byProfile.delete(chosen.profile);
+    }
+  }
+  const state: AutomationSettingsState = {
+    enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
     recentRuns: Array.isArray(saved.recentRuns) ? saved.recentRuns.slice(0, 20) : [],
     updatedAt: saved.updatedAt ?? null,
     providerNote: autoPicked ? WAITING_NOTE : typeof saved.providerNote === 'string' ? saved.providerNote.slice(0, 400) : null,
@@ -129,6 +171,7 @@ function initialSettings(store: Store): AutomationSettingsState {
     // Filled in from the folder each time the settings are read.
     profile: '',
   };
+  return { state, picks };
 }
 
 function suggestedFrom(value: unknown): AutomationSuggestedPlan | null {
@@ -145,7 +188,9 @@ function suggestedFrom(value: unknown): AutomationSuggestedPlan | null {
 export class AutomationService {
   private readonly active = new Map<string, AbortController>();
   private stopping = false;
+  /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
+  private readonly picks: Picks;
 
   constructor(
     private readonly store: Store,
@@ -154,7 +199,7 @@ export class AutomationService {
     /** Picks the subscription each run uses. Without it, runs use the saved one as it is. */
     private readonly planner?: MaintenancePlanner
   ) {
-    this.state = initialSettings(store);
+    ({ state: this.state, picks: this.picks } = initialSettings(store));
     this.save();
   }
 
@@ -164,13 +209,29 @@ export class AutomationService {
     this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
   }
 
+  private savePicks() {
+    const { byProfile, newest } = this.picks;
+    const plan = newest === null ? undefined : byProfile.get(newest);
+    Object.assign(this.state, plan ?? NO_PLAN);
+    // Together, because a record that does not match the settings loads as no pick.
+    this.store.transaction(() => {
+      this.store.setMeta(PICKS_KEY, JSON.stringify(Object.fromEntries(byProfile)));
+      if (plan) this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: plan.provider, model: plan.model, profile: newest }));
+      else this.store.deleteMeta(CHOSEN_KEY);
+      this.save();
+    });
+  }
+
   get settings(): AutomationSettingsState {
     const settings = structuredClone(this.state);
     settings.profile = profileOnDisk(this.config);
     // An offer made under another T3 profile is not shown: its plan may not exist on this one.
     if (settings.suggestedPlan && settings.suggestedPlan.profile !== settings.profile) settings.suggestedPlan = null;
-    // A pick made under another T3 profile does not count here, so Settings shows no plan.
-    if (settings.provider && !this.currentPick()) Object.assign(settings, { provider: '', model: '', effort: null });
+    // A pick made under another T3 profile does not count here, so Settings shows this one's or none.
+    const pick = this.currentPick();
+    Object.assign(settings, pick ?? NO_PLAN);
+    // The note that tidying waits for a pick was written under a profile that had none.
+    if (pick && settings.providerNote === WAITING_NOTE) settings.providerNote = null;
     // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
     const refused = t3ProfileProblem(this.config);
     if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
@@ -186,75 +247,84 @@ export class AutomationService {
    * Applies a settings change. A change to the plan, its provider, model or effort, names
    * `opts.profile`, the T3 profile the plan was listed under, and is applied only while that is the
    * profile on disk. Nothing falls back to the disk, so a plan listed under one profile is never saved
-   * under another, and a refused change leaves the saved pick as it was.
+   * under another, and a refused change leaves the saved pick as it was. The picks of other profiles
+   * are never touched.
    */
   update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string } = {}) {
-    const { tasks: enabled, ...options } = patch;
-    if (touchesPlan(options)) {
+    const { tasks: enabled, provider, model, effort, ...options } = patch;
+    let plan: Plan | null = null;
+    let changedProvider = false;
+    if (touchesPlan(patch)) {
       if (opts.profile === undefined) throw new Error('A plan is saved only with the T3 profile it was listed under.');
       if (opts.profile !== profileOnDisk(this.config)) throw new PickProfileChangedError();
+      const before = this.currentPick() ?? NO_PLAN;
+      plan = {
+        provider: provider ?? before.provider, model: model ?? before.model,
+        effort: (effort === undefined ? before.effort : effort) || null,
+      };
+      changedProvider = plan.provider !== before.provider || plan.model !== before.model;
     }
-    const changedProvider = (options.provider !== undefined && options.provider !== this.state.provider) ||
-      (options.model !== undefined && options.model !== this.state.model);
     for (const [id, controller] of this.active) {
       if (changedProvider || enabled?.[id] === false || options.enabled === false) controller.abort();
     }
     Object.assign(this.state, options);
-    this.state.effort ||= null;
     // The operator picked a plan: the note about Dusk's own pick no longer applies, and nothing
     // waits for a pick.
     if (changedProvider) this.state.providerNote = null;
-    if ((options.provider !== undefined || options.model !== undefined) && this.state.provider && this.state.model) {
-      this.store.setMeta(CHOSEN_KEY, JSON.stringify({
-        provider: this.state.provider, model: this.state.model, profile: opts.profile!,
-      }));
-      this.state.suggestedPlan = null;
-      this.closeCard(PICK_CARD_ID);
+    if (plan?.provider && plan.model) {
+      this.picks.byProfile.set(opts.profile!, plan);
+      this.picks.newest = opts.profile!;
+      if (provider !== undefined || model !== undefined) {
+        this.state.suggestedPlan = null;
+        this.closeCard(PICK_CARD_ID);
+      }
+    } else if (plan) {
+      // Cleared, or only half a plan, which is none.
+      this.picks.byProfile.delete(opts.profile!);
+      if (this.picks.newest === opts.profile) this.picks.newest = null;
     }
     for (const task of this.state.tasks) {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
     this.state.updatedAt = new Date().toISOString();
-    this.save();
+    if (plan) this.savePicks();
+    else this.save();
     return this.settings;
   }
 
-  /** The person's current pick: the saved plan, recorded as theirs, under the T3 profile on disk now. */
+  /** The person's current pick: the plan they picked under the T3 profile on disk now. */
   private currentPick(): Plan | null {
-    const { provider, model, effort } = this.state;
-    if (!provider || !model) return null;
-    let chosen: { provider?: unknown; model?: unknown; profile?: unknown } = {};
-    try {
-      chosen = JSON.parse(this.store.getMeta(CHOSEN_KEY) ?? '{}') ?? {};
-    } catch {
-      return null;
-    }
-    if (chosen.provider !== provider || chosen.model !== model || typeof chosen.profile !== 'string') return null;
+    const { byProfile, newest } = this.picks;
     const disk = profileOnDisk(this.config);
     // A pick made before T3 first named its profile, such as at the end of a first setup while T3
     // was still starting, belongs to the first profile the folder names, unless this inbox is
     // bound to another one. It is recorded under that profile once.
+    const unnamed = byProfile.get('local');
     const bound = this.config.t3BoundEnvironmentId;
-    if (chosen.profile === 'local' && disk !== 'local' && (!bound || bound === disk)) {
-      this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider, model, profile: disk }));
-      return { provider, model, effort };
+    if (unnamed && disk !== 'local' && (!bound || bound === disk)) {
+      byProfile.delete('local');
+      byProfile.set(disk, unnamed);
+      if (newest === 'local') this.picks.newest = disk;
+      this.savePicks();
     }
-    if (chosen.profile !== disk) return null;
-    return { provider, model, effort };
+    return byProfile.get(disk) ?? null;
   }
 
   /**
    * Whether a model call may go out now for a run that took `plan`, based on the pick `basis` it
-   * started from: nothing interrupted it, the T3 folder is still this inbox's profile, and the
-   * person's current pick is still that basis. The plan itself is that pick or a move from it.
+   * started from: nothing interrupted it, the T3 folder is still this inbox's profile and the one the
+   * run started under, and the person's current pick is still that basis. Two profiles may hold the
+   * same pick, so the plan alone does not show a switch. The plan itself is that pick or a move from it.
    */
-  private permit(basis: Plan | null, signal: AbortSignal): string | null {
+  private permit(basis: Basis | null, signal: AbortSignal): string | null {
     if (signal.aborted || this.stopping) return 'Tidying was interrupted.';
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
     const pick = this.currentPick();
     if (!pick) return 'No plan is picked for this T3 profile, so only the fixed rules ran.';
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
+    // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
+    if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
     return null;
   }
 
@@ -279,7 +349,7 @@ export class AutomationService {
    * plan can serve. While the T3 folder is another profile than this inbox's, tidying is paused.
    */
   async choosePlan(): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
-    const rulesOnly = { provider: '', model: '', effort: null };
+    const rulesOnly = { ...NO_PLAN };
     const refused = t3ProfileProblem(this.config);
     if (refused) {
       // Nothing is offered while paused: the plan offered before came from the bound profile's T3.
@@ -326,6 +396,7 @@ export class AutomationService {
     }
     this.suggest(null);
     this.closeCard(PICK_CARD_ID);
+    if (this.state.providerNote === WAITING_NOTE) this.note(null);
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy.
     if (candidates.length === 0) return saved;
@@ -394,7 +465,7 @@ export class AutomationService {
     const runs: AutomationRunRecord[] = [];
     let plan: Plan | undefined;
     // The pick this run starts from. A model call goes out only while it is still the person's pick.
-    let basis: Plan | null = null;
+    let basis: Basis | null = null;
     for (const task of this.state.tasks) {
       if (this.stopping || (scheduled && (!this.state.enabled || !this.state.intervalMinutes))) break;
       if (taskId ? task.id !== taskId : !task.enabled) continue;
@@ -402,8 +473,9 @@ export class AutomationService {
       if (!plan) {
         const chosen = await this.choosePlan().catch(() => null);
         // Read after the wait, as choosePlan reads it: a pick made while T3 answered is this run's basis.
-        basis = this.currentPick();
-        plan = chosen ?? basis ?? { provider: '', model: '', effort: null };
+        const pick = this.currentPick();
+        basis = pick && { ...pick, profile: profileOnDisk(this.config) };
+        plan = chosen ?? pick ?? NO_PLAN;
       }
       runs.push(await this.runOne(task, trigger, plan, basis));
     }
@@ -419,7 +491,7 @@ export class AutomationService {
     task: AutomationTaskConfig,
     trigger: AutomationRunRecord['trigger'],
     plan?: Plan,
-    basis: Plan | null = null
+    basis: Basis | null = null
   ) {
     const start = Date.now();
     const settings = { ...this.settings, ...plan };

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runGhApi } from '../adapters/gh-api.js';
 import { linkedItemCard, type GhApi } from '../linked-accounts/index.js';
+import { personToday } from '../person-time.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, SERVICE_IDS } from './fakes/services.js';
 
@@ -299,7 +300,7 @@ describe('what else a round of reads keeps right', () => {
   it('shows an item the person moves to today, also before its tracker has answered that day', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench();
-    const day = (days: number) => new Date(Date.now() + days * 86_400_000 + 5 * 3600_000).toISOString().slice(0, 10);
+    const day = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
     bench.services.linear.mine.push(make.linearIssue(1, { dueDate: day(30) }));
     await bench.connect('linear');
     expect(await bench.until(() => bench.store.listTrackerItems().length === 1)).toBe(true);
