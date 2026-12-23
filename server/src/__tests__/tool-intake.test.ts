@@ -70,6 +70,12 @@ describe('the count from what the inbox holds', () => {
     expect(counted([], [issue({ ownerBucket: 'others' })])('linear')).toBe('No open issues for you now');
   });
 
+  it('does not call a key refused because one project refused it', () => {
+    const plane = (summary: string): HealthCheck => ({ ...linkedHealthCheck('plane', 'broken', summary, AT), id: 'connector:plane' });
+    expect(counted([], [], [plane('Plane partial sync failed (OPS issues HTTP 403)')])('plane')).toContain('could not read Plane');
+    expect(counted([], [], [plane('Plane projects HTTP 401')])('plane')).toBe('refused');
+  });
+
   it('has nothing to say about a tool Dusk reads nothing from', () => {
     expect(counted([])('gmail')).toBeNull();
   });
@@ -82,21 +88,24 @@ describe('a connected tool in a running app', () => {
   });
 
   /** Everything outside is faked: GitHub answers with `github()`, Linear and Plane with `tracker()`. */
-  async function start(opts: { github?: () => LinkedHttpResponse | Promise<LinkedHttpResponse>; tracker?: (url: string) => Response | Promise<Response>; linearKey?: boolean } = {}) {
+  async function start(opts: { github?: () => LinkedHttpResponse | Promise<LinkedHttpResponse>; tracker?: (url: string) => Response | Promise<Response>; linearKey?: boolean; planeKey?: boolean } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-tool-intake-'));
     tempDirs.push(root);
     const linearEnvFile = path.join(root, 'linear.env');
     if (opts.linearKey) fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=file-linear-key\n');
+    const planeEnvFile = path.join(root, 'plane.env');
+    if (opts.planeKey) fs.writeFileSync(planeEnvFile, 'PLANE_API_KEY=file-plane-key\n');
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => opts.tracker?.(String(url)) ?? new Response('', { status: 503 })));
     const running = await createApp({
       dbPath: ':memory:', disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
       configOverride: {
         t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
-        wattsonDir: '', vaultDir: '', t3WatchEntry: '', linearEnvFile, planeEnvFile: path.join(root, 'plane.env'),
+        wattsonDir: '', vaultDir: '', t3WatchEntry: '', linearEnvFile, planeEnvFile,
         linearEnvVar: 'LINEAR_API_KEY', planeBaseUrl: '', planeWorkspaceSlug: '',
       },
       connectors: {
         vaultDir: null, masterKey: crypto.randomBytes(32), syncOnConnect: true,
+        probeTransport: { probe: async () => ({ status: 200, ok: true, body: '{"data":{"viewer":{"name":"Dana Reyes"}}}' }) },
         setup: {
           ghSignIn: async (): Promise<GhSignIn> => ({ installed: true, login: 'dana-reyes' }),
           readAgentFiles: () => [], computer: () => ({ name: 'Studio', mac: true }),
@@ -171,6 +180,59 @@ describe('a connected tool in a running app', () => {
       status = 401;
       await app.sync.syncNow(false);
       expect(await app.tool('github')).toMatchObject({ status: 'expired', intake: null });
+    } finally {
+      await app.app.close();
+    }
+  });
+
+  it('says that a read failed when no linked account could be read', async () => {
+    const app = await start({ github: () => found(pulls(2)) });
+    try {
+      await app.connectGitHub();
+      await vi.waitFor(async () => expect((await app.tool('github')).intake?.state).toBe('read'), { timeout: 5000 });
+      app.sync.linkedAccounts!.collect = async () => { throw new Error('the token vault cannot be read'); };
+      await app.sync.syncNow(false);
+      expect((await app.tool('github')).intake?.state).toBe('failed');
+    } finally {
+      await app.app.close();
+    }
+  });
+
+  it('keeps the issues of an account connected over the settings file when its key stops working', async () => {
+    let status = 200;
+    const app = await start({
+      linearKey: true,
+      tracker: () => status !== 200 ? new Response('', { status }) : Response.json({ data: {
+        viewer: { id: 'v1', name: 'Dana Reyes' },
+        myIssues: { nodes: [{
+          id: 'app-1', identifier: 'APP-1', title: 'Ship the fix', dueDate: today, priority: 2, url: null, updatedAt: '2026-12-01T00:00:00.000Z',
+          state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Dana Reyes' }, team: { id: 't1', key: 'APP', name: 'Platform' }, project: null,
+        }], pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } }),
+    });
+    try {
+      await app.app.inject({ method: 'POST', url: '/api/connectors/linear/connect', payload: { method: 'api_key', values: { apiKey: 'lin_api_pasted_1234567890' } } });
+      await vi.waitFor(async () => expect((await app.tool('linear')).intake?.state).toBe('read'), { timeout: 5000 });
+      status = 401;
+      await app.sync.syncNow(false);
+      expect(await app.tool('linear')).toMatchObject({ status: 'expired', authMode: 'api_key' });
+      // The refused key is not sent again. That is not a Disconnect, so what was read stays.
+      await app.sync.syncNow(false);
+      expect(app.store.listTrackerItems()).toHaveLength(1);
+      await app.app.inject({ method: 'POST', url: '/api/connectors/linear/revoke' });
+      await vi.waitFor(() => expect(app.store.listTrackerItems()).toHaveLength(0), { timeout: 5000 });
+    } finally {
+      await app.app.close();
+    }
+  });
+
+  it('does not call Plane connected when the key has no address or workspace to read', async () => {
+    const app = await start({ planeKey: true });
+    try {
+      expect(await app.tool('plane')).toMatchObject({ status: 'disconnected', methods: ['api_key'] });
+      const res = await app.app.inject({ method: 'POST', url: '/api/connectors/plane/connect', payload: { method: 'settings_file' } });
+      expect([res.statusCode, res.json().error]).toEqual([409, expect.stringContaining('needs an address and a workspace')]);
     } finally {
       await app.app.close();
     }

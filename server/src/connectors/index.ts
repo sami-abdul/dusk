@@ -65,7 +65,7 @@ export interface CreateConnectorRuntimeOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   /** For the list of tools: the settings files, the GitHub CLI, the agent apps' files and what came in. */
-  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'ghSignIn' | 'readAgentFiles' | 'read' | 'computer'>;
+  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'readAgentFiles' | 'read' | 'computer'>;
 }
 
 /**

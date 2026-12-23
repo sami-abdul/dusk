@@ -4520,11 +4520,16 @@ export async function createApp(opts?: {
         id === 'linear'
           ? Boolean(readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']))
           : Boolean(readEnvValue(config.planeEnvFile, ['PLANE_API_KEY'])),
+      // Plane's address and workspace are in the settings, not in plane.env. Without them the key reads nothing.
+      settingsFileUsable: (id) => id === 'linear' || Boolean(config.planeBaseUrl && config.planeWorkspaceSlug),
       ...opts?.connectors?.setup,
     },
   });
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
+  // An account that waits for a new sign-in keeps its items, as after any other failed read.
+  config.trackerAccountLinked = (tracker) =>
+    !['disconnected', 'disabled'].includes(connectorRuntime.connectorStore.getConnector(tracker)?.status ?? 'disconnected');
   // Every connect and Disconnect moves this on; a tracker read or change checks it before each request.
   config.trackerAccessGeneration = (tracker) => connectorRuntime.connectorStore.getGeneration(tracker);
   config.trackerDisconnects = (tracker) => connectorRuntime.connectorStore.getDisconnectCount(tracker);

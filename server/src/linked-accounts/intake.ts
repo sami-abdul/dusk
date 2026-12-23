@@ -86,7 +86,8 @@ export class ToolReads {
     if (row?.state === 'ok' || this.stored.cutShort.has(id)) {
       return { state: 'read', line: isTracker(id) ? this.assigned(id) : this.waiting(id) };
     }
-    if (isTracker(id) && row && isTrackerAuthError(row.summary)) return 'refused';
+    // One project that refuses says nothing about the key when the others were read.
+    if (isTracker(id) && row && !/\bpartial\b/i.test(row.summary) && isTrackerAuthError(row.summary)) return 'refused';
     return { state: 'failed', line: `${BRAND.name} could not read ${connectorName(id)} just now. It tries again by itself.` };
   }
 

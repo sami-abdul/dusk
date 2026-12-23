@@ -177,7 +177,7 @@ export function ServiceRow({
           {panelOpen && (
             <ConnectPanel
               id={panelId}
-              // One press on the row covers the ready ways in, so the panel holds the others.
+              // The ways in that no button of the row covers.
               service={{ ...service, methods: panelMethods(service) }}
               values={row.values}
               onValues={(next) => tools.type(id, next)}
