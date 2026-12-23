@@ -25,9 +25,9 @@
 
 ## 5. The panel
 
-- [ ] 5.1 Sign-in first, key behind "Use a key instead", waiting, connected, refused, paste
-- [ ] 5.2 Browser checks at 1440x900, 1100x760 and 390x844, light and dark, keyboard only, slow and failing answers
+- [x] 5.1 Sign-in first, key behind "Use a key instead", waiting, connected, refused, paste
+- [x] 5.2 Browser checks at 1440x900, 1100x760 and 390x844, light and dark, keyboard only, slow and failing answers
 
 ## 6. Guide
 
-- [ ] 6.1 How to try each service with a real account in two minutes, and what to expect
+- [x] 6.1 How to try each service with a real account in two minutes, and what to expect
