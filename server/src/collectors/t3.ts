@@ -6712,13 +6712,18 @@ function windowStart(lengthMs: number, step = 5 * 60_000, now = Date.now()): str
 }
 
 const keptThreadsOf = new WeakMap<RuntimeConfig, KeptThreads<RawCollectedMsgRow>>();
-/** The next read reads the messages of every thread again, whatever T3 recorded. */
-export const forgetKeptThreads = (config: RuntimeConfig): void => void keptThreadsOf.delete(config);
 const withEventLog = new Map<string, boolean>();
+/** The next read reads the messages of every thread again, whatever T3 recorded. */
+export function forgetKeptThreads(config: RuntimeConfig): void {
+  keptThreadsOf.delete(config);
+  deepThreadScanCache.clear();
+  withEventLog.clear();
+}
 
 /**
- * Whether T3 records its changes as numbered events and can look the newest one of a thread up by its
- * index. Asked once for each reader and database. A question that fails is asked again next time.
+ * Whether T3 numbers its changes in the log this reads, and can look the newest one of a thread up by
+ * its index. Asked once for each reader and database, and again after a read of the threads failed,
+ * as when T3 updated itself and changed its tables. A question that fails is asked again next time.
  */
 async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
   const profile = readerProfileKey(config);
@@ -6726,7 +6731,7 @@ async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
   const known = withEventLog.get(profile);
   if (known !== undefined) return known;
   const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{ n: number }>(
-    config, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_orch_events_stream_sequence'", 1
+    config, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_orchestration_events_agent_stream_sequence'", 1
   ));
   if (error || rows.length !== 1 || typeof rows[0].n !== 'number') return false;
   withEventLog.set(profile, rows[0].n === 1);
@@ -6754,8 +6759,10 @@ async function readT3History(
     // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
     .slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
 
+  // As T3 itself asks for a thread's newest change. Its events of version 1 are from before these tables.
   const lastEvent = await hasEventLog(config)
-    ? "(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id)"
+    ? `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.application_event_version = 2
+        AND e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id)`
     : 'NULL';
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
@@ -6824,7 +6831,10 @@ async function readT3History(
     if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) break;
   }
 
-  if (threadError) return failedRead(coverage, pullRequestsByThread, threadError);
+  if (threadError) {
+    withEventLog.clear();
+    return failedRead(coverage, pullRequestsByThread, threadError);
+  }
 
   // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');
@@ -7142,7 +7152,7 @@ async function readT3History(
     const oldestInitial = existing[0];
     const latestInitial = existing[existing.length - 1];
     const cacheKey = getDeepScanCacheKey(config, th.thread_id);
-    const sig = `${th.updated_at}|${th.msg_count}|${latestInitial?.message_id ?? ''}|${latestInitial?.created_at ?? ''}|${oldestInitial?.message_id ?? ''}`;
+    const sig = `${th.last_event}|${th.updated_at}|${th.msg_count}|${latestInitial?.message_id ?? ''}|${latestInitial?.created_at ?? ''}|${oldestInitial?.message_id ?? ''}`;
     const cachedOlder = getCachedDeepScan(cacheKey, sig);
     if (cachedOlder) {
       const seenMsgIds = new Set(existing.map((m) => m.message_id));

@@ -16,7 +16,7 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 
 #### Scenario: T3 writes nothing
 - **WHEN** the 30-second sync runs and T3's files are as they were at the last read that worked
-- **THEN** it starts no reader, for an hour at most
+- **THEN** it starts no reader, for an hour at most, but for the two small reads that cover the last 24 hours, once in five minutes
 
 #### Scenario: One thread changes
 - **WHEN** a message, run or step of one thread changes in T3

@@ -1,5 +1,9 @@
-/** How long a thread's rows are used without reading them again, for what no event would say. */
-const KEPT_MS = 60 * 60_000;
+/**
+ * How long a thread's rows are used without reading them again, for what no event would say. Five
+ * minutes under the hour after which everything is read again, so that read finds none of them young
+ * enough, however long the one before it took.
+ */
+const KEPT_MS = 55 * 60_000;
 
 interface Kept<Row> {
   key: string;

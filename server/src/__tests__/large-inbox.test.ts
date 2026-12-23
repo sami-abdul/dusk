@@ -151,6 +151,8 @@ beforeAll(async () => {
 });
 
 beforeAll(async () => {
+  // The clock stands still from here, or a pass that begins a new five minutes reads the last 24 hours again.
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now());
   await server.sync.syncNow(true, { cached: true });
   countWork();
   replace(server.sync, 'buildSnapshot', (original) => (options) => {

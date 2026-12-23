@@ -456,13 +456,19 @@ describe('reads of T3 history while threads run', () => {
   });
 
   // The same files give the same answers, so a laptop where no agent works starts no reader. An hour
-  // is the limit, for what a file's time and size could miss.
+  // is the limit, for what a file's time and size could miss. What counts the last 24 hours moves on
+  // every five minutes, with one read for the subagents and one for the runs.
   it('starts no reader on the 30-second sync while T3 writes nothing, for up to an hour', async () => {
+    const hour = Math.ceil(Date.now() / 3_600_000) * 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(hour);
     seedOpenAsks();
     await startServer();
     const sync = () => server!.sync.syncNow(true, { cached: true });
     expect(await readsDuring(sync)).toEqual([]);
     expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-approve', 'th-question']));
+    vi.spyOn(Date, 'now').mockReturnValue(hour + 5 * 60_000);
+    expect(await readsDuring(sync)).toHaveLength(2);
+    expect(await readsDuring(sync)).toEqual([]);
     moveClocks(0, 61 * 60_000);
     const reads = await readsDuring(sync);
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);

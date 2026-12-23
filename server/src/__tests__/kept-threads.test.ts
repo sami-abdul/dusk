@@ -57,8 +57,8 @@ async function threadsReadBy(work: () => Promise<unknown>): Promise<string[]> {
 function change(threadId: string, sql: string, ...values: string[]) {
   expect(t3.prepare(sql).run(...values).changes).toBeGreaterThan(0);
   t3.prepare(`INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind,
-    payload_json, metadata_json) SELECT hex(randomblob(8)), 'thread', ?, MAX(stream_version) + 1, 'message.updated', ?, 'provider', '{}', '{}'
-    FROM orchestration_events WHERE stream_id = ?`).run(threadId, new Date().toISOString(), threadId);
+    payload_json, metadata_json, application_event_version) SELECT hex(randomblob(8)), 'thread', ?, MAX(stream_version) + 1, 'message.updated',
+    ?, 'provider', '{}', '{}', 2 FROM orchestration_events WHERE stream_id = ?`).run(threadId, new Date().toISOString(), threadId);
 }
 const waiting = () => inbox.threads.filter(({ state }) => state === 'waiting').map(({ id }) => id);
 const newest = (threadId: string, role: string) => t3.prepare(`SELECT message_id AS id, run_id AS run FROM orchestration_v2_projection_messages
@@ -124,6 +124,25 @@ describe('messages of threads T3 did not change', () => {
     forgetKeptThreads(warm);
     expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
     expect(await threadsReadBy(() => read(warm))).toEqual([]);
+  });
+
+  // While T3 writes nothing, everything is read again after an hour. The rows were read some seconds
+  // into the read before, so that hour finds them a little under an hour old.
+  it('are read again by the read that follows a quiet hour', async () => {
+    const start = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(start + 20_000);
+    forgetKeptThreads(warm);
+    await read(warm);
+    clock.mockReturnValue(start + 60 * 60_000);
+    expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
+  });
+
+  it('are read again after T3 changed its own tables, and no read before that fails twice', async () => {
+    t3.exec('ALTER TABLE orchestration_events RENAME TO events_before; DROP INDEX idx_orchestration_events_agent_stream_sequence');
+    expect((await collectFromT3(warm)).t3Error).not.toBeNull();
+    let after: Awaited<ReturnType<typeof read>> | undefined;
+    expect((await threadsReadBy(async () => { after = await read(warm); })).length).toBeGreaterThan(12);
+    expect(after).toEqual(await read(server()));
   });
 
   it('are read every time from a T3 that keeps no numbers, or from another database file', async () => {

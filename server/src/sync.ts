@@ -143,7 +143,8 @@ export class SyncEngine {
   private queuedCached = true;
   /**
    * T3 history answers kept against the fingerprint of what asks depend on. The fast watch skips a
-   * tick and the 30-second sync reuses them while it holds, for five minutes at most.
+   * tick and the 30-second sync reuses them while it holds, for five minutes, or an hour while T3's
+   * files did not change.
    */
   private readonly t3Kept = new T3KeptReads();
   /** The reader, database and profile the last fingerprint was read with. Another one reads again. */
@@ -301,9 +302,8 @@ export class SyncEngine {
       if (held.length > 0) {
         const heldIds = new Set(held.map((card) => card.id));
         stored = stored.filter((card) => !heldIds.has(card.id));
-        // An alert that a fresh read already tried, and that did not reach a device, waits for the
-        // next read of everything, at most five minutes away, so a push that keeps failing does not
-        // read T3 on every sync.
+        // An alert that a fresh read already tried, and that did not reach a device, waits five
+        // minutes for the next one, so a push that keeps failing does not read T3 on every sync.
         const now = performance.now();
         for (const [key, at] of this.freshPushReads) {
           if (now - at >= T3_KEPT_READ_MAX_AGE_MS || now < at) this.freshPushReads.delete(key);
