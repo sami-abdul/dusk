@@ -1,21 +1,31 @@
 import { execFile } from 'node:child_process';
 import type { GhApi } from '../linked-accounts/types.js';
 
-const READ_TIMEOUT_MS = 10_000;
+const READ_TIMEOUT_MS = 20_000;
 
-/** `gh api <path>` with the GitHub CLI's own sign-in. The token never leaves `gh`. */
-export const runGhApi: GhApi = (path) =>
+/**
+ * `gh api <path>` with the GitHub CLI's own sign-in. The token never leaves `gh`. It answers only
+ * once the program has ended, also when it is stopped, so two never run at once for one reader.
+ */
+export const runGhApi: GhApi = (path, signal) =>
   new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       'gh',
       ['api', '--include', path],
-      { timeout: READ_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
+      {
+        timeout: READ_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+      },
       (error, stdout, stderr) => {
+        signal?.removeEventListener('abort', stop);
         const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
         if (err && err.code === 'ENOENT') return resolve(null);
         resolve(parseGhApiOutput(String(stdout), String(stderr), err ? (typeof err.code === 'number' ? err.code : 1) : 0));
       }
     );
+    const stop = () => child.kill('SIGKILL');
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
   });
 
 /**

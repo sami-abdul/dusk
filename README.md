@@ -218,6 +218,10 @@ Each push runs `pnpm typecheck`, `pnpm build` and every test on GitHub's machine
 
 A run with a failing test still ends as successful, because GitHub mails the owner about every failed run and work in progress fails often. For a normal failed run, set `gh variable set FAILED_TESTS_FAIL_THE_RUN --body true`.
 
+### Dusk on a real Mac
+
+`pnpm check:mac` tries your pushed branch on clean Macs at GitHub and answers as the commit status `dusk/mac`. It types the commands of this README, keeps Dusk running and runs every test there. The [guide](scripts/mac-check/README.md) names the parts.
+
 ## Settings
 
 Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each file is looked up on its own, in this order:
