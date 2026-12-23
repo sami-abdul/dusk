@@ -9,7 +9,7 @@ import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
-import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
+import { agree, helpOf, inWords, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { alone, currentVersion, folderOf, places } from './versions.mjs';
 
 const HOME = os.homedir();
@@ -25,8 +25,7 @@ const settingsFiles = () => settingsFolders().flatMap((folder) => SETTINGS.map((
 async function codeOf(p) {
   const likely = () => sourceFiles(p.root, PARTS);
   if (isCheckout(p.root)) {
-    const only = await onlyHere(p.root);
-    return { came: await followedFiles(p.root).catch(likely), changed: [], stays: only.length ? `it holds ${only.join(', ')}` : null };
+    return { came: await followedFiles(p.root).catch(likely), changed: [], stays: await onlyHere(p.root) };
   }
   const version = currentVersion(p);
   const was = await changedInArchive(p.root, version && folderOf(p, version));
@@ -78,7 +77,6 @@ function sharedFolders(dictation) {
   ].filter(([, folder]) => fs.existsSync(folder)).map(([what, folder]) => `  ${what}: ${folder}`);
 }
 
-const words = (names) => names.join(', ').replace(/, ([^,]*)$/, ' and $1');
 const list = (names) => [...names.slice(0, 12).map((name) => `  ${name}`), ...(names.length > 12 ? [`  and ${names.length - 12} more`] : [])];
 
 async function remove(p, given) {
@@ -93,16 +91,18 @@ async function remove(p, given) {
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
   const dictation = fs.existsSync(path.join(p.root, 'voice', '.venv'));
   const older = namesIn(p.backups).filter(isCopy).sort();
-  const mine = [fs.existsSync(p.inbox) && 'your inbox', settingsFiles().length && 'your settings', code.changed.length && 'the files you changed',
+  const inbox = fs.existsSync(p.inbox) && 'your inbox';
+  const mine = [inbox, settingsFiles().length && 'your settings', code.changed.length && 'the files you changed',
     older.length && 'the copies in backups/'].filter(Boolean);
   const copy = !given['keep-nothing'] && mine.length ? path.join(HOME, `${APP.toLowerCase()}-copy-${stamp()}`) : null;
   const otherDisk = fs.statSync(p.root).dev !== fs.statSync(HOME).dev;
   const full = copy && roomProblem(HOME, sizeOf(p.data) + (otherDisk ? sizeOf(p.backups) : 0));
   if (full) throw new Stop(`${full} To remove it without a copy of your inbox, run: sh scripts/remove.sh --keep-nothing`);
 
-  say('', `This takes ${APP} off this computer. It deletes`, ...[p.root, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
+  const here = code.stays ? `${inWords([inbox, 'what was built'].filter(Boolean))} in ${p.root}` : p.root;
+  say('', `This takes ${APP} off this computer. It deletes`, ...[here, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
     code.stays ? `The code in that folder stays, because ${code.stays}.` : 'Files in that folder that did not come with it stay.',
-    copy ? `First it copies ${words(mine)} to\n  ${copy}` : mine.length ? `It keeps no copy, so ${words(mine)} are gone for good.` : 'There is no inbox here to keep.', '');
+    copy ? `First it copies ${inWords(mine)} to\n  ${copy}` : mine.length ? `It keeps no copy of ${inWords(mine)}. What it deletes is gone for good.` : 'There is no inbox here to keep.', '');
   if (!(await agree(`Remove ${APP}?`, given.yes, 'no'))) return say('Nothing was changed.');
 
   // A folder that is gone cannot be the one this works in.
@@ -137,8 +137,8 @@ async function remove(p, given) {
 
   say('', `${APP} is removed.`);
   if (copy) {
-    const inbox = [copy, ...older.toReversed().map((name) => path.join(copy, 'backups', name))].find(holdsInbox);
-    say(`What is yours is in ${copy}`, ...(inbox ? [`To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${inbox}"`] : []),
+    const holder = [copy, ...older.toReversed().map((name) => path.join(copy, 'backups', name))].find(holdsInbox);
+    say(`What is yours is in ${copy}`, ...(holder ? [`To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${holder}"`] : []),
       'It holds your access to connected accounts too. Delete it when you no longer need it.');
   }
   if (code.stays) say('', `The code is still in ${p.root}, because ${code.stays}.`);

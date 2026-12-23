@@ -239,8 +239,12 @@ describe('Removing', () => {
     git(folder, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'Mine');
     git(folder, 'tag', 'mine');
     git(folder, 'reset', '--quiet', '--hard', 'origin/main');
-    expect(await product.works(folder, 'remove', '--yes', '--keep-nothing'))
-      .toContain(`The code is still in ${folder}, because it holds 1 commit that is on no other computer.`);
+    fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
+    const removed = await product.works(folder, 'remove', '--yes', '--keep-nothing');
+    const why = 'because it holds 1 file that is changed or new and 1 commit that is on no other computer.';
+    for (const line of [`  your inbox and what was built in ${folder}\n`, `The code in that folder stays, ${why}\n`, `The code is still in ${folder}, ${why}\n`,
+      'It keeps no copy of your inbox and your settings. What it deletes is gone for good.\n']) expect(removed).toContain(line);
+    fs.rmSync(path.join(folder, 'my notes.txt'));
     expect(git(folder, 'status', '--porcelain')).toBe('');
     expect(files(product.home).filter((name) => !name.startsWith('my clone/'))).toEqual([]);
     expect(fs.readdirSync(folder)).not.toEqual(expect.arrayContaining(['data']));
@@ -271,6 +275,8 @@ describe('Removing', () => {
     expect(fs.existsSync(folder)).toBe(false);
     expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
     expect(await product.answers()).toBe(true);
+    // That copy holds no settings, so nothing is said about them.
+    expect(await product.works(other, 'start-over', '--with', kept, '--yes')).not.toContain('Those of the copy');
 
     await product.works(other, 'keep-running', 'install');
     expect(await product.run(other, 'move', '../elsewhere', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('Remove one first: sh scripts/keep-running.sh uninstall --name ') });

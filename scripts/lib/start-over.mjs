@@ -6,7 +6,7 @@ import { holdsInbox, putBack, usedBy } from './copies.mjs';
 import { placeProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
 import { canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
-import { takeSettings } from './settings.mjs';
+import { settingsIn, takeSettings } from './settings.mjs';
 import { tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { alone, inPlace, places, refuseHalfAnUpdate } from './versions.mjs';
@@ -73,7 +73,7 @@ async function startOver(p, given) {
   const { before, settings, at } = await toTheEnd(() => exchange(p, runner, copy));
   say('', `${APP} ${copy ? 'has the inbox of that copy' : 'has an empty inbox'} now. ${at?.url ? `Open ${at.url} in your browser.` : 'Start it with: sh scripts/start.sh'}`);
   if (settings.length) say(`Your settings from that copy are back in ${settings.join(' and ')}`);
-  else if (copy && path.dirname(copy) !== p.backups) say(`The settings on this computer stay as they are. Those of the copy are in ${copy}`);
+  else if (copy && path.dirname(copy) !== p.backups && settingsIn(copy).length) say(`The settings on this computer stay as they are. Those of the copy are in ${copy}`);
   say(`The inbox from before is in ${before}`, `To take it back, run: sh scripts/start-over.sh --with ${path.basename(before)}`);
 }
 

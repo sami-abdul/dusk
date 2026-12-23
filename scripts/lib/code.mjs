@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { find, run, tail } from './shell.mjs';
-import { stopped, Stop } from './talk.mjs';
+import { inWords, stopped, Stop } from './talk.mjs';
 
 /**
  * Everything at the top of the repository. The folder a person unpacked it in may hold other things
@@ -160,10 +160,10 @@ export async function changedInCheckout(folder) {
 /** The files that git follows in a checkout. */
 export const followedFiles = async (folder) => (await git(folder, 'ls-files', '-z')).split('\0').filter(Boolean);
 
-/** What a checkout holds that is nowhere else, in words. Nothing of it may be deleted then. */
+/** Why the code of a checkout has to stay, if it has to: what it holds that is nowhere else. */
 export async function onlyHere(folder) {
   const store = path.join(folder, '.git');
-  if (!fs.statSync(store).isDirectory()) return ['it is a second work folder of another git checkout'];
+  if (!fs.statSync(store).isDirectory()) return 'it is a second work folder of another git checkout';
   const many = (count, one, more) => (count ? [`${count} ${count === 1 ? one : more}`] : []);
   try {
     // A file that was only deleted is nothing to lose.
@@ -171,14 +171,15 @@ export async function onlyHere(folder) {
     const commits = Number(await git(folder, 'rev-list', '--count', 'HEAD', '--branches', '--tags', '--not', '--remotes'));
     const stashes = (await git(folder, 'stash', 'list')).split('\n').filter(Boolean).length;
     const folders = fs.existsSync(path.join(store, 'worktrees')) ? fs.readdirSync(path.join(store, 'worktrees')).length : 0;
-    return [
+    const found = [
       ...many(files, 'file that is changed or new', 'files that are changed or new'),
       ...many(commits, 'commit that is on no other computer', 'commits that are on no other computer'),
       ...many(stashes, 'change that was put away with git stash', 'changes that were put away with git stash'),
       ...many(folders, 'work folder that belongs to it', 'work folders that belong to it'),
     ];
+    return found.length ? `it holds ${inWords(found)}` : null;
   } catch {
-    return ['git cannot say whether anything in it is only here'];
+    return 'git cannot say whether anything in it is only here';
   }
 }
 

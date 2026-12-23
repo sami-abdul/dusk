@@ -4,6 +4,9 @@ import readline from 'node:readline/promises';
 
 export const say = (...lines) => console.log(lines.join('\n'));
 
+/** A few things in one sentence: "a, b and c". */
+export const inWords = (things) => things.join(', ').replace(/, ([^,]*)$/, ' and $1');
+
 /** Ends a command with one line for the person, after what was begun is put back. */
 export class Stop extends Error {
   constructor(line, code = 1) {

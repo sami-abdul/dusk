@@ -16,13 +16,14 @@ export const SETTINGS = ['workspaces.json', 'linear.env', 'plane.env'];
 /** The folders under `~/.config` that may hold them. */
 export const settingsFolders = () => names.map((name) => path.join(os.homedir(), '.config', name));
 
+/** The settings that a copy holds, each with the folder it is for. */
+export const settingsIn = (copy) => settingsFolders().map((folder) => [path.join(copy, `settings-${path.basename(folder)}`), folder]).filter(([from]) => fs.existsSync(from));
+
 /** Puts the settings of a copy in place on a computer that has none, and gives back the folders it filled. */
 export async function takeSettings(copy) {
   if (settingsFolders().some((folder) => fs.existsSync(folder) && fs.readdirSync(folder).length)) return [];
   const filled = [];
-  for (const folder of settingsFolders()) {
-    const from = path.join(copy, `settings-${path.basename(folder)}`);
-    if (!fs.existsSync(from)) continue;
+  for (const [from, folder] of settingsIn(copy)) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     await run('cp', ['-RPp', `${from}/.`, folder]);
     filled.push(folder);
