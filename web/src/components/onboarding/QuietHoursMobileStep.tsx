@@ -7,7 +7,7 @@ import { PhoneSteps } from './PhoneSteps';
 import { StepLayout } from './StepLayout';
 
 /**
- * Screen 5: what may wake the operator, when to stay quiet, and Dusk on a phone. Routine agent turns
+ * Screen 6: what may wake the operator, when to stay quiet, and Dusk on a phone. Routine agent turns
  * are always muted here; only blockers and failures reach the phone. "Open Dusk" saves it all.
  */
 export function QuietHoursMobileStep({
@@ -48,7 +48,7 @@ export function QuietHoursMobileStep({
 
   return (
     <StepLayout
-      step={5}
+      step={6}
       title="Leave your desk behind"
       copy="Only real blockers reach your phone. Routine agent turns stay silent."
       extra={
