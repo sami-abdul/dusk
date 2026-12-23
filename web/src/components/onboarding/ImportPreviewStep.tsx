@@ -100,8 +100,10 @@ export function ImportPreviewStep({
   // A choice saved under a machine's old ID is saved again under the machine's own, so it stays with
   // the machine if a project of that name turns up later. Only from a complete scan that holds machines
   // alone: T3's history was not read, and a choice under a plain ID there could only be a machine's.
-  // With projects in the scan, a project missing from it this time may own the plain ID, so it waits.
-  const machinesOnly = Boolean(result?.clusters.length) && Boolean(result?.clusters.every((c) => isMachineClusterId(c.id)));
+  // With projects in the scan, a project missing from it this time may own the plain ID, so it waits. It
+  // waits too while this device is turned off, since that only leaves its projects out.
+  const deviceOff = Boolean(result?.machines.some((m) => m.thisDevice && m.state === 'off'));
+  const machinesOnly = !deviceOff && Boolean(result?.clusters.length) && Boolean(result?.clusters.every((c) => isMachineClusterId(c.id)));
   const moved = !reading && machinesOnly && JSON.stringify(overrides) !== JSON.stringify(prefs.workspaceOverrides);
   useEffect(() => {
     if (moved) onPrefsChange({ workspaceOverrides: overrides });
