@@ -13,25 +13,58 @@
  * process of its own, so other files are not slowed.
  */
 export function textRead<T>(work: () => T): { result: T; characters: number } {
-  const exec = RegExp.prototype.exec;
-  let characters = 0;
-  RegExp.prototype.exec = function (this: RegExp, text: string) {
-    const from = this.global || this.sticky ? this.lastIndex : 0;
-    const match = exec.call(this, text);
-    if (match) characters += match.index + match[0].length - from;
-    // A split tries its pattern at each character in turn, and one that can only match at the start
-    // gives up there. Any other failure has gone through the rest of the text, which is nothing when
-    // a replace has stepped past the end after an empty match.
-    else characters += this.sticky || matchesOnlyAtStart(this) ? 1 : Math.max(0, String(text).length - from);
-    return match;
-  };
+  const count = countPatterns();
   try {
     const result = work();
     if (result instanceof Promise) throw new Error('textRead counts only work that is done when it returns');
-    return { result, characters };
+    return { result, characters: count.characters };
   } finally {
-    RegExp.prototype.exec = exec;
+    count.stop();
   }
+}
+
+/**
+ * The same count for work that gives way to other work now and then. `mostAtOnce` is the most it went
+ * through between two turns of the event loop, which is how long an open page can wait for an answer.
+ */
+export async function textReadInTurns<T>(
+  work: () => Promise<T>
+): Promise<{ result: T; characters: number; mostAtOnce: number }> {
+  const count = countPatterns();
+  let before = 0;
+  let mostAtOnce = 0;
+  let working = true;
+  const turn = () => {
+    mostAtOnce = Math.max(mostAtOnce, count.characters - before);
+    before = count.characters;
+    if (working) setImmediate(turn);
+  };
+  setImmediate(turn);
+  try {
+    const result = await work();
+    working = false;
+    turn();
+    return { result, characters: count.characters, mostAtOnce };
+  } finally {
+    working = false;
+    count.stop();
+  }
+}
+
+function countPatterns() {
+  const exec = RegExp.prototype.exec;
+  const count = { characters: 0, stop: () => { RegExp.prototype.exec = exec; } };
+  RegExp.prototype.exec = function (this: RegExp, text: string) {
+    const from = this.global || this.sticky ? this.lastIndex : 0;
+    const match = exec.call(this, text);
+    if (match) count.characters += match.index + match[0].length - from;
+    // A split tries its pattern at each character in turn, and one that can only match at the start
+    // gives up there. Any other failure has gone through the rest of the text, which is nothing when
+    // a replace has stepped past the end after an empty match.
+    else count.characters += this.sticky || matchesOnlyAtStart(this) ? 1 : Math.max(0, String(text).length - from);
+    return match;
+  };
+  return count;
 }
 
 const startOnly = new Map<string, boolean>();

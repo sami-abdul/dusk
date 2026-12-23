@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
 import {
   checkLiveT3ThreadAskState,
@@ -10,7 +10,6 @@ import {
   collectFromT3,
   compareOpenT3CardsForCap,
   evaluateT3ThreadAsks,
-  evaluateT3ThreadAsksAsync,
   extractDeadlineLabel,
   fingerprintAsk,
   getThreadTimelineMessagesWithMeta,
@@ -31,6 +30,7 @@ import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decis
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { formatReplyContextSummary, withReplyContext } from '../services/reply-context.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
+import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
@@ -1798,7 +1798,8 @@ describe('PR #12 Round 3 Lane 2 fixes', () => {
     vi.restoreAllMocks();
   });
 
-  describe('R3-1. Batched SQLite metadata + cached single-query deep backfill benchmark', () => {
+  describe('Reading 20 busy threads of 100 messages each', () => {
+    // Answers from the stand-in database and notes each query with the number of rows it gave.
     const loggingCli = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -1806,45 +1807,59 @@ const file = (name) => path.join(__dirname, name);
 const args = process.argv.slice(2);
 if (args[0] === 'sql') {
   const sql = args.at(-1) || '';
-  fs.appendFileSync(file('sql-log.jsonl'), JSON.stringify({ sql }) + '\\n');
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
   const rows = db.prepare(sql).all();
   db.close();
   const maxIdx = args.indexOf('--max-rows');
   const maxRows = maxIdx !== -1 ? Number(args[maxIdx + 1]) : 400;
-  process.stdout.write(JSON.stringify(rows.slice(0, maxRows)));
+  const given = rows.slice(0, maxRows);
+  fs.appendFileSync(file('sql-log.jsonl'), JSON.stringify({ sql, rows: given.length }) + '\\n');
+  process.stdout.write(JSON.stringify(given));
   if (rows.length === 0) process.exitCode = 1;
 } else {
   process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
 }
 `;
+    type Harness = ReturnType<typeof createHarness>;
+    type Snapshot = ReturnType<Harness['syncEngine']['buildSnapshot']>;
+    /** What one sync asked T3 and what the inbox shows after it. Each query is one start of the reader. */
+    interface Read {
+      snapshot: Snapshot;
+      queries: string[];
+      rows: number;
+      /** The queries that read a thread further back than its last 60 messages. */
+      furtherBack: string[];
+    }
+    let h: Harness;
+    let first: Read;
+    let unchanged: Read;
+    let oneChanged: Read;
+    const open = (snapshot: Snapshot) => snapshot.cards.filter((c) => c.status === 'open');
 
-    it('syncs 20 busy threads (100 messages each + turn_items + runs) in <3s and avoids re-paging unchanged threads on fast sync', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
+    beforeAll(async () => {
+      readFixturesInProcess();
+      h = createHarness();
       fs.writeFileSync(h.file('t3.cjs'), loggingCli, { mode: 0o700 });
-
-      const readSqlLog = (): string[] => {
-        const logPath = h.file('sql-log.jsonl');
-        if (!fs.existsSync(logPath)) return [];
-        return fs
-          .readFileSync(logPath, 'utf8')
-          .trim()
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line).sql as string);
-      };
-      const clearSqlLog = () => {
-        const logPath = h.file('sql-log.jsonl');
-        if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+      const reading = async (sync: () => Promise<unknown>): Promise<Read> => {
+        fs.rmSync(h.file('sql-log.jsonl'), { force: true });
+        await sync();
+        const log = fs.readFileSync(h.file('sql-log.jsonl'), 'utf8').trim().split('\n')
+          .map((line) => JSON.parse(line) as { sql: string; rows: number });
+        const queries = log.map((q) => q.sql);
+        return {
+          snapshot: h.syncEngine.buildSnapshot(),
+          queries,
+          rows: log.reduce((sum, q) => sum + q.rows, 0),
+          furtherBack: queries.filter((q) => q.includes('WHERE rn >')),
+        };
       };
 
       const baseMs = Date.now() - 4 * 3600_000;
       const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
 
       h.projection.exec('BEGIN');
-      // 20 busy threads with 100 messages each (buried open ask at msg 0, 99 follow-up turns)
+      // An open ask at the start of each thread, and 99 turns after it.
       for (let t = 0; t < 20; t++) {
         const tid = `th-busy-${String(t).padStart(2, '0')}`;
         h.seedThread(tid, 5, `Alpha Busy ${t}`);
@@ -1883,7 +1898,7 @@ if (args[0] === 'sql') {
         }
       }
 
-      // 2 busy threads with 100 messages where a DONE boundary sits inside the latest 60 messages
+      // Two more threads as long, whose last 60 messages hold a DONE.
       for (let d = 0; d < 2; d++) {
         const tid = `th-done-${d}`;
         h.seedThread(tid, 5, `Alpha Done ${d}`);
@@ -1902,44 +1917,9 @@ if (args[0] === 'sql') {
       }
       h.projection.exec('COMMIT');
 
-      // 1. Cold full sync: 20 busy threads × 100 messages MUST complete in <3s with batched queries
-      clearSqlLog();
-      const t0 = performance.now();
-      const snap1 = await h.syncEngine.syncNow(false);
-      const elapsedColdMs = performance.now() - t0;
-      const coldQueries = readSqlLog();
+      first = await reading(() => h.syncEngine.syncNow(false));
+      unchanged = await reading(() => h.syncEngine.syncT3Fast({ force: true }));
 
-      expect(elapsedColdMs, `cold sync took ${Math.round(elapsedColdMs)}ms`).toBeLessThan(3000);
-      expect(snap1.cards.filter((c) => c.status === 'open')).toHaveLength(20);
-      expect(snap1.cards.filter((c) => c.threadId?.startsWith('th-done-') && c.status === 'open')).toHaveLength(0);
-      expect(snap1.t3Coverage?.messageWindowsTruncated).toBe(0);
-      expect(coldQueries.length, `expected batched subprocess count, got ${coldQueries.length}`).toBeLessThan(25);
-
-      // Verify threads with DONE inside the latest 60 messages were NOT deep-paged
-      const coldDeepQueries = coldQueries.filter((q) => q.includes('WHERE rn >'));
-      expect(coldDeepQueries.length).toBeGreaterThanOrEqual(1);
-      expect(coldDeepQueries.length).toBeLessThanOrEqual(2);
-      for (const dq of coldDeepQueries) {
-        expect(dq).not.toContain('th-done-0');
-        expect(dq).not.toContain('th-done-1');
-      }
-
-      // 2. Subsequent unchanged fast sync MUST NOT re-page all 20 busy threads!
-      clearSqlLog();
-      const t1 = performance.now();
-      await h.syncEngine.syncT3Fast({ force: true });
-      const elapsedFastMs = performance.now() - t1;
-      const fastQueries = readSqlLog();
-      const fastDeepQueries = fastQueries.filter((q) => q.includes('WHERE rn >'));
-
-      expect(elapsedFastMs, `unchanged fast sync took ${Math.round(elapsedFastMs)}ms`).toBeLessThan(3000);
-      expect(fastDeepQueries).toHaveLength(0);
-      const snap2 = h.syncEngine.buildSnapshot();
-      expect(snap2.cards.filter((c) => c.status === 'open')).toHaveLength(20);
-      expect(snap2.t3Coverage?.messageWindowsTruncated).toBe(0);
-
-      // 3. Updating ONLY 1 of the 20 busy threads re-pages ONLY that 1 thread (other 19 hit cache!)
-      clearSqlLog();
       const updatedAt = at(120);
       h.seedMessage('th-busy-00-m-100', 'th-busy-00', 'assistant', 'Progress update 100', updatedAt);
       h.seedTurnItem('ti-th-busy-00-m-100', 'th-busy-00', 'assistant_message', 'completed', updatedAt, {
@@ -1948,14 +1928,41 @@ if (args[0] === 'sql') {
       h.projection
         .prepare(`UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = 'th-busy-00'`)
         .run(updatedAt);
+      oneChanged = await reading(() => h.syncEngine.syncT3Fast({ force: true }));
+    });
 
-      await h.syncEngine.syncT3Fast({ force: true });
-      const deltaDeepQueries = readSqlLog().filter((q) => q.includes('WHERE rn >'));
-      expect(deltaDeepQueries).toHaveLength(1);
-      expect(deltaDeepQueries[0]).toContain('th-busy-00');
-      expect(deltaDeepQueries[0]).not.toContain('th-busy-01');
-      expect(h.syncEngine.buildSnapshot().cards.filter((c) => c.status === 'open')).toHaveLength(20);
-    }, 20_000);
+    afterAll(() => h?.cleanup());
+
+    it('shows the ask buried in each thread after fewer than 25 reads of T3, and no message twice', () => {
+      expect(open(first.snapshot)).toHaveLength(20);
+      expect(first.snapshot.cards.filter((c) => c.threadId?.startsWith('th-done-') && c.status === 'open')).toHaveLength(0);
+      expect(first.snapshot.t3Coverage?.messageWindowsTruncated).toBe(0);
+      expect(first.queries.length).toBeLessThan(25);
+      expect(first.rows).toBeLessThan(5000);
+    });
+
+    it('reads a thread further back only when its last 60 messages do not settle it', () => {
+      expect(first.furtherBack.length).toBeGreaterThanOrEqual(1);
+      expect(first.furtherBack.length).toBeLessThanOrEqual(2);
+      for (const query of first.furtherBack) {
+        expect(query).not.toContain('th-done-0');
+        expect(query).not.toContain('th-done-1');
+      }
+    });
+
+    it('reads no thread further back again when nothing changed', () => {
+      expect(unchanged.rows).toBeLessThan(first.rows);
+      expect(unchanged.furtherBack).toHaveLength(0);
+      expect(open(unchanged.snapshot)).toHaveLength(20);
+      expect(unchanged.snapshot.t3Coverage?.messageWindowsTruncated).toBe(0);
+    });
+
+    it('reads only the one thread that changed further back', () => {
+      expect(oneChanged.furtherBack).toHaveLength(1);
+      expect(oneChanged.furtherBack[0]).toContain('th-busy-00');
+      expect(oneChanged.furtherBack[0]).not.toContain('th-busy-01');
+      expect(open(oneChanged.snapshot)).toHaveLength(20);
+    });
   });
 
   describe('R3-2. Short-opener questions stay OPEN (Opus #2) & clear answers with trailing future notes CLOSE (Opus #9)', () => {
