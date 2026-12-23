@@ -46,6 +46,8 @@ interface Session { app: string; access: string; refresh: string | null; endsAt:
 export interface FakeIssue {
   id: string; key: string; title: string; state: string; stateType: string; priority: number; due: string | null;
   mine: boolean; assignee?: string | null; updated: string; project?: string; labels?: string[];
+  /** The Jira site it is on. Without one it is on each. */
+  site?: string;
 }
 
 const ME = { id: '11111111-1111-4111-8111-111111111111', name: 'Dana Reyes', email: 'dana@northwind.example' };
@@ -254,6 +256,19 @@ export class FakeCompany {
     return { result: { content: [{ type: 'text', text }], ...(this.linearStyle === 'new' && this.id === 'linear' ? { structuredContent: data } : {}) } };
   }
 
+  /** What the Jira search finds on a site: due by tomorrow, or of high priority. */
+  found(siteId: string, from = 0, size = 100): Json {
+    const soon = new Date(this.now() + 24 * 3_600_000 + 5 * 3_600_000).toISOString().slice(0, 10);
+    const rows = [...this.issues].sort((a, b) => (a.updated < b.updated ? 1 : -1))
+      .filter((i) => i.mine && (!i.site || i.site === siteId) && !['completed', 'canceled'].includes(i.stateType) && ((i.due && i.due <= soon) || i.priority === 1 || i.priority === 2));
+    const list = rows.slice(from, from + size);
+    const more = from + size < rows.length;
+    return {
+      issues: list.map((i) => ({ id: i.id, key: i.key, self: `https://api.atlassian.com/ex/jira/${siteId}/rest/api/3/issue/${i.id}`, fields: { summary: i.title, duedate: i.due, priority: { name: JIRA_PRIORITIES[i.priority] }, updated: i.updated.replace('Z', '+0000'), reporter: { displayName: 'Sam Okafor' }, project: { key: 'WEB', name: i.project ?? 'Website' } } })),
+      isLast: !more, ...(more ? { nextPageToken: String(from + list.length) } : {}),
+    };
+  }
+
   private toolData(name: string, args: Json): Json | Json[] {
     const page = <T>(rows: T[], from: number, size: number) => ({ rows: rows.slice(from, from + size), more: from + size < rows.length });
     const byUpdate = [...this.issues].sort((a, b) => (a.updated < b.updated ? 1 : -1));
@@ -291,15 +306,8 @@ export class FakeCompany {
       case 'getAccessibleAtlassianResources': return this.sites.map((site) => ({ ...site, scopes: ['search:jira:agent-interface'], avatarUrl: '' }));
       case 'searchJiraIssuesUsingJql': {
         if (!/^assignee = currentUser\(\) AND statusCategory != Done AND /.test(String(args.jql)) || Number(args.maxResults) > 100) throw new Error('bad JQL');
-        const site = this.sites.find((s) => s.id === args.cloudId)!;
-        const soon = new Date(this.now() + 24 * 3_600_000 + 5 * 3_600_000).toISOString().slice(0, 10);
-        const rows = byUpdate.filter((i) => i.mine && !['completed', 'canceled'].includes(i.stateType) && ((i.due && i.due <= soon) || i.priority === 1 || i.priority === 2));
-        const from = Number(args.nextPageToken ?? 0);
-        const { rows: list, more } = page(rows, from, Number(args.maxResults));
-        return {
-          issues: list.map((i) => ({ id: i.id, key: i.key, self: `https://api.atlassian.com/ex/jira/${site.id}/rest/api/3/issue/${i.id}`, fields: { summary: i.title, duedate: i.due, priority: { name: JIRA_PRIORITIES[i.priority] }, updated: i.updated.replace('Z', '+0000'), reporter: { displayName: 'Sam Okafor' }, project: { key: 'WEB', name: i.project ?? 'Website' } } })),
-          isLast: !more, ...(more ? { nextPageToken: String(from + list.length) } : {}),
-        };
+        if (!this.sites.some((s) => s.id === args.cloudId)) throw new Error('unknown site');
+        return this.found(String(args.cloudId), Number(args.nextPageToken ?? 0), Number(args.maxResults));
       }
       case 'member': return { id: this.me.id, first_name: 'Dana', last_name: 'Reyes', display_name: 'dana', email: this.me.email };
       case 'workspace': return { slug: WORKSPACE.slug, id: WORKSPACE.id, name: WORKSPACE.name, connected_via: 'oauth' };
@@ -437,6 +445,67 @@ export class FakeCompanies {
     }
     json(answer.status, answer.body, headers);
   }
+}
+
+/** The same items as the ordinary web addresses of the four companies give them to a key. Null for an address not used here. */
+function answerWithKey(companies: FakeCompanies, url: URL, body: string): unknown {
+  const all = { hasNextPage: false, endCursor: null };
+  switch (url.hostname) {
+    case 'api.linear.app': {
+      const { issues, me } = companies.linear;
+      const node = (i: FakeIssue) => ({
+        id: i.id, identifier: i.key, title: i.title, dueDate: i.due, priority: i.priority, priorityLabel: PRIORITY_NAMES[i.priority], url: `https://linear.app/northwind/issue/${i.key}/slug`,
+        updatedAt: i.updated, state: { name: i.state, type: i.stateType, color: '#f59e0b' }, team: TEAM,
+        assignee: i.mine ? { id: me.id, name: me.name } : i.assignee ? { id: fakeUuid(900), name: i.assignee } : null,
+        project: i.project ? { id: PROJECT_ID, name: i.project, initiatives: { nodes: [], pageInfo: all } } : null,
+        labels: { nodes: (i.labels ?? []).map((name, at) => ({ id: fakeUuid(800 + at), name })), pageInfo: all },
+      });
+      const open = [...issues].sort((a, b) => (a.updated < b.updated ? 1 : -1)).filter((i) => !['completed', 'canceled'].includes(i.stateType));
+      if (/query TrackerIssues/.test(body)) return { data: { issues: { nodes: open.map(node), pageInfo: all } } };
+      return { data: { viewer: { id: me.id, name: me.name }, myIssues: { nodes: open.filter((i) => i.mine).map(node), pageInfo: all }, teamIssues: { nodes: open.slice(0, 100).map(node), pageInfo: all } } };
+    }
+    case 'api.plane.so': {
+      const { issues, me } = companies.plane;
+      const list = (results: Json[]) => ({ results, next_page_results: false, total_results: results.length });
+      const [, part] = /^\/api\/v1\/(?:workspaces\/northwind\/)?(?:projects\/[0-9a-f-]+\/)?([a-z-]+)(?:\/me)?\/$/.exec(url.pathname) ?? [];
+      const people = [{ id: me.id, display_name: 'dana', first_name: 'Dana' }, { id: fakeUuid(900), display_name: 'sam', first_name: 'Sam' }];
+      switch (part) {
+        case 'users': return { id: me.id, display_name: 'dana' };
+        case 'members': return people;
+        case 'projects': return list([{ id: PROJECT_ID, name: 'Website', identifier: 'WEB' }]);
+        case 'states': return list([...new Map(issues.map((i) => [i.state, { id: `state-${i.state}`, name: i.state, group: i.stateType, color: '#f59e0b' }])).values()]);
+        case 'labels': return list([...new Set(issues.flatMap((i) => i.labels ?? []))].map((name) => ({ id: `label-${name}`, name })));
+        case 'modules': return list([]);
+        case 'issues': case 'work-items':
+          return list(issues.map((i) => ({
+            id: i.id, sequence_id: Number(i.key.split('-')[1]), name: i.title, priority: PLANE_PRIORITIES[i.priority], state: `state-${i.state}`,
+            assignees: i.mine ? [me.id] : i.assignee ? [fakeUuid(900)] : [], target_date: i.due, updated_at: i.updated, labels: (i.labels ?? []).map((name) => `label-${name}`), module_ids: [],
+          })));
+        default: return null;
+      }
+    }
+    case 'northwind.atlassian.net':
+      return companies.jira.found(FAKE_SITE.id);
+    case 'gitlab.com':
+      return companies.gitlab.todos.map((todo) => ({
+        id: Number(todo.id), action_name: todo.action, target: { title: (todo.targetEntity as Json).name }, target_url: todo.targetUrl,
+        project: { path_with_namespace: (todo.project as Json).fullPath }, author: { name: 'Sam Okafor' }, updated_at: todo.createdAt,
+      }));
+    default: return null;
+  }
+}
+
+/** A `fetch` that answers the four companies' ordinary addresses, and nothing else outside this computer. */
+export function fetchWithKeys(companies: FakeCompanies, asked: string[] = []): typeof fetch {
+  const real = globalThis.fetch;
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === '127.0.0.1') return real(input, init);
+    asked.push(url.hostname);
+    const answer = answerWithKey(companies, url, String(init?.body ?? ''));
+    if (answer === null) throw new Error(`No made-up answer for ${url.origin}${url.pathname}`);
+    return Response.json(answer);
+  };
 }
 
 /** Presses a button on a company's page, without a browser, and returns where it sends the person. */

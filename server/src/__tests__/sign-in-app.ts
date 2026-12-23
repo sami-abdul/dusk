@@ -7,7 +7,8 @@ import { expect, vi } from 'vitest';
 import type { HealthProbeRequest } from '../connectors/health-monitor.js';
 import { SIGN_IN_SERVICE_IDS, type SignInServiceId } from '../connectors/sign-in/services.js';
 import { createApp } from '../index.js';
-import { FakeCompanies, fakeIssue, fakeTodo, pressOnPage } from './fake-company.js';
+import type { WorkspaceDefinition } from '../types.js';
+import { FakeCompanies, fakeIssue, fakeTodo, fetchWithKeys, pressOnPage } from './fake-company.js';
 
 /** Dusk with made-up companies to sign in at, a clock that tests move, and a browser to press with. */
 
@@ -22,8 +23,8 @@ export interface SignInApp {
   sync: Awaited<ReturnType<typeof createApp>>['sync'];
   companies: FakeCompanies;
   dir: string;
-  /** Requests made with a key, to connect or check it. The made-up answer takes every key. */
-  keyed: HealthProbeRequest[];
+  /** Where a key was sent, one line for each request. The made-up companies take every key. */
+  keyed: string[];
   /** Moves the clock of Dusk and of the companies. */
   pass(ms: number): void;
   /** Everything Dusk wrote to its log so far. */
@@ -33,7 +34,19 @@ export interface SignInApp {
   close(): Promise<void>;
 }
 
-export async function startSignInApp(options: { apiToken?: string; keep?: boolean } = {}): Promise<SignInApp> {
+/** A day such as `2026-12-24`, counted from today as Dusk counts it, in Pakistan time. */
+export const dayFromNow = (days: number) => new Date(Date.now() + days * 24 * 3_600_000 + 5 * 3_600_000).toISOString().slice(0, 10);
+
+const WORKSPACE = { id: 'tools', label: 'Tools', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear', 'plane'] } as unknown as WorkspaceDefinition;
+
+export interface SignInAppOptions {
+  apiToken?: string;
+  /** Keeps the data on the disk, so Dusk can start again with it. */
+  keep?: boolean;
+  workspaces?: WorkspaceDefinition[];
+}
+
+export async function startSignInApp(options: SignInAppOptions = {}): Promise<SignInApp> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sign-in-app-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', path.join(dir, 'none.json'));
   let now = Date.now();
@@ -46,12 +59,13 @@ export async function startSignInApp(options: { apiToken?: string; keep?: boolea
     vi.spyOn(console, level).mockImplementation((...words: unknown[]) => void (log += `${words.map(String).join(' ')}\n`));
   }
   const companies = await FakeCompanies.start({ now: () => now });
-  for (const id of SIGN_IN_SERVICE_IDS) companies[id].issues = [fakeIssue(1), fakeIssue(2, { priority: 1 })];
+  for (const id of SIGN_IN_SERVICE_IDS) companies[id].issues = [fakeIssue(1, { due: dayFromNow(0) }), fakeIssue(2, { priority: 1 })];
   companies.gitlab.todos = [fakeTodo(1)];
   const masterKey = crypto.randomBytes(32);
-  const keyed: HealthProbeRequest[] = [];
+  const keyed: string[] = [];
+  vi.stubGlobal('fetch', fetchWithKeys(companies, keyed));
   const probe = async (request: HealthProbeRequest) => {
-    keyed.push(request);
+    keyed.push(new URL(request.url).hostname);
     return { status: 200, ok: true, body: JSON.stringify({ data: { viewer: { name: 'Dana Reyes' } }, username: 'dana.reyes', displayName: 'Dana Reyes', results: [] }) };
   };
   const start = () => createApp({
@@ -61,6 +75,7 @@ export async function startSignInApp(options: { apiToken?: string; keep?: boolea
       t3EnvironmentId: 'env-test', t3DataDir: dir, t3HistoryBin: path.join(dir, 'no-t3-history'),
       wattsonDir: '', vaultDir: '', t3WatchEntry: '',
       linearEnvFile: path.join(dir, 'linear.env'), planeEnvFile: path.join(dir, 'plane.env'),
+      workspaces: options.workspaces ?? [WORKSPACE],
     },
     connectors: {
       vaultDir: options.keep ? path.join(dir, 'connectors') : null, masterKey, env: {}, now: () => now,
@@ -84,6 +99,7 @@ export async function startSignInApp(options: { apiToken?: string; keep?: boolea
       await running.app.close();
       await companies.close();
       vi.restoreAllMocks();
+      vi.unstubAllGlobals();
       vi.unstubAllEnvs();
       fs.rmSync(dir, { recursive: true, force: true });
     },
