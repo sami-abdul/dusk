@@ -4325,6 +4325,8 @@ export interface DispatchedReplyRecord {
   resolveOnEcho?: boolean;
   messageHash: string;
   messageId: string | null;
+  /** The ID this app gives the reply. It is `messageId` when the reply went over the connection. */
+  replyId?: string | null;
   createdAtMs: number;
 }
 

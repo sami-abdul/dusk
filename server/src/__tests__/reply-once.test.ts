@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -9,7 +9,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
-import { isReplyId, replyIds } from '../t3-host/reply-ids.js';
+import { replyIds } from '../t3-host/reply-ids.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { Environment } from '../t3-host/types.js';
 import type { InboxCard } from '../types.js';
@@ -41,9 +41,12 @@ async function fakeT3(id: string, ask: string) {
   const state = {
     /**
      * What becomes of the next command. `answer lost`: T3 takes it, and the connection breaks before
-     * it says so. `command lost`: the connection breaks before T3 has it.
+     * it says so. `no answer`: T3 takes it and says nothing. `command lost`: the connection breaks
+     * before T3 has it.
      */
-    next: 'taken' as 'taken' | 'answer lost' | 'command lost' | 'refused',
+    next: 'taken' as 'taken' | 'answer lost' | 'no answer' | 'command lost' | 'refused',
+    /** T3 does not show the thread any more. */
+    gone: false,
     /** Every command that reached T3, also the ones it knew already. */
     commands: [] as Command[],
     /** How many of the newest messages a read holds. */
@@ -96,6 +99,7 @@ async function fakeT3(id: string, ask: string) {
       }
       if (tag === 'subscribeServerConfig') return chunk({ type: 'snapshot', config: { environment: { environmentId: id }, providers: [] } });
       if (tag === 'orchestration.getThreadProjection') {
+        if (state.gone) return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ThreadNotFoundError' } } });
         return exit({ _tag: 'Success', value: { thread: thread(), messages: messages.slice(-state.window), runs, runtimeRequests: [] } });
       }
       if (tag !== 'orchestration.dispatchCommand') return exit({ _tag: 'Success', value: {} });
@@ -109,6 +113,7 @@ async function fakeT3(id: string, ask: string) {
         taken.set(payload.commandId, taken.size + 1);
       }
       if (what === 'answer lost') return socket.terminate();
+      if (what === 'no answer') return;
       exit({ _tag: 'Success', value: { sequence: taken.get(payload.commandId) } });
       update();
     });
@@ -128,20 +133,39 @@ async function fakeT3(id: string, ask: string) {
     agent(text: string) { const messageId = say('assistant', text); update(); return messageId; },
     /** What the person's messages say, after the one that started the thread. */
     answers: () => messages.filter((m) => m.role === 'user').slice(1).map((m) => m.text),
+    answerIds: () => messages.filter((m) => m.role === 'user').slice(1).map((m) => m.id),
     person(text: string) { const messageId = say('user', text); update(); return messageId; },
   };
 }
 type FakeT3 = Awaited<ReturnType<typeof fakeT3>>;
 
-/** Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine. */
-async function dusk(t3: FakeT3, { own = false, dbPath = '', cli = 'missing-cli' } = {}) {
+/** A folder of a test's own. */
+function folder() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'reply-once-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A `t3` command that notes what it is given and then does what the script says. */
+function command(script: string) {
+  const dir = folder();
+  const cli = path.join(dir, 't3');
+  const log = path.join(dir, 'log');
+  writeFileSync(cli, `#!/bin/sh\ncat >> '${log}'; echo >> '${log}'\n${script}\n`, { mode: 0o755 });
+  return { cli, sent: () => (existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : []) };
+}
+
+/**
+ * Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine.
+ * `history`: this device also reads T3's history, which it goes on doing while the connection is away.
+ */
+async function dusk(t3: FakeT3, { own = false, history = false, dbPath = '', cli = 'missing-cli' } = {}) {
   if (!dbPath) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'reply-once-'));
-    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const dir = folder();
     dbPath = path.join(dir, 'inbox.sqlite');
     const seed = new Store(dbPath);
     const machine: Environment = {
-      id: t3.id, name: t3.id, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: false,
+      id: t3.id, name: t3.id, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: history,
       linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
       routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
     };
@@ -151,9 +175,21 @@ async function dusk(t3: FakeT3, { own = false, dbPath = '', cli = 'missing-cli' 
   const none = path.join(path.dirname(dbPath), 'none');
   // The reader of this device's history, which finds no question that waits in T3.
   const reader = path.join(path.dirname(dbPath), 'reader');
-  writeFileSync(reader, "#!/bin/sh\necho '[]'; exit 1\n", { mode: 0o755 });
+  writeFileSync(reader, `#!/bin/sh
+for last; do :; done
+case "$last" in
+  *"'ok' AS reader"*) echo '[{"reader":"ok","threads":0,"messages":0,"runs":0,"json":1}]' ;;
+  *) echo '[]'; exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const data = path.join(path.dirname(dbPath), 'userdata');
+  if (history) {
+    mkdirSync(data, { recursive: true });
+    writeFileSync(path.join(data, 'environment-id'), t3.id);
+    writeFileSync(path.join(data, 'statev2.sqlite'), '');
+  }
   const { app, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
-    t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: path.join(none, 'userdata'), t3CliBin: cli, t3HistoryBin: reader, apiToken: null,
+    t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: history ? data : path.join(none, 'userdata'), t3CliBin: cli, t3HistoryBin: reader, apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
   } });
   let open = true;
@@ -168,9 +204,10 @@ async function dusk(t3: FakeT3, { own = false, dbPath = '', cli = 'missing-cli' 
     await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
     expect((await app.inject('/api/environments')).json().environments).toMatchObject([{ status: 'online' }]);
   }, { timeout: 5000 });
+  const status = async () => (await app.inject('/api/environments')).json().environments[0].status as string;
   const linked = async () => (await app.inject('/api/environments/feed')).json().cards.map((c: InboxCard) => c.summary) as string[];
   await online();
-  return { app, store, post, online, linked, close, dbPath };
+  return { app, store, post, online, status, linked, close, dbPath };
 }
 type Dusk = Awaited<ReturnType<typeof dusk>>;
 
@@ -289,6 +326,22 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(refused).toMatchObject({ status: 502 });
     expect([refused.repeat, refused.mayHaveArrived]).toEqual([undefined, undefined]);
   });
+
+  it('says that nobody can tell when T3 does not show the thread any more, and does not ask again and again', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    await answer(t3, inbox, 'Use blue', requestId);
+    await t3.stop();
+    // Until T3 can be asked, it may change.
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await t3.start();
+    await inbox.online();
+    t3.state.gone = true;
+    const gone = await answer(t3, inbox, 'Use blue', requestId);
+    expect(gone).toMatchObject({ status: 502, mayHaveArrived: true });
+    expect(gone.repeat).toBeUndefined();
+  });
 });
 
 /** The card this device's reader files for the thread's ask. */
@@ -302,9 +355,9 @@ const filed = (t3: FakeT3, over: Partial<InboxCard> = {}): never => ({
 const item = (ask: string, defaultAction: string) => ({ ask, defaultAction, hasDefault: true, reversible: true, deadlinePkt: null });
 
 describe('An answer to a card of this device is one message in T3', () => {
-  async function laptop(over: Partial<InboxCard> = {}) {
+  async function laptop(over: Partial<InboxCard> = {}, options: { history?: boolean; cli?: string } = {}) {
     const t3 = await fakeT3('laptop', 'Pick a colour');
-    const inbox = await dusk(t3, { own: true });
+    const inbox = await dusk(t3, { own: true, ...options });
     const { card } = inbox.store.upsertCard(filed(t3, over));
     const reply = (message: string, clientRequestId?: string, more: object = {}) =>
       inbox.post(`/api/cards/${card.id}/reply`, { message, clientRequestId, expectedAskMessageId: card.askMessageId, ...more });
@@ -326,6 +379,90 @@ describe('An answer to a card of this device is one message in T3', () => {
     // The answer to that got lost too.
     expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
+    expect(inbox.store.listRecentAudit().filter((entry) => entry.action === 't3_reply').map((entry) => entry.detail)).toEqual(['Use blue']);
+  });
+
+  it('closes the card for an answer that T3 took while Dusk was killed', async () => {
+    const { t3, inbox, card, reply } = await laptop();
+    t3.state.next = 'no answer';
+    const lost = reply('Use blue', 'r-1');
+    await vi.waitFor(() => expect(t3.answers()).toEqual(['Use blue']), { timeout: 5000 });
+    // The disk as it is at that moment: the answer is on its way, and nothing says that it arrived.
+    const dir = folder();
+    cpSync(path.dirname(inbox.dbPath), dir, { recursive: true });
+    const later = await dusk(t3, { own: true, dbPath: path.join(dir, path.basename(inbox.dbPath)) });
+    const same = { message: 'Use blue', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId };
+    expect(await later.post(`/api/cards/${card.id}/reply`, same)).toMatchObject({ status: 200, ok: true, keptOpen: false });
+    expect(later.store.getCardById(card.id)?.status).toBe('done');
+    expect(t3.answers()).toEqual(['Use blue']);
+    await inbox.close();
+    await lost;
+  });
+
+  it('waits for the connection to come back, and never sends the same answer another way', async () => {
+    const { cli, sent } = command('echo \'{"messageId":"named-by-t3"}\'');
+    const { t3, inbox, reply } = await laptop({}, { history: true, cli });
+    t3.state.next = 'answer lost';
+    expect(await reply('Use blue', 'r-1', { markDone: false })).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await t3.stop();
+    await vi.waitFor(async () => expect(await inbox.status()).toBe('compatibility'), { timeout: 5000 });
+    expect(await reply('Use blue', 'r-1', { markDone: false })).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    // One that never went out waits too, while the connection may be back in a moment.
+    const other = await reply('Use green', 'r-2', { markDone: false });
+    expect(other).toMatchObject({ status: 503, repeat: true });
+    expect(other.mayHaveArrived).toBeUndefined();
+    expect(sent()).toEqual([]);
+    // After a minute the command takes what never went out. What did is still looked for in T3.
+    vi.spyOn(Date, 'now').mockImplementation(() => new Date().getTime() + 61_000);
+    expect(await reply('Use green', 'r-2', { markDone: false })).toMatchObject({ status: 200, ok: true });
+    expect(await reply('Use blue', 'r-1', { markDone: false })).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    expect(sent()).toEqual(['Use green']);
+    await t3.start();
+    await inbox.online();
+    expect(await reply('Use blue', 'r-1', { markDone: false })).toMatchObject({ status: 200, ok: true });
+    expect(await reply('Use green', 'r-2', { markDone: false })).toMatchObject({ status: 200, ok: true });
+    expect([t3.answers(), sent()]).toEqual([['Use blue'], ['Use green']]);
+  });
+
+  it('is left to the person once this device is turned off in Connections, who can send it again through the command', async () => {
+    const { cli, sent } = command('echo \'{"messageId":"named-by-t3"}\'');
+    const { t3, inbox, reply } = await laptop({}, { cli });
+    t3.state.next = 'command lost';
+    await reply('Use blue', 'r-1');
+    const turn = (enabled: boolean) => inbox.app.inject({ method: 'PATCH', url: '/api/environments/laptop', payload: { enabled } });
+    expect((await turn(false)).statusCode).toBe(200);
+    const left = await reply('Use blue', 'r-1');
+    expect(left).toMatchObject({ status: 409, mayHaveArrived: true });
+    expect(left.repeat).toBeUndefined();
+    expect(await reply('Use blue', 'r-1', { confirmNotDelivered: true })).toMatchObject({ status: 200, ok: true });
+    expect(sent()).toEqual(['Use blue']);
+    // Back on the connection, it is known which way the answer went.
+    await turn(true);
+    await inbox.online();
+    expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 200, ok: true });
+    expect([t3.answers(), sent()]).toEqual([[], ['Use blue']]);
+  });
+
+  it('looks for the first try of a decision when T3 has asked something of its own since', async () => {
+    const { t3, inbox, card, decide } = await laptop({ items: [item('Pick a colour', 'use blue')] });
+    t3.state.next = 'answer lost';
+    await decide(0, 'd-1');
+    await inbox.online();
+    const now = inbox.store.getCardById(card.id)!;
+    inbox.store.updateCardMetadata(card.id, { ...now.metadata, t3RuntimeRequest: { turnItemId: 'item-1', type: 'approval_request', label: 'Run it', status: 'waiting' } });
+    expect(await decide(0, 'd-1')).toMatchObject({ status: 200, ok: true });
+    const fresh = await decide(0, 'd-2');
+    expect(fresh).toMatchObject({ status: 409, dispatchFailedBeforeDelivery: true });
+    expect(fresh.mayHaveArrived).toBeUndefined();
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('writes down what a confirmed draft is called in T3 before it goes out', async () => {
+    const { t3, inbox, reply } = await laptop();
+    t3.state.next = 'answer lost';
+    expect(await reply('Confirmed sent.', 'c-1', { confirmSent: true })).toMatchObject({ status: 503, mayHaveArrived: true });
+    const [receipt] = inbox.store.getRecentDispatchedReplies(null, 'thread-1').get('thread-1')!;
+    expect([receipt.messageId]).toEqual(t3.answerIds());
   });
 
   it('says that the answer arrived when the card has closed or shows another ask since', async () => {
@@ -420,28 +557,34 @@ describe('An answer to a card of this device is one message in T3', () => {
 });
 
 describe('An answer through the t3 command', () => {
-  /** A `t3` command that does what the script says, for a device that is not paired with its T3. */
-  async function command(script: string) {
+  /** A device that is not paired with its T3, whose `t3` command does what the script says. */
+  async function unpaired(script: string) {
     const t3 = await fakeT3('studio', 'Pick a colour');
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'reply-once-cli-'));
-    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-    const cli = path.join(dir, 't3');
-    writeFileSync(cli, '#!/bin/sh\n' + script + '\n', { mode: 0o755 });
+    const { cli, sent } = command(script);
     const inbox = await dusk(t3, { cli });
     const { card } = inbox.store.upsertCard(filed(t3));
-    return (message: string, clientRequestId: string) =>
-      inbox.post(`/api/cards/${card.id}/reply`, { message, clientRequestId, expectedAskMessageId: card.askMessageId });
+    const reply = (message: string, clientRequestId: string, more: object = {}) =>
+      inbox.post(`/api/cards/${card.id}/reply`, { message, clientRequestId, expectedAskMessageId: card.askMessageId, ...more });
+    return { reply, sent };
   }
 
+  it('goes out once, and never passes for other words that come under its ID', async () => {
+    const { reply, sent } = await unpaired('echo \'{"messageId":"named-by-t3"}\'');
+    expect(await reply('Use blue', 'r-1', { markDone: false })).toMatchObject({ status: 200, ok: true });
+    expect(await reply('Use blue', 'r-1', { markDone: false })).toMatchObject({ status: 200, ok: true });
+    expect(await reply('Use green', 'r-1', { markDone: false })).toMatchObject({ status: 409 });
+    expect(sent()).toEqual(['Use blue']);
+  });
+
   it('goes out again by itself while T3 is not running', async () => {
-    const reply = await command('echo "failed to connect: ECONNREFUSED" >&2; exit 1');
+    const { reply } = await unpaired('echo "failed to connect: ECONNREFUSED" >&2; exit 1');
     const off = await reply('Use blue', 'r-1');
     expect(off).toMatchObject({ status: 503, repeat: true, dispatchFailedBeforeDelivery: true });
     expect(off.mayHaveArrived).toBeUndefined();
   });
 
   it('is left to the person when T3 may have it, because the command names no message', async () => {
-    const reply = await command('echo "socket hang up" >&2; exit 1');
+    const { reply } = await unpaired('echo "socket hang up" >&2; exit 1');
     const unclear = await reply('Use blue', 'r-1');
     expect(unclear).toMatchObject({ status: 502, mayHaveArrived: true });
     expect(unclear.repeat).toBeUndefined();
@@ -465,9 +608,6 @@ describe('Which message in T3 is ours', () => {
       replyIds('reply', 'card-1', 'r-2', 'OK', ''), replyIds('decide', 'card-1', 'r-1', 'OK', '')];
     const all = [ids, ...others].flatMap(({ commandId, messageId }) => [commandId, messageId]);
     expect(new Set(all).size).toBe(all.length);
-    for (const id of all) expect(isReplyId(id)).toBe(true);
-    // What T3 makes for the `t3` command, and what this app gave a message before.
-    for (const id of ['native-item:msg_1%3Atext%3A0', randomUUID()]) expect(isReplyId(id)).toBe(false);
   });
 
   it('never takes words the person typed in T3 for a reply of ours that says the same', () => {

@@ -34,8 +34,12 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **WHEN** a person types in T3 the words of a message that Dusk sent without an answer
 - **THEN** Dusk does not mark the typed message as its own
 
+#### Scenario: The connection drops for a moment
+- **WHEN** the connection to T3 drops while a reply is under way and T3 answers again
+- **THEN** the reply is looked for and sent again over that connection only, and T3 has it once
+
 #### Scenario: Sent through the `t3` command without an answer
-- **WHEN** this device is not paired with itself and the `t3` command gives no answer
+- **WHEN** this device has no connection to its own T3 for more than a minute and the `t3` command gives no answer
 - **THEN** the message says that it may have arrived and to check the thread, and is sent again only when the person says so
 
 ### Requirement: A Reply Belongs To The Ask It Was Sent For

@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { isFile } from '../adapters/files.js';
 import { t3BaseDir } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
@@ -19,15 +18,12 @@ import type { EnvironmentStore } from './store.js';
 import { describe, target, verifySession, type Target } from './transport.js';
 import type { EnvironmentView, LinkedEnvironment } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
-import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential,
-  type Descriptor, type Dispatch, type Environment, type HostStatus, type Message, type Patch, type Projection, type Route,
+import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential,
+  type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
   type StreamEvent } from './types.js';
 
-/** A message from the local history reader, in the shape T3's stream uses. */
-function asMessage(m: { id: string; role: string; text: string; createdAt: string; createdBy?: string | null }): Message {
-  const role = m.role === 'user' || m.role === 'assistant' ? m.role : 'system';
-  return { id: m.id, role, text: m.text, updatedAt: m.createdAt, createdAt: m.createdAt, createdBy: m.createdBy ?? undefined };
-}
+/** How long a reply waits for a connection that went away before it may go another way. */
+const RECONNECT_MS = 60_000;
 
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
   const directory = config.t3DataDir;
@@ -126,6 +122,8 @@ export class T3HostAdapter {
   private selected?: Route;
   private stopped = false;
   private connected = false;
+  /** When the connection was last there. A machine this inbox just took up counts from now. */
+  private lastConnectedAt = Date.now();
   private lost = false;
   private lastSyncedAt: string | null = null;
   private hints: Target[] = [];
@@ -217,6 +215,16 @@ export class T3HostAdapter {
       ? 'degraded' : 'connecting';
   }
 
+  /** Whether this machine has a connection that is there, or that comes back without the person. */
+  get paired() {
+    return this.host.enabled && this.host.routes.some((r) => r.mode === 'rpc' && r.health !== 'unauthorized');
+  }
+
+  /** Whether a reply goes over the connection: it is there, or went away less than a minute ago. */
+  get takesReplies() {
+    return this.paired && (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
+  }
+
   /** The shared `EnvironmentView`: the stored environment, its status and nothing secret. */
   publicView(): EnvironmentView {
     return {
@@ -242,6 +250,11 @@ export class T3HostAdapter {
     if (patch.enabled) void this.manager.refresh();
   }
 
+  private setConnected(connected: boolean) {
+    if (connected || this.connected) this.lastConnectedAt = Date.now();
+    this.connected = connected;
+  }
+
   private reconcile() {
     if (this.stopped) return;
     this.store.save(this.host);
@@ -251,7 +264,7 @@ export class T3HostAdapter {
     if (this.selected !== next && !retrying) {
       this.client?.stop();
       this.client = undefined;
-      this.connected = false;
+      this.setConnected(false);
       this.selected = next;
       if (next?.mode === 'rpc') {
         try { this.attach(next); }
@@ -267,7 +280,7 @@ export class T3HostAdapter {
       accepts: (thread) => isOperatorRootThread(this.config, thread),
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
-        this.connected = connected;
+        this.setConnected(connected);
         this.lost = !connected;
         if (!connected) this.manager.drop(route, unauthorized);
         else {
@@ -338,30 +351,18 @@ export class T3HostAdapter {
    * fine, a person's answer, a newer closing block or a failed run that has moved on is not. A thread
    * the read shows an agent started, forked or delegated never takes a reply.
    *
-   * With `messageId`, a reply that T3 already has from an earlier try is done, and nothing else counts:
-   * the agent may have answered it since.
+   * A reply that T3 already has under `messageId`, from an earlier try, is done, and nothing else
+   * counts: the agent may have answered it since. It goes over the connection alone, so that the next
+   * try finds it.
    */
-  async dispatch(input: Dispatch, ask?: ReplyAsk, messageId?: string) {
+  async dispatch(input: Dispatch, messageId: string, ask?: ReplyAsk) {
     const data = dispatchPayload.parse(input);
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
     const changed = () => new HostError('The thread changed. Review the latest message in T3.', 409);
-    if (this.status === 'compatibility') {
-      if (await checkThreadExclusionStatus(this.config, data.threadId) !== 'allowed') throw new HostError('Thread unavailable.', 403);
-      if (ask) {
-        const read = await getThreadTimelineMessagesWithMeta(this.config, data.threadId);
-        if (!stillOpenIn(ask, (read?.messages ?? []).map(asMessage))) throw changed();
-      }
-      const sent = await dispatchToT3Thread(this.config, data.threadId, data.text);
-      if (!sent.ok) {
-        throw sent.failedBeforeDelivery ? new HostError(sent.stderr, sent.repeat ? 503 : 502)
-          : new UnknownOutcome('Check T3 before retrying.', 502);
-      }
-      return { messageId: null };
-    }
     const client = this.client;
     if (!client?.ready || !this.connected) throw new HostError('The machine is offline.', 503);
     const live = await client.timeline(data.threadId);
-    if (messageId && holdsMessage(live, messageId)) return { messageId };
+    if (holdsMessage(live, messageId)) return { messageId };
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
         || live.thread.archivedAt || live.thread.settledAt || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
     if (live.thread && !replyEligible(this.config, live.thread)) throw changed();

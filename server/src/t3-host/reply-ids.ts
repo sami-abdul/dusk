@@ -18,6 +18,3 @@ export function replyIds(...parts: string[]): ReplyIds {
   };
   return { commandId: uuid('command'), messageId: uuid('message') };
 }
-
-/** Whether `replyIds` made this ID. The `t3` command's messages have IDs that T3 made. */
-export const isReplyId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/.test(id);

@@ -17,7 +17,7 @@ Dusk makes a new command ID for every attempt, so a second attempt is a second m
 
 **Non-Goals:**
 - Sharing unsent text between a phone and a computer. Each browser keeps its own. Both see what T3 has.
-- Exactly-once over the `t3` command, which only a device not paired with itself uses. There a person decides, as today.
+- Exactly-once over the `t3` command, which only a device without a connection to its own T3 uses. There a person decides, as today.
 - What a draft check refuses or asks. That stays as it is.
 
 ## Decisions
@@ -25,6 +25,8 @@ Dusk makes a new command ID for every attempt, so a second attempt is a second m
 - **The browser holds the text until T3 has it, and repeats the same request.** The ID covers the whole way, so neither the connection to Dusk nor the one to T3 needs its own bookkeeping. Rejected: a queue on the server, because the browser would still need the same loop for the way to the server.
 - **IDs come from the card, the request and the words.** The command ID and the message ID in T3 are made from the card's ID, the request's ID and the text, so a restarted server finds the same ones and a changed text is another message. The message ID is stored before the send.
 - **A repeat looks before it sends.** The server reads the thread first. If the message is there, by ID, in the messages or the runs, the answer is success. Otherwise the ask is checked as on a first try.
+- **A reply keeps the way it went.** Its record says whether it went over T3's connection, under our ID, or through the `t3` command. A later try looks for it and repeats it over the connection alone. One through the command is left to the person, because T3 gives that message an ID of its own.
+- **A reply waits a minute for a dropped connection.** Only a reply that never went out goes through the `t3` command after that. Rejected: the command at once, because a slow T3 then makes it unclear whether the reply arrived. Rejected: never the command, because a T3 whose interface changed would then block every answer. Answers to other machines never use the command, since it reaches this device's T3 only.
 - **Every failure says two things:** whether the message may have arrived, and whether the browser should repeat by itself. It repeats while T3 or Dusk cannot be reached or gave no answer. It stops when the ask moved, the card closed or T3 refused.
 - **`localStorage`, one key per card's box and one per message.** Windows learn of changes from `storage` events. One window sends at a time, by a lock where the browser has one. Two senders are harmless, since the ID is the same. Rejected: `sessionStorage`, which loses text with the tab and lets two windows differ.
 - **Lines are worked out, not stored.** The box keeps the ask its text was typed for. If the card's ask is another one, the line "The ask changed" shows. So no action can drop it or show the wrong one.

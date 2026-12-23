@@ -1,5 +1,4 @@
 import type { AgentMcpServer } from './rpc-client.js';
-import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -171,12 +170,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   }
 
   /**
-   * This device's machine while its connection is there or coming back. A reply to this device's T3
-   * goes that way then, and through the `t3` command otherwise.
+   * Whether T3 has the message an earlier try of a reply may have brought it. It fails with a 503 while
+   * T3 cannot be asked, and with a 502 when T3 does not show the thread, which asking again won't change.
    */
-  function replyingAdapter() {
-    const adapter = localAdapter();
-    return adapter && !['compatibility', 'disabled', 'sign_in'].includes(adapter.status) ? adapter : undefined;
+  async function holds(adapter: T3HostAdapter, id: string, messageId: string): Promise<boolean> {
+    try {
+      return await adapter.holds(id, messageId);
+    } catch (error) {
+      throw error instanceof HostError && error.status === 503
+        ? new UnknownOutcome('T3 did not answer, so it is not known yet whether your message arrived.', 503)
+        : new UnknownOutcome('T3 did not show this thread, so it is not known whether your message arrived. Look in T3.', 502);
+    }
   }
 
   /**
@@ -644,7 +648,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       let triedBefore = false;
       try {
         if (deps.store.isClientRequestConfirmed(reservation)) return { ok: true, messageId };
-        const sent = (result: { messageId: string | null }) => {
+        const sent = (result: { messageId: string }) => {
           deps.store.finishClientRequest(reservation, 'confirmed');
           aggregate.answered(cardId);
           publish(adapter.host.id);
@@ -654,7 +658,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         triedBefore = !deps.store.reserveClientRequest(reservation);
         if (triedBefore) {
           if (!deps.store.reserveClientRequest(reservation, 'uncertain')) throw busy();
-          if (await adapter.holds(data.threadId, messageId)) return sent({ messageId });
+          if (await holds(adapter, data.threadId, messageId)) return sent({ messageId });
         }
         const state = aggregate.lookup(adapter.host.id, data.threadId);
         // The same stored, reconciled asks the inbox shows: a card this device already holds in any
@@ -664,7 +668,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
           throw new HostError('The request changed. Refresh the thread.', 409);
         }
         // The stored ask names its run in its content alone, never through its own ID.
-        return sent(await adapter.dispatch({ ...data, requestId: commandId }, ask, messageId));
+        return sent(await adapter.dispatch({ ...data, requestId: commandId }, messageId, ask));
       } catch (error) {
         // Only a try that went out has to be looked for.
         if (triedBefore || error instanceof UnknownOutcome) deps.store.finishClientRequest(reservation, 'uncertain');
@@ -715,23 +719,30 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
-    /** Whether a reply to this device's T3 gets an ID of ours, so that it can be looked up and sent again. */
-    namesReplies: () => replyingAdapter() !== undefined,
-    /** Whether this device's T3 has the message with this ID. Throws when it cannot be read now. */
-    async holds(id: string, messageId: string): Promise<boolean> {
-      const adapter = replyingAdapter();
-      if (!adapter) throw new HostError('This device is not connected.', 503);
-      return adapter.holds(id, messageId);
+    /**
+     * Whether a reply to this device's T3 goes over its connection now, under an ID of ours. Otherwise
+     * it goes through the `t3` command, which gives it an ID of T3's own.
+     */
+    namesReplies: () => localAdapter()?.takesReplies === true,
+    /**
+     * Whether this device's T3 has the message with this ID, or null when only the person can find out:
+     * the device was disconnected, turned off or signed out since. Fails while T3 cannot be asked.
+     */
+    async holds(id: string, messageId: string): Promise<boolean | null> {
+      const adapter = localAdapter();
+      return adapter?.paired ? holds(adapter, id, messageId) : null;
     },
+    /** Sends a reply to this device's T3: with `ids` over the connection alone, without through the `t3` command. */
     async localReply(id: string, text: string, { ids }: { ids?: ReplyIds } = {}): Promise<T3Dispatch> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
-      const adapter = replyingAdapter();
-      if (!adapter) return dispatchToT3Thread(config, id, text);
+      if (!ids) return dispatchToT3Thread(config, id, text);
       try {
+        const adapter = localAdapter();
+        if (!adapter) throw new HostError('This device is not connected to T3.', 503);
         const result = await adapter.dispatch({
-          threadId: id, text, environmentId: adapter.host.id, requestId: ids?.commandId ?? randomUUID(), confirmed: true,
-        }, undefined, ids?.messageId);
+          threadId: id, text, environmentId: adapter.host.id, requestId: ids.commandId, confirmed: true,
+        }, ids.messageId);
         return { ok: true, stdout: JSON.stringify(result), stderr: '' };
       } catch (error) {
         const failedBeforeDelivery = !(error instanceof UnknownOutcome);
