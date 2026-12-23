@@ -96,10 +96,10 @@ export function noteHistoryRead(config: ReaderConfig, worked: boolean): void {
   else lastRead.delete(config);
 }
 
-/** Whether this reader read this database less than `ms` ago, and no such read failed since. */
+/** Whether a check found that this reader works, and it read this database less than `ms` ago with no failure since. */
 export function historyReadWithin(config: ReaderConfig, ms: number): boolean {
   const last = lastRead.get(config);
-  return last !== undefined && performance.now() - last.at < ms && last.key === checkKey(config);
+  return last !== undefined && performance.now() - last.at < ms && last.key === checkKey(config) && checks.get(last.key) === true;
 }
 
 /** Whether the reader is installed and the database it reads is in the configured data folder. */
