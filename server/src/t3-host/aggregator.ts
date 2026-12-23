@@ -116,8 +116,9 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const named = row.pendingRuntimeRequest;
   const pending = named && !existing?.finished.has(named.id) ? named : null;
   // The thread list names one pending request at most. Without one, T3 says none is pending, unless the
-  // thread itself has spoken of its requests since.
-  const older = sequence < said.requests;
+  // thread itself has spoken of its requests since. A row that still names a finished one is older
+  // news too, also from a T3 that sends no numbers.
+  const older = sequence < said.requests || Boolean(named && !pending);
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
   if (pending) requests.set(pending.id, pending);
@@ -171,7 +172,13 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       state.queue = new Set(projection.runs.filter((r) => r.status === 'queued').map((r) => r.id));
       // The run the row calls active has ended, which T3 may have said in a row that could not be read.
       const ended = projection.runs.find((r) => r.id === row.activeRunId && r.status !== 'queued' && !active.has(r.status));
-      if (ended) setRun(row, ended);
+      if (ended) {
+        setRun(row, ended);
+        // The read is the thread's last word on its latest run, unless it lists another that may have started since.
+        const newest = projection.runs.every((r) => r === ended
+          || (Number.isFinite(time(r.startedAt)) && time(r.startedAt) <= time(ended.startedAt)));
+        if (newest) said.run = event.sequence ?? said.run;
+      }
     }
     for (const request of projection.runtimeRequests) {
       if (request.status !== 'pending') {

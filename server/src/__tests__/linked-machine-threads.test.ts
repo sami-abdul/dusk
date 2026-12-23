@@ -753,6 +753,24 @@ describe('A failed run on another machine', () => {
     expect([await words(inbox), inbox.alerts]).toEqual([card, [`@studio/${Object.keys(card)[0]}`]]);
   }, 20_000);
 
+  it('keeps its card when the message that opens the thread\'s stream already says that it failed', async () => {
+    const t3 = await anotherMachine();
+    const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
+    t3.hold(running, []);
+    t3.state.runs.set('import', 'failed');
+    t3.state.sequence = 14;
+    const inbox = await dusk(t3);
+    const card = { 'import/failed:run:import:1': 'Run failed' };
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, 12));
+    await inbox.shows('Nightly import, row 12');
+    expect(await words(inbox)).toEqual(card);
+    // T3 tries the run again: that row is newer.
+    t3.send(t3.updated({ ...running, title: 'Nightly import, row 15' }));
+    await inbox.shows('Nightly import, row 15');
+    expect(await words(inbox)).toEqual({});
+  }, 20_000);
+
   it('has its card back when T3 tries the same run again and it fails again, and the card can be answered', async () => {
     const { t3, inbox, running } = await watched();
     const card = { 'import/failed:run:import:1': 'Run failed' };
@@ -838,6 +856,14 @@ describe('A question or an approval on another machine', () => {
     t3.send(t3.updated(waiting('Nightly import, row 14'), before));
     await inbox.shows('Nightly import, row 14');
     expect(inbox.asks()).toEqual({ 'import/request-1': 't3_request_completed' });
+
+    // Another question. A T3 that sends no numbers can still name the answered one a moment later.
+    t3.live('import', 'runtime-request.updated', { ...asked, id: 'request-2', status: 'pending' });
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import']), { timeout: 5000 });
+    const { sequence: _none, ...unnumbered } = t3.updated(waiting('Nightly import, no number'));
+    t3.send(unnumbered);
+    await inbox.shows('Nightly import, no number');
+    expect(inbox.asks()).toEqual({ 'import/request-1': 't3_request_completed', 'import/request-2': 'open' });
   }, 20_000);
 });
 

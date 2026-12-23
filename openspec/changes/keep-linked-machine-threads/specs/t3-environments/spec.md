@@ -90,11 +90,15 @@ A failed run of a paired machine SHALL raise one alert, whether T3's list names 
 - **THEN** the report's card opens
 
 ### Requirement: An Older List Row Takes Nothing Back
-T3 numbers the rows of its thread list and the messages of a single thread alike. A row with a lower number than the last message in which the thread itself spoke of its latest run SHALL NOT change which run that is, how it stands or when it started and ended. A row with a lower number than the last message in which the thread itself spoke of its requests SHALL NOT take a pending request away. A request that T3 said is no longer pending SHALL NOT come back with a row. The rest of such a row SHALL apply. A full list SHALL count as newer than everything before it, and a row without a number SHALL apply as a whole.
+T3 numbers the rows of its thread list and the messages of a single thread alike. A row with a lower number than the last message in which the thread itself spoke of its latest run SHALL NOT change which run that is, how it stands or when it started and ended. A row with a lower number than the last message in which the thread itself spoke of its requests SHALL NOT take a pending request away. A request that T3 said is no longer pending SHALL NOT come back with a row, and a row that still names it SHALL NOT take another request away. The rest of such a row SHALL apply. A full list SHALL count as newer than everything before it, and a row without a number SHALL apply as a whole.
 
 #### Scenario: Failed run
 - **WHEN** a thread's own message says that its run failed and a list row from before that comes after it
 - **THEN** the run's card stays, and the run has raised one alert
+
+#### Scenario: Failure in the message that opens the thread's stream
+- **WHEN** the server starts to follow a thread that the list calls running, the first message says that its run failed, and a list row from before that comes after it
+- **THEN** the run's card stays
 
 #### Scenario: Question or approval
 - **WHEN** a thread's own message says that it asks a question or for an approval, and a list row from before that comes after it
