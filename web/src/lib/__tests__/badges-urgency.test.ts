@@ -318,7 +318,7 @@ describe('live workspace and queue rendering', () => {
       makeCard({ id: 'immediate', defaultDeadlinePkt: 'Now' }),
     ], Date.parse('2026-12-18T05:00:00Z'));
     const html = renderToStaticMarkup(createElement(InboxQueue, {
-      hiddenOnMobile: false, statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
+      hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
       threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards),
       activeCardId: null, nowMs: Date.parse('2026-12-18T05:00:00Z'), workspaceLabelFor: null,
       selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
