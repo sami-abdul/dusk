@@ -19,6 +19,9 @@ import { isExecutableFile } from './config.js';
 /** How long an orderly close may take before the new copy starts anyway. */
 const CLOSE_LIMIT_MS = 10_000;
 
+/** What stops the program: Ctrl+C, a service manager, and a terminal that closes. */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+
 /** The name `scripts/keep-running.sh` gives the service when no `--name` is passed. */
 const DEFAULT_SERVICE = 'command-inbox';
 
@@ -121,6 +124,10 @@ export function createRestarter(options: RestarterOptions): Restarter {
   const startFile = path.resolve(p.argv[0] ?? '');
   // Only a start file of this checkout. A script that embeds the server must not be run again.
   const ours = realPath(startFile).startsWith(path.join(realPath(root), 'server') + path.sep);
+  // `pnpm build` takes its stamp away until it is done, so without it the files there are half a build.
+  const stamp = path.join(path.dirname(startFile), 'build.json');
+  const stamped = fs.existsSync(stamp);
+  const isBuilt = () => fs.existsSync(startFile) && (!stamped || fs.existsSync(stamp));
   let running: Promise<void> | null = null;
 
   /** The Node.js that runs this copy, or one on PATH that can when an update removed it. */
@@ -135,12 +142,13 @@ export function createRestarter(options: RestarterOptions): Restarter {
   function problem(node: string | null): string | null {
     if (!p.execve || p.supervised || !ours) return `${BRAND.name} cannot restart itself the way it was started.`;
     if (!fs.existsSync(startFile)) return `The files ${BRAND.name} starts from are gone.`;
+    if (!isBuilt()) return `The newest build of ${BRAND.name} is not finished.`;
     if (!node) return `The Node.js that ${BRAND.name} runs on is gone.`;
     return null;
   }
 
   function command(node: string | null): string {
-    const built = fs.existsSync(startFile);
+    const built = isBuilt();
     if (service && built && node) return service.restart;
     // Its own service file still fits, and `keep-running.sh` refuses one that was written by hand.
     if (service && ours && node) return `cd ${quote(root)} && pnpm build && ${service.restart}`;
@@ -154,8 +162,7 @@ export function createRestarter(options: RestarterOptions): Restarter {
     if (problem(node) || !node) return;
     let stopped = false;
     const stop = () => { stopped = true; };
-    process.once('SIGTERM', stop);
-    process.once('SIGINT', stop);
+    for (const signal of STOP_SIGNALS) process.once(signal, stop);
     console.log(`${BRAND.name} is restarting.`);
     const deadline = Date.now() + closeLimitMs;
     const limit = new AbortController();
@@ -167,8 +174,7 @@ export function createRestarter(options: RestarterOptions): Restarter {
     // The process ID stays, so the new copy would inherit a child that is still ending and never
     // clear it away.
     while (process.getActiveResourcesInfo().includes('ProcessWrap') && Date.now() < deadline) await delay(50);
-    process.off('SIGTERM', stop);
-    process.off('SIGINT', stop);
+    for (const signal of STOP_SIGNALS) process.off(signal, stop);
     // Someone stopped the program while it closed. The shutdown handler ends it.
     if (stopped) return;
     // A job's name is inherited by all it starts. Once launchd has adopted this process, the new copy
