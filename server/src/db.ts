@@ -14,6 +14,7 @@ import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } fro
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
+import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -254,6 +255,7 @@ export class Store {
       );
 
       CREATE INDEX IF NOT EXISTS idx_cards_status_score ON cards(status, score DESC, ask_created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cards_thread ON cards(thread_id);
 
       CREATE TABLE IF NOT EXISTS workstreams (
         id TEXT PRIMARY KEY,
@@ -652,6 +654,23 @@ export class Store {
   }
 
   /**
+   * The card filed for one ask of a T3 thread, whichever reader filed it: the message or the request the
+   * ask came from names it. Of several, the one that still waits, and then the newest.
+   */
+  getCardByAsk(threadId: string, askId: string): InboxCard | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE thread_id = ? AND (ask_message_id = ?
+             OR json_extract(metadata_json, '$.environment.askId') = ?
+             OR json_extract(metadata_json, '$.t3RuntimeRequest.requestId') = ?
+             OR json_extract(metadata_json, '$.t3RuntimeRequest.turnItemId') = ?)
+           ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'hidden' THEN 2 ELSE 3 END, updated_at DESC LIMIT 1`
+      )
+      .get(threadId, askId, askId, askId, askId) as Record<string, unknown> | undefined;
+    return row ? this.rowToCard(row) : null;
+  }
+
+  /**
    * Hidden workspaces are left out in SQL, ahead of the cap, so they never use up visible rows.
    * Host alerts are kept whatever workspace they are filed under.
    */
@@ -958,10 +977,11 @@ export class Store {
     return rows.map((r) => String(r.thread_id));
   }
 
+  /** The threads of this computer that have an open or snoozed card. The history reader knows no thread of another machine. */
   listOpenT3ThreadIds(): string[] {
     const rows = this.db
       .prepare(
-        `SELECT DISTINCT thread_id FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
+        `SELECT DISTINCT thread_id FROM cards WHERE thread_id IS NOT NULL AND thread_id NOT LIKE '@%' AND status IN ('open', 'snoozed')`
       )
       .all() as { thread_id: string }[];
     return rows.map((r) => String(r.thread_id));
@@ -1018,13 +1038,27 @@ export class Store {
     return this.getCardById(id);
   }
 
+  /**
+   * Files a card, or brings the stored one up to date and keeps what the person did to it. `link` is for
+   * an ask read over a paired link, which knows which card is its own and whether the question was
+   * asked again. Every other reader finds its card here.
+   */
   upsertCard(
-    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string }
+    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string },
+    link?: { card: InboxCard | null; askedAgain: boolean }
   ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    let existing = this.getCardByFingerprint(input.fingerprint);
-    if (!existing && input.threadId && !input.metadata.t3RuntimeRequest) {
+    let existing = link ? link.card : this.getCardByFingerprint(input.fingerprint);
+    if (!existing && !link && input.threadId) {
+      // The paired link filed this ask while the history reader was away, and may have worded it another way.
+      const request = input.metadata.t3RuntimeRequest as { requestId?: string; turnItemId?: string } | undefined;
+      for (const askId of [input.askMessageId, request?.requestId, request?.turnItemId]) {
+        const filed = askId ? this.getCardByAsk(input.threadId, askId) : null;
+        if (filed && linkedSource(filed)) existing ??= filed;
+      }
+    }
+    if (!existing && !link && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
       const migratedRow = this.db
@@ -1082,7 +1116,7 @@ export class Store {
           computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
             computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
         );
-      const isFreshT3AskEpisode =
+      const isFreshT3AskEpisode = link ? link.askedAgain :
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
         existing.status === 'done' &&
@@ -1158,6 +1192,8 @@ export class Store {
       const isReopenedEpisode =
         isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || isFreshLinkedEpisode || replacedRequest ||
         hasAddedOrUpdatedUnansweredItems ||
+        // The link closed it by what T3 showed, and this reader finds it still open.
+        (input.status === 'open' && !link && closedByThread(existing) !== null) ||
         (input.status === 'open' && Boolean(input.threadId) && existing.resolutionNote === 'settled_in_t3');
 
       const snoozeExpired =
@@ -1268,8 +1304,10 @@ export class Store {
     }
 
     const id = existing?.id ?? input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
+    // Two cards never share their words' fingerprint. One that is worded like another keeps its own.
+    const taken = existing && existing.fingerprint !== input.fingerprint && this.getCardByFingerprint(input.fingerprint);
     const columns = {
-      fingerprint: input.fingerprint, kind: input.kind, workspace: input.workspace,
+      fingerprint: taken ? existing!.fingerprint : input.fingerprint, kind: input.kind, workspace: input.workspace,
       priority: input.priority, base_priority: input.basePriority, score: input.score, status: input.status,
       title: input.title, summary: input.summary, body: input.body,
       recommended_default: input.recommendedDefault, default_deadline_pkt: input.defaultDeadlinePkt,

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { linkedSource } from './t3-host/linked-source.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
@@ -1889,6 +1890,9 @@ export async function createApp(opts?: {
 
   // ---- Card Actions ----
 
+  /** These routes reach the T3 of this computer. A paired machine's card is answered over its link. */
+  const answeredOverLink = { error: 'Answer this card with the reply box on the card itself.', dispatchFailedBeforeDelivery: true };
+
   app.post('/api/cards/:id/reply', async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = cardReplyRequestSchema.parse(req.body);
@@ -1948,6 +1952,7 @@ export async function createApp(opts?: {
       };
       if (rejectStaleReply(card)) return reply;
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (linkedSource(card)) return reply.code(409).send(answeredOverLink);
       if (card.status !== 'open') return reply.code(409).send({ error: 'This card is no longer open' });
       if (
         body.expectedAskMessageId !== undefined &&
@@ -2414,6 +2419,7 @@ export async function createApp(opts?: {
     });
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (linkedSource(card)) return reply.code(409).send(answeredOverLink);
     if (card.metadata.t3RuntimeRequest) return rejectNativeDecision(card);
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card' });
@@ -2603,6 +2609,7 @@ export async function createApp(opts?: {
     try {
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (linkedSource(card)) return reply.code(409).send(answeredOverLink);
       if (card.status !== 'open') {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }

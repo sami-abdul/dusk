@@ -66,7 +66,7 @@ describe('Paired-machine asks after Codex R6', () => {
     } as unknown as T3HostAdapter;
     /** A new aggregator over the same database, as after a restart. */
     const start = () => {
-      const aggregate = new EnvironmentAggregator(config, asks);
+      const aggregate = new EnvironmentAggregator(config, asks, store);
       aggregate.attach(adapter);
       const opened: string[] = [];
       aggregate.onOpened = (card) => opened.push(card.id);

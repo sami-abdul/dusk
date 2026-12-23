@@ -89,11 +89,10 @@ export function isTier1PushWorthy(
 export const pushKey = (card: Pick<InboxCard, 'fingerprint' | 'askCreatedAt'>) => `${card.fingerprint}:${card.askCreatedAt}`;
 
 /**
- * One key per T3 ask, whichever path brought it: this device's card store or a paired machine's
- * stream. An ask alerts once, even when this device is paired with itself.
+ * One key per T3 ask, whichever reader brought it: this device's history reader or a paired link. An
+ * ask alerts once, even when this device is paired with itself and one reader takes over from the other.
  */
 export function askPushAlias(card: InboxCard, localEnvironmentId: string): string | null {
-  if (card.kind !== 'decision' && card.kind !== 'failed_run') return null;
   const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
   if (env?.signIn) return null;
   const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;

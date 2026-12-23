@@ -13,6 +13,7 @@ import {
   peekChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
+import type { Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -519,7 +520,8 @@ export function InboxView({
 
   const statusScopedCards = useMemo(() => {
     const matches = snapshot.cards.filter((c) => {
-      if (selectMode && c.metadata?.environment) return false;
+      // A machine that must be paired again is no ask: its card goes once it is paired.
+      if (selectMode && (c.metadata.environment as Source | undefined)?.signIn) return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
       if (statusTab === 'open') return c.status === 'open';
       if (statusTab === 'later') return c.status === 'snoozed';
@@ -947,7 +949,7 @@ export function InboxView({
             </div>
           </div>
         ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} />
+          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}
