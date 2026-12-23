@@ -54,6 +54,13 @@ export function faults(report, root) {
   return found;
 }
 
+/** What went wrong in a failed run of scripts/e2e-smoke.mjs, from what it printed. */
+export function uiFaults(output, file) {
+  const name = output.match(/^FAILED +(.+)$/m)?.[1] ?? '(outside any flow)';
+  const message = output.match(/^E2E_UI_SMOKE_FAILED: (.+)$/m)?.[1] ?? output.match(/^\w*Error\b.*$/m)?.[0] ?? 'no message';
+  return [{ file, where: file, name: `the app in a browser > ${name}`, message: shortText(message) }];
+}
+
 /**
  * Runs test files, then the ones with a fault once more, one at a time: some tests have a time limit,
  * and a slow machine misses it. What fails twice has failed, and so has an error that names no file,
@@ -71,6 +78,11 @@ export function withSecondTry(files, run) {
   // A test counts as passed on the second try only when its whole file did.
   const failed = new Set(faults.map((fault) => fault.file));
   return { ...first, faults, secondTry: first.faults.filter((fault) => !failed.has(fault.file)) };
+}
+
+/** The parts that must be there when each of these machines runs all of them. Without machines, the parts. */
+export function onEach(machines, parts) {
+  return machines.length === 0 ? parts : machines.flatMap((machine) => parts.map((part) => `${machine} ${part}`));
 }
 
 /**

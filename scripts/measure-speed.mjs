@@ -21,10 +21,8 @@
  */
 
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -32,6 +30,7 @@ import {
   LARGE, MACHINE_ID, historyWriter, makeThreads, pairing, startStandInT3, writeHistoryDatabase, writeMonthOfUse, writeVault,
 } from './lib/large-inbox.mjs';
 import { findFreePort, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
+import { tempFolder } from './lib/temp-folder.mjs';
 
 const { values: options } = parseArgs({
   options: {
@@ -69,15 +68,24 @@ function residentBytes(pid) {
   return { now: read('VmRSS'), peak: read('VmHWM') };
 }
 
-/** Starts the server under test and waits until it listens. */
-async function startServer(settingsFile, home) {
+/** Starts the server under test and waits until it listens. `cleanups` ends it, from its first moment on. */
+async function startServer(settingsFile, home, line, cleanups) {
   const child = spawn(process.execPath, [path.join(import.meta.dirname, 'lib', 'large-inbox-server.mjs'), settingsFile], {
     env: { HOME: home, PATH: path.join(home, 'bin'), COMMAND_INBOX_CONFIG: path.join(home, 'none.json'), TZ: 'UTC' },
-    stdio: ['ignore', 'pipe', 'pipe', 'ipc'], cwd: home,
+    // After a kill of this script it still writes to its folder for a moment, so it holds the line too.
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc', line], cwd: home,
   });
   const log = fs.createWriteStream(path.join(home, 'server.log'), { flags: 'a' });
   child.stdout.pipe(log);
   child.stderr.pipe(log);
+  const gone = new Promise((resolve) => child.once('exit', resolve));
+  cleanups.push(async () => {
+    if (child.exitCode !== null || child.signalCode) return;
+    child.send({ id: 'stop', name: 'stop' }, () => {}); // Ctrl+C may have ended it a moment ago.
+    const slow = setTimeout(() => child.kill('SIGKILL'), 8000);
+    await gone;
+    clearTimeout(slow);
+  });
   const waiting = new Map();
   let next = 0;
   child.on('message', (message) => {
@@ -105,13 +113,6 @@ async function startServer(settingsFile, home) {
       waiting.set(id, { resolve, reject });
       child.send({ id, name, args });
     }),
-    async stop() {
-      if (child.exitCode !== null || child.signalCode) return;
-      const gone = once(child, 'exit');
-      child.send({ id: ++next, name: 'stop' });
-      await Promise.race([gone, sleep(8000)]);
-      if (child.exitCode === null) child.kill('SIGKILL');
-    },
   };
 }
 
@@ -143,7 +144,8 @@ function listen(baseUrl, { stall = false } = {}) {
 }
 
 async function main() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-speed-'));
+  // It goes when this script has ended and not before, because after Ctrl+C the measuring runs on for a moment.
+  const { dir, line } = tempFolder('inbox-speed-');
   const cleanups = [];
   // Ctrl+C and a stop from outside end what was started too, and keep the numbers so far.
   let signal = null;
@@ -151,17 +153,16 @@ async function main() {
     for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => { signal = name; resolve(); });
   });
   try {
-    await Promise.race([run(dir, cleanups, () => signal), stopped]);
+    await Promise.race([run(dir, line, cleanups, () => signal), stopped]);
   } finally {
     for (const clean of cleanups.reverse()) await clean().catch((err) => console.error('Could not clean up:', err));
-    fs.rmSync(dir, { recursive: true, force: true });
     if (options.out) fs.writeFileSync(options.out, JSON.stringify(results, null, 2));
   }
   // What was being measured may still wait for something that is gone now.
   if (signal) process.exit(options.serve ? 0 : 1);
 }
 
-async function run(dir, cleanups, stopped) {
+async function run(dir, line, cleanups, stopped) {
   const now = Date.now();
   const inbox = makeThreads(now);
   const home = path.join(dir, 'home');
@@ -207,8 +208,7 @@ async function run(dir, cleanups, stopped) {
     },
   }));
 
-  const server = await startServer(settingsFile, home);
-  cleanups.push(() => server.stop());
+  const server = await startServer(settingsFile, home, line, cleanups);
   note('start to listening, ms', round(server.startMs, 0));
   const get = async (url) => {
     const started = performance.now();

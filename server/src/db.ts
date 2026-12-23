@@ -3571,10 +3571,10 @@ export class Store {
   redateTrackerItems(todayPkt: string): void {
     this.db
       .prepare(
-        `UPDATE tracker_items SET is_overdue = due_date < ?1, is_due_today = due_date = ?1
-         WHERE due_date IS NOT NULL AND (is_overdue != (due_date < ?1) OR is_due_today != (due_date = ?1))`
+        `UPDATE tracker_items SET is_overdue = due_date < @today, is_due_today = due_date = @today
+         WHERE due_date IS NOT NULL AND (is_overdue != (due_date < @today) OR is_due_today != (due_date = @today))`
       )
-      .run(todayPkt);
+      .run({ today: todayPkt });
   }
 
   /** Files a change the tracker accepted, so the item shows it before the next read. */
@@ -3583,8 +3583,8 @@ export class Store {
       this.db.prepare('DELETE FROM tracker_items WHERE id = ?').run(id);
     } else if (change.dueDate) {
       this.db
-        .prepare('UPDATE tracker_items SET due_date = ?1, is_overdue = ?1 < ?2, is_due_today = ?1 = ?2 WHERE id = ?3')
-        .run(change.dueDate, todayPkt, id);
+        .prepare('UPDATE tracker_items SET due_date = @due, is_overdue = @due < @today, is_due_today = @due = @today WHERE id = @id')
+        .run({ due: change.dueDate, today: todayPkt, id });
     }
   }
 
