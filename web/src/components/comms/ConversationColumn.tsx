@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { ArrowRight } from 'lucide-react';
+import { SteadyBox } from '@/components/SteadyBox';
 import { Button } from '@/components/ui/button';
 import {
   ownMessageIds,
@@ -138,24 +139,25 @@ export function ConversationColumn({
       />
       <div data-comms-dock className={compact ? 'shrink-0 px-2.5 pt-1 pb-2.5' : 'shrink-0 px-5 pt-1 pb-4'}>
         <div className="mx-auto w-full max-w-[760px]">
-          <Composer
-            key={`${person.workspace}:${thread.key}`}
-            person={person}
-            thread={thread}
-            status={status}
-            wanted={wanted}
-            answeredAt={answeredAt}
-            offline={offline}
-            nowMs={nowMs}
-            stamp={stamp}
-            next={next}
-            thenNext={thenNext}
-            onThenNext={onThenNext}
-            onSnapshot={onSnapshot}
-            onConfirmed={onConfirmed}
-            onSentReply={(reply: SentReply) => onSentReply({ ...reply, before: ownMessageIds(stored) })}
-            onUnsaved={onUnsaved}
-          />
+          <SteadyBox key={`${person.workspace}:${thread.key}`}>
+            <Composer
+              person={person}
+              thread={thread}
+              status={status}
+              wanted={wanted}
+              answeredAt={answeredAt}
+              offline={offline}
+              nowMs={nowMs}
+              stamp={stamp}
+              next={next}
+              thenNext={thenNext}
+              onThenNext={onThenNext}
+              onSnapshot={onSnapshot}
+              onConfirmed={onConfirmed}
+              onSentReply={(reply: SentReply) => onSentReply({ ...reply, before: ownMessageIds(stored) })}
+              onUnsaved={onUnsaved}
+            />
+          </SteadyBox>
         </div>
       </div>
     </>
