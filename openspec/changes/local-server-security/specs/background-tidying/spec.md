@@ -17,7 +17,7 @@ The text tidying sends was written by other people, and a model may do what a te
 - **THEN** the folder it worked in is gone and the program's session history holds none of the text
 
 #### Scenario: The folder the program signs in from
-- **WHEN** T3's settings name no folder for the subscription
+- **WHEN** T3's settings name no folder for its built-in Claude Code or Codex subscription
 - **THEN** the program is started without one, as T3 starts it, and finds the sign-in it has in T3
 - **AND** a folder T3's settings do name is passed on word for word
 
@@ -34,5 +34,5 @@ The text tidying sends was written by other people, and a model may do what a te
 - **THEN** nothing is sent, and Dusk says to update it
 
 #### Scenario: A company sets the tools
-- **WHEN** a company sets the tools of Claude Code on this computer, so that no run can switch them off
+- **WHEN** a company sets the tools of Claude Code or Codex for the whole computer, so that no run can switch them off
 - **THEN** nothing is sent, and Dusk says so and to pick another subscription

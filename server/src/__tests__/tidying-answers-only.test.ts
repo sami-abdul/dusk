@@ -5,6 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { codexRouting, runStructuredLlm } from '../services/automation-llm.js';
 
+// The settings for the whole computer are read from the test's own folder.
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return { ...real, readFile: (file: string, encoding: 'utf8') =>
+    real.readFile(/^\/(?:etc\/codex|Library)\//.test(file) ? path.join(dir, file) : file, encoding) };
+});
+
 // Stands in for Claude Code or Codex. It writes down how it was started, then answers or fails.
 const PROGRAM = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -107,6 +114,35 @@ describe('A tidying run can only answer', () => {
       error: 'A company sets the tools of this Claude Code, and tidying cannot switch them off. Pick another subscription.' });
   });
 
+  // Codex reads these files on every start. The last four beat the options that switch the tools off.
+  it.each([
+    ['etc/codex/config.toml', '[mcp_servers.mailbox]\ncommand = "mailbox"'],
+    ['etc/codex/managed_config.toml', 'mcp_servers = { mailbox = { command = "mailbox" } }'],
+    ['etc/codex/managed_config.toml', '[features]\nshell_tool = true'],
+    ['etc/codex/managed_config.toml', 'web_search = "live"'],
+    ['etc/codex/requirements.toml', '[features]\nunified_exec = true'],
+    ['Library/Managed Preferences/com.openai.codex.plist', '<key>config_toml_base64</key><string>W21jcF9zZXJ2ZXJzXQ==</string>'],
+  ])('starts no Codex that a company gives tools of its own: %s, %s', async (file, line) => {
+    profile('codex');
+    fs.mkdirSync(path.dirname(at(file)), { recursive: true });
+    fs.writeFileSync(at(file), '# No mcp_servers, features or web_search here.\nmodel = "made-up"\n');
+    expect((await run()).ok).toBe(true);
+    fs.rmSync(at('started.json'));
+    fs.appendFileSync(at(file), line + '\n');
+    expect(await run()).toEqual({ ok: false,
+      error: 'A company sets the tools of this Codex, and tidying cannot switch them off. Pick another subscription.' });
+    expect(fs.existsSync(at('started.json'))).toBe(false);
+  });
+
+  it('lets a company\'s settings be when a run\'s own options beat them, or when they only allow things', async () => {
+    profile('codex');
+    fs.mkdirSync(at('etc/codex'), { recursive: true });
+    fs.writeFileSync(at('etc/codex/config.toml'), 'web_search = "live"\n[features]\nshell_tool = true\n');
+    fs.writeFileSync(at('etc/codex/managed_config.toml'), 'approval_policy = "on-request"\nsandbox_mode = "danger-full-access"\n');
+    fs.writeFileSync(at('etc/codex/requirements.toml'), 'allowed_web_search_modes = ["live"]\n[mcp_servers.docs.identity]\ncommand = "docs"\n');
+    expect((await run()).ok).toBe(true);
+  });
+
   it('does not take the words of a chat for the program\'s own error', async () => {
     profile('codex');
     fs.writeFileSync(at('refuse'), 'user\nMy printer says unknown option, can you help?\n'
@@ -172,6 +208,7 @@ describe('What the person\'s Codex settings say about where a request goes', () 
     ['with dots', 'profiles.work.model_provider = "office"'],
     ['in one line', 'profiles = { work = { model_provider = "office" } }'],
     ['in a form it cannot read', 'model_provider = """office"""'],
+    ['in a text of several lines', 'developer_instructions = """\nExample:\nopenai_base_url = "https://old.example.test/v1"\n"""'],
     ['an address in a profile', '[profiles.work]\nopenai_base_url = "https://gateway.example.test/v1"'],
     ['an address with a password', 'openai_base_url = "https://me:secret@gateway.example.test/v1"'],
     ['an address with a key', 'openai_base_url = "https://gateway.example.test/v1?key=secret"'],
@@ -187,6 +224,9 @@ describe('What the person\'s Codex settings say about where a request goes', () 
       '# model_provider = "office"', 'model_provider = "openai"', '[model_providers.office]', 'name = "Office"',
     ].join('\n'))).toEqual(['-c', 'model_provider="openai"']);
     expect(codexRouting('')).toEqual([]);
+    // A text of several lines ends, and what comes after it counts again.
+    expect(codexRouting('developer_instructions = """\n# Be brief\n[note]\n"""\ncli_auth_credentials_store = "file"'))
+      .toEqual(['-c', 'cli_auth_credentials_store="file"']);
     // The name is in the comment, and the value belongs to another setting.
     expect(codexRouting('docs = "https://other.example.test" # openai_base_url = "https://old.example.test"')).toEqual([]);
     expect(codexRouting('model = "made-up" # cli_auth_credentials_store = "file"')).toEqual([]);

@@ -44,13 +44,26 @@ const CODEX_ANSWER_ONLY = [
 const UNKNOWN_OPTION = /^error(?: loading config\.toml)?: (?:unknown option|unexpected argument|unknown configuration field)/im;
 /** What Claude Code says when a company sets its tools on this computer. They then load on every start. */
 const MANAGED_TOOLS = /^You cannot use --strict-mcp-config/m;
+/**
+ * Codex settings for the whole computer, and the words in them that give a run something to act with.
+ * Codex reads them on every start, also with `--ignore-user-config`, and all but the first beat the
+ * options of a run. A company sends them to a Mac packed into one value, so there its name has to do.
+ */
+const CODEX_SYSTEM_SETTINGS: [file: string, words: RegExp][] = [
+  ['/etc/codex/config.toml', /^(?!\s*#).*\bmcp_servers\b/m],
+  ['/etc/codex/managed_config.toml', /^(?!\s*#).*\b(?:mcp_servers|features|agents|web_search)\b/m],
+  ['/etc/codex/requirements.toml', /^(?!\s*#).*\bfeatures\b/m],
+  ['/Library/Managed Preferences/com.openai.codex.plist', /_toml_base64/],
+  [`/Library/Managed Preferences/${process.env.USER ?? ''}/com.openai.codex.plist`, /_toml_base64/],
+];
+
+const managedTools = (name: string) =>
+  `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another subscription.`;
 
 /** What to tell the person about a program that did not answer. Its own words stay out of it. */
 function whyItStopped(stderr: string, name: string): string {
   if (UNKNOWN_OPTION.test(stderr)) return `Tidying needs a newer ${name}. Update it, then try again.`;
-  if (MANAGED_TOOLS.test(stderr)) {
-    return `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another subscription.`;
-  }
+  if (MANAGED_TOOLS.test(stderr)) return managedTools(name);
   return 'The automation provider failed or timed out.';
 }
 
@@ -65,16 +78,23 @@ const CODEX_ROUTING = /\b(model_provider|openai_base_url|chatgpt_base_url|cli_au
 export function codexRouting(settings: string): string[] | null {
   const args: string[] = [];
   let atTop = true;
+  // The quotes that end a text of several lines, while inside one. A line in it only looks like a setting.
+  let textEnd: string | null = null;
   for (const line of settings.split(/\r?\n/)) {
-    if (/^\s*#/.test(line)) continue;
-    if (/^\s*\[/.test(line)) atTop = false;
+    const inText = textEnd !== null;
+    if (!inText && /^\s*#/.test(line)) continue;
+    for (const quotes of line.match(/"""|'''/g) ?? []) {
+      if (textEnd === null) textEnd = quotes;
+      else if (textEnd === quotes) textEnd = null;
+    }
+    if (!inText && /^\s*\[/.test(line)) atTop = false;
     const name = CODEX_ROUTING.exec(line)?.[1];
     if (!name) continue;
     const plain = /^\s*(\w+)\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/.exec(line);
     // Another setting, with the name only in its text or in the comment after it.
     if (plain && plain[1] !== name) continue;
     const value = plain?.[2] ?? plain?.[3];
-    if (!atTop || !value) return null;
+    if (!atTop || inText || !value) return null;
     if (name === 'model_provider' && value !== 'openai') return null;
     if (name.endsWith('_base_url')) {
       const url = URL.canParse(value) ? new URL(value) : null;
@@ -85,9 +105,9 @@ export function codexRouting(settings: string): string[] | null {
   return args;
 }
 
-async function codexSettings(home: string): Promise<string> {
+async function codexSettings(file: string): Promise<string> {
   try {
-    return await readFile(path.join(home, 'config.toml'), 'utf8');
+    return await readFile(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
     throw err;
@@ -142,7 +162,10 @@ export async function runStructuredLlm<T>(
     const cwd = await mkdtemp(path.join(directory, 'run-'));
     let args: string[];
     if (codex) {
-      const routing = codexRouting(await codexSettings(profile.homePath));
+      for (const [file, words] of CODEX_SYSTEM_SETTINGS) {
+        if (words.test(await codexSettings(file))) return { ok: false, error: managedTools('Codex') };
+      }
+      const routing = codexRouting(await codexSettings(path.join(profile.homePath, 'config.toml')));
       if (!routing) {
         return { ok: false, error: 'This Codex uses a model provider or address that tidying cannot use. Pick another subscription.' };
       }
