@@ -138,7 +138,9 @@ import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
 import { readBuildId } from './build-info.js';
+import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
+import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
@@ -1859,7 +1861,11 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
-  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts, config, liveThreads: environments.liveThreads });
+  const comms = {
+    store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
+    hiddenWorkspaces: () => contexts.getState().hiddenWorkspaceIds,
+  };
+  registerCommsPeopleRoutes(app, comms);
 
   // One planner for setup's list and the runs, so the plan setup recommends is the one a run would try first.
   const maintenancePlanner = new MaintenancePlanner({
@@ -1878,7 +1884,7 @@ export async function createApp(opts?: {
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
   });
-  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner);
+  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
