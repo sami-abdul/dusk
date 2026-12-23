@@ -30,10 +30,10 @@ export function places(root) {
   };
 }
 
-/** Written aside and renamed, so a reader finds the old file or the new one and never half of it. */
+/** Written aside and renamed, so a reader finds the old file or the new one and never half of it, also after a power cut. */
 export function writeWhole(file, text, mode = 0o644) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.new`, text, { mode });
+  fs.writeFileSync(`${file}.new`, text, { mode, flush: true });
   fs.renameSync(`${file}.new`, file);
 }
 
@@ -132,6 +132,8 @@ export function removeFolder(folder) {
     const file = path.join(folder, link);
     if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(file);
   }
+  // Its stamp goes before the rest, so what a power cut leaves of it never counts as whole.
+  fs.rmSync(stampFile(folder), { force: true });
   fs.rmSync(folder, { recursive: true, force: true });
 }
 

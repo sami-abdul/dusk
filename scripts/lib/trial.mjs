@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { run, tail } from './shell.mjs';
 import { step, Stop } from './talk.mjs';
-import { currentVersion, removeFolder } from './versions.mjs';
+import { currentVersion, readState, removeFolder } from './versions.mjs';
 
 /** Copies an inbox while a server writes to it. In one step, because in several a write starts the copy over. */
 export async function copyInbox(from, to) {
@@ -35,8 +35,8 @@ export async function tryVersion(p, folder, first) {
       return JSON.parse(out.trim().split('\n').at(-1));
     });
   } catch (err) {
-    // An install that is run again tries the version in place, and that one has to stay.
-    if (path.basename(folder) !== currentVersion(p)) removeFolder(folder);
+    // The version in place, which an install that is run again tries, has to stay, and so has the one to go back to.
+    if (![currentVersion(p), readState(p).previous?.version].includes(path.basename(folder))) removeFolder(folder);
     throw err instanceof Stop ? err : new Stop(`This version does not work here, so nothing was changed. The last lines were:\n${tail(err.output ?? err.message)}`);
   } finally {
     fs.rmSync(trial, { recursive: true, force: true });

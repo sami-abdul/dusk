@@ -31,7 +31,7 @@ Every version these commands make SHALL be built in a folder of its own, and one
 - **THEN** the next start runs a complete version with its inbox, and running the command again finishes or repeats the job
 
 ### Requirement: Goes Back By Itself
-Before it stops the running version, `update.sh` SHALL load the new one and let it open a copy of the inbox. After the switch it SHALL check that the health answer and the page come from the new build. When they do not, it SHALL put the old version and the inbox as it was before the switch back, start it, and say so. `update.sh --back` SHALL do the same on request.
+Before it stops the running version, `update.sh` SHALL load the new one and let it open a copy of the inbox. After the switch it SHALL check that the health answer and the page come from the new build. When they do not, it SHALL put the old version and the inbox as it was before the switch back, start it, and say so. `update.sh --back` SHALL do the same on request. When the version before does not start any more, the one that was left SHALL run again with the inbox it had.
 
 #### Scenario: The new version does not start
 - **WHEN** the new version ends or does not answer after the switch

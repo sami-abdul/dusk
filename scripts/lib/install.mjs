@@ -91,10 +91,14 @@ async function install(p, given) {
   const at = await toTheEnd(async () => {
     if (port) savePort(where.port);
     const before = currentVersion(p);
-    if (fs.existsSync(p.inbox)) await keepCopy(p, nameCopy('before-update'));
+    const copy = fs.existsSync(p.inbox) ? nameCopy(p, 'before-update') : null;
+    if (copy) await keepCopy(p, copy);
+    // The same version again leaves the one before it as it was. Another one can be gone back from, like an update.
+    const previous = before === next.name ? readState(p).previous
+      : before && copy && buildOf(folderOf(p, before)) ? { version: before, copy } : null;
     await pointTo(p, next.name);
-    writeState(p, { pending: null, ...(before !== next.name && { previous: null }) });
-    removeOthers(p, [next.name]);
+    writeState(p, { pending: null, previous });
+    removeOthers(p, [next.name, previous?.version]);
     if (problem) throw new Stop(`${APP} is built and cannot start yet. ${problem}`);
     if (!service) return null;
     return step('Starting it', async () => {

@@ -7,13 +7,18 @@ import { buildOf, currentVersion, folderOf } from './versions.mjs';
 
 const KEPT = 3;
 
-const stamp = (now = new Date()) => {
+const stamp = (now) => {
   const two = (n) => String(n).padStart(2, '0');
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
 };
 
-/** The name of a copy made now. */
-export const nameCopy = (reason) => `${stamp()}-${reason}`;
+/** The name of a copy made now. Two in one second get names in their order too. */
+export function nameCopy(p, reason) {
+  const names = fs.existsSync(p.backups) ? fs.readdirSync(p.backups) : [];
+  const now = new Date();
+  while (names.some((name) => name.startsWith(stamp(now)))) now.setSeconds(now.getSeconds() + 1);
+  return `${stamp(now)}-${reason}`;
+}
 
 export const sizeOf = (folder) => fs.existsSync(folder)
   ? fs.readdirSync(folder, { recursive: true, withFileTypes: true })
@@ -56,10 +61,10 @@ export async function putBack(p, copy, reason) {
   const waiting = `${p.data}.restoring`;
   for (const old of [`${waiting}.part`, waiting]) fs.rmSync(old, { recursive: true, force: true });
   fs.mkdirSync(`${waiting}.part`, { mode: 0o700 });
-  await copyInside(path.join(p.backups, copy, 'data'), `${waiting}.part`);
+  await copyInside(path.resolve(p.backups, copy, 'data'), `${waiting}.part`);
   await toDisk();
   fs.renameSync(`${waiting}.part`, waiting);
-  const newer = path.join(p.backups, nameCopy(reason));
+  const newer = path.join(p.backups, nameCopy(p, reason));
   fs.mkdirSync(newer, { mode: 0o700 });
   sign(p, newer);
   if (fs.existsSync(p.data)) fs.renameSync(p.data, path.join(newer, 'data'));

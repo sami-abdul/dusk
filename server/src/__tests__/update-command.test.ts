@@ -90,6 +90,30 @@ describe('Installing', () => {
     expect(versions(folder)).toEqual([fs.readlinkSync(path.join(folder, '.versions/current'))]);
   });
 
+  it('keeps the version to go back to, when it is run again and when it puts another version in place', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    const first = product.open(folder, 'start');
+    await first.says('version 1 is up');
+    first.child.kill('SIGINT');
+    await first.ended;
+    product.release(2);
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(0);
+    const both = versions(folder).sort();
+    expect(both).toHaveLength(2);
+    expect((await product.run(folder, 'install', '--yes')).code).toBe(0);
+    expect(versions(folder).sort()).toEqual(both);
+    expect((await product.run(folder, 'update', '--back', '--yes')).out).toContain('The version before is back.');
+
+    // The files in the folder are still those of the second version, so an install puts that one in place again.
+    const back = fs.readlinkSync(path.join(folder, '.versions/current'));
+    expect((await product.run(folder, 'install', '--yes')).code).toBe(0);
+    expect(versions(folder).sort()).toEqual(both);
+    expect((await product.run(folder, 'update', '--back', '--yes')).code).toBe(0);
+    expect(fs.readlinkSync(path.join(folder, '.versions/current'))).toBe(back);
+  });
+
   it('starts it in the terminal, with what to do, when the login service cannot be set up', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
@@ -159,6 +183,22 @@ describe('Updating under a login service', () => {
     expect(product.used(folder)).toEqual([1, 1]);
     expect(versions(folder)).toEqual(before);
     expect(git(folder, 'rev-parse', 'HEAD')).toBe(head);
+  });
+
+  it('goes on with the new version and its inbox when the one before does not start any more', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    fs.writeFileSync(path.join(folder, '.versions', previous.version, 'server/dist/index.js'), FALLS_OVER['server/src/index.js']);
+    const back = await product.run(folder, 'update', '--back', '--yes');
+    expect(back).toMatchObject({ code: 1, out: expect.stringMatching(/Going back did not work, so Small goes on as it was[^]*the new version fell over/) });
+    expect(await product.answers()).toBe(true);
+    expect(product.used(folder)).toEqual([1, 2, 2]);
+    expect(JSON.parse(read(file))).toEqual({ previous, pending: null });
   });
 
   it('never stops the old version when the new one cannot be built or cannot open the inbox', async (t) => {
@@ -466,6 +506,27 @@ describe('An update that is cut off', () => {
     expect(read(folder, 'README.md')).toBe('Version 2.\n');
     const kept = copies(folder).find((name) => name.endsWith('-your-files'))!;
     expect(read(folder, 'backups', kept, 'README.md')).toBe('My own words.\n');
+  });
+
+  it('keeps a file of a checkout that a person changed again after the update was cut off', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    const old = git(folder, 'rev-parse', 'HEAD');
+    const newest = product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    const to = fs.readlinkSync(path.join(folder, '.versions/current'));
+    // What a power cut leaves right after the switch, when README.md was set aside before it.
+    git(folder, 'reset', '--quiet', '--hard', old);
+    const dropped = { changed: ['README.md'], inTheWay: [] };
+    fs.writeFileSync(file, JSON.stringify({ previous: null, pending: { from: previous.version, to, copy: previous.copy, runner: null, gone: [], dropped, looked: Date.now() - 1000 } }));
+    fs.writeFileSync(path.join(folder, 'README.md'), 'My newer words.\n');
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(0);
+    expect(git(folder, 'rev-parse', 'HEAD')).toBe(newest);
+    const kept = copies(folder).find((name) => name.endsWith('-your-files'))!;
+    expect(read(folder, 'backups', kept, 'README.md')).toBe('My newer words.\n');
   });
 
   it('deletes half a version when a person stops it with Ctrl+C', async (t) => {

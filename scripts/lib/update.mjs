@@ -9,7 +9,7 @@ import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { APP, CODE, ROOT, systemProblem, userProblem } from './product.mjs';
 import { answers, canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
-import { tail } from './shell.mjs';
+import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
 import {
@@ -54,7 +54,7 @@ async function findNext(p, given, here) {
 
 /** Copies files that a person changed to `backups`, each under its own path. */
 function setAside(p, files) {
-  const folder = path.join(p.backups, nameCopy('your-files'));
+  const folder = path.join(p.backups, nameCopy(p, 'your-files'));
   fs.mkdirSync(p.backups, { recursive: true, mode: 0o700 });
   copyFiles(p.root, folder, files.filter((name) => fs.existsSync(path.join(p.root, name))));
   return folder;
@@ -98,29 +98,42 @@ async function takeOver(p, pending, seconds) {
 async function goBack(p, pending, seconds) {
   const { from, to, copy, reason } = pending;
   const runner = pending.runner && canStart(pending.runner) ? pending.runner : null;
+  let left = null;
   writeState(p, { pending });
   try {
     return await step('Going back to the version before', async () => {
       if (currentVersion(p) === to) {
         if (runner) await stop(p, runner);
-        if (fs.existsSync(path.join(p.backups, copy))) await putBack(p, copy, reason);
+        if (fs.existsSync(path.join(p.backups, copy))) left = await putBack(p, copy, reason);
         await pointTo(p, from);
       }
       if (runner) await start(p, runner);
       const at = runner && await wait(p, runner, from, seconds);
       // After a failed update the one before the old version is still there to go back to.
       writeState(p, { pending: null, ...(reason !== 'failed-update' && { previous: null }) });
-      if (to) removeFolder(folderOf(p, to));
+      if (to && to !== readState(p).previous?.version) removeFolder(folderOf(p, to));
       return at;
     });
   } catch (err) {
     if (err instanceof Stop) throw err;
+    const words = runner && !err.output ? await lastWords(runner) : tail(err.output ?? err.message);
     // The version a person wanted to leave still works, and it may open either inbox.
-    if (runner && reason === 'before-going-back' && currentVersion(p) === to) {
-      const still = await start(p, runner).then(() => wait(p, runner, to ?? '', seconds)).catch(() => null);
-      if (still) throw new Stop(`\nGoing back did not work, so ${APP} goes on as it was. This went wrong:\n${tail(err.output ?? err.message)}`);
+    if (runner && reason === 'before-going-back') {
+      const goOn = async () => {
+        if (to && currentVersion(p) === from) {
+          await stop(p, runner);
+          await pointTo(p, to);
+          if (left) await putBack(p, left, 'did-not-start');
+        }
+        await start(p, runner);
+        return currentVersion(p) === to && wait(p, runner, to ?? '', seconds);
+      };
+      if (await step(`Starting ${APP} as it was`, goOn).catch(() => null)) {
+        writeState(p, { pending: null });
+        throw new Stop(`\nGoing back did not work, so ${APP} goes on as it was, with your inbox as it was. The last lines were:\n${words}`);
+      }
     }
-    throw new Stop(`\n${APP} does not run now. ${err.message} The last lines were:\n${runner && !err.output ? await lastWords(runner) : tail(err.output)}\n` +
+    throw new Stop(`\n${APP} does not run now. ${err.message} The last lines were:\n${words}\n` +
       `Your inbox from before is in ${path.join(p.backups, copy)}. To try once more, run: sh scripts/update.sh`, DOWN);
   }
 }
@@ -129,16 +142,24 @@ async function goBack(p, pending, seconds) {
 async function tidyUp(p, { from, to, copy, gone, dropped, looked }) {
   writeState(p, { previous: { version: from, copy }, pending: { onlyFiles: true, from, to, copy, gone, looked } });
   const next = folderOf(p, to);
+  // A person can have changed some after they were looked at: during the build, or since this was cut off.
+  // The time of the last change of any kind, because a file that is moved or copied here keeps its older date.
+  const keepNewer = (names) => {
+    const since = names.filter((name) => fs.statSync(path.join(p.root, name), { throwIfNoEntry: false })?.ctimeMs > looked);
+    if (since.length) say(`The files you changed meanwhile are copied to ${setAside(p, since)}`);
+  };
   try {
-    if (isCheckout(p.root)) await moveOn(p.root, (await versionOf(next)).commit, dropped);
-    else {
+    if (isCheckout(p.root)) {
+      keepNewer([...(dropped?.changed ?? []), ...(dropped?.inTheWay ?? [])]);
+      await moveOn(p.root, (await versionOf(next)).commit, dropped);
+    } else {
       const files = sourceFiles(next).filter((name) => differs(path.join(next, name), path.join(p.root, name)));
-      // A person can have changed some after they were looked at: during the build, or since this was cut off.
-      const since = [...files, ...gone].filter((name) => fs.statSync(path.join(p.root, name), { throwIfNoEntry: false })?.mtimeMs > looked);
-      if (since.length) say(`The files you changed meanwhile are copied to ${setAside(p, since)}`);
+      keepNewer([...files, ...gone]);
       fs.writeFileSync(p.replacing, '');
       copyFiles(next, p.root, files);
       for (const name of gone) fs.rmSync(path.join(p.root, name), { force: true });
+      // Until they are on the disk a power cut can leave them empty, and the commands here are among them.
+      await run('sync', []).catch(() => {});
       fs.rmSync(p.replacing);
     }
     writeState(p, { pending: null });
@@ -221,7 +242,7 @@ async function update(p, given) {
   const from = here ?? await step('Keeping the old version', () => adoptOwnBuild(p));
   if (runner && !runner.url && await answers(url)) runner.url = url;
   const kept = own.length ? setAside(p, own) : null;
-  const copy = nameCopy('before-update');
+  const copy = nameCopy(p, 'before-update');
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
   const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
