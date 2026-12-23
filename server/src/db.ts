@@ -926,6 +926,14 @@ export class Store {
     return cleared;
   }
 
+  /** Fingerprints of the open cards that start with `prefix`, such as every card of one linked account. */
+  listOpenFingerprints(prefix: string): string[] {
+    const rows = this.db
+      .prepare("SELECT fingerprint FROM cards WHERE status = 'open' AND substr(fingerprint, 1, ?) = ?")
+      .all(prefix.length, prefix) as { fingerprint: string }[];
+    return rows.map((row) => row.fingerprint);
+  }
+
   /**
    * Cards in the order the inbox shows them. The ones still waiting are read on every pass, so they
    * come from the rows kept in memory, which nobody changes in place.

@@ -37,9 +37,15 @@ export function readTrackerFileKey(
     : read(config.planeEnvFile, ['PLANE_API_KEY']);
 }
 
-/** Whether the person disconnected this tracker, so a read with no key is a Disconnect, not a setup gap. */
-export function trackerDisconnected(config: Pick<RuntimeConfig, 'trackerFileKeyIgnored'>, tracker: 'linear' | 'plane'): boolean {
-  return Boolean(config.trackerFileKeyIgnored?.(tracker));
+/**
+ * Whether the person disconnected this tracker, so a read with no key is a Disconnect, not a setup
+ * gap. An account connected in place of the file that now waits for a new sign-in is neither.
+ */
+export function trackerDisconnected(
+  config: Pick<RuntimeConfig, 'trackerFileKeyIgnored' | 'trackerAccountLinked'>,
+  tracker: 'linear' | 'plane'
+): boolean {
+  return Boolean(config.trackerFileKeyIgnored?.(tracker)) && !config.trackerAccountLinked?.(tracker);
 }
 
 /** Thrown when a tracker's account was disconnected or replaced between two requests of one task. */
