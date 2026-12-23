@@ -452,6 +452,27 @@ describe('A machine that was paired before', () => {
     expect([d.laptop.state.pairClientAsked, studio.state.codesTried]).toEqual([[], []]);
   });
 
+  it('is checked at its new address before the answer to Check now goes out', async () => {
+    const d = await desk();
+    const studio = await standInT3('studio', cleanup);
+    d.laptop.linkTo(studio, [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate'], { tailscale: 'https://earlier-name.example.ts.net' });
+    // Nothing answers at the new address yet.
+    await d.net.lead(TAILSCALE, { port: 1 });
+    const dusk = await d.open();
+    await vi.waitFor(() => expect(d.net.tried(TAILSCALE)).toBeGreaterThan(0), PATIENT);
+    await d.net.lead(TAILSCALE, studio);
+    studio.state.sessionDelayMs = 150;
+    const atNewAddress = async () => ((await dusk.call('POST', '/studio/probe')).body.environment as EnvironmentView)
+      .routes.find((r) => r.origin === TAILSCALE);
+    const route = await vi.waitFor(async () => {
+      const found = await atNewAddress();
+      expect(found).toBeDefined();
+      return found;
+    }, PATIENT);
+    expect(route?.health).toBe('healthy');
+  });
+
   it('takes a pairing link when this device\'s T3 does not link to it', async () => {
     const d = await desk();
     const studio = await standInT3('studio', cleanup);

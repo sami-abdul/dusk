@@ -93,6 +93,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     withheld: [] as string[],
     /** How long a session it gives lasts, in seconds. */
     sessionSeconds: 60,
+    /** How long it takes to say whether a session is good. */
+    sessionDelayMs: 0,
     /** What this T3 says about its own T3 Connect address, when it has T3 Connect. */
     connect: null as Record<string, unknown> | null,
     /** Where this T3 says it can be reached on its networks. */
@@ -160,6 +162,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const asking = state.reject ? undefined : sessionOf(req.headers.authorization);
     if (!asking) return refuse('invalid_credential');
     if (req.url === '/api/auth/session') {
+      if (state.sessionDelayMs) await new Promise((resolve) => setTimeout(resolve, state.sessionDelayMs));
       return respond({ authenticated: true, scopes: asking.scopes, permissions: asking.scopes, sessionMethod: 'bearer-access-token',
         sessionId: asking.sessionId, expiresAt: new Date(asking.expiresAt).toISOString() });
     }

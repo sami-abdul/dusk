@@ -3477,7 +3477,8 @@ describe('Setup map of T3 machines', () => {
     const t3 = localT3(host);
     const { call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
     // The links may be there first: T3's own command names them before this device is connected.
-    await vi.waitFor(async () => expect((await call('GET', '/setup-map')).body.machines).toMatchObject([{ paired: true }, {}]), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await call('GET', '/setup-map')).body.machines)
+      .toMatchObject([{ connection: { state: 'connected' } }, {}]), { timeout: 5000 });
     const map = (await call('GET', '/setup-map')).body;
     expect(map.scannedAt).toBeNull();
     expect(map.machines).toEqual([
