@@ -25,6 +25,11 @@ export const READER_BOUNDS = {
    * the stream's copy shows and alerts, whatever the reader does.
    */
   askWaitMs: 15_000,
+  /**
+   * How long the reader has to fail before the paired link keeps the cards the reader filed, so a
+   * person can answer them. One check that fails is often only a busy moment.
+   */
+  handOverMs: 10_000,
 };
 
 /**

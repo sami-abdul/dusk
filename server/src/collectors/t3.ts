@@ -2721,7 +2721,7 @@ const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
 
 /** A message's text as the collector reads it: a very long one keeps its start and its end. */
-function asCollectedText(text: string): string {
+export function asCollectedText(text: string): string {
   const chars = Array.from(text);
   if (chars.length <= 24000) return text;
   return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;
@@ -3058,6 +3058,12 @@ async function runT3SqlDetailed<T>(
   const keptKey = `${clampedMaxRows}\0${query}`;
   const keptAnswer = kept?.get(keptKey);
   if (keptAnswer !== undefined) return { rows: JSON.parse(keptAnswer) as T[], error: null, stderr: '' };
+  // Nothing this pass read is trusted next time, and the next check of the reader looks for itself.
+  const failed = (error: string, stderr = '') => {
+    kept?.failed();
+    noteHistoryRead(config, false);
+    return { rows: [], error, stderr };
+  };
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
   const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
   const run = await runReader(
@@ -3065,23 +3071,16 @@ async function runT3SqlDetailed<T>(
     ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(clampedMaxRows), '--timeout', seconds, query],
     ms
   );
-  if (run.failure) {
-    kept?.failed();
-    return { rows: [], error: run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed', stderr: '' };
-  }
+  if (run.failure) return failed(run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed');
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
       const parsed = JSON.parse(run.stdout);
-      if (!Array.isArray(parsed)) {
-        kept?.failed();
-        return { rows: [], error: 'Invalid T3 history response', stderr: '' };
-      }
+      if (!Array.isArray(parsed)) return failed('Invalid T3 history response');
       kept?.set(keptKey, run.stdout);
       return { rows: parsed as T[], error: null, stderr: '' };
     } catch {
-      kept?.failed();
-      return { rows: [], error: 't3-history sql failed', stderr: '' };
+      return failed('t3-history sql failed');
     }
   }
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
@@ -3091,8 +3090,7 @@ async function runT3SqlDetailed<T>(
     return { rows: [], error: null, stderr: '' };
   }
   // Errors can include a CLI command or a fragment of the response.
-  kept?.failed();
-  return { rows: [], error: 't3-history sql failed', stderr };
+  return failed('t3-history sql failed', stderr);
 }
 
 /**
