@@ -4661,11 +4661,11 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
-  // A terminal that closes sends this to the server too, not only to the parent that `pnpm start` runs.
+  // A terminal that closes sends this to the server too, not only to the parent that `start.sh` runs.
   process.on('SIGHUP', shutdown);
 }
 
-/** Starts the server with the settings from this machine, as `pnpm start` does. */
+/** Starts the server with the settings from this machine, as `start.sh` does. */
 export async function startServer(config: RuntimeConfig = loadConfig()): Promise<void> {
   const { app, store } = await createApp({ config });
   // The note goes last. A hook added here would run before the one that closes the inbox.

@@ -166,7 +166,7 @@ async function portInUse(config: Address): Promise<string> {
   const first = config.port < 1023 || config.port > 65_515 ? 8480 : config.port + 1;
   let free = first;
   while (free < first + 20 && (await listenError({ ...config, port: free }))) free++;
-  return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} pnpm start`;
+  return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} sh scripts/start.sh`;
 }
 
 /** The error from listening there, or null when the port is free. */
