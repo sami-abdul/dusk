@@ -120,6 +120,20 @@ describe('one gate in front of every model call', () => {
     expect(result.runs.find((r) => r.taskId === 'reconcile_comms')).toMatchObject({ status: 'ok', summary: expect.stringMatching(/plan changed/i) });
   });
 
+  it('stops the rest of a run when T3 switches to a profile that has the same pick', async () => {
+    t3Folder(file('t3'), 'B');
+    const store = new Store(':memory:');
+    const auto = new AutomationService(store, config(), () => ({}) as never);
+    auto.update({ provider: 'first', model: 'm' }, { profile: 'B' });
+    fs.writeFileSync(file('t3', 'environment-id'), 'A');
+    auto.update({ provider: 'first', model: 'm' }, { profile: 'A' });
+    for (let i = 0; i < 13; i++) waitingChat(store, 'chat' + i);
+    afterFirstCall(() => fs.writeFileSync(file('t3', 'environment-id'), 'B'));
+    const result = await auto.run('reconcile_comms');
+    expect(starts(file('t3'))).toEqual(['first']);
+    expect(result.run.summary).toMatch(/plan changed/i);
+  });
+
   it('sends no batch whose conversations were deleted when WhatsApp was disconnected', async () => {
     t3Folder(file('t3'), 'A');
     const store = new Store(':memory:');
