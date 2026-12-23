@@ -3477,7 +3477,7 @@ if (args[0] === 'sql') {
       return { open: result.unresolvedAsks.map((a) => a.messageId), timesOver: characters / length };
     };
 
-    it('finds the ask that ends a thread of 100 long messages, reading the thread fewer than 10 times over', () => {
+    it('finds the ask that ends a thread of 100 long messages, reading the thread fewer than 8 times over', () => {
       const messages: ThreadEvalMessage[] = [];
       for (let i = 0; i < 200; i += 2) {
         messages.push(message(`m-${i}`, 'user', i, LONG_TEXT));
@@ -3486,11 +3486,11 @@ if (args[0] === 'sql') {
       messages.push(message('ask-last', 'assistant', 200, ASK));
       const { open, timesOver } = evaluate(messages);
       expect(open).toEqual(['ask-last']);
-      // 5 times today. It was 38 when each message was judged although no ask was open yet.
-      expect(timesOver).toBeLessThan(10);
+      // 4 times today. It was 23 when each message was judged although no ask was open yet.
+      expect(timesOver).toBeLessThan(8);
     });
 
-    it('keeps an ask open through 100 long put-offs, reading the thread fewer than 30 times over', () => {
+    it('keeps an ask open through 100 long put-offs, reading the thread fewer than 20 times over', () => {
       const messages = [message('ask-first', 'assistant', 0, ASK)];
       for (let i = 1; i < 200; i += 2) {
         messages.push(
@@ -3500,8 +3500,8 @@ if (args[0] === 'sql') {
       }
       const { open, timesOver } = evaluate(messages);
       expect(open).toEqual(['ask-first']);
-      // 22 times today. It was 75 when every step judged each message again.
-      expect(timesOver).toBeLessThan(30);
+      // 15 times today. It is 43 when every step judges each message again.
+      expect(timesOver).toBeLessThan(20);
     });
 
     it('yields to the Node event loop between threads during collectFromT3 and syncNow', async () => {
