@@ -616,7 +616,7 @@ export async function createApp(opts?: {
   connectors?: Partial<
     Pick<
       CreateConnectorRuntimeOptions,
-      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+      'vaultDir' | 'masterKey' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
@@ -4697,8 +4697,6 @@ export async function createApp(opts?: {
     allowedOrigins,
     defaultOrigin: connectorDefaultOrigin,
     masterKey: opts?.connectors?.masterKey,
-    t3McpProvider: opts?.connectors?.t3McpProvider,
-    t3ApiBaseUrl: opts?.connectors?.t3ApiBaseUrl,
     oauthTransport: opts?.connectors?.oauthTransport,
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,

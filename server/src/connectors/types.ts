@@ -10,14 +10,14 @@ export type {
   ConnectorPrivacyPolicy, ConnectorProbeResponse, ConnectorProbeResult, ConnectorPublicItem,
   ConnectorRecoveryAlertCard, ConnectorScopeDetail, ConnectorSendPolicy, ConnectorsOverviewResponse,
   ConnectorSetupResponse, ConnectResponse,
-  DiscoveredT3McpServer, DismissNudgeResponse, McpImportPreviewResponse, McpImportPreviewResult,
-  McpImportPreviewServer, OAuthStartResponse, OAuthStartResult, RemoteMcpTransport, T3McpBridge, T3McpReuseEntry,
-  WorkspaceRoute, WorkspaceRouteMode,
+  DismissNudgeResponse, McpImportPreviewResponse, McpImportPreviewResult,
+  McpImportPreviewServer, OAuthStartResponse, OAuthStartResult, RemoteMcpTransport, WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared/types';
 export type RemoteMcpServerRow = RemoteMcpServer;
 export type ConnectorHealthEventRow = ConnectorHealthEvent;
 
-export type ConnectorTier = 'tier_a' | 'tier_b' | 'tier_c';
+/** An older version also wrote T3's own tools here, as `tier_a`. Nothing reads those rows. */
+export type ConnectorTier = 'tier_b' | 'tier_c';
 
 export interface ConnectorOAuthConfig {
   authorizationUrl: string;

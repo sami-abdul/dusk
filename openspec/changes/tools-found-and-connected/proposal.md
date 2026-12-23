@@ -4,7 +4,7 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 ## What Changes
 
-- **BREAKING** The check no longer asks T3. Its source, its text, its calls to T3 and its field in the API answer go.
+- **BREAKING** The check no longer asks T3. Its source, its text, its calls to T3 and its field in the API answer go. Settings had a list of its own of T3's servers, from an address that only environment variables set and that no T3 answers. That reader goes too, with its switch, its field in `GET /api/connectors` and the variables `T3_MCP_BRIDGE_URL`, `T3_MCP_BRIDGE_TOKEN` and `DUSK_T3_MCP_LIST_URL`.
 - The scan asks first. One button starts it, next to one line on what Dusk looks at and that nothing leaves the computer. That yes is kept, so later scans run by themselves, in setup and in Settings. The step shows what the scan found by tool name, and offers "Scan again".
 - The scan reads the GitHub CLI's own settings and does not ask GitHub. GitHub is asked when the person presses the sign-in that was found.
 - Every tool is in one state with its own words and one button: connected, sign in again, found on this computer, or not connected. Setup and Settings take the state from one shared rule. Connected tools come first, then found, then the rest, and no row moves under the person's pointer.
@@ -28,6 +28,6 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 ## Impact
 
-- Server: `connectors/machine-check.ts`, `connectors/routes.ts`, `connectors/index.ts`, `connectors/catalog.ts`, `connectors/api-keys.ts`, a new `linked-accounts/intake.ts`, wiring in `index.ts`, the end of a full pass in `sync.ts`, and the unused T3 call in `t3-host/`.
+- Server: `connectors/machine-check.ts`, `connectors/routes.ts`, `connectors/index.ts`, `connectors/catalog.ts`, `connectors/api-keys.ts`, `connectors/t3-mcp-reuse.ts`, which goes, a new `linked-accounts/intake.ts`, wiring in `index.ts`, the end of a full pass in `sync.ts`, and the unused T3 call in `t3-host/`.
 - Shared: `contracts/connectors.ts`.
 - Web: `onboarding/ConnectorsStep.tsx`, new shared rows and hook in `components/connectors/`, `ConnectPanel.tsx`, `ConnectorsView.tsx`, `service-logos.tsx`, `ProviderLogo.tsx`, `whatsapp/WhatsAppSetupRow.tsx`.

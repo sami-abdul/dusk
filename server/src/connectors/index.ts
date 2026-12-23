@@ -13,11 +13,6 @@ import {
 import { getConnectorCatalogEntry } from './catalog.js';
 import { OutboundSendGuard, type LinkedAccountState } from './send-guard.js';
 import { ConnectorStore } from './store.js';
-import {
-  createPairedT3McpProvider,
-  T3McpReuseService,
-  type T3McpProvider,
-} from './t3-mcp-reuse.js';
 import { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorRouteDeps } from './routes.js';
 import type { ConnectorConnectionStatus } from './types.js';
@@ -29,7 +24,6 @@ export * from './store.js';
 export * from './oauth-pkce.js';
 export * from './send-guard.js';
 export * from './health-monitor.js';
-export * from './t3-mcp-reuse.js';
 export * from './mcp-import.js';
 export * from './routes.js';
 export * from './url-secrets.js';
@@ -64,8 +58,6 @@ export interface CreateConnectorRuntimeOptions {
   allowedOrigins: ReadonlySet<string>;
   defaultOrigin: string;
   masterKey?: Buffer;
-  t3McpProvider?: T3McpProvider;
-  t3ApiBaseUrl?: string | null;
   oauthTransport?: OAuthHttpTransport;
   probeTransport?: HealthProbeTransport;
   env?: NodeJS.ProcessEnv;
@@ -78,7 +70,6 @@ export interface CreateConnectorRuntimeOptions {
  * Wires all Phase 4 consent-first Connector services with ZERO silent disk sweeps on boot.
  */
 export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): ConnectorRouteDeps {
-  const env = opts.env ?? process.env;
   const now = opts.now ?? (() => Date.now());
   const connectorStore = new ConnectorStore(opts.db);
   const tokenStore = new EncryptedTokenStore({
@@ -110,17 +101,6 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       opts.onDisconnected?.(connectorId);
     },
   });
-  // The paired T3's MCP list is read from the bridge address set for this service, if any. Without
-  // one the bridge reports itself unavailable; nothing on disk is searched for it.
-  const bridgeUrl = opts.t3ApiBaseUrl ?? env.T3_MCP_BRIDGE_URL?.trim() ?? env.DUSK_T3_MCP_LIST_URL?.trim() ?? null;
-  const bridgeToken = env.T3_MCP_BRIDGE_TOKEN?.trim();
-  const t3Provider =
-    opts.t3McpProvider ??
-    createPairedT3McpProvider({
-      t3ApiBaseUrl: bridgeUrl || null,
-      authHeader: bridgeToken ? `Bearer ${bridgeToken}` : null,
-    });
-  const t3McpReuse = new T3McpReuseService(connectorStore, t3Provider);
 
   // Older versions stored a made-up account for a tool this computer could not sign in to. Nothing was
   // ever read with one, so the tool is not connected. Its cards and a key in its settings file stay.
@@ -180,7 +160,6 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     connectorStore,
     tokenStore,
     oauthManager,
-    t3McpReuse,
     healthMonitor,
     sendGuard,
     onConnected: opts.onConnected,

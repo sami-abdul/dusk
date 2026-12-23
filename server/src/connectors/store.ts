@@ -215,14 +215,10 @@ export class ConnectorStore {
     return row ? this.mapConnectorRow(row) : null;
   }
 
-  listConnectors(tier?: ConnectorTier): ConnectorStateRow[] {
-    const rows = tier
-      ? (this.db
-          .prepare('SELECT * FROM connectors WHERE tier = ? ORDER BY id ASC')
-          .all(tier) as Record<string, unknown>[])
-      : (this.db
-          .prepare('SELECT * FROM connectors ORDER BY id ASC')
-          .all() as Record<string, unknown>[]);
+  listConnectors(): ConnectorStateRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM connectors ORDER BY id ASC')
+      .all() as Record<string, unknown>[];
     return rows.map((r) => this.mapConnectorRow(r));
   }
 

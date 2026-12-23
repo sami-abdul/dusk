@@ -12,7 +12,6 @@ import {
   OAuthPkceManager,
   previewMcpImport,
   sanitizeEndpointUrl,
-  sanitizeT3EndpointSummary,
   validateRemoteMcpUrl,
   type HealthProbeTransport,
   type OAuthHttpResponse,
@@ -172,15 +171,12 @@ describe('Endpoint addresses lose credentials hidden in path parameters', () => 
     });
   });
 
-  it('keeps them out of the import preview, the paired T3 list, the confirmation and the stored row', () => {
+  it('keeps them out of the import preview, the confirmation and the stored row', () => {
     const preview = previewMcpImport(JSON.stringify({ mcpServers: { matrix: { url: matrix }, keyed: { url: keyed } } }));
     const byName = Object.fromEntries(preview.servers.map((s) => [s.name, s]));
     expect(byName.matrix).toMatchObject({ endpoint: 'https://mcp.example.test/v1/mcp', redactedSecretsCount: 1 });
     expect(byName.keyed).toMatchObject({ endpoint: 'https://mcp.example.test/v1', redactedSecretsCount: 1 });
     expect(preview.redactedSecretsCount).toBe(2);
-
-    expect(sanitizeT3EndpointSummary(matrix, 'http')).toBe('https://mcp.example.test/v1/mcp');
-    expect(sanitizeT3EndpointSummary(keyed, 'sse')).toBe('https://mcp.example.test/v1');
 
     const store = new ConnectorStore(':memory:');
     const saved = confirmMcpImport(store, {

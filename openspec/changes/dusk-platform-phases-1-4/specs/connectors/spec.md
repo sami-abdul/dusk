@@ -219,11 +219,11 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 - **THEN** its cards stay as they were and Health shows the account as degraded
 
 ### Requirement: Suggestions in Context
-When an open card mentions a service whose connector is not connected and not already reporting health, the card SHALL show a small suggestion to connect it. The suggestion SHALL open Settings, Connectors. Dismissing it SHALL be stored on the server, so that connector is not suggested again.
+When an open card mentions a service that can be connected on this computer, is not connected and is not already reporting health, the card SHALL show a small suggestion to connect it. The suggestion SHALL open Settings, Connectors. Dismissing it SHALL be stored on the server, so that connector is not suggested again.
 
 #### Scenario: Card mentions an unconnected service
-- **WHEN** the operator opens a card whose text mentions Gmail and Gmail is not connected
-- **THEN** the card offers to connect Gmail, and choosing it opens Settings, Connectors
+- **WHEN** the operator opens a card whose text mentions Plane and Plane is not connected
+- **THEN** the card offers to connect Plane, and choosing it opens Settings, Connectors
 
 #### Scenario: Suggestion dismissed
 - **WHEN** the operator dismisses the suggestion

@@ -11,7 +11,6 @@ import {
   ConnectorStore,
   ConfirmationRequiredError,
   createConnectorRuntime,
-  createPairedT3McpProvider,
   deriveCodeChallenge,
   EncryptedTokenStore,
   generateCodeVerifier,
@@ -23,12 +22,10 @@ import {
   redactTokenSecrets,
   recoveryAlertFingerprint,
   registerRemoteMcpServer,
-  T3McpReuseService,
   validateRedirectUri,
   validateRemoteMcpUrl,
   type HealthProbeTransport,
   type OAuthHttpTransport,
-  type T3McpProvider,
 } from '../connectors/index.js';
 
 const tempDirs: string[] = [];
@@ -52,7 +49,7 @@ afterEach(() => {
 });
 
 describe('Phase 4 Connectors Platform — Security & Privacy Guarantees', () => {
-  it('performs ZERO silent disk sweeps on initialization, overview, health, and T3 reuse listing', async () => {
+  it('performs ZERO silent disk sweeps on initialization, overview and health', async () => {
     const dir = makeTempDir();
     const vaultDir = path.join(dir, 'vault');
     const forbiddenSegments = [
@@ -100,9 +97,6 @@ describe('Phase 4 Connectors Platform — Security & Privacy Guarantees', () => 
       defaultOrigin: 'http://127.0.0.1:8470',
       env: {},
     });
-
-    const t3List = await runtime.t3McpReuse.listServers();
-    expect(t3List).toEqual({ available: false, servers: [] });
 
     const scan = runtime.healthMonitor.scanAllConnectors();
     expect(scan.checkedCount).toBe(0);
@@ -853,72 +847,21 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
   });
 });
 
-describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual Nudge Dismissal', () => {
-  it('lists paired T3 MCPs via injectable provider, toggles reuse, persists routing, and dismisses nudges', async () => {
-    const mockT3Provider: T3McpProvider = {
-      async listRegisteredServers() {
-        return {
-          available: true,
-          servers: [
-            {
-              name: 'linear',
-              transport: 'sse',
-              endpointSummary: 'https://mcp.linear.app/sse',
-              capabilities: ['issues', 'cycles', 'projects'],
-              status: 'available',
-              source: 't3_api',
-            },
-            {
-              name: 'github-mcp',
-              transport: 'http',
-              endpointSummary: 'https://api.githubcopilot.com/mcp',
-              capabilities: ['prs', 'issues', 'repos'],
-              status: 'available',
-              source: 't3_api',
-            },
-          ],
-        };
-      },
-    };
-
+describe('Phase 4 — Workspace Routing & Contextual Nudge Dismissal', () => {
+  it('lists every tool of the catalog, persists routing, and dismisses nudges', async () => {
     const { app } = await createApp({
       dbPath: ':memory:',
       disableTimer: true,
       connectors: {
         vaultDir: null,
         masterKey: crypto.randomBytes(32),
-        t3McpProvider: mockT3Provider,
       },
     });
 
     try {
-      // Overview lists Tier A servers
-      const initial = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as {
-        t3Bridge: { available: boolean; servers: Array<{ name: string; enabled: boolean }> };
-        connectors: Array<{ id: string }>;
-      };
-      expect(initial.t3Bridge.available).toBe(true);
-      expect(initial.t3Bridge.servers).toHaveLength(2);
-      expect(initial.t3Bridge.servers[0].enabled).toBe(false);
+      const initial = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as { connectors: Array<{ id: string }> };
       expect(initial.connectors).toHaveLength(9);
 
-      // 1-tap toggle enable + routing for Tier A linear
-      const toggleRes = await app.inject({
-        method: 'POST',
-        url: '/api/connectors/t3-mcp/linear/toggle',
-        payload: { enabled: true, routing: { mode: 'selected', workspaceIds: ['workspace-b'] } },
-      });
-      expect(toggleRes.statusCode).toBe(200);
-      expect(toggleRes.json()).toMatchObject({
-        ok: true,
-        server: {
-          name: 'linear',
-          enabled: true,
-          routing: { mode: 'selected', workspaceIds: ['workspace-b'] },
-        },
-      });
-
-      // Workspace routing PATCH works for Tier B connectors too
       const routeRes = await app.inject({
         method: 'PATCH',
         url: '/api/connectors/plane/routing',
@@ -948,46 +891,8 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
     }
   });
 
-  it('sanitizes paired T3 HTTP API responses and falls back cleanly when T3 API is unreachable', async () => {
+  it('registers a remote server that still needs its sign-in', () => {
     const store = new ConnectorStore(':memory:');
-    const provider = createPairedT3McpProvider({
-      t3ApiBaseUrl: 'http://127.0.0.1:3773',
-      fetchImpl: (async () =>
-        new Response(
-          JSON.stringify({
-            servers: [
-              {
-                name: 'plane',
-                type: 'http',
-                url: 'https://user:secret@mcp.plane.so/v1?api_key=leak',
-                env: { PLANE_API_KEY: 'must_be_ignored' },
-              },
-            ],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        )) as typeof fetch,
-    });
-    const service = new T3McpReuseService(store, provider);
-    const listed = await service.listServers();
-    expect(listed.available).toBe(true);
-    expect(listed.servers).toHaveLength(1);
-    expect(listed.servers[0].endpointSummary).toBe('https://mcp.plane.so/v1');
-    expect(JSON.stringify(listed)).not.toContain('secret');
-    expect(JSON.stringify(listed)).not.toContain('leak');
-    expect(JSON.stringify(listed)).not.toContain('must_be_ignored');
-
-    // Unreachable T3 API fails gracefully with empty list
-    const unreachableProvider = createPairedT3McpProvider({
-      t3ApiBaseUrl: 'http://127.0.0.1:3773',
-      fetchImpl: (async () => {
-        throw new Error('ECONNREFUSED');
-      }) as typeof fetch,
-    });
-    const offline = await unreachableProvider.listRegisteredServers();
-    expect(offline.available).toBe(false);
-    expect(offline.servers).toEqual([]);
-
-    // Also test registerRemoteMcpServer directly
     const registered = registerRemoteMcpServer(store, {
       name: 'Direct Remote',
       endpoint: 'https://mcp.example.org/v1',

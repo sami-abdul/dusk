@@ -47,7 +47,7 @@ const OLD_SERVER = { id: 'rmcp_1', name: 'Northwind tools', endpoint: 'https://m
 
 const overviewOf = (patch: Partial<ConnectorsOverviewResponse> = {}): ConnectorsOverviewResponse => ({
   privacy: { diskSweepEnabled: false, encryptedTokenStore: true, storageCipher: 'AES-256-GCM', confirmBeforeSendRequired: true, zeroUnattendedExternalSends: true },
-  t3Bridge: { available: false, servers: [] }, connectors: ACCOUNTS, defaultWorkspaceId: 'products', remoteMcps: [], dismissedNudges: [], healthAlerts: [],
+  connectors: ACCOUNTS, defaultWorkspaceId: 'products', remoteMcps: [], dismissedNudges: [], healthAlerts: [],
   ...patch,
 });
 const setupOf = (services: ConnectorSetupService[]): ConnectorSetupResponse => ({
@@ -111,7 +111,7 @@ describe('Connectors in Settings', () => {
   });
 
   it('uses plain words and offers nothing that does nothing', async () => {
-    const html = (await open({ accounts: { getOverview: async () => overviewOf({ t3Bridge: { available: true, servers: [] } }) } })).screen.markup();
+    const html = (await open()).screen.markup();
     expect(html).not.toMatch(/Tier|MCP|OAuth|T3|sweep|AES|scope|Added on an older version/i);
   });
 

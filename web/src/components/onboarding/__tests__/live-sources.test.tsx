@@ -1,6 +1,6 @@
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EnvironmentList, EnvironmentView, T3McpReuseEntry } from '@dusk/shared';
+import type { EnvironmentList, EnvironmentView } from '@dusk/shared';
 import {
   directPairRequest,
   LIST_RECHECK_MS,
@@ -31,12 +31,6 @@ const machine = (patch: Partial<EnvironmentView> = {}): EnvironmentView => ({
 const list = (environments: EnvironmentView[], connectAvailable = true): EnvironmentList => ({
   environments, links: [], connectAvailable, profile: { state: 'bound', boundEnvironmentId: 'dev-laptop', message: null },
   summary: { total: environments.length, links: 0, online: 0, degraded: 0, disabled: 0, discovered: 0 },
-});
-
-const t3Server = (patch: Partial<T3McpReuseEntry> = {}): T3McpReuseEntry => ({
-  name: 'linear', transport: 'sse', endpointSummary: 'https://mcp.example/sse', capabilities: ['issues', 'cycles'],
-  status: 'available', source: 't3_api', connectorKey: 't3:linear', enabled: false,
-  routing: { mode: 'all', workspaceIds: [], updatedAt: null }, updatedAt: null, ...patch,
 });
 
 describe('machines for the map', () => {
@@ -148,9 +142,6 @@ describe('setup with live sources', () => {
       const name = `${init?.method ?? 'GET'} ${String(url)}`;
       sent.push({ name, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (name === 'GET /api/environments') return json(list([machine(), machine({ id: 'env-lab', name: 'Home lab' })]));
-      if (name === 'GET /api/connectors') {
-        return json({ t3Bridge: { available: true, servers: [t3Server()] }, connectors: [], remoteMcps: [], dismissedNudges: [], healthAlerts: [] });
-      }
       if (name.startsWith('PATCH /api/environments/')) return json({ environment: machine() });
       if (name === 'POST /api/environments/pair') return json({ environment: machine({ id: 'env-new', name: 'New box' }) });
       throw new Error(`Unexpected request ${name}`);
