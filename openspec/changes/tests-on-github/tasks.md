@@ -1,11 +1,11 @@
 ## 1. Tests for each push
 
-- [ ] 1.1 Workflow with split server tests, a cached pnpm store and one job that publishes the answer
-- [ ] 1.2 A failed test file runs once more alone, and the answer names it either way
-- [ ] 1.3 A missing part counts as a failure, never as a pass
-- [ ] 1.4 Tests for the scripts, without GitHub
-- [ ] 1.5 Proof on GitHub: a passing push, a broken test, a job that is stopped, a newer push, each with the status and the end of the run
-- [ ] 1.6 Under four minutes from push to answer
+- [x] 1.1 Workflow with split server tests, a cached pnpm store and one job that publishes the answer
+- [x] 1.2 A failed test file runs once more alone, and the answer names it either way
+- [x] 1.3 A missing part counts as a failure, never as a pass
+- [x] 1.4 Tests for the scripts, without GitHub
+- [x] 1.5 Proof on GitHub: a passing push, a broken test, a job that is stopped, a newer push, each with the status and the end of the run
+- [x] 1.6 Under four minutes from push to answer
 
 ## 2. Merging with the answer
 

@@ -203,6 +203,12 @@ The root scripts build `packages/shared` first. After editing it, run `pnpm buil
 
 `pnpm test:ui` needs a build and a local Chrome. It boots the built server against synthetic data in a temporary folder, drives the app in headless Chrome and never touches real threads or messages. `node scripts/capture-screens.mjs [--out <dir>] [--prefix <name>]` uses the same synthetic data to write 2x screenshots of the main screens, to `data/screens` by default.
 
+### Tests on GitHub
+
+Each push runs `pnpm typecheck`, `pnpm build` and every test on GitHub's machines and answers in about two and a half minutes, as the commit status `dusk/tests`. The run's page lists the failing tests by name. A test file that fails runs once more, alone, before it counts as failed. A fork's pull request starts nothing.
+
+A run with a failing test still ends as successful, because GitHub mails the owner about every failed run and work in progress fails often. For a normal failed run, set `gh variable set DUSK_RED_RUNS --body true`.
+
 ## Settings
 
 Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each file is looked up on its own, in this order:

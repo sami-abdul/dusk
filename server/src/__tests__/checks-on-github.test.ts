@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 /* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const { decide, faults, share, shortText, withSecondTry } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const { faults, share, shortText, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const decide = (results: object[]) => rules.decide(results, ['types', 'build', 'packages/shared', 'server', 'web']);
 
 const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
 const everything = () => [passed('types'), passed('build'), passed('web', ['w']), passed('packages/shared', ['p']), passed('server:1/2', ['a', 'b'])];
@@ -34,7 +35,7 @@ describe('the shares of a package', () => {
 
 describe('the answer for a commit', () => {
   it('is a pass when every part passed and every test file ran', () => {
-    expect(decide(everything())).toMatchObject({ ok: true, line: '4 tests passed, types and build fine' });
+    expect(decide(everything())).toMatchObject({ ok: true, line: '4 tests passed' });
   });
 
   it.each(['types', 'build', 'web', 'packages/shared', 'server:1/2'])('is a failure when %s never reported', (part) => {
@@ -43,8 +44,9 @@ describe('the answer for a commit', () => {
     expect(answer.trouble).toEqual([`${part.split(':')[0]}: did not finish`]);
   });
 
-  it('is a failure when no part reported', () => {
+  it('is a failure when no part reported, or nobody said which parts are needed', () => {
     expect(decide([]).ok).toBe(false);
+    expect(rules.decide(everything(), []).ok).toBe(false);
   });
 
   it('is a failure when one share of the server tests is missing', () => {
@@ -59,9 +61,12 @@ describe('the answer for a commit', () => {
     expect(answer).toMatchObject({ ok: false, line: '2 tests failed: keeps the draft', failed });
   });
 
-  it('says what broke when the types or the build fail', () => {
-    const answer = decide([{ part: 'types', ok: false, trouble: 'pnpm typecheck failed' }, ...everything().slice(1)]);
-    expect(answer).toMatchObject({ ok: false, line: 'types: pnpm typecheck failed' });
+  it('says what broke when the types fail, and still names a failing test next to it', () => {
+    const types = { part: 'types', ok: false, trouble: 'pnpm typecheck failed', details: ['src/a.ts(1,14): error TS2322'] };
+    const web = { ...passed('web', ['w']), ok: false, failed: [fault('w', 'keeps the draft')] };
+    const answer = decide([types, everything()[1], web, ...everything().slice(3)]);
+    expect(answer).toMatchObject({ ok: false, line: '1 test failed: keeps the draft; types: pnpm typecheck failed' });
+    expect(answer.details).toEqual(['types: src/a.ts(1,14): error TS2322']);
   });
 
   it('is a failure when a part failed and gave no reason', () => {
@@ -70,12 +75,12 @@ describe('the answer for a commit', () => {
 
   it('stays a pass and counts the tests that needed a second try', () => {
     const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a']), secondTry: [fault('a')] }]);
-    expect(answer).toMatchObject({ ok: true, line: '3 tests passed, types and build fine; 1 passed on the second try', secondTry: [fault('a')] });
+    expect(answer).toMatchObject({ ok: true, line: '3 tests passed, 1 of them on the second try', secondTry: [fault('a')] });
   });
 
   it('fits in a commit status', () => {
-    const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a']), ok: false, failed: [fault('a', 'x'.repeat(300))] }]);
-    expect(answer.line).toHaveLength(140);
+    const parts = everything().map((result) => ({ ...result, ok: false, trouble: 'x'.repeat(50) }));
+    expect(decide([...parts, { part: 'more', ok: false, failed: [fault('a', 'x'.repeat(300))] }]).line).toHaveLength(140);
   });
 });
 

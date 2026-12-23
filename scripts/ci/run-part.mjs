@@ -44,7 +44,7 @@ function command(script) {
   const { code, output } = quietly('pnpm', ['run', script], root);
   if (code === 0) return { ok: true };
   const details = output.split('\n').filter((line) => /error|ERR_/i.test(line)).slice(0, 10).map((line) => shortText(line, root));
-  return { ok: false, trouble: `pnpm ${script} failed${details[0] ? `, ${details[0]}` : ''}`, details };
+  return { ok: false, trouble: `pnpm ${script} failed`, details };
 }
 
 function testPackage(part) {
@@ -69,7 +69,7 @@ function testPackage(part) {
     return {
       faults: found,
       ran: seen.files.map((entry) => relative(entry.file)),
-      tests: seen.files.reduce((sum, entry) => sum + entry.tests.length, 0),
+      tests: seen.files.flatMap((entry) => entry.tests).filter((test) => test.state !== 'skipped').length,
       ...slow(seen),
       trouble: code !== 0 && found.length === 0 ? why : undefined,
     };

@@ -3,10 +3,6 @@
  * network in here, so server/src/__tests__/checks-on-github.test.ts can try every case.
  */
 
-/** What every commit needs. A package may come in shares, such as `server:1/2`. */
-export const PACKAGES = ['packages/shared', 'server', 'web'];
-export const COMMANDS = ['types', 'build'];
-
 /** More failing files than this is a real fault, not a slow machine. They are not run again. */
 const SECOND_TRY_LIMIT = 6;
 /** What GitHub takes for the text of a commit status. */
@@ -83,42 +79,41 @@ export function withSecondTry(files, run) {
 }
 
 /**
- * The answer for one commit, from the results of run-part.mjs. It is a pass only when every part is
- * there, every part passed and every test file ran. Anything missing is a failure.
+ * The answer for one commit, from the results of run-part.mjs. It is a pass only when every part in
+ * `needs` is there, every part passed and every test file ran. Anything missing is a failure. A package
+ * may come in shares, such as `server:1/2` for `server`.
  */
-export function decide(results) {
+export function decide(results, needs) {
   const failed = results.flatMap((result) => result.failed ?? []);
   const secondTry = results.flatMap((result) => result.secondTry ?? []);
+  const details = results.flatMap((result) => (result.details ?? []).map((text) => `${result.part}: ${text}`));
   const tests = results.reduce((sum, result) => sum + (result.tests ?? 0), 0);
-  const trouble = results.filter((result) => result.trouble).map((result) => `${result.part}: ${result.trouble}`);
-  for (const result of results) {
-    if (!result.ok && !result.trouble && !result.failed?.length) trouble.push(`${result.part}: failed without a reason`);
+  const trouble = [];
+  for (const { part, ok, trouble: text, failed: tests } of results) {
+    if (text) trouble.push(`${part}: ${text}`);
+    else if (!ok && !tests?.length) trouble.push(`${part}: failed without a reason`);
   }
-  for (const name of COMMANDS) {
-    if (!results.some((result) => result.part === name)) trouble.push(`${name}: did not finish`);
-  }
-  for (const name of PACKAGES) {
-    const shares = results.filter((result) => result.part === name || result.part.startsWith(`${name}:`));
+  for (const need of needs) {
+    const shares = results.filter(({ part }) => part === need || part.startsWith(`${need}:`));
     const all = new Set(shares.flatMap((result) => result.files?.all ?? []));
     const ran = new Set(shares.flatMap((result) => result.files?.ran ?? []));
     const missing = [...all].filter((file) => !ran.has(file));
-    if (all.size === 0) trouble.push(`${name}: did not finish`);
-    else if (missing.length > 0) trouble.push(`${name}: ${missing.length} of ${all.size} test files did not run`);
+    if (shares.length === 0) trouble.push(`${need}: did not finish`);
+    else if (missing.length > 0) trouble.push(`${need}: ${missing.length} of ${all.size} test files did not run`);
   }
-  const ok = trouble.length === 0 && failed.length === 0;
-  return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, failed, secondTry, tests };
+  const ok = needs.length > 0 && trouble.length === 0 && failed.length === 0;
+  return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, details, failed, secondTry, tests };
 }
 
 function statusLine({ ok, trouble, failed, secondTry, tests }) {
   const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
   const parts = [];
   if (ok) {
-    parts.push(`${count(tests, 'test')} passed, types and build fine`);
-    if (secondTry.length > 0) parts.push(`${secondTry.length} passed on the second try`);
+    parts.push(`${count(tests, 'test')} passed`);
+    if (secondTry.length > 0) parts.push(`${secondTry.length} of them on the second try`);
   } else {
+    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${shortText(failed[0].name, '', 60)}`);
     parts.push(...trouble);
-    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${failed[0].name}`);
   }
-  const line = parts.join('; ');
-  return line.length > STATUS_LENGTH ? `${line.slice(0, STATUS_LENGTH - 1)}…` : line;
+  return shortText(parts.join(ok ? ', ' : '; '), '', STATUS_LENGTH);
 }
