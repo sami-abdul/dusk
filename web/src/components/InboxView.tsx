@@ -445,10 +445,13 @@ export function InboxView({
   onOpenComms,
   onOpenConnectors,
 }: InboxViewProps) {
-  // After a reload the card that was on the screen opens again, in its tab.
-  const [reloadedCardId, setReloadedCardId] = useState(() =>
-    selectedCardId || jumpRequest ? null : peekChunkReloadCardId()
-  );
+  // After a reload the card that was on the screen opens again, in its tab. Not when the workspace was
+  // changed in another view since: a phone would then show a card nobody opened.
+  const [reloadedCardId, setReloadedCardId] = useState(() => {
+    const id = selectedCardId || jumpRequest ? null : peekChunkReloadCardId();
+    const card = id ? linkedCard(snapshot.cards, id) : undefined;
+    return card && (workspaceFilter === 'all' || card.workspace === workspaceFilter) ? card.id : null;
+  });
   const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
     // Back from another view, or after a reload, the tab stays as it was, also when the open card was
     // closed meanwhile. One that came back to Open takes the tab with it, as it does on the screen.
@@ -501,14 +504,13 @@ export function InboxView({
 
   const statusScopedCards = useMemo(() => {
     const matches = snapshot.cards.filter((c) => {
-      if (selectMode && c.metadata?.environment) return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
       if (statusTab === 'open') return c.status === 'open';
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
     return statusTab === 'open' ? sortOpenCards(matches, nowMs) : matches;
-  }, [snapshot.cards, statusTab, workspaceFilter, nowMs, selectMode]);
+  }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
 
   const threadCardCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -527,6 +529,8 @@ export function InboxView({
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
+      // A linked machine's card cannot be ticked. Only its row goes: the card stays open, with the reply in it.
+      if (selectMode && c.metadata?.environment) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (q) {
         const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
@@ -544,7 +548,7 @@ export function InboxView({
       }
       return true;
     });
-  }, [statusScopedCards, threadFilter, queueQuery, trackerById]);
+  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode]);
 
   const openSections = useMemo(
     () => (statusTab === 'open' ? groupOpenCards(filteredCards, nowMs) : null),
@@ -698,7 +702,9 @@ export function InboxView({
         tab: statusScopedCards,
         chosenId: backInWorkspace ? null : (chosenCard?.id ?? reloadedCardId),
         place: listPlaces.get(placeKey),
-        replacementFor: (gone, place) => findReplacementCard(gone, filteredCards, new Set(place.ids)),
+        // The agent's report on a failed run takes the place of the card the run had before it.
+        replacementFor: (gone, place) =>
+          linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });
 
   useEffect(() => {
@@ -815,7 +821,7 @@ export function InboxView({
       )}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <InboxQueue
-        hiddenOnMobile={mobileDetailOpen}
+        hiddenOnMobile={mobileDetailOpen && !isLargeViewport}
         placeKey={placeKey}
         statusTab={statusTab}
         onStatusTab={(tab) => {

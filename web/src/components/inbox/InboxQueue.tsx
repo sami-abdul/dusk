@@ -331,9 +331,10 @@ function QueueList({
     keepPlace();
   }, [selectMode]);
 
-  // Cards that come in above, such as after Undo, push the open row down. When it was in view it stays
-  // in view. When the person had scrolled away from it, the list stays where it is.
-  const order = cards.map((card) => card.id).join('|');
+  // Cards and headings that come in above, such as after Undo, push the open row down. When it was in
+  // view it stays in view. When the person had scrolled away from it, the list stays where it is.
+  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
+  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller?.clientHeight) return;
@@ -488,7 +489,7 @@ export function InboxQueue({
           <h1 className="text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
             Needs you
           </h1>
-          {cards.length > 0 && (
+          {(selectMode || cards.length > 0) && (
             <Button
               type="button"
               size="compact"

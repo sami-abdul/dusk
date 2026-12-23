@@ -72,10 +72,10 @@ async function unmount() {
 }
 
 /** A reload keeps the browser's session storage and nothing else. */
-async function reload(list: InboxCard[]) {
+async function reload(list: InboxCard[], workspace = 'all') {
   await unmount();
   listPlaces.clear();
-  await mount(list);
+  await mount(list, workspace);
 }
 
 /** Another view and back: the app still knows the chosen card, and the lists their places. */
@@ -152,6 +152,26 @@ describe('which card opens', () => {
     await press('old');
     await receive([...change(list, 'done', 'old'), ...cards(['new', ask])]);
     expect(openCard()).toBe('new');
+  });
+
+  it("opens the agent's report on a failed run in place of the card the run had before it", async () => {
+    const run = (id: string, runId?: string) =>
+      cards(['a'], [id, { threadId: 'import', kind: 'failed_run', metadata: { environment: { runId } } }], ['c']);
+    await mount(run('import/failed:run-2'));
+    await press('import/failed:run-2');
+    await receive(run('import/report', 'run-2'));
+    expect(queue().activeCardId).toBe('import/report');
+  });
+
+  it('keeps the open card of a linked machine while cards are being ticked', async () => {
+    const machine = { metadata: { environment: {} } };
+    await mount(cards(['a'], ['m', machine], ['n', machine]));
+    await press('m');
+    await act(async () => queue().onToggleSelectMode());
+    expect(queue().cards.map((card) => card.id)).toEqual(['a']);
+    expect(queue().activeCardId).toBe('m');
+    await act(async () => queue().onToggleSelectMode());
+    expect(queue().activeCardId).toBe('m');
   });
 
   it('keeps the open card in every tab and every workspace', async () => {
@@ -274,6 +294,15 @@ describe('a reload', () => {
     await reload(list);
     expect(queue().hiddenOnMobile).toBe(true);
     expect(openCard()).toBe('y');
+  });
+
+  it('comes back to the list on a phone when the card is not in the workspace', async () => {
+    large = false;
+    const both = cards(['a'], ['b', { workspace: WS.shop }]);
+    await mount(both);
+    await press('b');
+    await reload(both, WS.studio);
+    expect([queue().hiddenOnMobile, queue().activeCardId]).toEqual([false, 'a']);
   });
 
   it('stays in Open when the card was closed elsewhere, and follows a card that came back to Open', async () => {
