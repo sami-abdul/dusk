@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
-import { readFixturesInProcess, readsInFlight } from './fixtures/in-process-reader.js';
+import { msSinceLastRead, readFixturesInProcess, readsInFlight } from './fixtures/in-process-reader.js';
 import { shaped } from './t3-id-shapes.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -278,10 +278,10 @@ async function startServer() {
 
 /**
  * Waits until the pushes a sync started are done: each checks T3 before it goes. They are done when
- * no history read is in flight and no push was tried for 50 ms.
+ * no history read is in flight or answered and no push was tried for 50 ms.
  */
 async function pushesSettled() {
-  for (let seen = -1; seen !== pushed.tries.length || readsInFlight() > 0; ) {
+  for (let seen = -1; seen !== pushed.tries.length || readsInFlight() > 0 || msSinceLastRead() < 50; ) {
     seen = pushed.tries.length;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

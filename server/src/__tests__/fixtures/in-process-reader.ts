@@ -48,20 +48,33 @@ export function runFixtureScript(bin: string, args: readonly string[]): ReaderRu
   return { code, stdout, stderr, failure: null };
 }
 
-/**
- * Answers every history read with the fixture reader run in this process, instead of starting a node
- * process per read, which cost 40 to 80 ms each and dozens per sync. A server that closed still gets
- * no answer, as `runReader` gives it. Each answer waits one turn of the event loop, so reads stay
- * asynchronous. Call it in `beforeEach`: `vi.restoreAllMocks()` removes it.
- */
 let inFlight = 0;
+let lastAnswered = 0;
 
 /** How many history reads have started and not yet answered, in this process or as a process. */
 export function readsInFlight(): number {
   return inFlight;
 }
 
+/**
+ * Milliseconds since the last history read answered. A sync yields to the event loop between its
+ * reads, so a moment with no read in flight does not mean the sync is done.
+ */
+export function msSinceLastRead(): number {
+  return lastAnswered === 0 ? Infinity : performance.now() - lastAnswered;
+}
+
+/**
+ * Answers every history read with the fixture reader run in this process, instead of starting a node
+ * process per read, which cost 40 to 80 ms each and dozens per sync. A server that closed still gets
+ * no answer, as `runReader` gives it. Each answer waits one turn of the event loop, so reads stay
+ * asynchronous. Call it in `beforeEach`: `vi.restoreAllMocks()` removes it.
+ */
 export function readFixturesInProcess() {
+  // Installed twice without a restore, the second spy would capture the first as the real reader
+  // and call itself.
+  if (vi.isMockFunction(history.runReader)) vi.mocked(history.runReader).mockRestore();
+  if (vi.isMockFunction(history.stopReaders)) vi.mocked(history.stopReaders).mockRestore();
   const stopped = new WeakSet<object>();
   const stop = history.stopReaders;
   const real = history.runReader;
@@ -75,6 +88,7 @@ export function readFixturesInProcess() {
       return await answer(config, args, ms);
     } finally {
       inFlight -= 1;
+      lastAnswered = performance.now();
     }
   });
   async function answer(...[config, args, ms]: Parameters<typeof history.runReader>): Promise<ReaderRun> {
