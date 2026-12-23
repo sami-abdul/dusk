@@ -278,7 +278,8 @@ describe('Connections', () => {
 
     it('are Reopen alone, with how the card was dealt with and no text box, once a person took it off the list', () => {
       // The person's own press needs no reason.
-      for (const [status, note, says] of [['done', 'marked_done_in_inbox', 'Done'], ['hidden', 'hidden_by_operator', 'Hidden']]) {
+      for (const [status, note, says] of [['done', 'marked_done_in_inbox', 'Done'], ['hidden', 'hidden_by_operator', 'Hidden'],
+        ['hidden', 'batch_hidden_in_inbox', 'Hidden']]) {
         const closed = detail({}, { status, resolutionNote: note });
         expect(buttons(closed)).toEqual([]);
         expect(closed).toContain('Reopen');
@@ -343,6 +344,31 @@ describe('Connections', () => {
       expect(sent).toMatchObject([{ cardId: '@workstation-alpha/shared/second-ask', threadId: 'shared', text: 'Blue, please.', confirmed: true }]);
       // The card closes and the next one opens, so the notice is what the person sees.
       expect(told.mock.calls.map(([title]) => title)).toEqual(['Reply sent to Studio']);
+    });
+
+    it('keep a half-typed reply, and one that did not go out, when the card leaves the page, and not one that was sent', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      stubWindow();
+      const answers = [json({ error: 'T3 is not answering right now.' }, 503), json({ ok: true })];
+      vi.stubGlobal('fetch', async () => answers.shift());
+      vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
+      const open = () => mount(() => EnvironmentCard({ card: askCard(), onBack: () => {}, onSnapshot: () => {} }));
+      const box = (page: Awaited<ReturnType<typeof open>>) => findAll(page.view(), (el) => el.type === 'textarea')[0].props;
+      const send = async (page: Awaited<ReturnType<typeof open>>) => {
+        for (const label of ['Review reply', 'Confirm and send']) {
+          await click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
+        }
+      };
+      await type(box(await open()), 'Blue, pl');
+      await unmountAll();
+      for (const left of ['Blue, pl', '']) {
+        const page = await open();
+        expect(box(page).value).toBe('Blue, pl');
+        await send(page);
+        await unmountAll();
+        expect(box(await open()).value).toBe(left);
+        await unmountAll();
+      }
     });
 
     it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {

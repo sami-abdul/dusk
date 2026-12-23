@@ -324,10 +324,14 @@ describe('One turn is one card', () => {
     };
     await vi.waitFor(() => expect(t3.state.reads.concat(t3.state.subscribed).filter((id) => id === 'report').length).toBeGreaterThan(1));
     await are(d);
+    // Each run alerted once, and so does the question the person has not seen.
+    const question = (await d.board())['Nightly build'].id;
+    await vi.waitFor(() => expect([...d.alerts].sort()).toEqual([bare['Nightly build'].id, bare['Weekly build'].id, question].sort()));
     await d.close();
     const next = await dusk(t3, d.dbPath);
     await next.shows('Weekly build');
     await are(next);
+    expect(next.alerts).toEqual([]);
   });
 
   it('and a newer run that fails after a report gets its own card and alert', async () => {

@@ -11,7 +11,7 @@ const REASONS: Record<string, string> = {
   suppressed_by_rule: 'one of your rules hides it',
 };
 /** Notes of a button a person pressed, which "Done" or "Hidden" says already. */
-const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator'];
+const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator', 'batch_hidden_in_inbox'];
 
 /** What to say after "Done" or "Hidden", or null when there is nothing to add. */
 export function closedReason(note: string | null): string | null {

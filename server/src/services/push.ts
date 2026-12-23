@@ -102,6 +102,9 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
   return environmentId && threadId && askId ? `t3-ask:${environmentId}:${threadId}:${askId}` : null;
 }
 
+/** The key a failed run's alert takes, under T3's ID of the run. */
+export const runKey = (environmentId: string, threadId: string, runId: string) => `t3-run:${environmentId}:${threadId}:${runId}`;
+
 /**
  * Every key a card's alert takes in the push log. A card alerts only while none of them is taken. A
  * failed run takes one by its ID, so it alerts once, whether T3's list or the agent's report on the
@@ -109,7 +112,7 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
  */
 function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
   const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
-  const run = env?.runId ? `t3-run:${env.environmentId}:${env.threadId}:${env.runId}` : null;
+  const run = env?.runId && env.environmentId && env.threadId ? runKey(env.environmentId, env.threadId, env.runId) : null;
   return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
 }
 

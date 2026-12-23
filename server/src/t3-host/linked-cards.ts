@@ -4,7 +4,7 @@ import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
-import { pushKey } from '../services/push.js';
+import { pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import { isPlaceholder, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
@@ -274,7 +274,8 @@ export class LinkedCards {
 
   /**
    * The card of another ask from the same failed turn: the run seen without a report first, and its report
-   * or question since. A question the person has not seen gets its own card once they finished the run's.
+   * or question since. A question the person has not seen gets its own card once they finished the run's,
+   * and its own alert: the run's alert was for the card they finished.
    */
   private sameTurn(ask: StoredAsk): InboxCard | null {
     if (ask.kind !== 'failed' && !ask.content.runFailed) return null;
@@ -283,7 +284,10 @@ export class LinkedCards {
       const card = this.store.getCardById(other.cardId!);
       if (!card || !shows(card, other)) continue;
       const finished = card.status === 'hidden' || (card.status === 'done' && !this.comesBack(card));
-      return finished && ask.kind === 'closing' ? null : card;
+      if (!finished || ask.kind !== 'closing') return card;
+      const run = linkedSource(card)?.runId;
+      if (run) this.store.releasePush([runKey(ask.environmentId, ask.nativeThreadId, run)], card.id);
+      return null;
     }
     return null;
   }
