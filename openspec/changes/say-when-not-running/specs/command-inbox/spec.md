@@ -47,3 +47,10 @@ A browser that has opened Dusk before, on the same computer or over https, SHALL
 #### Scenario: A phone opens Dusk while the computer sleeps
 - **WHEN** a phone opens the https address and nothing answers
 - **THEN** it sees that the computer does not answer and may be asleep or off, and Dusk opens by itself once it answers
+
+### Requirement: A slow start is not a failure
+While the files of the page are still on their way, the page SHALL say after eight seconds that Dusk is still loading, without a button. Only when a file could not be loaded SHALL it say so and offer to reload.
+
+#### Scenario: A phone on a slow network
+- **WHEN** the page needs twelve seconds to load
+- **THEN** after eight seconds it says "Dusk is still loading. It opens by itself." and then shows Dusk without a press

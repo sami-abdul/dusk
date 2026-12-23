@@ -15,6 +15,7 @@ When Dusk stops, or its computer sleeps, the page hardly says so.
 - A page that was asleep, as on a phone in a pocket, checks its connection when it is looked at again, and does not show an old list as new.
 - A request that got no answer says "Dusk is not running" or "Dusk does not answer" wherever its error is shown.
 - Opening or reloading the page while Dusk is stopped shows a page of Dusk's own with the same words and the command, which opens Dusk as soon as it answers. The browser keeps this page from an earlier visit.
+- A page that takes longer than eight seconds to load, as on a slow phone, says that it is still loading. Until now it said that Dusk could not load, with a button that starts the wait again.
 
 A phone that opens Dusk over plain http keeps the browser's own error page: browsers keep a page only for https and for the computer itself.
 
@@ -27,6 +28,6 @@ A phone that opens Dusk over plain http keeps the browser's own error page: brow
 
 ## Impact
 
-- `web/src/lib/away.ts`, `web/src/lib/reach.ts`, `web/src/hooks/useAway.ts`, `web/src/components/away/` (new).
-- `web/src/App.tsx`, `web/src/main.tsx`, `web/src/lib/api.ts`, `pr11-api.ts`, `connectors-api.ts`, `web/src/components/onboarding/onboarding-api.ts`, `web/src/components/composer/ComposerEdgeBanners.tsx`.
-- `web/shell/sw.js`, `web/shell/away.html` (new), `web/vite/brand-shell.ts`.
+- `web/src/lib/away.ts`, `away-words.ts`, `reach.ts`, `dusk-about.ts`, `dusk-computer.ts` and `web/src/components/away/` (new).
+- `web/src/App.tsx`, `web/src/main.tsx`, `web/src/lib/api.ts`, `pr11-api.ts`, `connectors-api.ts`, `restart-api.ts`, `web/src/components/onboarding/onboarding-api.ts`, and the notices of the reply box in `web/src/components/composer/`.
+- `web/index.html`, `web/shell/sw.js`, `web/shell/away.html` (new), `web/vite/brand-shell.ts`.
