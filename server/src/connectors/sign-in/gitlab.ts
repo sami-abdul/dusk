@@ -19,6 +19,12 @@ export interface SignedInTodo {
   updatedAt: string | null;
 }
 
+export interface GitlabRead {
+  todos: SignedInTodo[];
+  /** The list went on, or an item came without its number, so what is missing may still wait. */
+  truncated: boolean;
+}
+
 export async function gitlabPerson(ask: AskTool): Promise<SignedInPerson> {
   const user = needRecord(await ask('get_user', { me: true }));
   const username = cleanText(user.username, 80);
@@ -27,7 +33,7 @@ export async function gitlabPerson(ask: AskTool): Promise<SignedInPerson> {
   return { id, name: cleanText(user.name, 80) ?? username ?? 'You', place: null, facts: {} };
 }
 
-export async function gitlabTodos(ask: AskTool, service: SignInService): Promise<{ todos: SignedInTodo[]; truncated: boolean }> {
+export async function gitlabTodos(ask: AskTool, service: SignInService): Promise<GitlabRead> {
   const todos = new Map<string, SignedInTodo>();
   let odd = false;
   let after: string | null = null;
