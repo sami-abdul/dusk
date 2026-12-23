@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /*
- * Installs and updates the real program with the commands a person types, next to the real login service
- * of this computer, and looks after each step whether it answers and what is in its inbox. The tests of
- * these commands use small stand-ins for the program, for systemd and for launchd.
+ * Installs, updates, moves and removes the real program with the commands a person types, next to the
+ * real login service of this computer, and looks after each step whether it answers and what is in its
+ * inbox. The tests of these commands use small stand-ins for the program, for systemd and for launchd.
  *
  *   node scripts/ci/try-commands.mjs <results folder>
  *
@@ -23,7 +23,8 @@ if (process.env.GITHUB_ACTIONS !== 'true' || !results) {
 
 const repo = path.resolve(import.meta.dirname, '../..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'commands-'));
-const folder = path.join(os.homedir(), 'my inbox');
+const home = os.homedir();
+let folder = path.join(home, 'my inbox');
 const url = 'http://127.0.0.1:8470';
 
 // ---- Three versions, offered at an address like the one of the repository ----
@@ -76,6 +77,18 @@ const addRule = (matchValue) => ask('/api/rules', {
 });
 const rules = async () => (await ask('/api/snapshot')).rules.map((rule) => rule.matchValue).sort().join(' ');
 
+/** Unpacks the newest version in a new folder and installs it there. */
+async function install() {
+  fs.mkdirSync(folder);
+  await type(`tar -xzf "${newest}" --strip-components=1`);
+  expect(await type('sh scripts/install.sh --yes'), /runs at http:\/\/127\.0\.0\.1:8470 and starts by itself whenever you log in/, 'The end');
+}
+
+/** What is in the home folder, without what pnpm, npm and Node.js keep for every project. */
+const atHome = () => ['', '.config', '.config/systemd/user', '.local/share', 'Library/LaunchAgents', 'Library/Logs']
+  .flatMap((name) => (fs.existsSync(path.join(home, name)) ? fs.readdirSync(path.join(home, name)).map((one) => path.join(name, one)) : []))
+  .filter((name) => !/^(\.cache|\.npm|\.config\/pnpm|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
+
 function expect(seen, wanted, what) {
   if (wanted instanceof RegExp ? !wanted.test(seen) : seen !== wanted) throw new Error(`${what} should be ${wanted}, and is: ${seen}`);
 }
@@ -93,6 +106,7 @@ const restartFromPage = () => fetch(`${url}/api/restart`, { method: 'POST' });
 // ---- Step by step. Each one needs the ones before it, so the first fault ends it. ----
 
 const started = Date.now();
+const before = atHome();
 let tests = 0;
 async function step(name, work) {
   const began = Date.now();
@@ -108,12 +122,10 @@ async function step(name, work) {
 
 const failed = [];
 try {
-  let first, second;
+  let first, second, kept;
   offer('first');
   await step('installs from an archive, starts, and runs under the login service', async () => {
-    fs.mkdirSync(folder);
-    await type(`tar -xzf "${newest}" --strip-components=1`);
-    expect(await type('sh scripts/install.sh --yes'), /runs at http:\/\/127\.0\.0\.1:8470 and starts by itself whenever you log in/, 'The end');
+    await install();
     first = await build();
     expect(await type('sh scripts/keep-running.sh status'), /active \(running\)|is loaded/, 'The status');
     expect(await type('sh scripts/install.sh --yes'), /already installed here and runs/, 'A second install');
@@ -149,9 +161,37 @@ try {
     expect(await build(), first, 'The build');
     expect(await rules(), 'before', 'What is in the inbox');
   });
-  await step('stops for good when its login service is removed', async () => {
-    await type('sh scripts/keep-running.sh uninstall');
+  await step('begins with an empty inbox, and takes the old one back', async () => {
+    const said = await type('sh scripts/start-over.sh --yes');
+    expect(said, /has an empty inbox now\. Open http:\/\/127\.0\.0\.1:8470/, 'The end');
+    expect(await rules(), '', 'What is in the inbox');
+    await type(`sh scripts/start-over.sh --yes --with ${/--with (\S+)/.exec(said)[1]}`);
+    expect(await rules(), 'before', 'What is in the inbox');
+  });
+  await step('moves to another folder, and to another disk', async () => {
+    for (const to of [path.join(home, 'another folder'), path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : temp, 'inbox')]) {
+      expect(await type(`sh scripts/move.sh "${to}" --yes`), /now and runs at http:\/\/127\.0\.0\.1:8470/, 'The end');
+      expect(fs.existsSync(folder), false, 'Whether the old folder is there');
+      folder = to;
+      expect(await build(), first, 'The build');
+      expect(await rules(), 'before', 'What is in the inbox');
+    }
+  });
+  await step('is removed whole, but for a copy of the inbox', async () => {
+    kept = /What is yours is in (.*)/.exec(await type('sh scripts/remove.sh --yes'))?.[1];
     expect(await build(), null, 'The build that answers');
+    expect(fs.existsSync(folder), false, 'Whether the folder is there');
+    expect(atHome().replace(path.basename(kept), '').trim(), before, 'What is in the home folder');
+  });
+  await step('takes that copy back in a new install, and is removed with it', async () => {
+    folder = path.join(home, 'my inbox');
+    offer('first');
+    await install();
+    await type(`sh scripts/start-over.sh --yes --with "${kept}"`);
+    expect(await rules(), 'before', 'What is in the inbox');
+    await type('sh scripts/remove.sh --yes --keep-nothing');
+    fs.rmSync(kept, { recursive: true });
+    expect(atHome(), before, 'What is in the home folder');
   });
 } catch (err) {
   console.log(`✗ ${err.step ?? 'a step'}\n${err.stack}`);

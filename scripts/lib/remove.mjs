@@ -2,11 +2,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedInArchive, copyFiles, followedFiles, isCheckout, onlyHere, PARTS } from './code.mjs';
+import { changedInArchive, copyFiles, followedFiles, isCheckout, onlyHere, PARTS, sourceFiles } from './code.mjs';
 import { isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
-import { howItRuns, keepRunning, logOf, MAC, quit, refuseServiceByHand, servedFolder, servicesOf } from './running.mjs';
+import { howItRuns, keepRunning, LOG, logOf, MAC, quit, refuseServiceByHand, servedFolder, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -15,7 +15,7 @@ import { alone, currentVersion, folderOf, places } from './versions.mjs';
 const HOME = os.homedir();
 /** What the server keeps in `data`. */
 const KEPT = /^(command-inbox\.sqlite.*|vapid\.json|running\.json.*|connectors|uploads|tmp)$/;
-/** What a build and macOS put next to the code. */
+/** What a build, dictation and macOS put next to the code. */
 const MADE = /^(node_modules|dist|\.venv|__pycache__|\.DS_Store|.*\.tsbuildinfo)$/;
 
 const namesIn = (folder) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
@@ -23,22 +23,22 @@ const settingsFiles = () => settingsFolders().flatMap((folder) => SETTINGS.map((
 
 /** The files that came with this copy, those of them that were changed, and why the code has to stay, if it has to. */
 async function codeOf(p) {
+  const likely = () => sourceFiles(p.root, PARTS);
   if (isCheckout(p.root)) {
     const only = await onlyHere(p.root);
-    return only.length ? { came: [], changed: [], stays: `it holds ${only.join(', ')}` } : { came: await followedFiles(p.root), changed: [] };
+    return { came: await followedFiles(p.root).catch(likely), changed: [], stays: only.length ? `it holds ${only.join(', ')}` : null };
   }
   const version = currentVersion(p);
   const was = await changedInArchive(p.root, version && folderOf(p, version));
-  if (!was) return { came: [], changed: [], stays: 'nothing says which of the files came with it' };
-  return { ...was, changed: was.changed.filter((name) => fs.existsSync(path.join(p.root, name))) };
+  if (!was) return { came: likely(), changed: [], stays: 'nothing says which of the files came with it' };
+  return { ...was, changed: was.changed.filter((name) => fs.existsSync(path.join(p.root, name))), stays: null };
 }
 
-/** Deletes what builds put into a folder of the code, also next to files that stay. */
-function removeMade(folder) {
-  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-    const at = path.join(folder, entry.name);
-    if (MADE.test(entry.name)) fs.rmSync(at, { recursive: true, force: true });
-    else if (entry.isDirectory()) removeMade(at);
+/** Deletes what was built, which is next to the file that names the packages. A folder of the person may hold builds too. */
+function removeBuilds(root, came) {
+  for (const name of came.filter((one) => /(^|\/)(package\.json|pyproject\.toml)$/.test(one))) {
+    const folder = path.dirname(path.join(root, name));
+    for (const made of namesIn(folder).filter((one) => MADE.test(one))) fs.rmSync(path.join(folder, made), { recursive: true, force: true });
   }
 }
 
@@ -65,18 +65,20 @@ function leftIn(root) {
   const inside = (name) => fs.readdirSync(path.join(root, name), { recursive: true, withFileTypes: true })
     .filter((entry) => !entry.isDirectory()).map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)));
   const ours = [...PARTS, 'data', 'backups'];
-  return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry) => (ours.includes(entry.name) && entry.isDirectory() ? inside(entry.name) : [entry.name]));
+  return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry) => (ours.includes(entry.name) && entry.isDirectory() ? inside(entry.name) : [entry.name])).sort();
 }
 
-/** What is of use to other projects too, or was fetched by another program. */
-function sharedFolders() {
+/** What other programs fetched for this one and may use elsewhere too. */
+function sharedFolders(dictation) {
   const models = path.join(HOME, '.cache/huggingface/hub');
   return [
     ...['.local/share/pnpm/store', 'Library/pnpm/store'].map((name) => ['The packages that pnpm keeps for every project', path.join(HOME, name)]),
+    ...(dictation ? [['The packages that uv keeps for every project', path.join(HOME, '.cache/uv')]] : []),
     ...namesIn(models).filter((name) => /faster-whisper/.test(name)).map((name) => ['The speech model of dictation', path.join(models, name)]),
   ].filter(([, folder]) => fs.existsSync(folder)).map(([what, folder]) => `  ${what}: ${folder}`);
 }
 
+const words = (names) => names.join(', ').replace(/, ([^,]*)$/, ' and $1');
 const list = (names) => [...names.slice(0, 12).map((name) => `  ${name}`), ...(names.length > 12 ? [`  and ${names.length - 12} more`] : [])];
 
 async function remove(p, given) {
@@ -89,7 +91,8 @@ async function remove(p, given) {
   const other = servedFolder();
   const shared = other && other !== p.root ? other : null;
   const settings = shared ? [] : settingsFiles();
-  const logs = services.map(logOf).filter((file) => file && fs.existsSync(file));
+  const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
+  const dictation = fs.existsSync(path.join(p.root, 'voice', '.venv'));
   const mine = [fs.existsSync(p.inbox) && 'your inbox', settingsFiles().length && 'your settings', code.changed.length && 'the files you changed'].filter(Boolean);
   const copy = !given['keep-nothing'] && mine.length ? path.join(HOME, `${APP.toLowerCase()}-copy-${stamp()}`) : null;
   const full = copy && roomProblem(HOME, sizeOf(p.data));
@@ -97,7 +100,7 @@ async function remove(p, given) {
 
   say('', `This takes ${APP} off this computer. It deletes`, ...[p.root, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
     code.stays ? `The code in that folder stays, because ${code.stays}.` : 'Files in that folder that did not come with it stay.',
-    copy ? `First it copies ${mine.join(' and ')} to\n  ${copy}` : mine.length ? `It keeps no copy, so ${mine.join(' and ')} are gone for good.` : 'There is no inbox here to keep.', '');
+    copy ? `First it copies ${words(mine)} to\n  ${copy}` : mine.length ? `It keeps no copy, so ${words(mine)} are gone for good.` : 'There is no inbox here to keep.', '');
   if (!(await agree(`Remove ${APP}?`, given.yes, 'no'))) return say('Nothing was changed.');
 
   // A folder that is gone cannot be the one this works in.
@@ -121,8 +124,7 @@ async function remove(p, given) {
       for (const name of namesIn(p.backups).filter(isCopy)) fs.rmSync(path.join(p.backups, name), { recursive: true, force: true });
       for (const name of [p.versions, `${p.data}.restoring`, `${p.data}.restoring.part`]) fs.rmSync(name, { recursive: true, force: true });
       for (const folder of [p.data, p.backups]) removeEmpty(folder);
-      fs.rmSync(path.join(p.root, 'node_modules'), { recursive: true, force: true });
-      for (const name of PARTS) if (fs.statSync(path.join(p.root, name), { throwIfNoEntry: false })?.isDirectory()) removeMade(path.join(p.root, name));
+      removeBuilds(p.root, code.came);
       if (code.stays) return;
       // This command goes last, so it can be run again when something stops it.
       removeFiles(p.root, code.came.filter((name) => !name.startsWith('scripts/')));
@@ -143,7 +145,7 @@ async function remove(p, given) {
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),
-    ...sharedFolders(),
+    ...sharedFolders(dictation),
     ...(fs.existsSync(p.root) ? [] : ['', 'If this terminal is still in the folder that is gone, run: cd']));
 }
 

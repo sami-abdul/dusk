@@ -44,7 +44,7 @@ async function exchange(p, runner, copy) {
     };
     const at = await step('Putting everything back as it was', goBack).catch(() => null);
     throw new Stop(`\nThat did not work, and your inbox is as it was. The last lines were:\n${words}` +
-      (runner && !at ? `\n${APP} does not run now. Start it with: sh scripts/start.sh` : ''), runner && !at ? DOWN : 1);
+      (runner && !at ? `\n${APP} does not run now. Start it, or see why it does not, with: sh scripts/start.sh` : ''), runner && !at ? DOWN : 1);
   }
 }
 

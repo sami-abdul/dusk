@@ -1,7 +1,7 @@
 /**
  * The versions on this computer. Each one is a whole copy of the code with its packages and its
- * build, in a folder of its own under `.versions`, made in that place and never moved. `current` names
- * the one that runs, and one rename changes it, so a start finds a whole version at any moment.
+ * build, in a folder of its own under `.versions`, made in the place where it runs. `current` names
+ * that one, and one rename changes it, so a start finds a whole version at any moment.
  */
 import fs from 'node:fs';
 import path from 'node:path';

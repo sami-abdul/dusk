@@ -22,7 +22,7 @@ function folderProblem() {
     `  mv "${ROOT}" "${better}" && cd "${better}" && sh scripts/install.sh`;
 }
 
-const urlOf = ({ host, port }) => `http://${host}:${port}`;
+const urlOf = ({ host, port }) => `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
 
 const isFree = ({ host, port }) => new Promise((resolve) => {
   const probe = net.createServer();

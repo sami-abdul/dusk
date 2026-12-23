@@ -71,6 +71,8 @@ case $tool in
       while IFS= read -r word; do set -- "$@" "$word"; done <<WORDS
 $(sed -n '/<array>/,/<\/array>/s/.*<string>\(.*\)<.*/\1/p' "$file" | sed 's/&amp;/\&/g')
 WORDS
+      log=$(sed -n '/<key>StandardErrorPath</{n;s/.*<string>\(.*\)<.*/\1/p;}' "$file")
+      [ -z "$log" ] || ln -sf "$log" "$state/$name.log"
       start "$name" "$@"
       echo "$file" >"$state/$name.file"
       exit

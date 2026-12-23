@@ -304,6 +304,9 @@ export async function waitUntilItAnswers(p, runner, build, seconds) {
   return second && second.pid === first.pid ? second : null;
 }
 
+/** The file `keep-running.sh` names for the server's lines on macOS. On Linux the system keeps them. */
+export const LOG = MAC ? path.join(HOME, 'Library', 'Logs', `${NAME}.log`) : null;
+
 /** The file launchd writes the server's lines to. */
 export const logOf = (service) => /<key>StandardErrorPath<\/key>\s*<string>([^<]*)</.exec(plain(fs.readFileSync(service.file, 'utf8')))?.[1];
 

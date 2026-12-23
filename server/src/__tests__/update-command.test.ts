@@ -81,6 +81,18 @@ describe('Installing', () => {
     expect(JSON.parse(read(settings))).toEqual({ theme: 'mine', port: product.port });
   });
 
+  it('mends a login service whose Node.js is gone', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    const service = path.join(product.home, '.config/systemd/user/command-inbox.service');
+    fs.writeFileSync(service, read(service).replace(/^ExecStart="[^"]*"/m, `ExecStart="${product.home}/gone/node"`));
+    execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', 'restart', 'command-inbox.service'], { env: product.env });
+    expect(await product.answers()).toBe(false);
+    expect(await product.works(folder, 'install', '--yes')).toContain(`Small runs at http://127.0.0.1:${product.port} and starts by itself`);
+    expect(product.used(folder)).toEqual([1, 1]);
+  });
+
   it('keeps the version in place when its trial fails on a second install', async (t) => {
     const product = await begin(t);
     const folder = product.get('archive');
