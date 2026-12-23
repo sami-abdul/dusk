@@ -368,8 +368,8 @@ export interface AutomationSettingsState {
    */
   providerNote: string | null;
   /**
-   * The plan Dusk would use, offered for one tap while no plan is saved. Nothing is sent to a model
-   * until the person picks; null once a plan is saved or none can serve.
+   * The plan with the most room while no plan is saved, which the Needs You card names. Nothing is
+   * sent to a model until the person picks; null once a plan is saved or none can serve.
    */
   suggestedPlan: AutomationSuggestedPlan | null;
   /** The T3 profile on disk when these settings were read. A pick made from this page names it back. */
@@ -490,7 +490,10 @@ export type HostCapabilities = Record<HostCapabilityName, boolean>;
 export interface HealthResponse {
   ok: boolean;
   syncedAt: string;
+  /** Whether an access token is set. A 401 without one means this device is not one of the owner's. */
   authRequired: boolean;
+  /** The Tailscale login this very request came with, for the page of somebody who is not let in. */
+  tailscaleLogin?: string;
   /** Missing on servers older than the shared package. */
   capabilities?: HostCapabilities;
   /** A random id, new for every build, so an update can tell that the new version answers. */

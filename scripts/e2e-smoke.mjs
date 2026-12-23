@@ -9,6 +9,8 @@
  * run never calls /api/sync.
  *
  *   pnpm build && pnpm test:ui
+ *
+ * When E2E_FAILED_PICTURE names a file, a failing run puts a picture of the page there.
  */
 
 import assert from 'node:assert/strict';
@@ -62,7 +64,12 @@ async function main() {
   };
   const section = async (name, run) => {
     const started = Date.now();
-    await run();
+    try {
+      await run();
+    } catch (err) {
+      console.log(`FAILED  ${name}`);
+      throw err;
+    }
     flows += 1;
     console.log(`ok  ${name} (${Date.now() - started} ms)`);
   };
@@ -96,8 +103,23 @@ async function main() {
     await cdp.waitFor(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(id)}`, `card ${id} open`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-card-detail] [data-chat-variant="ask"]'))`, `ask bubble of ${id}`);
   };
+  /** Opens someone in Comms by the name in their row. */
+  const openPerson = async (name) => {
+    await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes(${q(name)}))?.click(), true)`);
+    await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
+  };
+  /** Shows other people in Comms. A tab carries its count in the label, and switches on pointer down. */
+  const showPeople = async (tab) => {
+    await cdp.pointerClick(`[data-comms-title] [data-tab="${tab}"]`, `Comms tab ${tab}`);
+    await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === ${q(tab)}`, `Comms shows ${tab}`);
+  };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
+  /** Presses Escape. A window that has just opened listens for it only once the page has come to rest. */
+  const closeWindow = async () => {
+    await js(`new Promise((rest) => requestIdleCallback(rest, { timeout: 2000 }))`);
+    await cdp.press('Escape');
+  };
   const blurActive = () => js(`(document.activeElement instanceof HTMLElement && document.activeElement.blur(), true)`);
   const requestsTo = (path) => browser.requests.filter((r) => r.path === path);
   const waitRequest = async (path, wanted = 1) => {
@@ -230,9 +252,9 @@ async function main() {
       const rows = await js(
         `Array.from(document.querySelectorAll('[data-comms-row]')).map((row) => ({ attention: row.getAttribute('data-attention'), text: row.innerText }))`
       );
-      equal(rows.length, 3, 'the default tab lists exactly what the badge counts');
-      check(rows.every((row) => row.attention === 'waiting_on_you'), 'every default row is waiting on the operator');
-      for (const contact of ['Contact A', 'Partner One', 'Client Tech (Missive)']) {
+      equal(rows.length, 3, 'the default tab lists exactly the people the badge counts');
+      check(rows.every((row) => row.attention === 'waiting_on_you' && row.text.includes('Your turn')), 'every default row says that it is the operator\'s turn');
+      for (const contact of ['Contact A', 'Partner One', 'Client Tech']) {
         check(rows.some((row) => row.text.includes(contact)), `${contact} is waiting`);
       }
       for (const quiet of ['Tracker', 'Vendor News', 'Billing', 'Contact B', 'Contact D', 'Contact E', 'Partner Weekly Sync']) {
@@ -241,22 +263,27 @@ async function main() {
       equal(
         Number(await js(`document.querySelector('[data-waiting-count]')?.getAttribute('data-waiting-count')`)),
         3,
-        'the Comms header count matches the badge'
+        'the count beside the title matches the badge'
       );
 
-      // The All tab still shows the quiet ones, labelled, and the badge does not move.
-      await cdp.selectTab('All', '[data-comms-view]');
-      await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'all'`, 'All tab');
+      // The All tab still lists the quiet ones. The line above their messages says why nobody waits.
+      await showPeople('all');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length > 3`, 'all rows');
-      const allText = await text('[data-comms-view]');
-      for (const label of ['Automated message', 'Closed with thanks', 'You replied last', 'Call record']) {
-        check(allText.includes(label), `the All tab labels "${label}"`);
+      for (const [contact, turn, line] of [
+        ['Tracker', 'none', 'An automated message came'],
+        ['Contact B', 'none', 'Contact closed it with thanks'],
+        ['Contact D', 'them', 'Their turn. You wrote'],
+        ['Partner Weekly Sync', 'none', 'A call took place'],
+      ]) {
+        await openPerson(contact);
+        equal(await js(`document.querySelector('[data-standing]').getAttribute('data-standing')`), turn, `whose turn it is with ${contact}`);
+        check((await text('[data-standing]')).includes(line), `the line above the messages of ${contact} says "${line}"`);
       }
-      check(!allText.includes('Contact E'), 'an archived conversation stays out of All');
+      check(!(await text('[data-comms-list]')).includes('Contact E'), 'someone whose conversation is archived stays out of All');
       equal(await navBadge('comms'), 3, 'the badge is unchanged on the All tab');
 
       // Workspace filter: the badge and the default tab move together.
-      await cdp.selectTab('Waiting on you', '[data-comms-view]');
+      await showPeople('waiting_on_you');
       await cdp.click('[data-workspace="ws-alpha"]', 'Alpha workspace');
       await waitBadge('comms', 2);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 2`, 'two Alpha rows');
@@ -264,15 +291,15 @@ async function main() {
       await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
       await waitBadge('comms', 1);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one Beta row');
-      check((await text('[data-comms-row]')).includes('Client Tech (Missive)'), 'the teammate thread sits in Beta');
+      check((await text('[data-comms-row]')).includes('Client Tech'), 'the teammate thread sits in Beta');
       equal(await navBadge('inbox'), 1, 'Beta has one open card');
       await cdp.click('[data-workspace="all"]', 'All workspaces');
       await waitBadge('comms', 3);
     });
 
-    // ── 3. Comms conversations read like a chat: bubbles, day pills, two sides ──
+    // ── 3. Three columns: the people, the conversation like a chat, and the panel about the person ──
     await section('comms: chat bubbles with day pills, drafts never sent by the app', async () => {
-      await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes('Contact A'))?.click(), true)`);
+      await openPerson('Contact A');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-detail] [data-chat-row]').length >= 5`, 'chat bubbles');
       const sides = await js(`Array.from(document.querySelectorAll('[data-comms-detail] [data-chat-row]')).map((row) => {
         const bubble = row.querySelector('[data-chat-bubble]').getBoundingClientRect();
@@ -286,27 +313,96 @@ async function main() {
         'their messages sit left and the operator sits right'
       );
       check((await count('[data-comms-detail] [data-date-pill]')) >= 2, 'day pills separate the days');
-      check((await text('[data-comms-next]')).includes('waiting on you'), 'the dock says who is waiting');
-      equal(await count('[data-comms-dock] textarea'), 0, 'there is no field that sends to a person');
+      check((await text('[data-standing]')).startsWith('Your turn.'), 'the line above the messages says whose turn it is');
+      const fromEnd = () =>
+        js(`(() => {
+          const view = document.querySelector('[data-comms-detail] [role="region"]');
+          return view.scrollHeight - view.scrollTop - view.clientHeight;
+        })()`);
+      check((await fromEnd()) <= 2, 'the conversation opens at its newest message');
+      equal(await count('[data-comms-dock] textarea'), 0, 'a chat from a log has no field that sends to a person');
+      check((await text('[data-comms-dock]')).includes('in WhatsApp'), 'and the line below it says where to answer');
+
+      // The panel names what is open, and a point leads to its message.
+      await until(`Boolean(document.querySelector('[data-about-column] [data-about-state="ready"]'))`, 'the server answers for the panel');
+      check((await text('[data-about-column]')).includes('About Contact'), 'the panel says who it is about');
+      const point = await js(`(() => {
+        const row = document.querySelector('[data-about-column] [data-about-point="you"]');
+        return { message: row.getAttribute('data-message'), text: row.innerText };
+      })()`);
+      check(point.text.includes('launch to Thursday') || point.text.includes('export button'), 'the panel lists what waits on the operator');
+      await cdp.click('[data-about-column] [data-about-point="you"]', 'a point in the panel');
+      await until(
+        `[...document.querySelectorAll('[data-message-id]')].some((row) => row.dataset.messageId === ${q(point.message)} && row.getClientRects().length > 0)`,
+        'the message the point came from'
+      );
+
+      // J and K walk through the people, and a field keeps its letters.
+      const openRow = `[...document.querySelectorAll('[data-comms-row]')].findIndex((row) => row.getAttribute('aria-current') === 'true')`;
+      await cdp.click('[data-comms-row]', 'the first person');
+      await until(`${openRow} === 0`, 'the first person is open');
+      await cdp.press('j');
+      await until(`${openRow} === 1`, 'J opens the next person');
+      await cdp.press('k');
+      await until(`${openRow} === 0`, 'K goes back');
+
+      // A narrower window folds the panel into a button. The keyboard goes in, and back to where it was.
+      await cdp.setViewport({ width: 1100, height: 760, scale: 1 });
+      await until(`!document.querySelector('[data-about-column]') && Boolean(document.querySelector('[data-open-about]'))`, 'the panel folds into a button');
+      check(await focusOn('[data-open-about]'), 'the button takes the focus');
+      await cdp.press('Enter');
+      await until(`Boolean(document.activeElement.closest('[data-about-layer]'))`, 'Enter opens the panel and moves the focus into it');
+      await cdp.press('Escape');
+      await until(`!document.querySelector('[data-about-layer]')`, 'Escape closes it');
+      check(await js(`document.activeElement.hasAttribute('data-open-about')`), 'and the focus is back on its button');
+      await blurActive();
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await until(`Boolean(document.querySelector('[data-about-column]'))`, 'on a wide window the panel is a column again');
+
+      // A WhatsApp chat of this Mac: the reply is written here, and WhatsApp sends it.
+      const showChat = async (state) => {
+        const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
+        const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
+        synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
+        await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
+        await until(`document.querySelectorAll('[data-comms-row]').length === ${state === 'archived' ? 3 : 4}`, `the list with the chat of this Mac ${state}`);
+      };
+      await showChat('needs_reply');
+      await openPerson('Contact Mac');
+      await until(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`, 'a WhatsApp chat of this Mac offers a reply in WhatsApp');
+      equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends it');
+      check((await fromEnd()) <= 2, 'a long conversation opens at its newest message');
+      check(await focusOn('[data-comms-dock] [data-composer-field]'), 'the reply takes the caret');
+      await cdp.type('On');
+      await sleep(300);
+      check((await fromEnd()) <= 2, 'the newest message stays in view while the operator types');
+      await cdp.press('Backspace');
+      await cdp.press('Backspace');
+      await until(`document.querySelector('[data-comms-dock] [data-composer-field]').value === ''`, 'the reply is empty again');
+      await blurActive();
+      await showChat('archived');
 
       // Drafts: only the draft that has no card in Needs you. The other one is handled there.
-      await cdp.selectTab('Drafts', '[data-comms-view]');
-      await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'drafts'`, 'Drafts tab');
+      await showPeople('drafts');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one draft outside Needs you');
-      equal(await js(`document.querySelector('[data-comms-row]').getAttribute('data-comms-id')`), FIXTURE.looseDraftId, 'Drafts lists the draft with no card');
-      check((await text('[data-comms-row]')).includes('Draft, not sent'), 'the row says the draft is not sent');
-      await cdp.click('[data-comms-row]', 'draft row');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-detail] [data-chat-variant="draft"]'))`, 'draft bubble');
-      equal(await js(`document.querySelector('[data-comms-detail] [data-chat-row][data-chat-variant="draft"]').getAttribute('data-chat-side')`), 'out', 'a draft sits on the operator side');
+      equal(await js(`document.querySelector('[data-comms-row]').getAttribute('data-attention')`), 'draft', 'Drafts lists the person whose draft has no card');
+      check((await text('[data-comms-row]')).includes('Not sent:'), 'the row says the draft is not sent');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-dock] [data-draft-confirm]'))`, 'the draft in the composer');
+      equal(await js(`document.querySelector('[data-comms-detail]').getAttribute('data-comms-id')`), FIXTURE.looseDraftId, 'the draft with no card is open');
+      check((await text('[data-comms-detail]')).includes('The draft below starts the conversation'), 'a draft without messages says what it is');
       check(await js(`Boolean(document.querySelector('[data-comms-dock] [role="slider"]'))`), 'a draft is confirmed by sliding, after sending it by hand');
       await sleep(1500);
       equal(await count('[data-comms-dock] [data-draft-confirm]'), 1, 'the dock shows one confirm bar, also after updates');
       check(await js(`Boolean(document.querySelector('[data-comms-dock] [data-copy-draft]'))`), 'the draft can be copied');
 
-      // Asking for a revision talks to the agent thread, never to the person.
-      check(await focusOn('[data-revision-composer] textarea'), 'the revision field takes focus');
+      // Asking for a change talks to the agent thread, never to the person.
+      if (!(await js(`Boolean(document.querySelector('[data-revision-composer] textarea'))`))) {
+        await cdp.click('[data-ask-changes]', 'Ask for changes');
+      }
+      await until(`Boolean(document.querySelector('[data-revision-composer] textarea'))`, 'the note to the agent');
+      check(await focusOn('[data-revision-composer] textarea'), 'the note takes focus');
       await cdp.type('Make it one line shorter.');
-      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === 'Make it one line shorter.'`, 'revision typed');
+      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === 'Make it one line shorter.'`, 'note typed');
       await cdp.press('Enter');
       const revisionPath = `/api/comms/${FIXTURE.looseDraftId}/confirm`;
       await waitRequest(revisionPath);
@@ -323,7 +419,7 @@ async function main() {
           revisionReqs[0].body.clientRequestId.length > 0,
         'the revision request binds expectedBodyHash and clientRequestId'
       );
-      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === ''`, 'revision field cleared');
+      await until(`(document.querySelector('[data-revision-composer] textarea')?.value ?? '') === ''`, 'the note is gone once it was sent');
       equal(
         synthetic.sentMessages().map((m) => [m.threadId, m.text]),
         [[FIXTURE.looseDraftThreadId, 'Revise the draft for Contact C: Make it one line shorter.']],
@@ -331,13 +427,13 @@ async function main() {
       );
       equal(sentToPeople().length, 0, 'no draft was marked sent on the operator\'s behalf');
 
-      await cdp.selectTab('All', '[data-comms-view]');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-row][data-comms-id="${FIXTURE.cardDraftId}"]'))`, 'card draft in All');
-      check(
-        (await text(`[data-comms-row][data-comms-id="${FIXTURE.cardDraftId}"]`)).includes('In Needs you'),
-        'a draft with an open card points at Needs you'
-      );
-      await cdp.selectTab('Waiting on you', '[data-comms-view]');
+      await showPeople('all');
+      const elsewhere = `[...document.querySelectorAll('[data-comms-row]')].find((row) => row.innerText.includes('In Needs you'))`;
+      check((await js(`${elsewhere}?.innerText ?? ''`)).includes('Partner One'), 'a draft with an open card points at Needs you');
+      await js(`(${elsewhere}.click(), true)`);
+      await until(`document.querySelector('[data-comms-detail]').getAttribute('data-comms-id') === ${q(FIXTURE.cardDraftId)}`, 'and opens here too');
+      await until(`Boolean(document.querySelector('[data-comms-dock] [data-draft-confirm]'))`, 'to be read');
+      await showPeople('waiting_on_you');
     });
 
     // ── 4. Queue: sections, status tabs, batch select with undo ──
@@ -671,7 +767,7 @@ async function main() {
       await cdp.click(`${ask} [data-image-card] button`, 'image card');
       await cdp.waitFor(`Boolean(document.querySelector('[data-lightbox]'))`, 'image viewer open');
       check((await js(`document.querySelector('[data-lightbox]').getAttribute('aria-label')`)).includes('weekly-signups.png'), 'the viewer names the image');
-      await cdp.press('Escape');
+      await closeWindow();
       await until(`!document.querySelector('[data-lightbox]')`, 'Escape closes the viewer');
 
       const frame = await js(`(() => {
@@ -708,7 +804,7 @@ async function main() {
       await sleep(120);
       await cdp.type('Portal');
       await cdp.waitFor(`document.querySelector('[aria-label="Command palette"]').innerText.includes('Portal Thread')`, 'palette finds a workstream');
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
 
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
@@ -716,7 +812,7 @@ async function main() {
       for (const entry of ['Requested revision on draft for Contact C', 'Restored 5 cards from batch action']) {
         check(await bodyHas(entry), `the activity list records "${entry}"`);
       }
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.body.innerText.includes('Synthetic E2E audit entry')`, 'activity closed');
 
       await blurActive();
@@ -726,7 +822,7 @@ async function main() {
       for (const label of ['Use every safe default', 'Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
 
       // A modal the app shell does not own, such as a Connectors dialog, keeps the keyboard.
@@ -810,12 +906,12 @@ async function main() {
       await waitText('Start a new thread');
       await cdp.clickText('Start a new thread');
       await cdp.waitFor(`Boolean(document.querySelector('#nw-project'))`, 'new workstream form');
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.querySelector('#nw-project')`, 'form closed');
 
       await goTo('health');
       await waitText('Everything works', 'health');
-      check(!(await bodyHas('Push & Local Voice')), 'Health no longer renders Push & Local Voice');
+      check(!(await bodyHas('Alerts and voice')), 'Health no longer renders Alerts and voice');
       check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
@@ -836,8 +932,13 @@ async function main() {
       await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
-      await waitText('Push & Local Voice', 'settings push & local voice');
+      await waitText('Alerts and voice', 'settings alerts and voice');
       check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
+
+      await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
+      await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
+      check((await text('[data-update-command]')).includes('sh scripts/update.sh'), 'About names the command for an update');
+      check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
     // ── 12. Phone layout ──
@@ -956,6 +1057,23 @@ async function main() {
       await noOverflow('phone draft card');
       await cdp.click('[aria-label="Back to Needs you"]', 'back');
       await until(QUEUE_ON_SCREEN, 'queue back after the draft');
+
+      // Comms shows one column at a time. The back gesture closes them one by one and never leaves the app.
+      await goTo('comms');
+      const goBack = () => js(`(history.back(), true)`);
+      await js(`(document.querySelector('[data-comms-row]').click(), true)`);
+      await until(`Boolean(document.querySelector('[data-comms-detail] [data-comms-back]'))`, 'a person opens over the list');
+      await noOverflow('phone conversation');
+      await cdp.click('[data-open-about]', 'the name at the top');
+      await until(`Boolean(document.querySelector('[data-about-layer="sheet"] [data-about]'))`, 'the name opens the panel from below');
+      await noOverflow('phone panel');
+      await goBack();
+      await until(`!document.querySelector('[data-about-layer]')`, 'back closes the panel');
+      check(await js(`Boolean(document.querySelector('[data-comms-detail]'))`), 'and the conversation is still open');
+      await goBack();
+      await until(`!document.querySelector('[data-comms-detail]') && Boolean(document.querySelector('[data-comms-row]'))`, 'back again shows the list');
+      await goBack();
+      await until(QUEUE_ON_SCREEN, 'and from the list it leads to Needs you, inside the app');
     });
 
     // ── 13. One tap accepts a safe default, from the phone ──
@@ -1075,6 +1193,8 @@ async function main() {
     equal(browser.consoleErrors, [], 'no console errors');
     console.log(`E2E_UI_SMOKE_PASSED (${checks} checks in ${flows} flows)`);
   } catch (err) {
+    const picture = process.env.E2E_FAILED_PICTURE;
+    if (picture) await cdp.screenshot(picture).catch(() => {});
     if (browser.pageErrors.length) console.error('Page errors:', browser.pageErrors);
     if (browser.consoleErrors.length) console.error('Console errors:', browser.consoleErrors);
     throw err;

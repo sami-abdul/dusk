@@ -17,7 +17,7 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 - **THEN** the list has two entries and the badge says 2
 
 ### Requirement: Health Is Green Only When It Is True
-Health SHALL say that everything works only while T3 is connected, the list is empty and the page is in touch with Dusk. When the page does not hear from Dusk, Health SHALL say so and from when its facts are, and SHALL name a longer silence as Dusk not answering. While T3 connects after a start, Health SHALL say that it is connecting.
+Health SHALL say that everything works only while T3 is connected on every machine that is turned on, the list is empty and the page is in touch with Dusk. While a machine is away it SHALL name that machine and say that nothing new comes in from it. When the page does not hear from Dusk, Health SHALL say so and from when its facts are, and SHALL name a longer silence as Dusk not answering. While T3 connects after a start, Health SHALL say that it is connecting.
 
 #### Scenario: Dusk is stopped
 - **WHEN** the server stops while Health is open
@@ -29,12 +29,16 @@ Health SHALL say that everything works only while T3 is connected, the list is e
 - **THEN** Health says that T3 is not connected, with a button that opens the connections, and the badge counts it
 
 ### Requirement: Health Names Every Machine
-Health SHALL list each paired machine by its name and state: connected, connecting, offline and since when, to be paired again, or turned off. It SHALL mark this computer. A machine other than this computer that is only offline SHALL NOT count as something that needs a look.
+Health SHALL list each paired machine by its name and state: connected and through what, connecting, offline and since when, to be paired again, or turned off. It SHALL mark this computer. A machine other than this computer that is only offline SHALL NOT count as something that needs a look.
 
 #### Scenario: A laptop that sleeps
 - **WHEN** another machine goes offline at 14:05
-- **THEN** its row says "Offline since 14:05", the badge stays as it is, and the page says how many machines are connected
+- **THEN** its row says "Offline since 14:05", the badge stays as it is, and the page says that this machine is offline and that everything else works, in neutral colours
 - **AND** the row changes back by itself once the machine answers
+
+#### Scenario: Another way to a machine
+- **WHEN** a machine is reached through T3 Connect because Tailscale is off
+- **THEN** its row says that it is connected through T3 Connect
 
 #### Scenario: T3 stops on this computer
 - **WHEN** T3 on this computer has not answered for a minute

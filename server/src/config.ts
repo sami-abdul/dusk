@@ -365,6 +365,8 @@ export function loadConfig(
       env.COMMAND_INBOX_TAILSCALE_URL ??
       userOverrides.tailscaleUrl ??
       `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`,
+    // Written by hand, so one login without the list works too, and anything else is left out.
+    tailscaleUsers: [userOverrides.tailscaleUsers].flat().filter((login) => typeof login === 'string'),
     apiToken: env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
     allowInsecureLan: env.COMMAND_INBOX_ALLOW_INSECURE_LAN === '1' || userOverrides.allowInsecureLan === true,
     t3EnvironmentId: 'local',

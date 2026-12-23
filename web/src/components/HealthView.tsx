@@ -5,13 +5,12 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { BRAND, type HealthCheck, type MachineHealth, type T3Health } from '@dusk/shared';
-import { ServiceLogo } from '@/components/connectors/service-logos';
 import {
   agoWords, computerRows, healthEntries, healthHeadline, machineWords, planRows, toolRows,
-  type HealthEntry, type HealthHeadline, type LostContact, type StateWords,
+  type FixPlace, type HealthEntry, type HealthHeadline, type LostContact, type StateWords,
 } from '@/components/health/health-words';
 import { useHealthReads, type HealthReads } from '@/components/health/useHealthReads';
-import { ProviderLogo } from '@/components/ProviderLogo';
+import { PlanLogo, ToolLogo } from '@/components/logos/Logo';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
@@ -31,14 +30,16 @@ export interface HealthViewProps {
   snapshot: DashboardSnapshot;
   /** When the page last heard from the server, while it does not hear it now. */
   lostSince: number | null;
+  /** The server was asked and gave no answer. Only the live stream can be down while it still runs. */
+  offline: boolean;
   syncing?: boolean;
   /** Reads every source again. Resolves once the state is new, or once the person was told that it failed. */
   onCheckNow: () => Promise<void> | void;
-  onOpenSettings: (section: 'connections' | 'connectors') => void;
+  onOpenSettings: (section: FixPlace) => void;
   nowMs?: number;
 }
 
-export function HealthView({ lostSince, ...props }: HealthViewProps) {
+export function HealthView({ lostSince, offline, ...props }: HealthViewProps) {
   const { snapshot } = props;
   const lost = lostSince !== null;
   const [long, setLong] = useState(lost && Date.now() - lostSince > SSE_HEARTBEAT_WATCHDOG_MS);
@@ -49,13 +50,13 @@ export function HealthView({ lostSince, ...props }: HealthViewProps) {
   }, [lost]);
   // After every check of the server, and when T3 comes or goes, the tools and plans are read again.
   const reads = useHealthReads({ at: `${snapshot.syncedAt} ${snapshot.t3?.state}`, lost });
-  return <HealthPage {...props} lost={lost ? { since: lostSince, long } : null} reads={reads} />;
+  return <HealthPage {...props} lost={lost ? { since: lostSince, long: long && offline } : null} reads={reads} />;
 }
 
 const HEADLINES: Record<HealthHeadline['kind'], { icon: LucideIcon; spin?: boolean }> = {
   ok: { icon: CircleCheck }, connecting: { icon: LoaderCircle, spin: true }, offline: { icon: MonitorOff }, lost: { icon: Unplug }, stale: { icon: Clock },
 };
-const ENTRY_ICONS: Record<'t3' | 'machine' | 'account', LucideIcon> = { t3: Waypoints, machine: Laptop, account: KeyRound };
+const ENTRY_ICONS: Record<'t3' | 'account', LucideIcon> = { t3: Waypoints, account: KeyRound };
 const MACHINE_ICONS: Record<MachineHealth['kind'], LucideIcon> = { desktop: Laptop, server: Server, cloud: Cloud };
 
 /** A 32 px tile, the size of a tool's logo. */
@@ -90,18 +91,19 @@ function Headline({ headline }: { headline: HealthHeadline }) {
 function EntryRow({ entry, onFix }: { entry: HealthEntry; onFix: HealthViewProps['onOpenSettings'] }) {
   const { fix, picture } = entry;
   return (
-    <li data-health-entry={entry.id} data-tone={entry.tone} className="flex flex-wrap items-center gap-x-3 gap-y-2.5 px-5 py-3.5">
+    // On a phone the button stands under the words, and starts where they do.
+    <li data-health-entry={entry.id} data-tone={entry.tone} className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 px-5 py-3.5 sm:grid-cols-[2rem_minmax(0,1fr)_auto]">
       {'tool' in picture ? (
-        <ServiceLogo id={picture.tool} name={picture.name} />
+        <ToolLogo id={picture.tool} name={picture.name} />
       ) : (
         <Tile
-          icon={ENTRY_ICONS[picture.icon]}
+          icon={'machine' in picture ? MACHINE_ICONS[picture.machine] : ENTRY_ICONS[picture.icon]}
           className={entry.tone === 'urgent' ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]' : 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'}
         />
       )}
       <Words title={entry.title} line={entry.line} />
       {fix && (
-        <Button type="button" size="compact" variant="secondary" className={TOUCH} data-health-fix={fix.to} onClick={() => onFix(fix.to)}>
+        <Button type="button" size="compact" variant="secondary" className={cn('justify-self-start max-sm:col-start-2', TOUCH)} data-health-fix={fix.to} onClick={() => onFix(fix.to)}>
           {fix.text}
         </Button>
       )}
@@ -151,7 +153,7 @@ function StateRow({ id, picture, name, tag, words, lost }: {
       <ToneBadge
         tone={ok ? 'ok' : words.tone === 'high' ? 'high' : 'neutral'}
         icon={ok && <Check className="size-2.5" strokeWidth={2.5} aria-hidden />}
-        className="shrink-0"
+        className="shrink-0 text-[12px]"
       >
         {words.state}
       </ToneBadge>
@@ -223,7 +225,7 @@ function MoreChecks({ rows, nowMs }: { rows: HealthCheck[]; nowMs: number }) {
 }
 
 /** The page itself. `reads` holds the tools and plans, which the page asks for on its own. */
-export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNow, onOpenSettings, nowMs = Date.now(), reads }: Omit<HealthViewProps, 'lostSince'> & {
+export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNow, onOpenSettings, nowMs = Date.now(), reads }: Omit<HealthViewProps, 'lostSince' | 'offline'> & {
   lost: LostContact | null;
   reads: HealthReads;
 }) {
@@ -293,7 +295,7 @@ export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNo
                 {tools.length > 0 ? (
                   <Rows>
                     {tools.map((tool) => (
-                      <StateRow key={tool.id} id={tool.id} picture={<ServiceLogo id={tool.id} name={tool.name} />} name={tool.name} words={tool} lost={lost} />
+                      <StateRow key={tool.id} id={tool.id} picture={<ToolLogo id={tool.id} name={tool.name} />} name={tool.name} words={tool} lost={lost} />
                     ))}
                   </Rows>
                 ) : (
@@ -314,22 +316,7 @@ export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNo
                 )}
                 <Rows>
                   {plans.map((plan) => (
-                    <StateRow
-                      key={plan.id}
-                      id={plan.id}
-                      picture={
-                        <ProviderLogo
-                          driver={plan.driver}
-                          fallbackText={plan.badge}
-                          fallbackColor={plan.color}
-                          size={18}
-                          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold text-white data-[provider-logo]:bg-[var(--surface)] data-[provider-logo]:shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
-                        />
-                      }
-                      name={plan.name}
-                      words={plan}
-                      lost={lost}
-                    />
+                    <StateRow key={plan.id} id={plan.id} picture={<PlanLogo driver={plan.driver} name={plan.name} />} name={plan.name} words={plan} lost={lost} />
                   ))}
                 </Rows>
               </Section>

@@ -4,7 +4,34 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
-/** Copy text and report it for a moment. Falls back to a hidden field where the API is denied. */
+/** Puts text on the clipboard. Falls back to a hidden field where the API is denied. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Denied: try the older way.
+  }
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  field.style.fontSize = '16px';
+  document.body.appendChild(field);
+  field.select();
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+  }
+}
+
+/** Copy text and report it for a moment. */
 export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<boolean>, boolean] {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -19,31 +46,7 @@ export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<b
 
   const copy = useCallback(
     async (text: string) => {
-      let ok = false;
-      try {
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          await navigator.clipboard.writeText(text);
-          ok = true;
-        }
-      } catch {
-        ok = false;
-      }
-      if (!ok) {
-        const field = document.createElement('textarea');
-        field.value = text;
-        field.setAttribute('readonly', '');
-        field.style.position = 'fixed';
-        field.style.opacity = '0';
-        field.style.fontSize = '16px';
-        document.body.appendChild(field);
-        field.select();
-        try {
-          ok = document.execCommand('copy');
-        } catch {
-          ok = false;
-        }
-        field.remove();
-      }
+      const ok = await copyText(text);
       if (ok) {
         setFailed(false);
         setCopied(true);

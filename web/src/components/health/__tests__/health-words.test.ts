@@ -5,7 +5,7 @@ import {
   type T3Plan, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import {
-  agoWords, clockWords, computerRows, healthEntries, healthHeadline, machinesLine, machineWords, planRows, toolRows,
+  agoWords, clockWords, computerRows, healthEntries, healthHeadline, machineWords, planRows, toolRows,
 } from '../health-words';
 
 // Times are made on the viewer's own clock, because that is the clock the page shows.
@@ -74,16 +74,22 @@ describe('what needs a look', () => {
   it('names a plan, a WhatsApp and a history that cannot be read', () => {
     const health = [
       check({ id: 'sub-auth:claude-work', category: 'host', name: 'Claude Code', state: 'broken' }),
-      check({ id: 'connector:whatsapp', name: 'WhatsApp', state: 'broken', summary: 'macOS no longer lets Terminal read your chats.' }),
+      check({ id: 'connector:whatsapp', name: 'WhatsApp', state: 'broken', detail: 'needs_full_disk_access' }),
       check({ id: 'connector:whatsapp-bridge', name: 'WhatsApp bridge', state: 'degraded', lastSuccessAt: new Date(2026, 11, 23, 9, 5).toISOString() }),
       check({ id: 't3:history-reader', name: 'T3 history', state: 'broken' }),
       check({ id: 'linked:collection', name: 'Connected accounts', state: 'broken' }),
       check({ id: 'connector:notes', name: 'Notes', state: 'unknown' }),
     ];
     expect(entriesOf({ health }).map((entry) => entry.title)).toEqual([
-      'Sign in to claude-work again', 'Your WhatsApp chats cannot be read', "T3's history could not be read", 'Your tools could not be read',
+      'Sign in to claude-work again', `macOS no longer lets ${BRAND.name} read WhatsApp`, "T3's history could not be read", 'Your tools could not be read',
       'No new WhatsApp messages for a while', 'Notes was not checked yet',
     ]);
+    // A read that failed on its own, also for a reason this page does not know, is tried again without the person.
+    for (const detail of ['unreadable', 'a reason of a later version']) {
+      expect(entriesOf({ health: [check({ id: 'connector:whatsapp', state: 'degraded', detail })] })).toMatchObject([
+        { title: `${BRAND.name} could not read WhatsApp's chats`, tone: 'high', fix: null },
+      ]);
+    }
     const signedOut = entriesOf({ subscriptions: [subscription({ state: 'signed_out', name: 'Codex' })] });
     expect(signedOut).toMatchObject([{ title: 'Sign in to Codex again', tone: 'urgent' }]);
   });
@@ -127,15 +133,30 @@ describe('the headline', () => {
     expect(say({ t3: t3([machine('Laptop', { status: 'disabled' })], { state: 'offline' }) })).toMatchObject({ title: 'Every machine is turned off' });
   });
 
-  it('counts the machines and names the ones that are away', () => {
-    const away = (name: string) => machine(name, { status: 'degraded', silent: true });
-    expect(machinesLine(t3([studio(), machine('Laptop')]))).toBe('T3 is connected on both machines.');
-    expect(machinesLine(t3([studio(), machine('Laptop'), machine('Attic')]))).toBe('T3 is connected on all 3 machines.');
-    expect(machinesLine(t3([studio(), away('Laptop')]))).toBe('T3 is connected on 1 of 2 machines. Laptop is offline.');
-    expect(machinesLine(t3([studio(), away('Attic'), away('Laptop')]))).toBe('T3 is connected on 1 of 3 machines. Attic and Laptop are offline.');
+  it('counts the machines while all of them are there', () => {
+    const line = (machines: MachineHealth[]) => say({ t3: t3(machines) });
+    expect(line([studio(), machine('Laptop')])).toMatchObject({ kind: 'ok', line: 'T3 is connected on both machines.' });
+    expect(line([studio(), machine('Laptop'), machine('Attic')])).toMatchObject({ kind: 'ok', line: 'T3 is connected on all 3 machines.' });
     // A machine that the person turned off is no machine that is missing.
-    expect(machinesLine(t3([studio(), machine('Laptop', { status: 'disabled' })]))).toBe('T3 on Studio is connected.');
-    expect(machinesLine(t3([]))).toBe(`${BRAND.name} reads T3 through its history.`);
+    expect(line([studio(), machine('Laptop', { status: 'disabled' })])).toMatchObject({ kind: 'ok', line: 'T3 on Studio is connected.' });
+    expect(line([])).toMatchObject({ kind: 'ok', line: `${BRAND.name} reads T3 through its history.` });
+  });
+
+  it('names a machine that is away and what that means, and says that everything works of none', () => {
+    const names = (count: number) => ['Attic', 'Garage', 'Laptop', 'Office'].slice(0, count);
+    const gone = (count: number) => say({ t3: t3([studio(), ...names(count).map((name) => machine(name, { status: 'degraded', silent: true }))]) });
+    expect(gone(1)).toEqual({
+      kind: 'offline', title: 'Attic is offline', line: 'Nothing new comes in from it until it is back. Everything else works.',
+    });
+    expect(gone(2)).toEqual({
+      kind: 'offline', title: 'Attic and Garage are offline', line: 'Nothing new comes in from them until they are back. Everything else works.',
+    });
+    expect(gone(4)).toMatchObject({ kind: 'offline', title: '4 machines are offline' });
+    // One that only just left, or T3 that starts again here, is on its way back.
+    const back = (count: number) => say({ t3: t3([studio({ status: 'degraded' }), ...names(count).map((name) => machine(name, { status: 'connecting' })), machine('Shed')]) });
+    expect(back(0)).toEqual({ kind: 'connecting', title: 'Connecting to Studio', line: 'Everything else works.' });
+    expect(back(2)).toMatchObject({ kind: 'connecting', title: 'Connecting to Studio, Attic and Garage' });
+    expect(back(4)).toMatchObject({ kind: 'connecting', title: 'Connecting to 5 machines' });
   });
 });
 
@@ -187,8 +208,11 @@ describe('machines, tools and plans', () => {
 
   it('lists WhatsApp once chats are chosen, and as good only while they can be read', () => {
     const chats = (patch: object) => ({ state: 'ready', connected: true, selection: { allChats: false, chatIds: ['a', 'b'] }, ...patch }) as unknown as WhatsAppStatusResponse;
-    expect(toolRows(null, chats({}))).toMatchObject([{ id: 'whatsapp', state: 'Connected', tone: 'ok', line: 'The 2 chats you chose' }]);
-    expect(toolRows(null, chats({ state: 'needs_permission' }))).toMatchObject([{ state: 'Cannot be read', tone: 'high', line: null }]);
+    expect(toolRows(null, chats({}))).toMatchObject([{ id: 'whatsapp', state: 'Connected', tone: 'ok', line: `2 chats on the Mac that runs ${BRAND.name}` }]);
+    expect(toolRows(null, chats({ state: 'busy' }))).toMatchObject([{ state: 'Connected', tone: 'ok' }]);
+    expect(toolRows(null, chats({ state: 'needs_full_disk_access' }))).toMatchObject([
+      { state: 'Cannot be read', tone: 'high', line: `macOS no longer lets ${BRAND.name} read WhatsApp` },
+    ]);
     expect(toolRows(null, chats({ selection: { allChats: false, chatIds: [] } }))).toEqual([]);
     expect(toolRows(null, chats({ connected: false }))).toEqual([]);
   });

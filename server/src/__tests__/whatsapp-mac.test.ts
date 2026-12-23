@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
+import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp } from '@dusk/shared/whatsapp';
+import { createWhatsAppMacAdapter, defaultWhatsAppMacPaths, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
 import { buildReconcileCommsEvidence } from '../services/automation.js';
@@ -12,7 +13,7 @@ import * as llm from '../services/automation-llm.js';
 import { commsEventKey, Store } from '../db.js';
 import { createApp } from '../index.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
-import { fullDiskAccessHelp, WhatsAppIntake } from '../whatsapp/intake.js';
+import { WhatsAppIntake } from '../whatsapp/intake.js';
 
 /**
  * Every database here is a synthetic fixture built from the schema public write-ups describe for
@@ -101,7 +102,13 @@ function buildFixture(options: FixtureOptions = {}): void {
   db.close();
 }
 
-const adapter = (platform: NodeJS.Platform = 'darwin') => createWhatsAppMacAdapter({ platform, paths });
+const adapter = (options: WhatsAppMacOptions = {}) => createWhatsAppMacAdapter({ platform: 'darwin', paths, ...options });
+
+const TERMINAL: FullDiskAccessHelp = {
+  name: 'Terminal', path: '/System/Applications/Utilities/Terminal.app', kind: 'app',
+  settingsUrl: FULL_DISK_ACCESS_SETTINGS_URL, confirms: false, unlisted: false,
+};
+const macos = { fullDiskAccess: async () => TERMINAL };
 
 function makeConfig(): RuntimeConfig {
   return {
@@ -136,9 +143,9 @@ afterEach(() => {
 });
 
 describe('WhatsApp desktop reader', () => {
-  it('lists people and groups, newest first, without Status, broadcast lists or hidden chats', () => {
+  it('lists people and groups, newest first, without Status, broadcast lists or hidden chats', async () => {
     buildFixture();
-    const result = adapter().listChats();
+    const result = await adapter().listChats();
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.map((chat) => chat.id)).toEqual([PERSON, GROUP, OTHER, OLD]);
@@ -149,9 +156,9 @@ describe('WhatsApp desktop reader', () => {
     expect(result.value[0].lastMessageAt).toBe(new Date(NOW - 5 * 60_000).toISOString());
   });
 
-  it('reads the chosen chats in the window, with group senders and media labels', () => {
+  it('reads the chosen chats in the window, with group senders and media labels', async () => {
     buildFixture();
-    const result = adapter().readConversations([PERSON, GROUP, OLD], NOW - 7 * 24 * 3600_000, 40);
+    const result = await adapter().readConversations([PERSON, GROUP, OLD], NOW - 7 * 24 * 3600_000, 40);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.map((c) => c.chat.id)).toEqual([PERSON, GROUP]);
@@ -169,35 +176,63 @@ describe('WhatsApp desktop reader', () => {
     ]);
   });
 
-  it('keeps only the newest messages of a chat', () => {
+  it('keeps only the newest messages of a chat', async () => {
     buildFixture();
-    const result = adapter().readConversations([PERSON], NOW - 7 * 24 * 3600_000, 1);
+    const result = await adapter().readConversations([PERSON], NOW - 7 * 24 * 3600_000, 1);
     expect(result.ok && result.value[0].messages.map((m) => m.text)).toEqual(['Great. Can you confirm the price by Friday?']);
   });
 
-  it('keeps a recent chat\'s older messages, so a sliding window does not change it', () => {
+  it('keeps a recent chat\'s older messages, so a sliding window does not change it', async () => {
     buildFixture();
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZISFROMME, ZTEXT, ZMESSAGEDATE, ZMESSAGETYPE) VALUES (?, ?, ?, ?, ?, ?)')
       .run(20, 1, 0, 'Last week', coreData(NOW - 8 * 24 * 3600_000), 0);
     db.close();
-    const result = adapter().readConversations([PERSON], NOW - 7 * 24 * 3600_000, 40);
+    const result = await adapter().readConversations([PERSON], NOW - 7 * 24 * 3600_000, 40);
     expect(result.ok && result.value[0].messages.map((m) => m.text)[0]).toBe('Last week');
   });
 
-  it('never shows a linked ID as a phone number', () => {
-    buildFixture();
+  /** More chats, each `[id, name, session type]`, and the names people gave themselves. */
+  function addChats(chats: [string, string | null, number][], ownNames: [string, string][] = []) {
     const db = new DatabaseSync(paths.dbPath);
-    db.prepare('INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE, ZSESSIONTYPE) VALUES (?, ?, ?, ?, ?)')
-      .run(30, '987654321@lid', null, minutesAgo(1), 0);
+    const chat = db.prepare('INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE, ZSESSIONTYPE) VALUES (?, ?, ?, ?, ?)');
+    chats.forEach(([id, name, type], index) => chat.run(30 + index, id, name, minutesAgo(1), type));
+    const own = db.prepare('INSERT INTO ZWAPROFILEPUSHNAME VALUES (?, ?, ?)');
+    ownNames.forEach(([id, name], index) => own.run(30 + index, id, name));
     db.close();
-    const result = adapter().listChats();
-    expect(result.ok && result.value.find((chat) => chat.id === '987654321@lid')?.name).toBe('987654321@lid');
+  }
+  async function shown(id: string) {
+    const result = await adapter().listChats();
+    const chat = result.ok ? result.value.find((entry) => entry.id === id) : undefined;
+    return [chat?.name, chat?.alias];
+  }
+
+  it('never shows a linked ID as a phone number, and tells nameless chats apart', async () => {
+    buildFixture();
+    addChats([['987654321@lid', null, 0], ['120363000000000042@g.us', '', 1]]);
+    expect(await shown('987654321@lid')).toEqual(['Unknown contact 4321', null]);
+    expect(await shown('120363000000000042@g.us')).toEqual(['Unnamed group 0042', null]);
   });
 
-  it('reads an older schema without the optional tables and columns', () => {
+  it('marks the name people gave themselves, and shows it only where nobody saved one', async () => {
+    buildFixture();
+    const number = '15550008888@s.whatsapp.net';
+    const hyphen = '15550009999@s.whatsapp.net';
+    addChats(
+      // WhatsApp keeps a number it shows as a name between invisible marks.
+      [['987654321@lid', null, 0], [number, '\u202a+1 (555) 000-8888\u202c', 0], [hyphen, '+1\u00a0(555)\u00a0000\u20119999', 0]],
+      [['987654321@lid', 'Riley Example'], [number, 'Casey Example'], [hyphen, 'Robin Example'], [PERSON, 'Lexi'], [GROUP, 'No person']],
+    );
+    expect(await shown('987654321@lid')).toEqual(['~Riley Example', null]);
+    expect(await shown(number)).toEqual(['+1 (555) 000-8888', '~Casey Example']);
+    expect(await shown(hyphen)).toEqual(['+1\u00a0(555)\u00a0000\u20119999', '~Robin Example']);
+    expect(await shown(PERSON)).toEqual(['Alex Example', null]);
+    expect(await shown(GROUP)).toEqual(['Launch crew', null]);
+  });
+
+  it('reads an older schema without the optional tables and columns', async () => {
     buildFixture({ withoutOptional: true });
-    const result = adapter().readConversations(null, NOW - 7 * 24 * 3600_000, 40);
+    const result = await adapter().readConversations(null, NOW - 7 * 24 * 3600_000, 40);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const group = result.value.find((c) => c.chat.id === GROUP)!;
@@ -205,30 +240,30 @@ describe('WhatsApp desktop reader', () => {
     expect(group.messages.map((m) => m.sender)).toContain('Group member');
   });
 
-  it('reads nothing and names what is missing when the schema differs', () => {
+  it('reads nothing and names what is missing when the schema differs', async () => {
     buildFixture({ dropColumns: [{ table: 'ZWAMESSAGE', column: 'ZTEXT' }] });
-    expect(adapter().check()).toEqual({ ok: false, reason: 'schema_mismatch', missing: ['ZWAMESSAGE.ZTEXT'] });
-    expect(adapter().readConversations(null, 0, 40)).toEqual({
+    expect(await adapter().check()).toEqual({ ok: false, reason: 'schema_mismatch', missing: ['ZWAMESSAGE.ZTEXT'] });
+    expect(await adapter().readConversations(null, 0, 40)).toEqual({
       ok: false, reason: 'schema_mismatch', missing: ['ZWAMESSAGE.ZTEXT'],
     });
   });
 
-  it('names a missing table', () => {
+  it('names a missing table', async () => {
     fs.mkdirSync(path.dirname(paths.dbPath), { recursive: true });
     const db = new DatabaseSync(paths.dbPath);
     db.exec('CREATE TABLE ZOTHER (Z_PK INTEGER)');
     db.close();
-    expect(adapter().check()).toEqual({ ok: false, reason: 'schema_mismatch', missing: ['ZWACHATSESSION', 'ZWAMESSAGE'] });
+    expect(await adapter().check()).toEqual({ ok: false, reason: 'schema_mismatch', missing: ['ZWACHATSESSION', 'ZWAMESSAGE'] });
   });
 
-  it('never writes to the database or changes its journal mode', () => {
+  it('never writes to the database or changes its journal mode', async () => {
     buildFixture();
     const before = sha(paths.dbPath);
     const wal = `${paths.dbPath}-wal`;
     const walSize = () => (fs.existsSync(wal) ? fs.statSync(wal).size : 0);
     const reader = adapter();
-    reader.listChats();
-    reader.readConversations(null, 0, 40);
+    await reader.listChats();
+    await reader.readConversations(null, 0, 40);
     expect(sha(paths.dbPath)).toBe(before);
     // SQLite may create an empty log when a reader opens the file; nothing is written to it.
     expect(walSize()).toBe(0);
@@ -238,55 +273,69 @@ describe('WhatsApp desktop reader', () => {
     db.close();
   });
 
-  it('reuses the last read while the database is unchanged, and reads again when it changes', () => {
+  it('reuses the last read while the database is unchanged, and reads again when it changes', async () => {
     buildFixture();
     const reader = adapter();
-    const first = reader.readConversations([PERSON], 0, 40);
+    const first = await reader.readConversations([PERSON], 0, 40);
     expect(first.ok).toBe(true);
     if (isRoot) return;
     // A change of mode does not change the size or the modification time.
     fs.chmodSync(paths.dbPath, 0o000);
-    expect(reader.readConversations([PERSON], 0, 40)).toEqual(first);
+    expect(await reader.readConversations([PERSON], 0, 40)).toEqual(first);
     fs.chmodSync(paths.dbPath, 0o600);
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(20, 1, 0, 'One more thing', minutesAgo(1), 0, null, 'S20');
     db.close();
-    const third = reader.readConversations([PERSON], 0, 40);
+    const third = await reader.readConversations([PERSON], 0, 40);
     expect(third.ok && third.value[0].messages.at(-1)?.text).toBe('One more thing');
   });
 
-  it.skipIf(isRoot)('reports a refused read as missing Full Disk Access', () => {
+  it.skipIf(isRoot)('reports a refused read as missing Full Disk Access', async () => {
     buildFixture();
     fs.chmodSync(paths.dbPath, 0o000);
-    expect(adapter().check()).toEqual({ ok: false, reason: 'needs_full_disk_access' });
+    expect(await adapter().check()).toEqual({ ok: false, reason: 'needs_full_disk_access' });
   });
 
-  it('reports a missing database as WhatsApp not installed', () => {
-    expect(adapter().check()).toEqual({ ok: false, reason: 'not_installed' });
+  it('says that nobody signed in to WhatsApp while its file, or anything in it, is not there yet', async () => {
+    fs.mkdirSync(paths.appPaths[0], { recursive: true });
+    expect(await adapter().check()).toEqual({ ok: false, reason: 'not_opened' });
+    fs.mkdirSync(path.dirname(paths.dbPath), { recursive: true });
+    fs.writeFileSync(paths.dbPath, '');
+    expect(await adapter().check()).toEqual({ ok: false, reason: 'not_opened' });
+    buildFixture();
+    expect(await adapter().check()).toEqual({ ok: true, value: true });
+  });
+
+  it('says that WhatsApp is busy while it has locked its file, and reads it after', async () => {
+    buildFixture();
+    const writer = new DatabaseSync(paths.dbPath);
+    writer.exec('PRAGMA journal_mode = DELETE');
+    writer.exec('BEGIN EXCLUSIVE');
+    const reader = adapter();
+    expect(await reader.check()).toEqual({ ok: false, reason: 'busy' });
+    writer.exec('COMMIT');
+    writer.close();
+    expect(await reader.check()).toEqual({ ok: true, value: true });
+  });
+
+  it('reads the made-up WhatsApp a throwaway Mac gets, which never goes over a real one', async () => {
+    const { putWhatsApp } = await import(new URL('../../../scripts/lib/made-up-whatsapp.mjs', import.meta.url).href);
+    const home = path.join(dir, 'home');
+    putWhatsApp(home, 40);
+    const mac = adapter({ paths: defaultWhatsAppMacPaths(home) });
+    expect(mac.installed()).toBe(true);
+    const chats = await mac.listChats();
+    expect(chats.ok && chats.value.length).toBe(40);
+    const read = await mac.readConversations(null, Date.now() - 24 * 3600_000, 40);
+    expect(read.ok && read.value[0].messages.map((m) => m.fromMe)).toEqual([false, true, false]);
+    expect(() => putWhatsApp(home, 40)).toThrow('WhatsApp is on this computer already');
+  });
+
+  it('reports a missing database as WhatsApp not installed', async () => {
+    expect(await adapter().check()).toEqual({ ok: false, reason: 'not_installed' });
     expect(adapter().installed()).toBe(false);
     fs.mkdirSync(paths.appPaths[0], { recursive: true });
     expect(adapter().installed()).toBe(true);
-  });
-});
-
-describe('Full Disk Access help', () => {
-  it('names the terminal Dusk was started from', () => {
-    const help = fullDiskAccessHelp({ TERM_PROGRAM: 'Apple_Terminal' }, '/opt/node/bin/node');
-    expect(help.appName).toBe('Terminal');
-    expect(help.settingsUrl).toBe('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles');
-    expect(help.steps.join(' ')).toMatch(/Full Disk Access/);
-    expect(help.steps.join(' ')).toMatch(/Quit Terminal and open it again/);
-    expect(fullDiskAccessHelp({ __CFBundleIdentifier: 'com.googlecode.iterm2' }, '/x').appName).toBe('iTerm');
-    // A multiplexer or an unknown app cannot be granted by name.
-    expect(fullDiskAccessHelp({ TERM_PROGRAM: 'tmux' }, '/x').appName).toBe('Node.js');
-    expect(fullDiskAccessHelp({ __CFBundleIdentifier: 'com.example.unknown' }, '/x').appName).toBe('Node.js');
-  });
-
-  it('names the Node.js program for a background service', () => {
-    const help = fullDiskAccessHelp({}, '/opt/node/bin/node');
-    expect(help.appName).toBe('Node.js');
-    expect(help.steps.join(' ')).toContain('/opt/node/bin/node');
-    expect(help.steps.join(' ')).not.toMatch(/—/);
   });
 });
 
@@ -296,44 +345,103 @@ describe('WhatsApp intake', () => {
     store = new Store(':memory:');
   });
 
-  const intake = (platform: NodeJS.Platform = 'darwin') =>
-    new WhatsAppIntake(store, makeConfig(), adapter(platform), { TERM_PROGRAM: 'Apple_Terminal' }, '/opt/node/bin/node');
+  const intake = (options: WhatsAppMacOptions = {}) => new WhatsAppIntake(store, makeConfig(), adapter(options), macos);
 
-  it('says it needs the Mac on another system and reads nothing', () => {
+  it('says it needs the Mac on another system and reads nothing', async () => {
     buildFixture();
-    const linux = intake('linux');
-    expect(linux.status().state).toBe('not_mac');
-    expect(linux.status().message).toMatch(/runs on the Mac where the WhatsApp app is installed/);
-    expect(linux.connect().state).toBe('not_mac');
-    expect(linux.collect(NOW)).toEqual({ items: [], ok: false });
+    const linux = intake({ platform: 'linux' });
+    expect((await linux.status()).state).toBe('not_mac');
+    expect((await linux.connect()).state).toBe('not_mac');
+    expect(await linux.collect(NOW)).toEqual({ items: [], ok: false });
   });
 
-  it.skipIf(isRoot)('does not open the database before the user connects', () => {
+  it.skipIf(isRoot)('does not open the database before the user connects', async () => {
     buildFixture();
     // A refused read would show if the status opened the file.
     fs.chmodSync(paths.dbPath, 0o000);
     const mac = intake();
-    expect(mac.status().state).toBe('not_connected');
-    expect(mac.collect(NOW).items).toEqual([]);
-    const connected = mac.connect();
-    expect(connected.state).toBe('needs_full_disk_access');
-    expect(connected.fullDiskAccess?.appName).toBe('Terminal');
+    expect(await mac.status()).toMatchObject({ state: 'not_connected', fullDiskAccess: null });
+    expect((await mac.collect(NOW)).items).toEqual([]);
+    expect(await mac.connect()).toMatchObject({ state: 'needs_full_disk_access', connected: true, fullDiskAccess: TERMINAL });
   });
 
-  it('says WhatsApp is not installed when neither the app nor its data exists', () => {
-    expect(intake().status().state).toBe('not_installed');
+  it('says that macOS asks while it holds the file, and goes on once the user allowed it', async () => {
+    buildFixture();
+    let allow = () => {};
+    const open = vi.fn(() => new Promise<void>((resolve) => { allow = resolve; }));
+    const mac = intake({ open });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const connecting = mac.connect();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(await connecting).toMatchObject({ state: 'asking', connected: true, fullDiskAccess: TERMINAL });
+      const choosing = mac.setSelection({ allChats: true, chatIds: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await choosing).toMatchObject({ state: 'asking', selection: { allChats: true } });
+      const collecting = mac.collect(NOW);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await collecting).toEqual({ items: [], ok: false });
+      expect(open).toHaveBeenCalledTimes(1);
+      allow();
+      open.mockResolvedValue();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await mac.chats()).toMatchObject({ status: { state: 'ready', fullDiskAccess: null }, chats: { length: 4 } });
+    expect((await mac.collect(NOW)).items).toHaveLength(3);
   });
 
-  it('connects, lists chats, and feeds only the chosen chats into Comms', () => {
+  it('gives nothing from a read that was under way when the user disconnected', async () => {
+    buildFixture();
+    let allow = () => {};
+    const open = vi.fn(async () => {});
+    const mac = intake({ open });
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    open.mockImplementation(() => new Promise<void>((resolve) => { allow = resolve; }));
+    const reads = Promise.all([mac.status(), mac.chats(), mac.collect(NOW)]);
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(3));
+    await mac.disconnect();
+    allow();
+    const [status, listed, collected] = await reads;
+    expect(status).toMatchObject({ state: 'not_connected', connected: false, lastReadAt: null });
+    expect(listed).toMatchObject({ status: { state: 'not_connected' }, chats: [] });
+    expect(collected).toEqual({ items: [], ok: false });
+    expect(await mac.status()).toMatchObject({ lastReadAt: null });
+  });
+
+  it('keeps the choice and the stored chats when the permission is taken away later', async () => {
+    buildFixture();
+    const open = vi.fn(async () => {});
+    const mac = intake({ open });
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: [PERSON, GROUP] });
+    for (const item of (await mac.collect(NOW)).items) store.upsertCommsItem(item);
+    open.mockRejectedValue(Object.assign(new Error('Operation not permitted'), { code: 'EPERM' }));
+    expect(await mac.status()).toMatchObject({
+      state: 'needs_full_disk_access', connected: true, selection: { allChats: false, chatIds: [PERSON, GROUP] },
+    });
+    // Nothing changed in the file, so what was read last still stands. A later change needs a new read.
+    fs.appendFileSync(`${paths.dbPath}-wal`, 'x');
+    expect(await mac.collect(NOW)).toEqual({ items: [], ok: false });
+    expect(store.listComms().filter((item) => item.conversationKey?.startsWith('whatsapp-mac:'))).toHaveLength(2);
+  });
+
+  it('says WhatsApp is not installed when neither the app nor its data exists', async () => {
+    expect((await intake().status()).state).toBe('not_installed');
+  });
+
+  it('connects, lists chats, and feeds only the chosen chats into Comms', async () => {
     buildFixture();
     const mac = intake();
-    expect(mac.connect()).toMatchObject({ state: 'ready', connected: true });
-    expect(mac.chats().chats.map((chat) => chat.id)).toEqual([PERSON, GROUP, OTHER, OLD]);
+    expect(await mac.connect()).toMatchObject({ state: 'ready', connected: true });
+    expect((await mac.chats()).chats.map((chat) => chat.id)).toEqual([PERSON, GROUP, OTHER, OLD]);
     // Connected with nothing chosen: nothing is read.
-    expect(mac.collect(NOW)).toEqual({ items: [], ok: true });
+    expect(await mac.collect(NOW)).toEqual({ items: [], ok: true });
 
-    mac.setSelection({ allChats: false, chatIds: [PERSON, OTHER] });
-    const { items, ok } = mac.collect(NOW);
+    await mac.setSelection({ allChats: false, chatIds: [PERSON, OTHER] });
+    const { items, ok } = await mac.collect(NOW);
     expect(ok).toBe(true);
     expect(items.map((item) => item.contact).sort()).toEqual(['+15550002222', 'Alex Example']);
     const waiting = items.find((item) => item.contact === 'Alex Example')!;
@@ -346,48 +454,48 @@ describe('WhatsApp intake', () => {
     expect(replied).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
   });
 
-  it('select all covers chats that start later', () => {
+  it('select all covers chats that start later', async () => {
     buildFixture();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: true, chatIds: [] });
-    expect(mac.collect(NOW).items.map((item) => item.conversationKey).sort()).toEqual(
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    expect((await mac.collect(NOW)).items.map((item) => item.conversationKey).sort()).toEqual(
       [`whatsapp-mac:${GROUP}`, `whatsapp-mac:${OTHER}`, `whatsapp-mac:${PERSON}`].sort()
     );
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWACHATSESSION VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(9, '15550009999@s.whatsapp.net', 'New Person', minutesAgo(1), 0, 0, 0, 0);
     db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(30, 9, 0, 'Hello there', minutesAgo(1), 0, null, 'S30');
     db.close();
-    expect(mac.collect(NOW).items.map((item) => item.contact)).toContain('New Person');
+    expect((await mac.collect(NOW)).items.map((item) => item.contact)).toContain('New Person');
   });
 
-  it('removes stored chats that are no longer chosen, and all of them on disconnect', () => {
+  it('removes stored chats that are no longer chosen, and all of them on disconnect', async () => {
     buildFixture();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: false, chatIds: [PERSON, GROUP] });
-    for (const item of mac.collect(NOW).items) store.upsertCommsItem(item);
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: [PERSON, GROUP] });
+    for (const item of (await mac.collect(NOW)).items) store.upsertCommsItem(item);
     const stored = () => store.listComms().filter((item: CommsItem) => item.conversationKey?.startsWith('whatsapp-mac:'));
     expect(stored()).toHaveLength(2);
 
-    mac.setSelection({ allChats: false, chatIds: [GROUP] });
+    await mac.setSelection({ allChats: false, chatIds: [GROUP] });
     expect(stored().map((item) => item.conversationKey)).toEqual([`whatsapp-mac:${GROUP}`]);
 
-    const after = mac.disconnect();
+    const after = await mac.disconnect();
     expect(after).toMatchObject({ state: 'not_connected', connected: false, selection: { allChats: false, chatIds: [] } });
     expect(stored()).toEqual([]);
-    expect(mac.collect(NOW).items).toEqual([]);
+    expect((await mac.collect(NOW)).items).toEqual([]);
   });
 
-  it('waits on the user when the person last sent a voice note or a photo', () => {
+  it('waits on the user when the person last sent a voice note or a photo', async () => {
     buildFixture();
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(31, 2, 0, null, minutesAgo(1), 3, null, 'S31');
     db.close();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: false, chatIds: [OTHER] });
-    const [item] = mac.collect(NOW).items;
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: [OTHER] });
+    const [item] = (await mac.collect(NOW)).items;
     expect(item.messages?.at(-1)?.text).toBe('[Voice note]');
     expect(item).toMatchObject({ direction: 'inbound', state: 'needs_reply', waitReason: null });
 
@@ -397,27 +505,27 @@ describe('WhatsApp intake', () => {
     expect(classifyStoredCommsItem(fromVault)).toMatchObject({ state: 'waiting', waitReason: 'bridge_stub' });
   });
 
-  it('keeps the media note in front of a caption', () => {
+  it('keeps the media note in front of a caption', async () => {
     buildFixture();
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(32, 2, 0, 'the receipt', minutesAgo(1), 1, null, 'S32');
     db.close();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: false, chatIds: [OTHER] });
-    const [item] = mac.collect(NOW).items;
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: [OTHER] });
+    const [item] = (await mac.collect(NOW)).items;
     expect(item.messages?.at(-1)?.text).toBe('[Photo] the receipt');
   });
 
-  it('keeps a chat archived, or cleared, before the update that put the note in front of a caption', () => {
+  it('keeps a chat archived, or cleared, before the update that put the note in front of a caption', async () => {
     buildFixture();
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(32, 2, 0, 'the receipt', minutesAgo(1), 1, null, 'S32');
     db.close();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: false, chatIds: [OTHER] });
-    const [item] = mac.collect(NOW).items;
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: [OTHER] });
+    const [item] = (await mac.collect(NOW)).items;
     // The same chat as the build before this one stored it: the caption with no note.
     const strip = (text: string) => text.replace('[Photo] the receipt', 'the receipt');
     const before: CommsItem = {
@@ -438,15 +546,15 @@ describe('WhatsApp intake', () => {
     expect(store.getCommsById(item.id)).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
   });
 
-  it('keeps a chat archived, or cleared, on the build that stored the note in its key', () => {
+  it('keeps a chat archived, or cleared, on the build that stored the note in its key', async () => {
     buildFixture();
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(32, 2, 0, 'the receipt', minutesAgo(1), 1, null, 'S32');
     db.close();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: false, chatIds: [OTHER] });
-    const [item] = mac.collect(NOW).items;
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: [OTHER] });
+    const [item] = (await mac.collect(NOW)).items;
     const noted = commsEventKey(item, true);
     expect(noted).not.toBe(commsEventKey(item));
     store.upsertCommsItem(item);
@@ -464,77 +572,75 @@ describe('WhatsApp intake', () => {
     expect(store.getCommsById(item.id)).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
   });
 
-  it('reads a chat that holds only what the user sent', () => {
+  it('reads a chat that holds only what the user sent', async () => {
     buildFixture();
     const db = new DatabaseSync(paths.dbPath);
     db.prepare('INSERT INTO ZWACHATSESSION VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(9, '15550009999@s.whatsapp.net', 'New Person', minutesAgo(1), 0, 0, 0, 0);
     db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(40, 9, 1, null, minutesAgo(1), 15, null, 'S40');
     db.close();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: false, chatIds: ['15550009999@s.whatsapp.net'] });
-    const [item] = mac.collect(NOW).items;
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: ['15550009999@s.whatsapp.net'] });
+    const [item] = (await mac.collect(NOW)).items;
     expect(item).toMatchObject({ contact: 'New Person' });
     expect(item.state).not.toBe('needs_reply');
   });
 
-  it('drops conversations read before a Disconnect or a changed choice', () => {
+  it('drops conversations read before a Disconnect or a changed choice', async () => {
     buildFixture();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: false, chatIds: [PERSON, GROUP] });
-    const read = mac.collect(NOW).items;
+    await mac.connect();
+    await mac.setSelection({ allChats: false, chatIds: [PERSON, GROUP] });
+    const read = (await mac.collect(NOW)).items;
     expect(read).toHaveLength(2);
-    mac.setSelection({ allChats: false, chatIds: [GROUP] });
+    await mac.setSelection({ allChats: false, chatIds: [GROUP] });
     expect(mac.keepChosen(read).map((item) => item.conversationKey)).toEqual([`whatsapp-mac:${GROUP}`]);
-    mac.setSelection({ allChats: true, chatIds: [] });
+    await mac.setSelection({ allChats: true, chatIds: [] });
     expect(mac.keepChosen(read)).toHaveLength(2);
-    mac.disconnect();
+    await mac.disconnect();
     expect(mac.keepChosen(read)).toEqual([]);
   });
 
-  it('keeps stored chats and reads nothing when the schema differs', () => {
+  it('keeps stored chats and reads nothing when the schema differs', async () => {
     buildFixture();
     const mac = intake();
-    mac.connect();
-    mac.setSelection({ allChats: true, chatIds: [] });
-    for (const item of mac.collect(NOW).items) store.upsertCommsItem(item);
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    for (const item of (await mac.collect(NOW)).items) store.upsertCommsItem(item);
     fs.rmSync(paths.dbPath);
     fs.rmSync(`${paths.dbPath}-wal`, { force: true });
     fs.rmSync(`${paths.dbPath}-shm`, { force: true });
     buildFixture({ dropColumns: [{ table: 'ZWACHATSESSION', column: 'ZSESSIONTYPE' }] });
-    const status = mac.status();
-    expect(status.state).toBe('schema_mismatch');
-    expect(status.message).toContain('ZWACHATSESSION.ZSESSIONTYPE');
-    expect(mac.collect(NOW)).toEqual({ items: [], ok: false });
+    expect(await mac.status()).toMatchObject({ state: 'schema_mismatch', missing: ['ZWACHATSESSION.ZSESSIONTYPE'] });
+    expect(await mac.collect(NOW)).toEqual({ items: [], ok: false });
     expect(store.listComms().filter((item) => item.conversationKey?.startsWith('whatsapp-mac:'))).toHaveLength(3);
   });
 
-  it('has a row for Health only while the chosen chats cannot be read, in words without a column name', () => {
+  it('has a row for Health only while the chosen chats cannot be read, with the reason and no column name', async () => {
     buildFixture();
     const mac = intake();
-    mac.connect();
+    await mac.connect();
     expect(mac.health()).toEqual([]);
-    mac.setSelection({ allChats: true, chatIds: [] });
-    mac.collect(NOW);
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    await mac.collect(NOW);
     expect(mac.health()).toEqual([]);
 
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${paths.dbPath}${suffix}`, { force: true });
     buildFixture({ dropColumns: [{ table: 'ZWACHATSESSION', column: 'ZSESSIONTYPE' }] });
-    mac.collect(NOW + 60_000);
+    await mac.collect(NOW + 60_000);
     const [row, ...more] = mac.health();
     expect(more).toEqual([]);
     expect(row).toMatchObject({
-      id: 'connector:whatsapp', category: 'connector', state: 'broken',
+      id: 'connector:whatsapp', category: 'connector', state: 'broken', detail: 'schema_mismatch',
       lastCheckedAt: new Date(NOW + 60_000).toISOString(), lastSuccessAt: new Date(NOW).toISOString(),
     });
-    expect(row.summary).not.toMatch(/ZWACHAT|Missing/);
+    expect(JSON.stringify(row)).not.toMatch(/ZWACHAT/);
 
     // Without a chosen chat there is nothing that could be read, so nothing is wrong either.
-    mac.setSelection({ allChats: false, chatIds: [] });
+    await mac.setSelection({ allChats: false, chatIds: [] });
     expect(mac.health()).toEqual([]);
-    mac.setSelection({ allChats: true, chatIds: [] });
-    mac.disconnect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    await mac.disconnect();
     expect(mac.health()).toEqual([]);
   });
 });
@@ -546,11 +652,11 @@ describe('WhatsApp routes', () => {
     running = undefined;
   });
 
-  async function start(platform: NodeJS.Platform) {
+  async function start(platform: NodeJS.Platform, options: WhatsAppMacOptions = {}) {
     running = await createApp({
       dbPath: ':memory:', disableTimer: true, webDistDir: path.join(dir, 'no-web'),
       configOverride: makeConfig(), onboardingAutoStart: false,
-      whatsapp: { platform, paths, env: {}, executablePath: '/opt/node/bin/node' },
+      whatsapp: { platform, paths, macos, ...options },
     });
     return running.app;
   }
@@ -592,6 +698,52 @@ describe('WhatsApp routes', () => {
     expect(off.json()).toMatchObject({ state: 'not_connected' });
     const after = (await app.inject({ method: 'GET', url: '/api/snapshot' })).json() as { comms: CommsItem[] };
     expect(after.comms.filter((item) => item.conversationKey?.startsWith('whatsapp-mac:'))).toEqual([]);
+  });
+
+  it('opens the file again right away only for a check the user pressed for', async () => {
+    buildFixture();
+    // The user presses Don't Allow after a moment.
+    const open = vi.fn(async () => {
+      await vi.advanceTimersByTimeAsync(1_200);
+      throw Object.assign(new Error('Operation not permitted'), { code: 'EPERM' });
+    });
+    const app = await start('darwin', { open });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const get = async (url: string) => (await app.inject({ method: 'GET', url })).json();
+      expect((await app.inject({ method: 'POST', url: '/api/whatsapp/connect' })).json()).toMatchObject({ state: 'needs_full_disk_access' });
+      expect(await get('/api/whatsapp/chats')).toMatchObject({ status: { state: 'needs_full_disk_access' }, chats: [] });
+      expect(await get('/api/whatsapp')).toMatchObject({ state: 'needs_full_disk_access', fullDiskAccess: TERMINAL });
+      expect(open).toHaveBeenCalledTimes(1);
+      await get('/api/whatsapp?now=1');
+      await get('/api/whatsapp/chats?now=1');
+      expect(open).toHaveBeenCalledTimes(3);
+      expect((await app.inject({ method: 'GET', url: '/api/whatsapp?now=soon' })).statusCode).toBe(400);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('syncs everything else while macOS holds the file', async () => {
+    buildFixture();
+    const app = await start('darwin', { open: () => new Promise(() => {}) });
+    await app.inject({ method: 'POST', url: '/api/whatsapp/connect' });
+    await app.inject({ method: 'PUT', url: '/api/whatsapp/selection', payload: { allChats: true, chatIds: [] } });
+    expect((await app.inject({ method: 'POST', url: '/api/sync' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/whatsapp' })).json()).toMatchObject({ state: 'asking' });
+  });
+
+  it('takes a choice of tens of thousands of chats', async () => {
+    buildFixture();
+    const app = await start('darwin');
+    await app.inject({ method: 'POST', url: '/api/whatsapp/connect' });
+    const chatIds = Array.from({ length: 50_000 }, (_, index) => `1203630${String(index).padStart(11, '0')}@g.us`);
+    const choose = (ids: string[]) =>
+      app.inject({ method: 'PUT', url: '/api/whatsapp/selection', payload: { allChats: false, chatIds: ids } });
+    const saved = await choose(chatIds);
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().selection.chatIds).toHaveLength(50_000);
+    expect((await choose([...chatIds, PERSON])).statusCode).toBe(400);
   });
 
   it('lets only the person who sent media withdraw it in a group', () => {

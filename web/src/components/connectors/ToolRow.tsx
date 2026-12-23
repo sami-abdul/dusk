@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, type KeyboardEvent, type ReactNode, type R
 import type { ConnectorSetupService } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { ConnectPanel } from './ConnectPanel';
-import { ServiceLogo } from './service-logos';
+import { ToolLogo } from '../logos/Logo';
 import { disconnectWords, panelMethods, toolWords, type ToolWords } from './tool-words';
 import './tool-rows.css';
 import type { ToolRowState, Tools } from './useTools';
@@ -28,7 +28,7 @@ export function ToolRow({
   return (
     <li ref={rowRef} tabIndex={-1} className="onb-svc" data-onb-service={id} data-status={status} data-state={state} onKeyDown={onKeyDown}>
       <div className="onb-svc-row">
-        <ServiceLogo id={id} name={name} />
+        <ToolLogo id={id} name={name} />
         <div className="onb-svc-text">
           <span className="tool-name">
             <strong>{name}</strong>
@@ -93,7 +93,7 @@ export function ServiceRow({
     if (event.key !== 'Escape' || (!panelOpen && !asking)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (asking) return tools.ask(null);
+    if (asking) return row.busy ? undefined : tools.ask(null);
     tools.toggle(id);
     openerRef.current?.focus();
   };
@@ -160,7 +160,7 @@ export function ServiceRow({
           {asking && (
             <div className="tool-ask" role="group" aria-labelledby={questionId} data-onb-asking={id}>
               <p id={questionId}>{disconnectWords(service)}</p>
-              <button ref={keepRef} type="button" className="onb-btn" data-size="xs" data-onb-keep={id} onClick={() => tools.ask(null)}>
+              <button ref={keepRef} type="button" className="onb-btn" data-size="xs" data-onb-keep={id} aria-disabled={row.busy || undefined} onClick={() => !row.busy && tools.ask(null)}>
                 Keep it
               </button>
               <button type="button" className="onb-btn" data-size="xs" data-variant="warn" data-onb-disconnect-now={id} aria-disabled={row.busy || undefined} onClick={() => void tools.disconnect(service)}>

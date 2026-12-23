@@ -25,7 +25,6 @@ export type {
   MaintenanceConsent,
   MaintenanceModelCandidate,
   MaintenanceModelConfig,
-  MobilePairSession,
   OnboardingPreferences,
   OnboardingPreferencesPatch,
   OnboardingStateDto,
@@ -45,7 +44,7 @@ const STEP_CRUMBS: Record<OnboardingStepId, string> = {
   import: 'Import threads',
   tidying: 'Tidying plan',
   connectors: 'Connectors',
-  alerts: 'Alerts and mobile',
+  alerts: 'Alerts and phone',
 };
 
 /** The screens in order, each with the label the header shows. */

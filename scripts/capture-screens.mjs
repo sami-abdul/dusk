@@ -9,6 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { storeCommsPeople } from './lib/comms-fixture.mjs';
 import { bootSyntheticApp, connectPlans, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
 
 function readArg(name, fallback) {
@@ -77,15 +78,33 @@ async function main() {
     await shot('artifacts-light');
     await cdp.setViewport({ width: 1440, height: 900, scale: 2 });
 
-    // Comms: the default tab holds exactly the people who are waiting
-    await cdp.click('[data-nav="comms"]', 'Comms nav');
-    await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length >= 1`, 'comms rows');
-    await cdp.evalJs(`(() => {
-      const rows = Array.from(document.querySelectorAll('[data-comms-row]'));
-      (rows.find((row) => (row.textContent || '').includes('Contact A')) ?? rows[0])?.click();
-    })()`);
-    await cdp.waitFor(`document.querySelectorAll('[data-comms-detail] [data-chat-row]').length >= 2`, 'comms bubbles');
-    await shot('comms-light');
+    // Comms with its own people, in the three forms of the screen: three columns, two with the panel
+    // over them, and one at a time on a phone
+    for (const { id } of synthetic.store.listComms()) synthetic.store.updateCommsState(id, 'archived');
+    storeCommsPeople(synthetic.store, Date.now());
+    for (const [name, size] of [
+      ['comms', { width: 1440, height: 900, scale: 2 }],
+      ['comms-folded', { width: 1100, height: 760, scale: 2 }],
+      ['mobile-comms', { width: 390, height: 844, scale: 2, mobile: true }],
+    ]) {
+      await cdp.setViewport(size);
+      for (const theme of ['light', 'dark']) {
+        await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
+        await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length >= 5`, 'comms rows');
+        await setTheme(theme === 'dark');
+        if (size.mobile) await shot(`${name}-people-${theme}`);
+        await cdp.evalJs(`[...document.querySelectorAll('[data-comms-row]')].find((row) => row.textContent.includes('Dana Reyes')).click()`);
+        await cdp.waitFor(`document.querySelectorAll('[data-comms-detail] [data-chat-row]').length >= 2`, 'comms bubbles');
+        await shot(`${name}-${theme}`);
+        if (name === 'comms') continue;
+        await cdp.click('[data-open-about]', 'the panel');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-about-layer] [data-about-state="ready"]'))`, 'the panel');
+        await shot(`${name}-about-${theme}`);
+      }
+    }
+    await cdp.setViewport({ width: 1440, height: 900, scale: 2 });
+    await browser.navigate(synthetic.baseUrl);
+    await setTheme(false);
 
     await cdp.click('[data-nav="workstreams"]', 'Workstreams nav');
     await cdp.waitFor(`document.querySelector('[data-workstream-title]')`, 'workstreams');
@@ -116,7 +135,8 @@ async function main() {
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
     await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '5'`, 'setup step 5');
-    // The scan runs by itself. The picture holds what it found.
+    // The scan waits for a yes. The picture holds what it found.
+    await cdp.click('[data-onb-run-check]', 'look for tools');
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');
     await shot('setup-tools-light');
     await cdp.click('[data-onb-close]', 'close the replay');

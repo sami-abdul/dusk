@@ -1,8 +1,8 @@
 ## REMOVED Requirements
 
 ### Requirement: Machine Check the User Starts
-**Reason**: The check waited for a press and asked T3 for a list that T3 never gives to Dusk.
-**Migration**: "Scan for Tools on This Computer" replaces it. The scan runs when the tools step or Settings, Connectors opens, and keeps the same limits on what is read and kept.
+**Reason**: The check asked for a press each time and asked T3 for a list that T3 never gives to Dusk.
+**Migration**: "Scan for Tools on This Computer" replaces it. The scan asks once and then runs when the tools step or Settings, Connectors opens. It keeps the same limits on what is read and kept.
 
 ## MODIFIED Requirements
 
@@ -41,14 +41,37 @@ Each service SHALL offer, in this order, the ways it can be connected on this ho
 - **WHEN** the user disconnects a service connected by key or by the GitHub CLI
 - **THEN** the stored key is wiped, nothing is sent to the provider, and the GitHub CLI's own sign-in is left as it was
 
+### Requirement: Health of Key and CLI Connections
+Health checks and sign-in alerts SHALL cover services connected by key, by the GitHub CLI and by settings file. A refused key, a signed-out GitHub CLI or a GitHub CLI sign-in that GitHub refuses SHALL raise the same single sign-in alert in Needs You as an expired OAuth session. The check of the GitHub CLI SHALL ask GitHub with the account Dusk reads with.
+
+#### Scenario: GitHub CLI signed out
+- **WHEN** GitHub was connected through the GitHub CLI, and the CLI is signed out or GitHub refuses its token
+- **THEN** one sign-in alert for GitHub appears in Needs You
+
+#### Scenario: The connection is checked
+- **WHEN** the person has the connection checked after one of the two happened
+- **THEN** the alert says which of them it was and what to do
+
+#### Scenario: GitHub cannot be asked
+- **WHEN** that check cannot reach GitHub, or the CLI cannot read its own token
+- **THEN** no alert appears and the connection stays as it was
+
 ## ADDED Requirements
 
 ### Requirement: Scan for Tools on This Computer
-Dusk SHALL look for tools on the computer it runs on when the person opens the tools step or Settings, Connectors, unless it looked in the last five minutes, and when the person presses "Scan again". It SHALL NOT scan at start-up, in the background or from another screen. The screen SHALL say what the scan reads. The scan SHALL read only the GitHub CLI's sign-in status and the MCP settings files of Claude Code, Codex, Cursor and Claude Desktop at fixed paths. It SHALL NOT ask T3 which tools the agents use, list folders or open any other file. It SHALL keep only names, account logins and the service each entry points at, SHALL NOT read the GitHub CLI's token, and SHALL NOT read, keep, return or log any value from an entry's environment, headers or secret-looking arguments. The result SHALL be kept in memory only.
+Dusk SHALL look for tools on the computer it runs on only after the person said yes. The tools step and Settings, Connectors SHALL ask with one button and one line that says what the scan looks at and that nothing leaves the computer. Dusk SHALL keep the yes across restarts and SHALL NOT ask again. After the yes, the scan SHALL run when the person opens the tools step or Settings, Connectors, unless Dusk looked in the last five minutes, and when the person presses "Scan again". It SHALL NOT scan at start-up, in the background or from another screen. The scan SHALL read only the account the GitHub CLI's own settings name and the MCP settings files of Claude Code, Codex, Cursor and Claude Desktop at fixed paths. It SHALL send nothing to any service, SHALL NOT ask T3 which tools the agents use, and SHALL NOT list folders or open any other file. It SHALL keep only names, account logins and the service each entry points at, SHALL NOT read the GitHub CLI's token, and SHALL NOT read, keep, return or log any value from an entry's environment, headers or secret-looking arguments. What it found SHALL be kept in memory only.
 
-#### Scenario: The step opens
-- **WHEN** the person opens the tools step for the first time
-- **THEN** the scan runs without a press, and the step says what it reads and then which tools it found by name
+#### Scenario: Before the yes
+- **WHEN** the person opens the tools step and never said yes to the scan
+- **THEN** the list of tools shows, the step asks with one button and says what Dusk would look at, no file of another app is opened, and the GitHub CLI is not run
+
+#### Scenario: The yes
+- **WHEN** the person presses the button
+- **THEN** the scan runs, and what it found shows by name next to the list and in the rows, with nothing more to confirm
+
+#### Scenario: After the yes
+- **WHEN** the person opens the tools step or Settings, Connectors later, also after Dusk restarted
+- **THEN** the scan runs by itself, and nothing asks again
 
 #### Scenario: Scan again
 - **WHEN** the person presses "Scan again"
@@ -58,8 +81,8 @@ Dusk SHALL look for tools on the computer it runs on when the person opens the t
 - **WHEN** Dusk starts and nobody opens the tools step or Settings, Connectors
 - **THEN** no file of another app is opened and the GitHub CLI is not run for the scan
 
-#### Scenario: Request without the scan flag
-- **WHEN** the scan is requested without the flag the page sends
+#### Scenario: Request before the yes
+- **WHEN** the scan is requested without the person's yes, and none is stored
 - **THEN** it is refused and nothing is read
 
 #### Scenario: MCP entry with a token
@@ -67,8 +90,12 @@ Dusk SHALL look for tools on the computer it runs on when the person opens the t
 - **THEN** the finding says the app uses Linear, and the token appears nowhere in the response, the logs or the database
 
 #### Scenario: GitHub CLI signed in
-- **WHEN** `gh auth status` shows a login
-- **THEN** the finding holds that login and no token
+- **WHEN** the GitHub CLI's settings name a login for github.com
+- **THEN** the finding holds that login and no token, and GitHub was not asked
+
+#### Scenario: GitHub CLI with a token from the environment
+- **WHEN** the GitHub CLI takes its token from `GH_TOKEN` or `GITHUB_TOKEN`
+- **THEN** the finding says that it is signed in with a token, and the row names the account once it is connected
 
 #### Scenario: Something could not be read
 - **WHEN** the GitHub CLI does not answer or an app's settings file is not valid
@@ -114,8 +141,12 @@ Every listed tool SHALL be in exactly one state, with its own words and one main
 - **THEN** the row asks once, and only a second press disconnects
 
 #### Scenario: One press that fails
-- **WHEN** the GitHub CLI signed out after the scan and the person presses "Use this sign-in"
-- **THEN** the row says so, and stops offering the sign-in that is gone
+- **WHEN** the GitHub CLI signed out after the scan, or GitHub no longer takes its sign-in, and the person presses "Use this sign-in"
+- **THEN** the row says so and what to do, and stops offering that sign-in until the person presses "Scan again", signs the GitHub CLI in to another account, or starts Dusk again
+
+#### Scenario: GitHub cannot be reached
+- **WHEN** the person presses "Use this sign-in" with no internet connection, or the GitHub CLI cannot read its own token, as with a locked keychain
+- **THEN** the row says that GitHub could not check the sign-in, goes on offering it, and nothing says that it was refused
 
 ### Requirement: What Came In After Connecting
 Connecting a tool SHALL start a read of it at once. Until a read that began after the connect has stored its items, the row SHALL say that Dusk is reading. Then it SHALL say how much waits on the person there, counted from what the inbox holds, or that nothing waits. A read that failed SHALL say so and SHALL NOT show a count.
@@ -137,11 +168,19 @@ Connecting a tool SHALL start a read of it at once. Until a read that began afte
 - **THEN** the row still says that Dusk is reading
 
 ### Requirement: Real Logo for Every Tool and Plan
-Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog falls back to letters.
+Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve.
 
 #### Scenario: A tool is added without a logo
 - **WHEN** a new tool enters the catalog and has no mark
 - **THEN** the test names it and fails
+
+#### Scenario: Picking a plan
+- **WHEN** the person opens the plan and model list and one plan is signed out
+- **THEN** every plan shows its logo and its full name, and the one that is signed out says so
+
+#### Scenario: Two plans of one company in a narrow reply box
+- **WHEN** a thread runs on the plan "Claude Work", there is also a plan "Claude Home", and the reply box is narrow
+- **THEN** the button of the plan shows the mark and "Work"
 
 ### Requirement: Outlook Is Its Own Tool
 Outlook SHALL have its own name and logo, and Zoho Mail SHALL NOT be offered until Dusk can read it. Connections, routes, dismissed hints, rules, messages and cards stored under the former shared entry SHALL keep working as Outlook.
@@ -149,3 +188,7 @@ Outlook SHALL have its own name and logo, and Zoho Mail SHALL NOT be offered unt
 #### Scenario: An older connection
 - **WHEN** an install holds a Microsoft connection made as "Outlook / Zoho Mail"
 - **THEN** after the upgrade it shows as Outlook, still connected, and its messages are read and answered as before
+
+#### Scenario: A sign-in card from before the change of name
+- **WHEN** the person was done with the card that asks to sign in to "Outlook / Zoho Mail", or gave it a priority
+- **THEN** the card stays done and keeps that priority after the update, under the name Outlook

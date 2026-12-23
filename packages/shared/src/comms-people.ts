@@ -41,10 +41,14 @@ export interface CommsRow {
   group: string | null;
   /** A direct message channel that files one conversation per message. */
   directChat: string | null;
+  /** The same for every row of one chat or one mail thread. */
+  chatKey: string;
   /** Null for a draft that was replaced or dropped: it belongs to a person but is not listed. */
   conversation: CommsPersonConversation | null;
   /** When something last happened in it, for sorting. */
   time: number;
+  /** When a draft was written. It answers nothing that came later. */
+  writtenAt: number | null;
   lastLine: CommsLastLine | null;
   waitingSince: string | null;
 }
@@ -145,6 +149,8 @@ const ownName = (name: string) =>
 
 /** The name in one spelling, or null when it is not one person's full name: two words or more. */
 export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+  // WhatsApp's mark for a name people gave themselves. Anyone can call themselves Dana Reyes.
+  if (name.trimStart().startsWith('~')) return null;
   const own = ownName(name);
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
@@ -321,6 +327,8 @@ export function readCommsRow(
     addresses: group ? [] : addressesOf(item, channelGroup),
     group,
     directChat,
+    // A linked mail account files every mail by itself, and names its thread
+    chatKey: directChat ?? (channelGroup !== 'Slack' && item.linkedReply && item.conversationKey ? item.conversationKey : item.id),
     conversation: isDraft && item.state === 'archived' ? null : {
       itemId: item.id,
       kind,
@@ -331,9 +339,11 @@ export function readCommsRow(
       lastActivityAt: at,
       next,
       canSend: commsSendWay(item),
+      ...(item.state === 'archived' ? { archived: true as const } : {}),
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),
     time: Date.parse(at) || 0,
+    writtenAt: isDraft ? Date.parse(item.createdAt) || 0 : null,
     waitingSince: next === 'them' ? at : waits,
   };
 }
@@ -403,13 +413,31 @@ function joinRows(rows: readonly CommsRow[]): number[] {
 /** How well a row's name says who this is: a full name, then any name, then an address or a number. */
 const nameRank = (row: CommsRow) => (row.fullName ? 2 : row.nameWords.length > 0 ? 1 : 0);
 
+type Listed = CommsRow & { conversation: CommsPersonConversation };
+
+/**
+ * A chat is answered once a draft that was written after its last message was sent: the log shows the
+ * answer only later. With two chats on that channel nothing says which one it answers, so both go on
+ * waiting.
+ */
+function withSentDrafts(rows: readonly Listed[]): Listed[] {
+  const placeOf = ({ channelGroup, conversation }: Listed) => (channelGroup === 'Other' ? conversation.channel : channelGroup);
+  return rows.map((row) => {
+    if (row.kind !== 'chat' || row.conversation.next !== 'you') return row;
+    const near = rows.filter((other) => placeOf(other) === placeOf(row));
+    const sent = near.find((other) => other.kind === 'draft' && other.conversation.next === 'them' && (other.writtenAt ?? 0) > row.time);
+    const chats = new Set(near.filter((other) => other.kind === 'chat').map((other) => other.chatKey));
+    if (!sent || chats.size > 1) return row;
+    return { ...row, waitingSince: sent.waitingSince, conversation: { ...row.conversation, next: 'them' } };
+  });
+}
+
 /** The person a set of rows makes, or null when none of them is listed. */
 function toPerson(rows: readonly CommsRow[]): CommsPerson | null {
-  type Listed = CommsRow & { conversation: CommsPersonConversation };
   const listed = rows.filter((row): row is Listed => row.conversation !== null).sort((a, b) => b.time - a.time);
   // Of the drafts already sent, the newest on each channel is news. The rest is history of the thread.
   const sentOn = new Set<string>();
-  const shown = listed.filter(({ conversation }) => {
+  const shown = withSentDrafts(listed).filter(({ conversation }) => {
     if (conversation.kind !== 'draft' || conversation.next === 'draft') return true;
     if (sentOn.has(conversation.channelGroup)) return false;
     sentOn.add(conversation.channelGroup);

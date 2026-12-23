@@ -37,11 +37,14 @@ describe('what a card stands for', () => {
     expect(fitPick(claude, { ...claudePick, effort: 'high' })).toEqual(claudePick);
     expect(fitPick(codex, { ...codexPick, model: 'retired-model' })).toBeNull();
     expect(fitPick(codex, claudePick)).toBeNull();
+    // Without a level, the plan's own program decides. That is a choice too, and stays one.
+    expect(fitPick(codex, { ...codexPick, effort: null })).toEqual({ ...codexPick, effort: null });
   });
 
   it('names the model and its level in words', () => {
     expect(pickModelText(codex, codexPick)).toBe('Model Mini · Low effort');
     expect(pickModelText(claude, claudePick)).toBe('Small Model');
+    expect(pickModelText(codex, { ...codexPick, effort: null })).toBe('Model Mini · Default effort');
     expect(pickModelText(codex, { ...codexPick, model: 'other', effort: 'odd' })).toBe('other · odd effort');
   });
 });

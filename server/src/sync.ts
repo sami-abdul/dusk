@@ -56,6 +56,7 @@ import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
+import { linkedSource } from './t3-host/linked-source.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
   ActiveRunInfo,
@@ -117,8 +118,8 @@ const T3_DURING_ACCOUNTS_MS = 2000;
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
-  /** Paired machines' open asks, as cards that may alert the operator like stored ones. */
-  environmentPushCards?: () => InboxCard[];
+  /** Whether a card is on the list now. One of a paired machine that is turned off is not, and does not alert. */
+  environmentShows?: (card: InboxCard) => boolean;
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
   /** How T3 and each machine in Connections stand now. */
@@ -277,10 +278,7 @@ export class SyncEngine {
     };
   }
 
-  /**
-   * Sends alerts for cards held outside the card store, such as a paired machine's asks, through the
-   * same filter as stored cards: a hidden context stays quiet.
-   */
+  /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their context is hidden. */
   notifyCards(cards: readonly InboxCard[]): void {
     const allowed = cards.filter(this.contexts.pushFilter());
     if (allowed.length === 0) return;
@@ -296,12 +294,12 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    let stored = this.store.listCards('open').filter(filter).filter(only);
+    let stored = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true).filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
-    // only after T3 is read again.
+    // only after T3 is read again. A paired link keeps its cards itself, from what T3 sends it.
     if (decidedOnKeptReads && t3HistoryAvailable(this.config)) {
-      const held = stored.filter((card) => card.threadId && (this.push.wouldNotify?.(card) ?? true));
+      const held = stored.filter((card) => card.threadId && !linkedSource(card) && (this.push.wouldNotify?.(card) ?? true));
       if (held.length > 0) {
         const heldIds = new Set(held.map((card) => card.id));
         stored = stored.filter((card) => !heldIds.has(card.id));
@@ -320,15 +318,9 @@ export class SyncEngine {
         }
       }
     }
-    const openPushCandidates = [
-      ...stored,
-      // Paired machines' asks wait in their own table, read from their own stream, not from kept
-      // answers. They alert through the same filter.
-      ...(this.environmentPushCards?.() ?? []).filter(filter).filter(only),
-    ];
-    if (openPushCandidates.length === 0) return;
+    if (stored.length === 0) return;
     const pushBatch = Promise.allSettled(
-      openPushCandidates.map((card) =>
+      stored.map((card) =>
         Promise.race([
           this.checkThenNotify(card),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
@@ -339,13 +331,15 @@ export class SyncEngine {
   }
 
   /**
-   * Pushes a due alert for a card from this device's T3 only after one read by ID shows its thread
+   * Pushes a due alert for a card the history reader keeps only after one read by ID shows its thread
    * under an allowed title and, for a request card, the request still active. Anything else holds it,
    * and it goes on a later sync if it is still due.
    */
   private async checkThenNotify(card: InboxCard): Promise<boolean> {
-    const local = card.threadId && !card.threadId.startsWith('@') && t3HistoryAvailable(this.config);
+    const local = card.threadId && !linkedSource(card) && t3HistoryAvailable(this.config);
     if (local && (this.push.wouldNotify?.(card) ?? true)) {
+      // First, because Tailscale can take seconds to answer, and the read below is the last word on the card.
+      await this.push.recheck?.();
       const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
       const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId }).catch(() => 'unreadable' as const);
       if (now !== 'due') return false;
@@ -605,6 +599,8 @@ export class SyncEngine {
         !c.threadId ||
         !c.askMessageId ||
         c.metadata.t3RuntimeRequest ||
+        // The paired link may have filed it after this pass read the thread, and closes it itself.
+        linkedSource(c) ||
         this.settledDuringSync.has(c.threadId)
       ) {
         continue;
@@ -685,7 +681,8 @@ export class SyncEngine {
 
     const openByThread = new Map<string, InboxCard[]>();
     for (const c of this.store.listCards('open')) {
-      if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
+      // A parked card opens again by this reader's list of threads, which has none of another machine.
+      if (!c.threadId || c.threadId.startsWith('@') || c.metadata.t3RuntimeRequest) continue;
       const arr = openByThread.get(c.threadId) ?? [];
       arr.push(c);
       openByThread.set(c.threadId, arr);
@@ -1007,7 +1004,8 @@ export class SyncEngine {
     for (const id of this.settledDuringSync) this.activeRunsByThread.delete(id);
     const openByThread = new Map<string, InboxCard[]>();
     for (const c of this.store.listCards('open')) {
-      if (!c.threadId) continue;
+      // Another machine's thread is listed from its own link, never as one of this computer's.
+      if (!c.threadId || c.threadId.startsWith('@')) continue;
       const arr = openByThread.get(c.threadId) ?? [];
       arr.push(c);
       openByThread.set(c.threadId, arr);
@@ -1665,7 +1663,7 @@ export class SyncEngine {
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
-    const whatsappComms = this.whatsapp?.collect().items ?? [];
+    const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
     const extraHealth: HealthCheck[] = [];
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
     const nowIso = new Date().toISOString();
@@ -2246,7 +2244,7 @@ export class SyncEngine {
       recentAudit,
       pushStatus: {
         enabled: Boolean(this.push.getPublicKey()),
-        subscriptionCount: this.store.listPushSubscriptions().length,
+        subscriptionCount: this.push.deviceCount ?? 0,
         vapidPublicKey: this.push.getPublicKey(),
         quietHoursPkt: this.config.quietHoursPkt,
       },

@@ -4,8 +4,9 @@ import {
   type T3Health, type T3Plans, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import { formatLocalTime, localDateOffset } from '@/lib/api';
-import type { SettingsSectionId } from '@/lib/location-links';
+import { WHATSAPP_MAC_STATES } from '@dusk/shared/whatsapp';
 import { planRoom, roomAgain } from '../tidying/plans';
+import { hasPicks, onDuskMac, rowWords, stateWords } from '../whatsapp/whatsapp-words';
 
 /**
  * What Health and the strip over the other pages say. The rows in the state keep the texts the server
@@ -17,15 +18,18 @@ const { name } = BRAND;
 /** `ok` is only for a state that was read and is good. */
 export type HealthTone = 'ok' | 'high' | 'neutral';
 
+/** The part of Settings where something is fixed. */
+export type FixPlace = 'connections' | 'connectors';
+
 /** One thing that needs a look, with the one place where it is fixed, when there is one. */
 export interface HealthEntry {
   id: string;
   tone: 'urgent' | 'high';
-  /** What stands before the title: a tool's logo, or an icon. */
-  picture: { tool: string; name: string } | { icon: 't3' | 'machine' | 'account' };
+  /** What stands before the title: a tool's logo, the icon of the machine as in its row, or another icon. */
+  picture: { tool: string; name: string } | { machine: MachineHealth['kind'] } | { icon: 't3' | 'account' };
   title: string;
   line: string;
-  fix: { text: string; to: Exclude<SettingsSectionId, 'general'> } | null;
+  fix: { text: string; to: FixPlace } | null;
 }
 
 type Words = Pick<HealthEntry, 'title' | 'line'> & { fix?: HealthEntry['fix'] };
@@ -78,10 +82,12 @@ function checkWords(check: HealthCheck): Words {
         title: 'Your tools could not be read', line: `${name} could not open their saved sign-ins. The cards you have stay.`,
         fix: { text: 'Open your tools', to: 'connectors' },
       };
-    case 'connector:whatsapp':
-      return broken
-        ? { title: 'Your WhatsApp chats cannot be read', line: check.summary, fix: { text: 'Open your tools', to: 'connectors' } }
-        : { title: 'WhatsApp could not be read just now', line: again };
+    case 'connector:whatsapp': {
+      // The words of its own panel, which says the rest.
+      const state = WHATSAPP_MAC_STATES.find((known) => known === check.detail) ?? 'unreadable';
+      const { title, lines } = stateWords({ state, selection: { allChats: true, chatIds: [] } }, onDuskMac());
+      return { title, line: lines[0], fix: broken ? { text: 'See what to do', to: 'connectors' } : null };
+    }
     case 'connector:whatsapp-bridge':
       return {
         title: 'No new WhatsApp messages for a while',
@@ -122,7 +128,7 @@ export function healthEntries(summary: ActionableHealthSummary): HealthEntry[] {
   return [
     ...summary.t3Faults.map((fault): HealthEntry => ({
       id: 'machine' in fault ? `machine:${fault.machine.id}` : `t3:${fault.kind}`, tone: 'urgent',
-      picture: { icon: fault.kind === 'sign_in' ? 'machine' : 't3' }, fix: null, ...t3Words(fault),
+      picture: fault.kind === 'sign_in' ? { machine: fault.machine.kind } : { icon: 't3' }, fix: null, ...t3Words(fault),
     })),
     ...summary.reauthChecks.map((row) => check(row, 'urgent')),
     ...summary.signedOutSubscriptions.map((sub): HealthEntry => ({
@@ -153,25 +159,33 @@ export function agoWords(iso: string, nowMs = Date.now()): string | null {
 const list = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const connected = (machine: MachineHealth) => machine.status === 'online' || machine.status === 'compatibility';
 
-/** On how many machines T3 is connected, and which ones are away. Machines turned off do not count. */
-export function machinesLine({ machines }: T3Health): string {
-  const on = machines.filter((machine) => machine.status !== 'disabled');
-  const away = on.filter((machine) => !connected(machine)).map((machine) => machine.name);
-  if (on.length === 0) return `${name} reads T3 through its history.`;
-  if (away.length > 0) {
-    const who = away.length > 3 ? `The other ${away.length}` : list(away);
-    return `T3 is connected on ${on.length - away.length} of ${on.length} machines. ${who} ${away.length === 1 ? 'is' : 'are'} offline.`;
-  }
-  return on.length === 1 ? `T3 on ${on[0].name} is connected.` : `T3 is connected on ${on.length === 2 ? 'both' : `all ${on.length}`} machines.`;
-}
-
 export interface HealthHeadline {
   kind: 'lost' | 'connecting' | 'offline' | 'stale' | 'ok';
   title: string;
   line: string;
 }
 
-/** The page does not hear the server: from when its facts are, and whether that lasts already. */
+/** The headline while T3 is connected and nothing needs a look. Machines that were turned off are not missed. */
+function machinesHeadline({ machines }: T3Health): HealthHeadline {
+  const on = machines.filter((machine) => machine.status !== 'disabled');
+  const away = on.filter((machine) => !connected(machine));
+  const gone = away.filter((machine) => machine.silent).map((machine) => machine.name);
+  if (gone.length > 0) {
+    const [it, is] = gone.length === 1 ? ['it', 'it is'] : ['them', 'they are'];
+    return {
+      kind: 'offline', title: `${gone.length > 3 ? `${gone.length} machines` : list(gone)} ${gone.length === 1 ? 'is' : 'are'} offline`,
+      line: `Nothing new comes in from ${it} until ${is} back. Everything else works.`,
+    };
+  }
+  if (away.length > 0) {
+    const who = away.length > 3 ? `${away.length} machines` : list(away.map((machine) => machine.name));
+    return { kind: 'connecting', title: `Connecting to ${who}`, line: 'Everything else works.' };
+  }
+  const where = on.length === 1 ? `T3 on ${on[0].name} is connected.` : `T3 is connected on ${on.length === 2 ? 'both' : `all ${on.length}`} machines.`;
+  return { kind: 'ok', title: 'Everything works', line: on.length === 0 ? `${name} reads T3 through its history.` : where };
+}
+
+/** The page does not hear the server: from when its facts are, and whether the server is away for more than a moment. */
 export interface LostContact {
   since: number;
   long: boolean;
@@ -179,8 +193,8 @@ export interface LostContact {
 
 /**
  * How things stand, in one sentence. Null while something needs a look, because the list says it then.
- * That everything works is said only when T3 is connected, the page hears the server and the last
- * check is recent.
+ * That everything works is said only when T3 is connected on every machine, the page hears the
+ * server and the last check is recent.
  */
 export function healthHeadline({ t3, entries, lost, syncedAt, stale, nowMs = Date.now() }: {
   t3: T3Health | undefined;
@@ -207,7 +221,7 @@ export function healthHeadline({ t3, entries, lost, syncedAt, stale, nowMs = Dat
   if (stale) {
     return { kind: 'stale', title: `Last checked ${agoWords(syncedAt, nowMs) ?? 'a while ago'}`, line: 'What you see may be out of date. Press Check now.' };
   }
-  return { kind: 'ok', title: 'Everything works', line: machinesLine(t3) };
+  return machinesHeadline(t3);
 }
 
 /** How a machine, a tool or a plan stands, for its row. */
@@ -254,11 +268,10 @@ export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAp
     if (!intake && service.status === 'error') return row('Does not answer', 'high', 'The last check of this account did not work.');
     return row('Connected', 'ok', intake?.line ?? service.blurb);
   });
-  const chats = whatsapp?.connected ? whatsapp.selection : null;
-  if (whatsapp && chats && (chats.allChats || chats.chatIds.length > 0)) {
-    const which = chats.allChats ? 'All your chats' : chats.chatIds.length === 1 ? 'The chat you chose' : `The ${chats.chatIds.length} chats you chose`;
-    const ready = whatsapp.state === 'ready';
-    rows.push({ id: 'whatsapp', name: 'WhatsApp', state: ready ? 'Connected' : 'Cannot be read', tone: ready ? 'ok' : 'high', line: ready ? which : null });
+  if (whatsapp?.connected && hasPicks(whatsapp.selection)) {
+    const { state, line } = rowWords(whatsapp, onDuskMac(), null);
+    const read = state === 'connected';
+    rows.push({ id: 'whatsapp', name: 'WhatsApp', state: read ? 'Connected' : 'Cannot be read', tone: read ? 'ok' : 'high', line });
   }
   return rows;
 }
@@ -267,8 +280,6 @@ export interface HealthPlan extends StateWords {
   id: string;
   name: string;
   driver: string;
-  badge: string;
-  color: string | null;
 }
 
 /**
@@ -281,7 +292,7 @@ export function planRows({ plans, live }: T3Plans, nowMs = Date.now()): HealthPl
     const room = planRoom(plan);
     const out = plan.quota.exhausted && room.tone === 'none';
     return {
-      id: plan.providerInstanceId, name: plan.displayName, driver: plan.driver, badge: plan.shortBadge, color: plan.accentColor,
+      id: plan.providerInstanceId, name: plan.displayName, driver: plan.driver,
       state: room.text, tone: out || room.tone === 'low' ? 'high' : room.tone === 'ok' && live ? 'ok' : 'neutral', line: roomAgain(plan, nowMs),
     };
   });

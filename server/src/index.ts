@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { linkedSource } from './t3-host/linked-source.js';
 import { replyIds } from './t3-host/reply-ids.js';
 import { HostError } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -39,7 +40,8 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
-import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import type { MacOs } from './adapters/macos.js';
+import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
 import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
@@ -82,7 +84,7 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { MaintenancePlanner } from './services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -99,8 +101,9 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
+import { OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleMatchesCard } from './services/preferences.js';
+import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
@@ -132,11 +135,14 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
+import type { AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
-import { readBuildId } from './build-info.js';
+import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
+import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
+import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
@@ -615,17 +621,12 @@ export async function createApp(opts?: {
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
-    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles' | 'computer'>;
+    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'computer'>;
     /** Whether a connect starts a sync. On with the timer. Tests that fake every outside service turn it on. */
     syncOnConnect?: boolean;
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
-  whatsapp?: {
-    platform?: NodeJS.Platform;
-    paths?: WhatsAppMacPaths;
-    env?: NodeJS.ProcessEnv;
-    executablePath?: string;
-  };
+  whatsapp?: WhatsAppMacOptions & { macos?: MacOs };
   /** The process a restart from the page starts again. Tests replace parts of it. */
   restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
@@ -647,14 +648,26 @@ export async function createApp(opts?: {
   // Before any sync writes, so a database that already held live usage is recognised as existing.
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
   applyQuietHours(config, onboarding.committedPreferences());
-  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, onboarding);
+  const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
+  /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
+  const withToken: LetInAs | null = config.apiToken
+    ? { kind: 'token', value: crypto.scryptSync(config.apiToken, 'command-inbox-alerts-v1', 32).toString('hex') } : null;
+  /** Whether a browser that `letInAs` let in would still be. Null while Tailscale was not asked yet. */
+  const stillLetIn = ({ kind, value }: LetInAs): boolean | null => {
+    if (withToken) return kind === withToken.kind && value === withToken.value;
+    return kind === 'computer' || (kind === 'tailscale' && ownDevices.still(value));
+  };
+  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, {
+    still: stillLetIn,
+    recheck: async () => {
+      if (!config.apiToken) await ownDevices.recheck();
+    },
+  }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
-  const whatsapp = new WhatsAppIntake(
-    store, config, createWhatsAppMacAdapter(opts?.whatsapp ?? {}), opts?.whatsapp?.env, opts?.whatsapp?.executablePath
-  );
+  const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
   // new install waits until the operator finishes setup.
@@ -1029,8 +1042,24 @@ export async function createApp(opts?: {
   }
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
   const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
+  const visitor = (req: FastifyRequest) => {
+    const asked = extractHostnameFromHostHeader(req.headers.host);
+    return ownDevices.visitor(req.headers, asked !== null && isLoopbackHost(asked));
+  };
+  /**
+   * Who a request is let in as, or null. With an access token that is whoever brings it, or the session
+   * it opened. Without one it is this computer and the owner's own devices.
+   */
+  const letInAs = async (req: FastifyRequest): Promise<LetInAs | null> => {
+    if (!config.apiToken) return (await visitor(req)).as;
+    const authHeader = req.headers.authorization ?? '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const session = parseCookieHeader(req.headers.cookie).command_inbox_session ?? '';
+    return timingSafeEquals(bearerToken, config.apiToken) || timingSafeEquals(session, computeSessionCookieValue(config.apiToken))
+      ? withToken : null;
+  };
 
-  const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
+  const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1400 } });
   await app.register(cors, {
     origin: (origin, cb) => {
       // Allow same-origin / non-browser requests with no Origin header, or explicit allowlist
@@ -1094,30 +1123,20 @@ export async function createApp(opts?: {
     if (origin && !allowedOrigins.has(origin)) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
-    if (config.apiToken && !OPEN_ROUTES.has(`${req.method} ${route}`)) {
-      const authHeader = req.headers.authorization ?? '';
-      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-      const cookies = parseCookieHeader(req.headers.cookie);
-      const expectedCookie = computeSessionCookieValue(config.apiToken);
-      const bearerOk = Boolean(bearerToken) && timingSafeEquals(bearerToken, config.apiToken);
-      const cookieOk =
-        Boolean(cookies.command_inbox_session) &&
-        timingSafeEquals(cookies.command_inbox_session, expectedCookie);
-      // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
-      // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
-      // authenticated start route set for this exact pending state.
-      const { state } = req.query as { state?: unknown };
-      const correlated =
-        oauthCallbackId !== null &&
-        oauthCallbackCorrelated(
-          oauthCallbackId,
-          typeof state === 'string' ? state : undefined,
-          cookies[oauthCorrelationCookieName(oauthCallbackId)]
-        );
-      if (!bearerOk && !cookieOk && !correlated) {
-        return reply.code(401).send({ error: 'Unauthorized' });
-      }
-    }
+    if (OPEN_ROUTES.has(`${req.method} ${route}`)) return;
+    if (await letInAs(req)) return;
+    // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
+    // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
+    // authenticated start route set for this exact pending state.
+    const { state } = req.query as { state?: unknown };
+    const correlated =
+      oauthCallbackId !== null &&
+      oauthCallbackCorrelated(
+        oauthCallbackId,
+        typeof state === 'string' ? state : undefined,
+        parseCookieHeader(req.headers.cookie)[oauthCorrelationCookieName(oauthCallbackId)]
+      );
+    if (!correlated) return reply.code(401).send({ error: 'Unauthorized' });
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -1149,12 +1168,21 @@ export async function createApp(opts?: {
   });
 
   // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
-  const pages = new LivePages(() => sync.buildSnapshot());
+  const pages: LivePages = new LivePages(() => {
+    const state = sync.buildSnapshot();
+    // Settings shows how many browsers get alerts. While a page is open, that is found out again once it is old.
+    void push.recheck?.()
+      .then(() => { if (push.deviceCount !== state.pushStatus.subscriptionCount) pages.changed(); })
+      .catch(() => {});
+    return state;
+  });
   sync.subscribe(() => pages.changed());
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
+  /** The cards with an answer on its way. A card takes one at a time, whichever route brings it. */
+  const inFlightCardMutations = new Set<string>();
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented,
+    autoRegister: t3Consented, answering: inFlightCardMutations,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -1178,7 +1206,6 @@ export async function createApp(opts?: {
     }
   };
   pages.onCount = updateFastWatchLoop;
-  const inFlightCardMutations = new Set<string>();
   const inFlightCommsMutations = new Set<string>();
   const inFlightDraftConfirmKeys = new Set<string>();
   const inFlightSettleThreads = new Set<string>();
@@ -1368,7 +1395,7 @@ export async function createApp(opts?: {
     (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
     (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
 
-  type CardRetry = { id: string; message: string; messageId: string | null };
+  type CardRetry = { id: string; message: string; messageId: string | null; sentAt: string };
 
   // Verification in the composer can race a late CLI echo. Inspect the original
   // dispatch again before claiming its reservation, including after a restart.
@@ -1424,12 +1451,13 @@ export async function createApp(opts?: {
     );
     // An ID of ours was written down before the send, so it says nothing about whether T3 has the message.
     const known = prior.messageId !== null && prior.messageId !== prior.replyId;
-    if (!echoes.length && !known) return { id: prior.id, message: original, messageId: null };
+    const sentAt = new Date(prior.createdAtMs).toISOString();
+    if (!echoes.length && !known) return { id: prior.id, message: original, messageId: null, sentAt };
     const [echo] = echoes;
     if (echoes.length !== 1 || !echo.id || !echo.sentByOperator || echo.dispatchedCardId !== card.id ||
         echo.dispatchedAskMessageId !== prior.askMessageId || echo.dispatchedRequestId !== prior.clientRequestId ||
         (prior.messageId && prior.messageId !== echo.id)) return block();
-    return { id: prior.id, message: original, messageId: echo.id };
+    return { id: prior.id, message: original, messageId: echo.id, sentAt };
   }
 
   function reserveCardRequest(
@@ -1784,13 +1812,25 @@ export async function createApp(opts?: {
 
   // Health probe
   const build = readBuildId();
-  app.get('/api/health', async (): Promise<HealthResponse> => ({
-    ok: true,
-    syncedAt: sync.syncedAt,
-    authRequired: Boolean(config.apiToken),
-    capabilities: hostAdapters.capabilities(),
-    ...(build ? { build } : {}),
-  }));
+  // Read once, because a new build writes over the file while this one still runs.
+  const version = readVersion();
+  app.get('/api/health', async (req): Promise<HealthResponse> => {
+    // For the page of somebody who is not let in. It names nobody but the visitor.
+    const login = config.apiToken ? null : (await visitor(req)).login;
+    return {
+      ok: true,
+      syncedAt: sync.syncedAt,
+      authRequired: Boolean(config.apiToken),
+      ...(login ? { tailscaleLogin: login } : {}),
+      capabilities: hostAdapters.capabilities(),
+      ...(build ? { build } : {}),
+    };
+  });
+
+  app.get('/api/about', async (_req, reply): Promise<AboutResponse> => {
+    reply.header('Cache-Control', 'private, no-store');
+    return { version, updateCommand: `cd ${quote(folderOf(REPO_ROOT))} && sh scripts/update.sh` };
+  });
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
@@ -1832,7 +1872,11 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
-  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts, config, liveThreads: environments.liveThreads });
+  const comms = {
+    store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
+    hiddenWorkspaces: () => contexts.getState().hiddenWorkspaceIds,
+  };
+  registerCommsPeopleRoutes(app, comms);
 
   // One planner for setup's list and the runs, so the plan setup recommends is the one a run would try first.
   const maintenancePlanner = new MaintenancePlanner({
@@ -1851,7 +1895,7 @@ export async function createApp(opts?: {
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
   });
-  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner);
+  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -1885,6 +1929,19 @@ export async function createApp(opts?: {
   app.get('/api/automation/settings', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return { settings: automation.settings };
+  });
+
+  // The plans tidying can run on, best first, as setup's tidying step lists them. `fresh=1` asks T3 again.
+  app.get('/api/automation/plans', async (req, reply) => {
+    const { fresh } = z.object({ fresh: z.string().max(5).optional() }).parse(req.query);
+    reply.header('Cache-Control', 'private, no-store');
+    return {
+      plans: await listTidyingPlans(
+        maintenancePlanner,
+        { profile: () => t3ProfileOnDisk(config), inUse: () => automation.planInUse() },
+        { fresh: fresh === '1' }
+      ),
+    };
   });
 
   app.patch('/api/automation/settings', async (req, reply) => {
@@ -1980,6 +2037,9 @@ export async function createApp(opts?: {
 
   // ---- Card Actions ----
 
+  /** These routes reach the T3 of this computer. A paired machine's card is answered over its link. */
+  const answeredOverLink = { error: 'Answer this card with the reply box on the card itself.', dispatchFailedBeforeDelivery: true };
+
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = cardReplyRequestSchema.parse(req.body);
@@ -2052,6 +2112,7 @@ export async function createApp(opts?: {
       };
       if (rejectStaleReply(card)) return reply;
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (linkedSource(card)) return reply.code(409).send(answeredOverLink);
       if (card.status !== 'open') return reply.code(409).send({ error: 'This card is no longer open' });
       if (
         body.expectedAskMessageId !== undefined &&
@@ -2170,7 +2231,7 @@ export async function createApp(opts?: {
           });
         }
       }
-      const retry = earlier ? { id: earlier.sent.id, message: finalMessage, messageId: null }
+      const retry = earlier ? { id: earlier.sent.id, message: finalMessage, messageId: null, sentAt: earlier.sent.sentAt }
         : body.confirmNotDelivered && (!body.confirmSent || confirmReceiptInfo?.status === 'uncertain')
           ? await checkCardRetry(reply, card, body.clientRequestId, finalMessage, unquotedMessage)
           : undefined;
@@ -2236,6 +2297,7 @@ export async function createApp(opts?: {
         }
       }
       const alreadyNotifiedT3 = confirmReceiptInfo?.status === 'confirmed';
+      let sentAt = alreadyNotifiedT3 ? new Date(confirmReceiptInfo!.createdAtMs).toISOString() : retry?.sentAt;
       const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
       const keptOpen = leavesOpen(card, body);
       let messageId = retry?.messageId ?? null;
@@ -2299,7 +2361,7 @@ export async function createApp(opts?: {
       if (!alreadyNotifiedT3 && !messageId) {
         const nativePromptLock = nativeLockState.lock;
         const named = goesByName(earlier, attempt);
-        const dispatchedAt = new Date().toISOString();
+        sentAt ??= new Date().toISOString();
         // Reserve BOTH dispatch echo AND (for confirmSent / native prompts) a durable pre-dispatch
         // 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage failures or crashes never
         // lose restart protection across views or between /reply and /respond.
@@ -2323,7 +2385,7 @@ export async function createApp(opts?: {
             card.threadId,
             card.id,
             hashReplyText(finalMessage),
-            dispatchedAt,
+            sentAt,
             messageName,
             expectedAskMsgId,
             body.clientRequestId,
@@ -2442,6 +2504,7 @@ export async function createApp(opts?: {
           store.transaction(() => {
             store.updateCardStatus(card.id, 'done', {
               resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : finalMessage.slice(0, 140),
+              resolvedAt: sentAt,
             });
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
@@ -2529,6 +2592,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (linkedSource(card)) return reply.code(409).send(answeredOverLink);
       const expectedAskMsgId = card.askMessageId ?? null;
       const arrived = earlier?.state === 'arrived';
       const finished = () => alreadySent(attempt, earlier!.sent, body.note ?? '');
@@ -2562,7 +2626,7 @@ export async function createApp(opts?: {
 
       let messageId: string | null = null;
       let retry: CardRetry | undefined = earlier
-        ? { id: earlier.sent.id, message: composed.message, messageId: arrived ? ids.messageId : null } : undefined;
+        ? { id: earlier.sent.id, message: composed.message, messageId: arrived ? ids.messageId : null, sentAt: earlier.sent.sentAt } : undefined;
       if (card.threadId && !arrived) {
         const decideExclusion = await checkThreadExclusionStatus(config, card.threadId);
         if (decideExclusion === 'unavailable') {
@@ -2615,9 +2679,10 @@ export async function createApp(opts?: {
         return reply.code(409).send({ error: 'This decision was already dispatched. Check the thread before retrying.' });
       }
       messageId = retry?.messageId ?? null;
+      let sentAt = retry?.sentAt;
       if (card.threadId && !messageId) {
         const named = goesByName(earlier, attempt);
-        const dispatchedAt = new Date().toISOString();
+        sentAt ??= new Date().toISOString();
         let dispatchId: string;
         try {
           const messageName = named ? ids.messageId : null;
@@ -2626,7 +2691,7 @@ export async function createApp(opts?: {
             card.threadId,
             card.id,
             hashReplyText(composed.message),
-            dispatchedAt,
+            sentAt,
             messageName,
             expectedAskMsgId,
             body.clientRequestId,
@@ -2683,6 +2748,7 @@ export async function createApp(opts?: {
         if (progress.allResolved) {
           store.updateCardStatus(card.id, 'done', {
             resolutionNote: composed.message.slice(0, 140),
+            resolvedAt: sentAt,
           });
           resolvedNow = true;
         }
@@ -2728,6 +2794,7 @@ export async function createApp(opts?: {
     try {
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (linkedSource(card)) return reply.code(409).send(answeredOverLink);
       if (card.status !== 'open') {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
@@ -2753,6 +2820,7 @@ export async function createApp(opts?: {
       }
 
       let dispatchMsg: string;
+      let sentAt: string | undefined;
       let nextAnswered: unknown = null;
       const initialProgress = extractDecisionProgress(card);
       const sameRevisions = (latest: InboxCard) => {
@@ -2886,14 +2954,14 @@ export async function createApp(opts?: {
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
-        const dispatchedAt = new Date().toISOString();
+        sentAt = new Date().toISOString();
         let dispatchId: string;
         try {
           dispatchId = store.recordDispatchedReply(
             card.threadId,
             card.id,
             hashReplyText(dispatchMsg),
-            dispatchedAt,
+            sentAt,
             null,
             expectedAskMsgId
           );
@@ -2938,6 +3006,7 @@ export async function createApp(opts?: {
         }
         store.updateCardStatus(card.id, 'done', {
           resolutionNote: `default: ${(card.recommendedDefault ?? dispatchMsg).slice(0, 140)}`,
+          resolvedAt: sentAt,
         });
         store.reconcileWorkstreamsFromOpenCards();
       }
@@ -3123,7 +3192,7 @@ export async function createApp(opts?: {
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
       // Replace any prior boost/demote rule for this same target so the latest operator choice wins
-      store.deletePriorityRulesForTarget(matchField, matchValue);
+      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name);
       store.addRule({
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
@@ -4449,13 +4518,15 @@ export async function createApp(opts?: {
         .code(400)
         .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
     }
-    store.savePushSubscription({
+    const changed = store.savePushSubscription({
       endpoint: body.endpoint,
       p256dh: body.keys.p256dh,
       auth: body.keys.auth,
       userAgent: req.headers['user-agent'] ?? null,
+      letInAs: await letInAs(req),
     });
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    if (changed) sync.announce();
+    return { ok: true };
   });
 
   app.post('/api/push/test', async () => {

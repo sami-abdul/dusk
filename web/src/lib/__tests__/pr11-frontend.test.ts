@@ -8,13 +8,13 @@ import {
 } from '@/components/composer/ComposerEdgeBanners';
 import {
   buildFallbackProviderCatalog,
-  deriveShortCode,
   extractEffortOption,
   filterCatalogModels,
   ModelEffortPicker,
   normalizeEffortLabel,
   resolveValidEffort,
 } from '@/components/composer/ModelEffortPicker';
+import { planLogo } from '@/components/logos/marks';
 import {
   createQueuedMessageItem,
   formatQueueErrorMessage,
@@ -193,10 +193,7 @@ describe('ModelEffortPicker option mapping and catalog helpers', () => {
     });
   });
 
-  it('derives 2-letter short codes, filters models, and builds a fallback catalog from subscriptions', () => {
-    expect(deriveShortCode('Slot Alpha')).toBe('SA');
-    expect(deriveShortCode('primary-codex')).toBe('PC');
-    expect(deriveShortCode('Claude')).toBe('CL');
+  it('filters models, and builds a fallback catalog from subscriptions', () => {
     expect(normalizeEffortLabel('xhigh')).toBe('Extra');
     expect(normalizeEffortLabel('ultrathink')).toBe('Ultrathink');
 
@@ -210,16 +207,20 @@ describe('ModelEffortPicker option mapping and catalog helpers', () => {
       activeModel: 'claude-custom-preview',
     });
 
-    expect(catalog.map((e) => [e.providerId, e.shortCode, e.status])).toEqual([
-      ['claude-a', 'SA', 'ok'],
-      ['codex-b', 'SB', 'limited'],
-      ['antigravity-c', 'SG', 'signed_out'],
+    expect(catalog.map((e) => [e.providerId, e.label, e.status])).toEqual([
+      ['claude-a', 'Slot Alpha', 'ok'],
+      ['codex-b', 'Slot Beta', 'limited'],
+      ['antigravity-c', 'Slot Gamma', 'signed_out'],
     ]);
     expect(catalog[0].models[0].id).toBe('claude-custom-preview');
     expect(extractEffortOption(catalog[0].models[0])?.choices.length).toBeGreaterThanOrEqual(4);
 
     const filtered = filterCatalogModels(catalog[0].models, 'sonnet');
     expect(filtered.every((m) => m.id.includes('sonnet'))).toBe(true);
+
+    // The plan of an open thread that no subscription names still says which plan it is, for its logo.
+    const [open] = buildFallbackProviderCatalog(subs, { activeProviderId: 'cursor', activeModel: 'auto' });
+    expect(planLogo(open.provider)).toBe('cursor');
   });
 
   it('renders the 3-column inline picker with provider rail, search input, and dynamic effort choices', () => {
@@ -228,8 +229,6 @@ describe('ModelEffortPicker option mapping and catalog helpers', () => {
         providerId: 'claude-primary',
         label: 'Primary Slot',
         provider: 'claude',
-        shortCode: 'PR',
-        accentColor: '#3F5F9A',
         status: 'ok',
         defaultModel: 'claude-opus-5-5',
         models: [
@@ -273,7 +272,7 @@ describe('ModelEffortPicker option mapping and catalog helpers', () => {
     expect(html).toContain('Search models...');
     expect(html).toContain('Thinking Level');
     expect(html).toContain('Max');
-    expect(html).toContain('PR');
+    expect(html).toContain('Primary Slot');
   });
 });
 

@@ -15,6 +15,8 @@ import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
+import type { LetInAs } from './own-devices.js';
+import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -399,7 +401,9 @@ export class Store {
         p256dh TEXT NOT NULL,
         auth TEXT NOT NULL,
         user_agent TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        let_in_kind TEXT,
+        let_in_value TEXT
       );
 
       CREATE TABLE IF NOT EXISTS push_sent_log (
@@ -555,6 +559,10 @@ export class Store {
     // A stamp from before stamps were keyed held a plain hash of the key. It goes, and its item is
     // read again before a change.
     this.db.exec("UPDATE tracker_items SET read_account = NULL WHERE read_account IS NOT NULL AND read_account NOT LIKE 'v2:%'");
+    const pushCols = this.db.prepare('PRAGMA table_info(push_subscriptions)').all() as { name: string }[];
+    for (const column of ['let_in_kind', 'let_in_value']) {
+      if (!pushCols.some((c) => c.name === column)) this.db.exec(`ALTER TABLE push_subscriptions ADD COLUMN ${column} TEXT`);
+    }
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -576,6 +584,22 @@ export class Store {
       UPDATE comms_items SET channel = 'WhatsApp' WHERE LOWER(channel) = 'whatsapp' AND channel != 'WhatsApp';
       UPDATE comms_items SET channel = 'Missive' WHERE LOWER(channel) = 'missive' AND channel != 'Missive';
       UPDATE comms_items SET channel = 'Calls' WHERE LOWER(channel) IN ('call', 'calls') AND channel != 'Calls';
+    `);
+
+    // Outlook was once called "Outlook / Zoho Mail". Its sign-in card, and the row in Health the card is
+    // made from, take the new name here, so one marked done is not taken for a new ask and opened again.
+    this.db.exec(`
+      UPDATE cards SET
+        title = REPLACE(title, 'Outlook / Zoho Mail', 'Outlook'),
+        summary = REPLACE(summary, 'Outlook / Zoho Mail', 'Outlook'),
+        body = REPLACE(body, 'Outlook / Zoho Mail', 'Outlook'),
+        sender = REPLACE(sender, 'Outlook / Zoho Mail', 'Outlook'),
+        items_json = REPLACE(items_json, 'Outlook / Zoho Mail', 'Outlook')
+      WHERE fingerprint = 'auto-health:linked:outlook-zoho';
+      UPDATE health_checks SET
+        name = REPLACE(name, 'Outlook / Zoho Mail', 'Outlook'),
+        summary = REPLACE(summary, 'Outlook / Zoho Mail', 'Outlook')
+      WHERE id = 'linked:outlook-zoho';
     `);
   }
 
@@ -688,6 +712,23 @@ export class Store {
     const row = this.db
       .prepare('SELECT * FROM cards WHERE id = ?')
       .get(id) as Record<string, unknown> | undefined;
+    return row ? this.rowToCard(row) : null;
+  }
+
+  /**
+   * The card filed for one ask of a T3 thread, whichever reader filed it: the message or the request the
+   * ask came from names it. Of several, the one that still waits, and then the newest.
+   */
+  getCardByAsk(threadId: string, askId: string): InboxCard | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE thread_id = ? AND (ask_message_id = ?
+             OR json_extract(metadata_json, '$.environment.askId') = ?
+             OR json_extract(metadata_json, '$.t3RuntimeRequest.requestId') = ?
+             OR json_extract(metadata_json, '$.t3RuntimeRequest.turnItemId') = ?)
+           ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'hidden' THEN 2 ELSE 3 END, updated_at DESC LIMIT 1`
+      )
+      .get(threadId, askId, askId, askId, askId) as Record<string, unknown> | undefined;
     return row ? this.rowToCard(row) : null;
   }
 
@@ -860,10 +901,10 @@ export class Store {
 
   /** The newest try of the reply that a browser gave this ID. */
   getDispatchedReply(cardId: string, clientRequestId: string): {
-    id: string; threadId: string; messageId: string | null; replyId: string | null; askMessageId: string | null;
+    id: string; threadId: string; messageId: string | null; replyId: string | null; askMessageId: string | null; sentAt: string;
   } | null {
     return (this.db.prepare(
-      `SELECT id, thread_id AS threadId, message_id AS messageId, reply_id AS replyId, ask_message_id AS askMessageId
+      `SELECT id, thread_id AS threadId, message_id AS messageId, reply_id AS replyId, ask_message_id AS askMessageId, created_at AS sentAt
        FROM dispatched_replies WHERE card_id = ? AND client_request_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
     ).get(cardId, clientRequestId) ?? null) as ReturnType<Store['getDispatchedReply']>;
   }
@@ -879,13 +920,13 @@ export class Store {
     this.runInTransaction(() => {
       const row = this.db.prepare(
         `UPDATE dispatched_replies SET resolve_on_echo = 0 WHERE id = ? AND resolve_on_echo = 1
-         RETURNING card_id, thread_id, ask_message_id`
-      ).get(id) as { card_id: string; thread_id: string; ask_message_id: string | null } | undefined;
+         RETURNING card_id, thread_id, ask_message_id, created_at`
+      ).get(id) as { card_id: string; thread_id: string; ask_message_id: string | null; created_at: string } | undefined;
       if (!row?.card_id || !row.ask_message_id) return;
       const card = this.getCardById(row.card_id);
       if (card?.status === 'open' && card.threadId === row.thread_id &&
           card.askMessageId === row.ask_message_id && !card.metadata.t3RuntimeRequest) {
-        this.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3' });
+        this.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt: row.created_at });
       }
     });
   }
@@ -1010,7 +1051,8 @@ export class Store {
   /**
    * The asks of T3 threads that were closed, dismissed or snoozed here, as a read of T3 needs them.
    * There are thousands after a month, so only these columns are read. Requests, asks closed because
-   * their thread was settled and asks set aside by the limit per thread are left out.
+   * their thread was settled and asks set aside by the limit per thread are left out. So are those that
+   * a paired link closed by what T3 showed: if the thread waits after all, its card shows again.
    */
   listClosedT3Asks(): {
     fingerprint: string;
@@ -1026,7 +1068,9 @@ export class Store {
        WHERE status IN ('done', 'hidden', 'snoozed') AND COALESCE(thread_id, '') != ''
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 'capped_by_per_thread_limit'))
          AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
-           OR COALESCE(json_type(metadata_json, '$.t3RuntimeRequest'), 'null') = 'null')`
+           OR COALESCE(json_type(metadata_json, '$.t3RuntimeRequest'), 'null') = 'null')
+         AND (instr(metadata_json, '"closedByThread"') = 0
+           OR NOT (status = 'done' AND json_extract(metadata_json, '$.closedByThread.note') IS resolution_note))`
     ).all();
     const text = (value: unknown) => (value ? String(value) : null);
     return rows.map((r) => ({
@@ -1073,10 +1117,11 @@ export class Store {
     return rows.map((r) => String(r.thread_id));
   }
 
+  /** The threads of this computer that have an open or snoozed card. The history reader knows no thread of another machine. */
   listOpenT3ThreadIds(): string[] {
     const rows = this.db
       .prepare(
-        `SELECT DISTINCT thread_id FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
+        `SELECT DISTINCT thread_id FROM cards WHERE thread_id IS NOT NULL AND thread_id NOT LIKE '@%' AND status IN ('open', 'snoozed')`
       )
       .all() as { thread_id: string }[];
     return rows.map((r) => String(r.thread_id));
@@ -1133,13 +1178,27 @@ export class Store {
     return this.getCardById(id);
   }
 
+  /**
+   * Files a card, or brings the stored one up to date and keeps what the person did to it. `link` is for
+   * an ask read over a paired link, which knows which card is its own and whether the question was
+   * asked again. Every other reader finds its card here.
+   */
   upsertCard(
-    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string }
+    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string },
+    link?: { card: InboxCard | null; askedAgain: boolean }
   ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    let existing = this.getCardByFingerprint(input.fingerprint);
-    if (!existing && input.threadId && !input.metadata.t3RuntimeRequest) {
+    let existing = link ? link.card : this.getCardByFingerprint(input.fingerprint);
+    if (!existing && !link && input.threadId) {
+      // The paired link filed this ask while the history reader was away, and may have worded it another way.
+      const request = input.metadata.t3RuntimeRequest as { requestId?: string; turnItemId?: string } | undefined;
+      for (const askId of [input.askMessageId, request?.requestId, request?.turnItemId]) {
+        const filed = askId ? this.getCardByAsk(input.threadId, askId) : null;
+        if (filed && linkedSource(filed)) existing ??= filed;
+      }
+    }
+    if (!existing && !link && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
       const migratedRow = this.db
@@ -1205,7 +1264,7 @@ export class Store {
         : undefined;
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
         (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
-      const isFreshT3AskEpisode =
+      const isFreshT3AskEpisode = link ? link.askedAgain :
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
         existing.status === 'done' &&
@@ -1281,6 +1340,8 @@ export class Store {
       const isReopenedEpisode =
         isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || isFreshLinkedEpisode || replacedRequest ||
         hasAddedOrUpdatedUnansweredItems ||
+        // The link closed it by what T3 showed, and this reader finds it still open.
+        (input.status === 'open' && !link && closedByThread(existing) !== null) ||
         (input.status === 'open' && Boolean(input.threadId) && existing.resolutionNote === 'settled_in_t3');
 
       const snoozeExpired =
@@ -1391,8 +1452,10 @@ export class Store {
     }
 
     const id = existing?.id ?? input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
+    // Two cards never share their words' fingerprint. One that is worded like another keeps its own.
+    const taken = existing && existing.fingerprint !== input.fingerprint && this.getCardByFingerprint(input.fingerprint);
     const columns = {
-      fingerprint: input.fingerprint, kind: input.kind, workspace: input.workspace,
+      fingerprint: taken ? existing!.fingerprint : input.fingerprint, kind: input.kind, workspace: input.workspace,
       priority: input.priority, base_priority: input.basePriority, score: input.score, status: input.status,
       title: input.title, summary: input.summary, body: input.body,
       recommended_default: input.recommendedDefault, default_deadline_pkt: input.defaultDeadlinePkt,
@@ -1421,13 +1484,17 @@ export class Store {
     return { card: this.getCardById(id)!, isNew, changed: true };
   }
 
+  /**
+   * `resolvedAt` is when a card was dealt with, if that was before now: for an answered one, when its
+   * answer went out. The agent may ask the same again before the answer is written down, and that is new.
+   */
   updateCardStatus(
     id: string,
     status: CardStatus,
-    opts?: { resolutionNote?: string | null; snoozedUntil?: string | null }
+    opts?: { resolutionNote?: string | null; snoozedUntil?: string | null; resolvedAt?: string }
   ): InboxCard | null {
     const now = new Date().toISOString();
-    const resolvedAt = status === 'done' ? now : null;
+    const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : null;
     this.db
       .prepare(
         `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
@@ -3548,10 +3615,10 @@ export class Store {
   redateTrackerItems(todayPkt: string): void {
     this.db
       .prepare(
-        `UPDATE tracker_items SET is_overdue = due_date < ?1, is_due_today = due_date = ?1
-         WHERE due_date IS NOT NULL AND (is_overdue != (due_date < ?1) OR is_due_today != (due_date = ?1))`
+        `UPDATE tracker_items SET is_overdue = due_date < @today, is_due_today = due_date = @today
+         WHERE due_date IS NOT NULL AND (is_overdue != (due_date < @today) OR is_due_today != (due_date = @today))`
       )
-      .run(todayPkt);
+      .run({ today: todayPkt });
   }
 
   /** Files a change the tracker accepted, so the item shows it before the next read. */
@@ -3560,8 +3627,8 @@ export class Store {
       this.db.prepare('DELETE FROM tracker_items WHERE id = ?').run(id);
     } else if (change.dueDate) {
       this.db
-        .prepare('UPDATE tracker_items SET due_date = ?1, is_overdue = ?1 < ?2, is_due_today = ?1 = ?2 WHERE id = ?3')
-        .run(change.dueDate, todayPkt, id);
+        .prepare('UPDATE tracker_items SET due_date = @due, is_overdue = @due < @today, is_due_today = @due = @today WHERE id = @id')
+        .run({ due: change.dueDate, today: todayPkt, id });
     }
   }
 
@@ -3661,32 +3728,43 @@ export class Store {
 
   // ---- Push ----
 
+  /** Returns whether anything changed: a browser gives its subscription again each time it opens the page. */
   savePushSubscription(sub: {
     endpoint: string;
     p256dh: string;
     auth: string;
     userAgent?: string | null;
-  }): void {
-    this.db
+    /** Asked about again before each alert. */
+    letInAs: LetInAs | null;
+  }): boolean {
+    const res = this.db
       .prepare(
-        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent`
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE
+           SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent,
+             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value
+           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value)
+             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value)`
       )
-      .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString());
+      .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString(),
+        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null);
+    return Number(res.changes) > 0;
   }
 
   deletePushSubscription(endpoint: string): void {
     this.db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
   }
 
-  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string } }[] {
+  /** Every subscription. `letInAs` is null for one from before that was kept. */
+  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; letInAs: LetInAs | null }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions')
-      .all() as { endpoint: string; p256dh: string; auth: string }[];
+      .prepare('SELECT endpoint, p256dh, auth, let_in_kind, let_in_value FROM push_subscriptions')
+      .all() as { endpoint: string; p256dh: string; auth: string; let_in_kind: LetInAs['kind'] | null; let_in_value: string | null }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
       keys: { p256dh: r.p256dh, auth: r.auth },
+      letInAs: r.let_in_kind && { kind: r.let_in_kind, value: r.let_in_value ?? '' },
     }));
   }
 

@@ -1,0 +1,380 @@
+import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
+import { closingCard, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
+import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
+import { classifyWorkspace } from '../config.js';
+import type { Store } from '../db.js';
+import { evaluateCardWithRules } from '../services/preferences.js';
+import { pushKey, runKey } from '../services/push.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
+import { isPlaceholder, onOneRun, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
+import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
+import type { Environment } from './types.js';
+
+/** Why the open cards of a machine closed when a person took the machine out of Connections. */
+export const MACHINE_REMOVED = 'machine_removed';
+/** What a failed run's card says when T3 gives it no words of its own. */
+const FAILED_RUN = 'Run failed';
+/**
+ * How the history reader closes a card without anybody having dealt with it: the thread left T3's
+ * list, a request left T3 with its thread or its row, or the thread had more open asks than are shown
+ * at once.
+ */
+const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', 'capped_by_per_thread_limit'];
+/** How long a closed ask is left to a reader that may have just stopped: two of its checks, each with its bound. */
+const READER_CLOSES_MS = 45_000;
+
+/** A paired machine's thread as a card names it. */
+export const scoped = (environmentId: string, threadId: string) => '@' + environmentId + '/' + threadId;
+/** The ask a linked card shows, by the ID it has in the ask store. */
+export const shownAsk = (source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>) =>
+  scoped(source.environmentId, source.threadId) + '/' + source.askId;
+
+export interface Filed {
+  /** The cards of new asks, which may alert. */
+  opened: InboxCard[];
+  changed: boolean;
+  /** How long until an ask that waits for the history reader wants another look, in milliseconds. */
+  next: number | null;
+}
+
+/**
+ * Files the asks of paired machines as cards of this inbox, in the same table and in the same words as
+ * the asks the history reader finds. News goes one way, from an ask to its card: opened, worded anew,
+ * closed. What a person did to the card stays, whatever its ask does next.
+ *
+ * Two readers can bring an ask of this computer. While the history reader works, its card is the one
+ * copy, and the link only files what that reader leaves out. While it does not, the link keeps the
+ * card. Both name the thread by T3's own ID, so an ask stays one card in both directions.
+ */
+export class LinkedCards {
+  /** Until when an ask is an old one, which never alerts, in milliseconds. */
+  oldUntil = -Infinity;
+  /** What decides the context and the thread name of a card besides its ask: this computer's T3 ID and the contexts. */
+  private places = '';
+  /** Since when the history reader fails, in milliseconds, or null while it reads. */
+  private failingSince: number | null = -Infinity;
+  /** Whether it has failed for so long that the link keeps the cards it filed. */
+  private tookOver = false;
+
+  constructor(private readonly config: RuntimeConfig, private readonly store: Store, private readonly asks: EnvironmentAskStore,
+    private readonly machine: (id: string) => Pick<Environment, 'name' | 'kind'> | undefined,
+    /** T3's run list of the ask's thread, which says when a run known by its ID alone started. */
+    private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => []) {}
+
+  /** Brings the card of every ask that changed up to date. */
+  file(): Filed {
+    const result: Filed = { opened: [], changed: false, next: null };
+    const due = this.asks.due();
+    if (!due.length) return result;
+    const reader = localHistoryState(this.config);
+    this.store.transaction(() => {
+      for (const ask of due) {
+        try {
+          // One ask that cannot be filed keeps no other from its card.
+          const wait = this.store.transaction(() => (ask.status === 'open' ? this.show(ask, reader, result) : this.close(ask, reader, result)));
+          if (wait > 0) result.next = Math.min(result.next ?? Infinity, Math.ceil(wait));
+        } catch (error) {
+          console.warn('[cards] a paired machine\'s ask could not be filed:', (error as Error).message);
+        }
+      }
+    });
+    // Only the threads of this computer are stored with a count of their open cards.
+    if (result.changed && due.some((ask) => ask.environmentId === this.config.t3EnvironmentId)) this.store.reconcileWorkstreamsFromOpenCards();
+    return result;
+  }
+
+  /**
+   * Looks at the cards themselves. One that a person opened again though its ask is closed closes again,
+   * since the agent no longer waits for it. After a start, and once the contexts changed, `file` words
+   * every open ask again. Once the history reader has failed for a while, `file` does so for this
+   * computer: the cards that reader filed become the link's, over which a person can still answer them.
+   * Returns whether a card changed.
+   */
+  check(): boolean {
+    const failing = localHistoryState(this.config) === 'unreadable';
+    this.failingSince = failing ? this.failingSince ?? Date.now() : null;
+    const takesOver = this.failingSince !== null && Date.now() - this.failingSince >= READER_BOUNDS.handOverMs;
+    const places = JSON.stringify([this.config.t3EnvironmentId, this.config.workspaces]);
+    if (places !== this.places) this.asks.refile();
+    else if (takesOver && !this.tookOver) this.asks.refile(this.config.t3EnvironmentId);
+    this.places = places;
+    this.tookOver = takesOver;
+    const over = this.asks.cardsWithoutAsk(this.asks.machines().filter((id) => this.machine(id)));
+    for (const id of over) {
+      const card = this.store.getCardById(id)!;
+      const source = linkedSource(card)!;
+      this.finish(card, this.machine(source.environmentId) ? this.asks.get(shownAsk(source))?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
+    }
+    if (over.length) this.store.reconcileWorkstreamsFromOpenCards();
+    return over.length > 0;
+  }
+
+  /** Every open and snoozed card. */
+  private unfinished(): InboxCard[] {
+    return [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
+  }
+
+  /**
+   * A person took a machine out of Connections: its open cards close and say so, and its asks are
+   * forgotten. The history reader keeps the cards it filed for this computer, unless it does not read:
+   * then nothing would ever close them.
+   */
+  remove(environmentId: string) {
+    const readerReads = environmentId === this.config.t3EnvironmentId && localHistoryState(this.config) !== 'unreadable';
+    const link = `t3-thread://v2/${environmentId}/`;
+    this.store.transaction(() => {
+      for (const card of this.unfinished()) {
+        const source = linkedSource(card);
+        // `local` is no machine: it stands for this computer until T3 has written its ID.
+        const filed = !readerReads && environmentId !== 'local' && card.threadLink?.startsWith(link);
+        if (source ? source.environmentId === environmentId : filed) this.finish(card, MACHINE_REMOVED);
+      }
+      this.asks.forget(environmentId);
+    });
+    this.store.reconcileWorkstreamsFromOpenCards();
+  }
+
+  /** The card that shows an open ask and that a person may answer, or null when another reader or nobody shows it. */
+  cardOf(ask: StoredAsk): InboxCard | null {
+    const card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
+    if (!card || (card.status !== 'open' && card.status !== 'snoozed')) return null;
+    return linkedSource(card)?.askId === ask.askId ? card : null;
+  }
+
+  /** Files an open ask. Returns how long it still waits for the history reader, in milliseconds. */
+  private show(ask: StoredAsk, reader: LocalHistoryState, result: Filed): number {
+    // An ask of a machine that is not in Connections waits until the machine is back.
+    if (!this.machine(ask.environmentId)) return 0;
+    const threadId = this.threadOf(ask);
+    let card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
+    // Its card was finished and is past the time Closed keeps. It never comes back.
+    if (ask.cardId && !card) return this.done(ask, null);
+    // This computer got its T3 ID after the ask was filed under another machine's name for it.
+    if (card && card.threadId !== threadId) card = this.unite(card, this.store.getCardByAsk(threadId, ask.askId));
+    if (card && this.ofAnotherFailure(card, ask)) card = this.giveBack(card, ask);
+    const report = this.untiedReport(ask);
+    const reported = report ? this.store.getCardByAsk(threadId, report) : null;
+    // The run's report got a card of its own before anything tied the two.
+    if (card && reported) card = this.unite(card, reported);
+    card ??= this.store.getCardByAsk(threadId, ask.askId) ?? reported ?? this.sameTurn(ask);
+    const readers = this.keptByReader(ask, reader);
+    if (readers && card && !linkedSource(card)) return this.done(ask, card.id);
+    if (readers && !card) {
+      const left = time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now();
+      if (left > 0) return left;
+    }
+    const words = this.words(ask, threadId, card);
+    let askedAgain = false;
+    if (!card) {
+      card = this.store.getCardByFingerprint(words.fingerprint);
+      // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
+      askedAgain = card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt)));
+      const anew = card?.status === 'open' && this.failedAnew(ask, card);
+      // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
+      if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, anew ? null : card.id);
+      askedAgain ||= anew;
+    }
+    const back = card && !askedAgain ? this.comesBack(card) : null;
+    if (back) card = this.store.updateCardStatus(card!.id, back.status, { snoozedUntil: back.snoozedUntil });
+    // A person finished it, and it still says the same. One that shows an earlier ask, or that the reader
+    // filed, takes this ask without coming back, so that it can be answered once a person opens it again.
+    else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
+      linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
+
+    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
+    const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
+    const filed = this.store.upsertCard({
+      ...words, priority, score, status, appliedRuleIds, resolutionNote: status === 'hidden' ? 'suppressed_by_rule' : null,
+      id: this.store.getCardById(ask.id) ? undefined : ask.id,
+      metadata: { ...(card && !askedAgain && card.askMessageId === words.askMessageId ? otherFacts(card) : {}), ...words.metadata },
+    }, { card, askedAgain });
+    this.asks.filed(ask.id, filed.card.id);
+    // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
+    // every ask, is no news, nor is a card that was worded anew.
+    const old = time(ask.askAt) <= this.oldUntil || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
+    if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    result.changed ||= filed.changed || Boolean(back);
+    if (filed.isNew && filed.card.status === 'open' && !old) result.opened.push(filed.card);
+    return 0;
+  }
+
+  /** Closes the card of a closed ask, unless it shows another ask by now or a person finished it. */
+  private close(ask: StoredAsk, reader: LocalHistoryState, result: Filed): number {
+    const card = ask.cardId ? this.store.getCardById(ask.cardId) : this.store.getCardByAsk(this.threadOf(ask), ask.askId);
+    if (!card || (card.status !== 'open' && card.status !== 'snoozed') || !shows(card, ask)) return this.done(ask, null);
+    if (this.keptByReader(ask, reader) && !linkedSource(card)) {
+      const left = time(ask.updatedAt) + READER_CLOSES_MS - Date.now();
+      return left > 0 ? left : this.done(ask, null);
+    }
+    this.finish(card, ask.resolutionNote ?? 'superseded_in_t3');
+    result.changed = true;
+    return this.done(ask, null);
+  }
+
+  private done(ask: StoredAsk, cardId: string | null): 0 {
+    this.asks.filed(ask.id, cardId);
+    return 0;
+  }
+
+  /** Closes a card for its thread, and keeps how it was. The machine keeps the name it has now. */
+  private finish(card: InboxCard, note: string) {
+    const source = linkedSource(card);
+    const machine = source && this.machine(source.environmentId);
+    this.store.updateCardMetadata(card.id, {
+      ...card.metadata,
+      ...(machine ? { environment: { ...source, environmentName: machine.name, environmentKind: machine.kind } } : {}),
+      closedByThread: { note, status: card.status, snoozedUntil: card.snoozedUntil },
+    });
+    this.store.updateCardStatus(card.id, 'done', { resolutionNote: note });
+  }
+
+  /** How a card that nobody finished comes back once its ask is open again, or null for any other card. */
+  private comesBack(card: InboxCard): Pick<InboxCard, 'status' | 'snoozedUntil'> | null {
+    const before = closedByThread(card);
+    if (before?.status === 'snoozed' && time(before.snoozedUntil) > Date.now()) return before;
+    if (before) return { status: 'open', snoozedUntil: null };
+    if (card.status !== 'done' || !PUT_AWAY_BY_READER.includes(card.resolutionNote ?? '')) return null;
+    // The reader notes how a request was before its row was gone. One that a person hid stays off the list.
+    const was = (card.metadata.t3RuntimeRequest as { before?: { status?: string; snoozedUntil?: string | null } } | undefined)?.before;
+    if (card.resolutionNote === 't3_request_removed' && was?.status === 'hidden') return null;
+    if (card.resolutionNote === 't3_request_removed' && was?.status === 'snoozed' && time(was.snoozedUntil) > Date.now()) {
+      return { status: 'snoozed', snoozedUntil: was.snoozedUntil! };
+    }
+    return { status: 'open', snoozedUntil: null };
+  }
+
+  /** Whether the history reader brings the asks of this one's machine: it is this computer's, and nothing says the reader fails. */
+  private keptByReader(ask: StoredAsk, reader: LocalHistoryState): boolean {
+    return ask.environmentId === this.config.t3EnvironmentId && reader !== 'unreadable';
+  }
+
+  /** The thread as its card names it: by T3's own ID on this computer, as the history reader does, and with the machine elsewhere. */
+  private threadOf(ask: StoredAsk): string {
+    return ask.environmentId === this.config.t3EnvironmentId ? ask.nativeThreadId : scoped(ask.environmentId, ask.nativeThreadId);
+  }
+
+  /**
+   * The FAILED report that names no run and that a run without a report of its own may have written, until
+   * another run turns out to hold it.
+   */
+  private untiedReport({ id, environmentId, nativeThreadId, content }: StoredAsk): string | null {
+    const report = content.untiedReport ?? null;
+    return report && this.asks.reportOfAnotherRun(environmentId, nativeThreadId, report, id, content.runId || null) ? null : report;
+  }
+
+  /**
+   * Whether a run without a report of its own holds the card of a report that another run wrote. It took
+   * that card while T3 gave nothing to tell the two runs apart, and now it is a new failure.
+   */
+  private ofAnotherFailure(card: InboxCard, ask: StoredAsk): boolean {
+    return isPlaceholder(ask) && Boolean(card.askMessageId) && card.askMessageId !== this.untiedReport(ask);
+  }
+
+  /** Leaves a card to the report it was filed for. That report closed when the newer run failed, so its card closes too. */
+  private giveBack(card: InboxCard, ask: StoredAsk): null {
+    const source = linkedSource(card);
+    if (source?.askId !== ask.askId) return null;
+    const its = { ...source, askId: card.askMessageId!, runId: undefined };
+    const metadata = { ...card.metadata, environment: its };
+    this.store.updateCardMetadata(card.id, metadata);
+    const report = this.asks.get(shownAsk(its));
+    if ((card.status === 'open' || card.status === 'snoozed') && report?.status !== 'open') {
+      this.finish({ ...card, metadata }, report?.resolutionNote ?? 'superseded_in_t3');
+    }
+    return null;
+  }
+
+  /**
+   * The card of another ask from the same failed turn: the run seen without a report first, and its report
+   * or question since. A question the person has not seen gets its own card once they finished the run's,
+   * and its own alert: the run's alert was for the card they finished.
+   */
+  private sameTurn(ask: StoredAsk): InboxCard | null {
+    if (ask.kind !== 'failed' && !ask.content.runFailed) return null;
+    for (const other of this.asks.failuresWithCard(ask.environmentId, ask.nativeThreadId)) {
+      if (other.id === ask.id || !sameFailure(other, ask, this.runs(ask))) continue;
+      const card = this.store.getCardById(other.cardId!);
+      if (!card || !shows(card, other)) continue;
+      const finished = card.status === 'hidden' || (card.status === 'done' && !this.comesBack(card));
+      if (!finished || ask.kind !== 'closing') return card;
+      const run = linkedSource(card)?.runId;
+      if (run) this.store.releasePush([runKey(ask.environmentId, ask.nativeThreadId, run)], card.id);
+      return null;
+    }
+    return null;
+  }
+
+  /** Whether an ask says that another run failed than the one an open card tells of. One that fails in the same words is news too. */
+  private failedAnew(ask: StoredAsk, card: InboxCard): boolean {
+    if (ask.kind !== 'failed' && !ask.content.runFailed) return false;
+    const before = this.asks.get(scoped(ask.environmentId, ask.nativeThreadId) + '/' + (linkedSource(card)?.askId ?? card.askMessageId));
+    return !before || !onOneRun(before, ask, this.runs(ask));
+  }
+
+  /** Two cards of one ask, `card` under an earlier name of its thread: one stays, with what the person did to either. */
+  private unite(card: InboxCard, other: InboxCard | null): InboxCard {
+    if (!other || other.id === card.id) return card;
+    if (other.status === 'open' && card.status !== 'open') {
+      this.store.updateCardStatus(other.id, card.status, { resolutionNote: card.resolutionNote, snoozedUntil: card.snoozedUntil });
+    }
+    this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'superseded_duplicate' });
+    return this.store.getCardById(other.id)!;
+  }
+
+  private words(ask: StoredAsk, threadId: string, card: InboxCard | null): Omit<InboxCard, 'id' | 'updatedAt'> {
+    const { content } = ask;
+    const machine = this.machine(ask.environmentId);
+    const environment: LinkedSource = {
+      environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
+      threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request',
+      ...(content.runId ? { runId: content.runId } : {}),
+    };
+    // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
+    if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
+      return { ...card, threadTitle: content.threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
+        priority: card.basePriority, status: 'open', metadata: { environment, closingState: 'NEEDS YOU' } };
+    }
+    const report = this.untiedReport(ask);
+    // Words that turned out to be another run's report are not this run's, which only failed.
+    const text = content.untiedReport && !report ? FAILED_RUN : asCollectedText(content.body);
+    const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
+    const writtenAt = content.writtenAt ?? ask.askAt;
+    const block = messageId ? parseClosingBlock(text, writtenAt) : null;
+    const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
+      ? readClosingAsk(threadId, content.threadTitle, text, block)
+      : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
+    return {
+      ...closingCard(said, {
+        threadId, threadTitle: content.threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
+        workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
+        buriedTurns: content.buriedTurns ?? 0,
+      }),
+      metadata: { environment, closingState: said.state, ...(content.runFailed ? { runFailed: true } : {}) },
+    };
+  }
+}
+
+/** Whether a card shows this ask now. A question asked again, or a failed run's report, takes over the card of the ask before it. */
+function shows(card: InboxCard, ask: StoredAsk): boolean {
+  const source = linkedSource(card);
+  if (source) return source.askId === ask.askId;
+  const request = card.metadata.t3RuntimeRequest as { requestId?: unknown; turnItemId?: unknown } | undefined;
+  const names = [card.askMessageId, request?.requestId, request?.turnItemId];
+  return names.includes(ask.askId) || Boolean(ask.content.untiedReport && names.includes(ask.content.untiedReport));
+}
+
+/** An ask without closing lines: a question or an approval T3 waits on, or a run that failed without a report. */
+function unread(ask: StoredAsk, summary: string): ClosingAsk {
+  const failed = ask.kind === 'failed';
+  return {
+    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : 'decision', priority: failed ? 'urgent' : 'high',
+    summary, askText: summary, fingerprint: ask.id, items: [], drafts: [],
+  };
+}
+
+/** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
+function otherFacts(card: InboxCard): Record<string, unknown> {
+  const { environment, closingState, runFailed, answeredDecisions, changedItemIndices, remainingCount, closedByThread: before,
+    ...facts } = card.metadata;
+  return facts;
+}

@@ -250,11 +250,11 @@ describe('what the page reads on its own', () => {
     expect(ask).toHaveBeenCalledTimes(3);
   });
 
-  it('names the server only once a break lasts, and at once when the page opens long after it began', async () => {
+  it('names the server only once a break lasts and it gives no answer, and at once when the page opens long after', async () => {
     vi.setSystemTime(NOW);
     vi.stubGlobal('fetch', async () => { throw new TypeError('Failed to fetch'); });
-    const open = async (lostSince: number) => {
-      const mounted = await mount(() => HealthView({ snapshot: snapshot(), lostSince, onCheckNow: () => {}, onOpenSettings: () => {} }));
+    const open = async (lostSince: number, offline = true) => {
+      const mounted = await mount(() => HealthView({ snapshot: snapshot(), lostSince, offline, onCheckNow: () => {}, onOpenSettings: () => {} }));
       return () => (mounted.view() as ReactElement<{ lost: LostContact }>).props.lost;
     };
     const short = await open(NOW - 10_000);
@@ -262,5 +262,7 @@ describe('what the page reads on its own', () => {
     await call(() => vi.advanceTimersByTimeAsync(5_000));
     expect(short()).toMatchObject({ long: true });
     expect((await open(NOW - 120_000))()).toMatchObject({ long: true });
+    // Something on the way cuts the live stream, and the server still answers.
+    expect((await open(NOW - 120_000, false))()).toMatchObject({ long: false });
   });
 });

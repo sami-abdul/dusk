@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BRAND, brandPageTitle } from '@dusk/shared';
+import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -32,8 +32,9 @@ import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
-import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
+import { phoneAddress } from '@/components/onboarding/phone-address';
+import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useOnboardingSources } from '@/components/onboarding/live-sources';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -44,10 +45,14 @@ import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { NotLetIn } from '@/components/NotLetIn';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useRenewedAlerts } from '@/hooks/usePushNotifications';
+import { useOffline } from '@/hooks/useServerReach';
 import { ApiError, api, failureText, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -78,6 +83,7 @@ import { HealthStrip } from '@/components/health/HealthStrip';
 import { areAllContextsHidden } from '@/lib/contexts-api';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
+import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
@@ -239,40 +245,11 @@ export function App() {
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
   const hasSnapshotRef = useRef(false);
   hasSnapshotRef.current = snapshot !== null;
-  const retiredBootIdsRef = useRef<Set<string>>(new Set());
-  const setSnapshot = useCallback((next: DashboardSnapshot) => {
-    if (!isValidDashboardSnapshot(next)) return;
-    setSnapshotRaw((prev) => {
-      if (!prev) return next;
-      const prevBoot = prev.serverBootId;
-      const nextBoot = next.serverBootId;
-      if (prevBoot && nextBoot) {
-        if (nextBoot === prevBoot) {
-          if (
-            typeof prev.snapshotSeq === 'number' &&
-            typeof next.snapshotSeq === 'number' &&
-            next.snapshotSeq < prev.snapshotSeq
-          ) {
-            return prev;
-          }
-          return next;
-        }
-        // Reject late responses belonging to an earlier server boot that has already been superseded.
-        if (retiredBootIdsRef.current.has(nextBoot)) {
-          return prev;
-        }
-        const prevTime = Date.parse(prev.syncedAt);
-        const nextTime = Date.parse(next.syncedAt);
-        if (Number.isFinite(prevTime) && Number.isFinite(nextTime) && nextTime < prevTime) {
-          retiredBootIdsRef.current.add(nextBoot);
-          return prev;
-        }
-        retiredBootIdsRef.current.add(prevBoot);
-        return next;
-      }
-      return next;
-    });
+  const endedStartsRef = useRef<Set<string>>(new Set());
+  const takeSnapshot = useCallback((next: DashboardSnapshot, isLive: boolean) => {
+    if (isValidDashboardSnapshot(next)) setSnapshotRaw((shown) => laterSnapshot(shown, next, endedStartsRef.current, isLive));
   }, []);
+  const setSnapshot = useCallback((next: DashboardSnapshot) => takeSnapshot(next, false), [takeSnapshot]);
   const [error, setError] = useState<string | null>(null);
   const [bootStalled, setBootStalled] = useState(false);
   const lastBadSseNoticeMsRef = useRef(0);
@@ -347,6 +324,7 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  const offline = useOffline(sseDisconnected);
   /** When the server was last heard. Health says from when its facts are while it is not heard. */
   const lastHeardRef = useRef(Date.now());
   // On a phone an open card or conversation lies over the top bar and the tab bar
@@ -363,12 +341,15 @@ export function App() {
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
+  const letIn = Boolean(snapshot) && !authRequired;
+  // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
+  const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
-  const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
+  const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
   // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
   const connectorNudges = useConnectorNudges(
-    Boolean(snapshot) && !authRequired && view === 'inbox',
+    letIn && view === 'inbox',
     snapshot?.health ?? NO_HEALTH
   );
   // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
@@ -521,6 +502,8 @@ export function App() {
     return () => setUnauthorizedHandler(null);
   }, []);
 
+  const lock = useLock(authRequired);
+
   // Clear any pending overlays and toasts whenever authentication lock activates.
   useEffect(() => {
     if (!authRequired) return;
@@ -665,7 +648,7 @@ export function App() {
           const firstSse = !receivedSse;
           receivedSse = true;
           markSnapshotDelivered();
-          setSnapshot(next);
+          takeSnapshot(next, true);
           notifyLiveSnapshot(next);
           setAuthRequired(false);
           setError(null);
@@ -729,7 +712,7 @@ export function App() {
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
       stopSse();
     };
-  }, [authNonce, authRequired, setSnapshot, refreshProviderCatalog]);
+  }, [authNonce, authRequired, setSnapshot, takeSnapshot, refreshProviderCatalog]);
 
   // Listen for service-worker notification click deep-links
   useEffect(() => {
@@ -865,10 +848,9 @@ export function App() {
   const handleJumpToComms = useCallback(
     (commsId: string) => {
       if (snapshot) {
-        const item = snapshot.comms.find((c) => c.id === commsId);
-        if (item && workspaceFilter !== 'all' && item.workspace !== workspaceFilter) {
-          setWorkspaceFilter('all');
-        }
+        const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
+          ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
+        if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, nonce: Date.now() });
@@ -960,7 +942,7 @@ export function App() {
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && (
+      {sseDisconnected && !authRequired && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -1105,7 +1087,7 @@ export function App() {
             <div className="mt-auto pt-3">
               {!authRequired && onboarding.showPill && (
                 <div className="px-0.5 pb-2.5">
-                  <MobilePairPill onDismiss={onboarding.dismissPill} />
+                  <PhoneReminder address={phoneAddress(snapshot?.tailscaleUrl)} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
@@ -1150,7 +1132,22 @@ export function App() {
             />
 
             <div className="min-h-0 flex-1 overflow-hidden">
-            {authRequired ? (
+            {authRequired && !lock ? (
+              // Still loading until the server has said which of the two it is, so no wrong form flashes up.
+              <AppBootSkeleton />
+            ) : authRequired && !lock?.asksForToken ? (
+              <div className="flex h-full items-center justify-center p-8">
+                <NotLetIn
+                  login={lock?.login ?? null}
+                  onRetry={() => {
+                    // Whoever was let in before may not be now, so the old inbox stays hidden until the answer.
+                    setSnapshotRaw(null);
+                    setAuthRequired(false);
+                    setAuthNonce((n) => n + 1);
+                  }}
+                />
+              </div>
+            ) : authRequired ? (
               <div className="flex h-full items-center justify-center p-8">
                 <form
                   onSubmit={async (e) => {
@@ -1287,6 +1284,14 @@ export function App() {
                     onSelectId={setSelectedCommsId}
                     onSnapshot={setSnapshot}
                     onBusyChange={setCommsBusy}
+                    nowMs={clockMs}
+                    offline={offline}
+                    syncing={syncing}
+                    onSync={() => void handleSync()}
+                    onWorkspaceFilter={setWorkspaceFilter}
+                    onOpenConnectors={openConnectors}
+                    onLeave={() => setView('inbox')}
+                    onCover={setBarsCovered}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1296,6 +1301,7 @@ export function App() {
                   <HealthView
                     snapshot={snapshot}
                     lostSince={sseDisconnected ? lastHeardRef.current : null}
+                    offline={offline}
                     syncing={syncing}
                     onCheckNow={() => handleSync(true)}
                     onOpenSettings={openSettingsAt}
@@ -1311,10 +1317,10 @@ export function App() {
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     snapshot={snapshot}
-                    providerCatalog={providerCatalog}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
+                    alerts={alerts}
                     onOpenHealth={() => setView('health')}
                     intro={
                       <OnboardingSettingsEntry
@@ -1505,6 +1511,7 @@ export function App() {
                     thisDevice={onboardingSources.thisDevice}
                     profileMessage={onboardingSources.profileMessage}
                     onConnectLocal={onboardingSources.onConnectLocal}
+                    phoneAddress={phoneAddress(snapshot?.tailscaleUrl)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

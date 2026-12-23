@@ -3,6 +3,7 @@ import path from 'node:path';
 import webpush from 'web-push';
 import { BRAND } from '@dusk/shared/brand';
 import type { Store } from '../db.js';
+import type { LetInAs } from '../own-devices.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
 interface VapidKeys {
@@ -89,11 +90,10 @@ export function isTier1PushWorthy(
 export const pushKey = (card: Pick<InboxCard, 'fingerprint' | 'askCreatedAt'>) => `${card.fingerprint}:${card.askCreatedAt}`;
 
 /**
- * One key per T3 ask, whichever path brought it: this device's card store or a paired machine's
- * stream. An ask alerts once, even when this device is paired with itself.
+ * One key per T3 ask, whichever reader brought it: this device's history reader or a paired link. An
+ * ask alerts once, even when this device is paired with itself and one reader takes over from the other.
  */
 export function askPushAlias(card: InboxCard, localEnvironmentId: string): string | null {
-  if (card.kind !== 'decision' && card.kind !== 'failed_run') return null;
   const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
   if (env?.signIn) return null;
   const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
@@ -103,6 +103,9 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
   return environmentId && threadId && askId ? `t3-ask:${environmentId}:${threadId}:${askId}` : null;
 }
 
+/** The key a failed run's alert takes, under T3's ID of the run. */
+export const runKey = (environmentId: string, threadId: string, runId: string) => `t3-run:${environmentId}:${threadId}:${runId}`;
+
 /**
  * Every key a card's alert takes in the push log. A card alerts only while none of them is taken. A
  * failed run takes one by its ID, so it alerts once, whether T3's list or the agent's report on the
@@ -110,8 +113,16 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
  */
 function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
   const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
-  const run = env?.runId ? `t3-run:${env.environmentId}:${env.threadId}:${env.runId}` : null;
+  const run = env?.runId && env.environmentId && env.threadId ? runKey(env.environmentId, env.threadId, env.runId) : null;
   return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
+}
+
+/** The rule in front of the API, asked again about a browser it let in before. */
+export interface AlertAccess {
+  /** Whether it would still be let in, by what is known now. Null while nothing is. */
+  still(mark: LetInAs): boolean | null;
+  /** Finds out again when that is old. After it, `still` knows. */
+  recheck(): Promise<void>;
 }
 
 export class PushService {
@@ -120,7 +131,8 @@ export class PushService {
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
-    private readonly dataDir: string | null
+    private readonly dataDir: string | null,
+    private readonly access: AlertAccess
   ) {
     this.initVapid();
   }
@@ -152,12 +164,27 @@ export class PushService {
     return this.keys?.publicKey ?? null;
   }
 
+  /** The browsers that alerts go to: the ones that would still be let in. One not asked about yet counts. */
+  private devices() {
+    return this.store.listPushSubscriptions()
+      .filter(({ letInAs }) => letInAs && this.access.still(letInAs) !== false);
+  }
+
+  get deviceCount(): number {
+    return this.devices().length;
+  }
+
+  /** Finds out again who would be let in, when there is a browser to ask about. */
+  async recheck(): Promise<void> {
+    if (this.store.listPushSubscriptions().some(({ letInAs }) => letInAs)) await this.access.recheck();
+  }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
     if (!this.keys) return false;
     if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
     if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
-    return this.store.listPushSubscriptions().length > 0;
+    return this.deviceCount > 0;
   }
 
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
@@ -165,12 +192,17 @@ export class PushService {
     const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
     if (!verdict.shouldSend) return false;
 
-    // The same ask can reach the inbox from this device's store and from its paired stream, at the
-    // same moment. The keys are claimed before the first await, so only one of them sends.
+    // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
+    // with a later sync, also if that changes while this one waits.
     const keys = alertKeys(card, this.config.t3EnvironmentId);
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
+    const reachedNobody = this.deviceCount === 0;
+    await this.recheck();
+    if (reachedNobody) return false;
 
-    const subs = this.store.listPushSubscriptions();
+    // The same ask can reach the inbox from this device's store and from its paired stream, at the
+    // same moment. Only one of them gets the claim.
+    const subs = this.devices();
     if (subs.length === 0) return false;
     if (!this.store.claimPush(keys, card.id)) return false;
 
@@ -205,7 +237,8 @@ export class PushService {
 
   async sendTest(): Promise<{ sent: number; failed: number }> {
     if (!this.keys) return { sent: 0, failed: 0 };
-    const subs = this.store.listPushSubscriptions();
+    await this.recheck();
+    const subs = this.devices();
     let sent = 0;
     let failed = 0;
     const payload = JSON.stringify({
