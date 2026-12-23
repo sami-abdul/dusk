@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp } from '@dusk/shared/whatsapp';
-import { createWhatsAppMacAdapter, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
+import { createWhatsAppMacAdapter, defaultWhatsAppMacPaths, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
 import { buildReconcileCommsEvidence } from '../services/automation.js';
@@ -314,6 +314,19 @@ describe('WhatsApp desktop reader', () => {
     writer.exec('COMMIT');
     writer.close();
     expect(await reader.check()).toEqual({ ok: true, value: true });
+  });
+
+  it('reads the made-up WhatsApp a throwaway Mac gets, which never goes over a real one', async () => {
+    const { putWhatsApp } = await import(new URL('../../../scripts/lib/made-up-whatsapp.mjs', import.meta.url).href);
+    const home = path.join(dir, 'home');
+    putWhatsApp(home, 40);
+    const mac = adapter({ paths: defaultWhatsAppMacPaths(home) });
+    expect(mac.installed()).toBe(true);
+    const chats = await mac.listChats();
+    expect(chats.ok && chats.value.length).toBe(40);
+    const read = await mac.readConversations(null, Date.now() - 24 * 3600_000, 40);
+    expect(read.ok && read.value[0].messages.map((m) => m.fromMe)).toEqual([false, true, false]);
+    expect(() => putWhatsApp(home, 40)).toThrow('WhatsApp is on this computer already');
   });
 
   it('reports a missing database as WhatsApp not installed', async () => {

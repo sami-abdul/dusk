@@ -20,7 +20,7 @@ const TEXTS = ['Are we still on for ten?', 'Yes, see you there', 'I sent the fil
 const seconds = (ms) => ms / 1000 - 978_307_200;
 
 /** Writes the tables Dusk reads, newest chat first: every sixth chat is a group, and a few have no saved name. */
-export function writeChats(file, count) {
+function writeChats(file, count) {
   const db = new DatabaseSync(file);
   db.exec(`BEGIN;
     CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID VARCHAR, ZPARTNERNAME VARCHAR, ZLASTMESSAGEDATE TIMESTAMP, ZSESSIONTYPE INTEGER, ZARCHIVED INTEGER, ZHIDDEN INTEGER, ZREMOVED INTEGER);
@@ -47,13 +47,12 @@ export function writeChats(file, count) {
   db.close();
 }
 
-/** The app and its database where WhatsApp keeps them, for the person whose home folder this is. */
-export function putWhatsApp(home, count) {
+/** The app and its database where WhatsApp keeps them for this home folder. */
+export function putWhatsApp(home, count, others = []) {
   const container = path.join(home, 'Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared');
   const app = path.join(home, 'Applications', 'WhatsApp.app');
-  for (const place of [container, app, '/Applications/WhatsApp.app']) {
-    if (fs.existsSync(place)) throw new Error(`WhatsApp is on this computer already, so nothing was written: ${place}`);
-  }
+  const real = [container, app, ...others].find((place) => fs.existsSync(place));
+  if (real) throw new Error(`WhatsApp is on this computer already, so nothing was written: ${real}`);
   fs.mkdirSync(container, { recursive: true });
   fs.mkdirSync(app, { recursive: true });
   const file = path.join(container, 'ChatStorage.sqlite');
@@ -63,9 +62,9 @@ export function putWhatsApp(home, count) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   const count = Number(process.argv[2] ?? 40);
-  if (!Number.isInteger(count) || count < 0) throw new Error('The number of chats must be a whole number.');
   try {
-    console.log(`Put ${count} made-up chats in ${putWhatsApp(os.homedir(), count)}`);
+    if (!Number.isInteger(count) || count < 0) throw new Error('The number of chats must be a whole number.');
+    console.log(`Put ${count} made-up chats in ${putWhatsApp(os.homedir(), count, ['/Applications/WhatsApp.app'])}`);
   } catch (err) {
     console.error(err.message);
     process.exitCode = 1;
