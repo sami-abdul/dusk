@@ -380,8 +380,9 @@ export const api = {
     apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
       assertSnapshotResult
     ),
-  syncNow: () =>
-    apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }).then(
+  /** With `everything`, T3's threads are read again even where T3 says nothing changed. */
+  syncNow: (options: { everything?: boolean } = {}) =>
+    apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: JSON.stringify(options) }).then(
       assertSnapshotResult
     ),
 

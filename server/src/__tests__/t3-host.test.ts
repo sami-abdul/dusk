@@ -2354,7 +2354,7 @@ describe('This device joins Connections on its own', () => {
       ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
     const host = await mockServer('dev-laptop');
     // An ask that waits for the reader keeps every check going.
-    host.state.lastMessage = 'The compact layout is done.';
+    host.state.lastMessage = { ...ask, text: 'The compact layout is done.' };
     const t3 = localT3(host);
     t3.readable();
     const log = path.join(t3.root, 'starts');

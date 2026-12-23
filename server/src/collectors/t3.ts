@@ -6989,6 +6989,8 @@ function windowStart(lengthMs: number, step = 5 * 60_000, now = Date.now()): str
 }
 
 const keptThreadsOf = new WeakMap<RuntimeConfig, KeptThreads<RawCollectedMsgRow>>();
+/** The next read reads the messages of every thread again, whatever T3 recorded. */
+export const forgetKeptThreads = (config: RuntimeConfig): void => void keptThreadsOf.delete(config);
 const withEventLog = new Map<string, boolean>();
 
 /**

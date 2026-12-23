@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
-import { collectFromT3 } from '../collectors/t3.js';
+import { collectFromT3, forgetKeptThreads } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
@@ -117,6 +117,12 @@ describe('messages of threads T3 did not change', () => {
     let after: unknown;
     expect(await threadsReadBy(async () => { after = await read(warm); })).toEqual([id]);
     expect(after).toEqual(await read(server()));
+  });
+
+  it('are read again when a person presses Sync', async () => {
+    forgetKeptThreads(warm);
+    expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
+    expect(await threadsReadBy(() => read(warm))).toEqual([]);
   });
 
   it('are read every time from a T3 that keeps no numbers, or from another database file', async () => {

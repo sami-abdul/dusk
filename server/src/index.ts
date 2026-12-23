@@ -43,6 +43,7 @@ import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
+  forgetKeptThreads,
   t3DraftCheck,
   type DispatchedReplyRecord,
   extractDraftBlocks,
@@ -1798,7 +1799,9 @@ export async function createApp(opts?: {
   });
 
   // Manual sync trigger
-  app.post('/api/sync', async () => {
+  app.post('/api/sync', async (req) => {
+    const { everything } = z.object({ everything: z.boolean().optional() }).parse(req.body ?? {});
+    if (everything) forgetKeptThreads(config);
     catalogService.invalidate();
     const snap = await sync.syncNow(false);
     return snap;
