@@ -34,7 +34,9 @@ export function WhatsAppSetupRow({
   const [open, setOpen] = useState(() => initiallyOpen ?? (previewText === null && storedStep() !== null));
   const wa = useWhatsApp({ api, open: open && previewText === null, initial });
   const { status } = wa;
-  const words = rowWords(status, here, wa.unsaved ? (wa.picks.allChats ? 'all' : wa.picks.chatIds.length) : null);
+  // Picks left in Settings are none of a replay's.
+  const unsaved = previewText === null && wa.unsaved;
+  const words = rowWords(status, here, unsaved ? (wa.picks.allChats ? 'all' : wa.picks.chatIds.length) : null);
   const connected = words.state === 'connected';
   const panelId = 'onb-svc-panel-whatsapp';
 
@@ -47,7 +49,7 @@ export function WhatsAppSetupRow({
     onConnectedChange?.(connected && onMac, !used.current);
   }, [connected, onMac, onConnectedChange]);
   useEffect(() => {
-    if (!saver || !wa.unsaved) return;
+    if (!saver || !unsaved) return;
     saver.current = async () => {
       if (await savePicks(wa)) return true;
       // What went wrong stands in the panel.

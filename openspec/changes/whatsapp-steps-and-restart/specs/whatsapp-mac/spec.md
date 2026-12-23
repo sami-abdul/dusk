@@ -89,6 +89,14 @@ After Connect, the server SHALL list the user's chats, people and groups, withou
 - **WHEN** the user picks chats in setup and presses Continue without pressing the button of the list
 - **THEN** the choice is saved, setup goes on, and when saving fails it stays and the panel says why
 
+#### Scenario: Leaving with picks not saved
+- **WHEN** the user picks chats, leaves the panel without saving, such as with Back in setup, and comes back to it on the same page
+- **THEN** nothing was saved and the chats are still picked
+
+#### Scenario: WhatsApp busy while the list is shown
+- **WHEN** a check finds the database busy while the user chooses chats
+- **THEN** the list stays with its search and its picks
+
 #### Scenario: Disconnect
 - **WHEN** the user presses Disconnect after choosing chats, and presses it again when asked
 - **THEN** the server stops reading and removes every stored WhatsApp desktop conversation

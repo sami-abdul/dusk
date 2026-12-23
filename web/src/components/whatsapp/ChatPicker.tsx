@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { WhatsAppChat, WhatsAppSelection } from '@dusk/shared/whatsapp';
 import { Button } from '@/components/ui/button';
 import { addPicks, NO_PICKS, searchChats, searchTexts, togglePick } from './chat-picks';
@@ -97,6 +97,11 @@ export function ChatPicker({
     rows[Math.min(Math.max(to, 0), rows.length - 1)]?.focus();
   };
 
+  // The pressed button goes with what it did, so the list takes the keyboard. Setup would take the next
+  // Enter for Continue, and the next Escape for Skip. A press of the mouse does not scroll the list.
+  const toList = (event: MouseEvent) =>
+    list.current?.querySelector<HTMLElement>('input[tabindex="0"]')?.focus({ preventScroll: event.detail > 0 });
+
   // The end of what is drawn came into view.
   const more = useRef<HTMLLIElement>(null);
   const hasMore = found.length > drawn.length;
@@ -154,13 +159,31 @@ export function ChatPicker({
         </span>
         <span className="wa-buttons">
           {searching && foundLeft > 0 && (
-            <Button type="button" size="compact" variant="secondary" data-whatsapp-pick-found onClick={() => onPick(addPicks(picks, found))}>
+            <Button
+              type="button"
+              size="compact"
+              variant="secondary"
+              data-whatsapp-pick-found
+              onClick={(event) => {
+                onPick(addPicks(picks, found));
+                toList(event);
+              }}
+            >
               {found.length === 1 ? 'Choose it' : `Choose all ${count(found.length)}`}
             </Button>
           )}
           {/* Also for chosen chats that WhatsApp no longer lists: nothing else takes those out. */}
           {!searching && hasPicks(picks) && (
-            <Button type="button" size="compact" variant="ghost" data-whatsapp-clear onClick={() => onPick(NO_PICKS)}>
+            <Button
+              type="button"
+              size="compact"
+              variant="ghost"
+              data-whatsapp-clear
+              onClick={(event) => {
+                onPick(NO_PICKS);
+                toList(event);
+              }}
+            >
               Clear
             </Button>
           )}

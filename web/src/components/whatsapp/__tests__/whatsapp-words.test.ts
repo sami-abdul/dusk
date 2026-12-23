@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { WHATSAPP_MAC_STATES, type FullDiskAccessHelp, type WhatsAppMacState, type WhatsAppSelection } from '@dusk/shared/whatsapp';
-import { afterRestartWords, onDuskMac, permissionSteps, rowWords, stateWords, type StepWords } from '../whatsapp-words';
+import { afterRestartWords, onDuskMac, permissionSteps, restartWords, rowWords, stateWords, stillNoWords, type StepWords } from '../whatsapp-words';
 
 const none: WhatsAppSelection = { allChats: false, chatIds: [] };
 const three: WhatsAppSelection = { allChats: false, chatIds: ['1@s.whatsapp.net', '2@s.whatsapp.net', '3@g.us'] };
@@ -131,6 +131,9 @@ describe('the steps to the permission', () => {
     const step = permissionSteps({ ...node, unlisted: true }, true).find(({ id }) => id === 'switch')!;
     expect(step.title).toBe('Do not wait for node to show');
     expect(step.button).toBe('Go on');
+    // The last step does not send them to a row or a switch that is not there.
+    const last = [stillNoWords, restartWords, afterRestartWords].map((words) => words({ ...node, unlisted: true })).join('\n');
+    expect(last).not.toMatch(/switch|Select/);
   });
 
   it('has nothing to copy or open on another device', () => {
@@ -177,5 +180,6 @@ describe('the WhatsApp row in setup', () => {
     expect(row('ready', none, true, 1).line).toBe('1 chat picked, not saved yet');
     expect(row('ready', none, true, 4999).line).toBe('4,999 chats picked, not saved yet');
     expect(row('ready', three, true, 'all').line).toBe('All chats picked, not saved yet');
+    expect(row('ready', three, true, 0).line).toBe('No chats picked, not saved yet');
   });
 });

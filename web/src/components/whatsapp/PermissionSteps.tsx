@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDrawing, ListDrawing } from './mac-drawings';
 import { useMoment } from './useMoment';
 import type { WhatsAppControl } from './useWhatsApp';
-import { afterRestartWords, COPY_KEYS, permissionSteps, type StepId, type StepWords } from './whatsapp-words';
+import { afterRestartWords, COPY_KEYS, permissionSteps, restartWords, stillNoWords, type StepId, type StepWords } from './whatsapp-words';
 import { Words } from './Words';
 
 type Place = 'done' | 'current' | 'next';
@@ -195,11 +195,9 @@ function BackHere({ wa, help, button }: { wa: WhatsAppControl; help: FullDiskAcc
   return (
     <div {...act}>
       <p className="wa-live" data-on role="status">
-        {looking ? 'Looking now' : wa.stillNo ? `macOS still says no. Check that the switch of ${help.name} is on.` : 'Looking every few seconds'}
+        {looking ? 'Looking now' : wa.stillNo ? stillNoWords(help) : 'Looking every few seconds'}
       </p>
-      {wa.restartOffered && phase !== 'back' && (
-        <p>{`Is the switch on? Then ${BRAND.name} has to start again before macOS lets it read. This page stays open and goes on here.`}</p>
-      )}
+      {wa.restartOffered && phase !== 'back' && <p>{restartWords(help)}</p>}
       <span className="wa-buttons">
         {wa.restartOffered && phase !== 'back' && restart(`Restart ${BRAND.name}`)}
         {check}

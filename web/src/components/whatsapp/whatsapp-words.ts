@@ -228,8 +228,17 @@ export function permissionSteps(help: FullDiskAccessHelp, here: boolean): StepWo
   return steps.filter((step) => step !== null);
 }
 
+/** For a look that macOS refused on the last step. A program that the list leaves out has no switch to check. */
+export const stillNoWords = ({ name, unlisted }: FullDiskAccessHelp): string =>
+  `macOS still says no. ${unlisted ? `Check that you added ${name}.` : `Check that the switch of ${name} is on.`}`;
+
+/** Offers the restart, once macOS refused for a while. */
+export const restartWords = ({ name, unlisted }: FullDiskAccessHelp): string =>
+  `${unlisted ? `Did you add ${name}?` : 'Is the switch on?'} Then ${dusk} has to start again before macOS lets it read. This page stays open and goes on here.`;
+
 /** For a permission that is on and does not count, also after Dusk started again. */
-export function afterRestartWords({ name, kind }: FullDiskAccessHelp): string {
+export function afterRestartWords({ name, kind, unlisted }: FullDiskAccessHelp): string {
+  if (unlisted) return `macOS may still count an older ${name}, which this version does not show in the list. Add it again.`;
   return kind === 'app'
     ? `macOS counts the switch only after ${name} was closed. Quit ${name} with **${keys('Command ⌘ Q')}**, open it again and run this in it:`
     : `macOS may keep an older ${name} in the list. Select it there and press **−**. Then add it again.`;
@@ -256,7 +265,7 @@ export function rowWords(
     };
   }
   const { state, selection } = status;
-  const picked = unsaved === null ? null : `${unsaved === 'all' ? 'All chats' : chatsWord(unsaved)} picked, not saved yet`;
+  const picked = unsaved === null ? null : `${unsaved === 'all' ? 'All chats' : unsaved === 0 ? 'No chats' : chatsWord(unsaved)} picked, not saved yet`;
   if (!hasPicks(selection)) {
     return {
       state: 'not_connected', pill: { tone: 'high', text: 'Not finished' }, button: 'Finish',

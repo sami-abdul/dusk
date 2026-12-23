@@ -33,6 +33,9 @@ export function keepStep(step: StepId | null): void {
   }
 }
 
+/** Picks not saved yet, for a panel that is left and drawn again, as with Back in setup. Never stored, as above. */
+export const leftPicks: { current: WhatsAppSelection | null } = { current: null };
+
 type Press = 'connect' | 'check' | 'save' | 'disconnect';
 
 export interface WhatsAppView {
@@ -81,7 +84,10 @@ export function useWhatsApp({
   initial?: WhatsAppView | null;
 } = {}): WhatsAppControl {
   const [view, setView] = useState<WhatsAppView | null>(initial);
-  const [draft, setDraft] = useState<WhatsAppSelection | null>(null);
+  const [draft, setDraft] = useState<WhatsAppSelection | null>(() => leftPicks.current);
+  useEffect(() => {
+    leftPicks.current = draft;
+  }, [draft]);
   const [busy, setBusy] = useState<Press | null>(null);
   const [problem, setProblem] = useState<{ text: string; ofPress: boolean } | null>(null);
   const [step, setStep] = useState<StepId>(() => storedStep() ?? STEP_IDS[0]);
@@ -117,7 +123,11 @@ export function useWhatsApp({
     }
     // Disconnected, also from another page: a pick made before that counts for nothing.
     if (!connected) setDraft(null);
-    setView((was) => ({ status, chats: state === 'ready' && chats ? keepOrder(was?.chats ?? [], chats) : null }));
+    setView((was) => {
+      // Busy passes within moments. A list on the page stays, with the search and the place in it.
+      if (state === 'busy' && was?.chats?.length) return { status: { ...status, state: 'ready' }, chats: was.chats };
+      return { status, chats: state === 'ready' && chats ? keepOrder(was?.chats ?? [], chats) : null };
+    });
   }, []);
 
   /** `asked`: the person pressed for this look, or came back from System Settings. */
@@ -165,6 +175,8 @@ export function useWhatsApp({
   const press = useCallback(async (kind: Press, call: () => Promise<WhatsAppStatusResponse>, sent: WhatsAppSelection | null = null) => {
     const mine = ++turn.current;
     pressing.current = true;
+    // Its answer no longer counts, so the next look must not wait for it.
+    looking.current = null;
     setBusy(kind);
     setProblem(null);
     try {
@@ -208,7 +220,7 @@ export function useWhatsApp({
     }
     // What they change now can need another restart, so the last one no longer stands in its way. Also
     // on the way to the last step: the restart can have ended while an earlier step was open.
-    setRestarting((was) => (was?.phase === 'back' ? null : was));
+    setRestarting((was) => (was?.phase === 'restarting' || was?.phase === 'away' ? was : null));
   }, []);
 
   const restartRun = useRef<AbortController | null>(null);
@@ -219,6 +231,7 @@ export function useWhatsApp({
     restartRun.current = mine;
     turn.current += 1;
     pressing.current = false;
+    looking.current = null;
     setBusy(null);
     setProblem(null);
     setStillNo(false);

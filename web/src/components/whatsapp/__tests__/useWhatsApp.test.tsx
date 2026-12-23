@@ -4,7 +4,7 @@ import { call, mount, stubWindow, unmountAll } from '@/components/onboarding/__t
 import { ApiError } from '@/lib/api';
 import type { RestartStep } from '@/lib/restart-api';
 import type { WhatsAppApi } from '@/lib/whatsapp-api';
-import { LOOK_EVERY_MS, RESTART_OFFER_MS, storedStep, useWhatsApp, type WhatsAppControl } from '../useWhatsApp';
+import { leftPicks, LOOK_EVERY_MS, RESTART_OFFER_MS, storedStep, useWhatsApp, type WhatsAppControl } from '../useWhatsApp';
 import { savePicks, WhatsAppPanel } from '../WhatsAppConnectPanel';
 
 const restarts = vi.hoisted(() => ({ onStep: null as ((step: RestartStep) => void) | null }));
@@ -64,6 +64,7 @@ const comeBack = () => call(() => win.listeners.get('focus')?.forEach((heard) =>
 const looks = () => api.chats.mock.calls.length;
 
 beforeEach(() => {
+  leftPicks.current = null;
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   win = stubWindow();
@@ -184,6 +185,34 @@ describe('what the person did stays', () => {
     expect(wa.picks.chatIds).toEqual([lee.id]);
     expect(wa.unsaved).toBe(true);
     expect(wa.chats?.map((entry) => entry.name)).toEqual(['New crew', 'Dana Reyes', 'Lee Park']);
+  });
+
+  it('keeps picks that are not saved for when the person comes back to the panel, and forgets saved ones', async () => {
+    says = () => answer('ready', [dana, lee]);
+    await show();
+    await call(() => wa.pick({ allChats: false, chatIds: [dana.id] }));
+    await unmountAll();
+    await show();
+    expect(wa.picks.chatIds).toEqual([dana.id]);
+    expect(wa.unsaved).toBe(true);
+    await call(() => wa.save());
+    await unmountAll();
+    selection = { allChats: false, chatIds: [lee.id] };
+    await show();
+    expect(wa.picks.chatIds).toEqual([lee.id]);
+  });
+
+  it('keeps the list on the page while WhatsApp is busy for a moment', async () => {
+    says = () => answer('ready', [dana, lee]);
+    const screen = await show();
+    says = () => answer('busy');
+    await comeBack();
+    expect(screen.markup()).toContain('data-whatsapp-picker');
+    await call(() => wa.pick({ allChats: true, chatIds: [] }));
+    await call(() => wa.save());
+    expect(screen.markup()).toContain('data-whatsapp-picker');
+    expect(wa.status?.selection.allChats).toBe(true);
+    expect(wa.unsaved).toBe(false);
   });
 
   it('keeps the picks while the permission is away', async () => {
@@ -317,6 +346,16 @@ describe('restarting from the last step', () => {
     await call(() => wa.goTo('back'));
     await pass(RESTART_OFFER_MS + LOOK_EVERY_MS);
     expect(screen.markup()).toContain('data-whatsapp-restart');
+  });
+
+  it('leaves a restart that failed behind once the person goes back to a step', async () => {
+    const screen = await show();
+    await call(() => wa.goTo('back'));
+    await call(() => wa.restart());
+    await call(() => restarts.onStep!({ phase: 'failed', problem: 'It did not answer.' }));
+    await call(() => wa.goTo('add'));
+    await call(() => wa.goTo('back'));
+    expect(screen.markup()).not.toContain('Could not restart Dusk.');
   });
 
   it('gives the command when Dusk does not come back, and the reason when it cannot restart', async () => {

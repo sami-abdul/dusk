@@ -6,7 +6,7 @@ import { ToolRow } from '@/components/connectors/ToolRow';
 import { PREVIEW_TEXT } from '@/components/onboarding/ConnectorsStep';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { WhatsAppApi } from '@/lib/whatsapp-api';
-import type { WhatsAppControl } from '../useWhatsApp';
+import { leftPicks, type WhatsAppControl } from '../useWhatsApp';
 import { WhatsAppPanel } from '../WhatsAppConnectPanel';
 import { WhatsAppSetupRow, type Saver, type WhatsAppSetupRowProps } from '../WhatsAppSetupRow';
 
@@ -29,6 +29,7 @@ function fakeApi(first: WhatsAppStatusResponse) {
 }
 
 beforeEach(() => {
+  leftPicks.current = null;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   stubWindow();
 });
@@ -61,6 +62,19 @@ describe('WhatsApp in setup step 4', () => {
     expect(row.markup()).toContain(PREVIEW_TEXT);
     expect(row.markup()).not.toContain('data-whatsapp-panel');
     expect(api.connect).not.toHaveBeenCalled();
+  });
+
+  it('has the picks of before Back in setup, and none of them in a replay', async () => {
+    leftPicks.current = { allChats: false, chatIds: ['1@g.us', '2@g.us'] };
+    const { api } = fakeApi(status('ready'));
+    const saver: { current: Saver | null } = { current: null };
+    const row = await mount(() => WhatsAppSetupRow({ api, here: true, saver }));
+    expect(row.markup()).toContain('2 chats picked, not saved yet');
+    expect(saver.current).not.toBeNull();
+    await unmountAll();
+    const replay = await mount(() => WhatsAppSetupRow({ api, here: true, saver, previewText: PREVIEW_TEXT }));
+    expect(replay.markup()).not.toContain('not saved yet');
+    expect(saver.current).toBeNull();
   });
 
   it('shows nothing off the Mac, and nothing before it knows', () => {

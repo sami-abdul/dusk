@@ -81,6 +81,7 @@ export function WhatsAppPanel({
     void wa.check();
   };
 
+  const looking = pressed || busy === 'check';
   const next = words?.next;
   return (
     <div ref={root} data-whatsapp-panel data-state={status?.state ?? 'loading'} className="wa" onKeyDown={keepEnter}>
@@ -122,10 +123,11 @@ export function WhatsAppPanel({
               variant={next.press === 'connect' ? 'primary' : 'secondary'}
               data-whatsapp-next
               data-whatsapp-connect={next.press === 'connect' || undefined}
-              loading={next.press === 'connect' ? busy === 'connect' : pressed || busy === 'check'}
+              // A look says so in words: a loading button is off, and loses the keyboard while it is.
+              loading={next.press === 'connect' && busy === 'connect'}
               onClick={() => (next.press === 'connect' ? void wa.connect() : check())}
             >
-              {next.text}
+              {next.press === 'check' && looking ? 'Looking now' : next.text}
             </Button>
           )}
         </div>
