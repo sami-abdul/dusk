@@ -9,7 +9,7 @@ import { localHistoryReadable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { listT3Links } from '../adapters/t3-links.js';
 import { checkLocalHistory } from '../collectors/t3.js';
-import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
+import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
@@ -21,6 +21,7 @@ import { readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
 import { tailnetPeers } from '../adapters/tailscale.js';
+import { badCode } from './address.js';
 import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
 import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, dispatchPayload, environment, environmentId, pairRequest,
   patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
@@ -231,7 +232,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       environments, links: routes,
       profile: {
         state, boundEnvironmentId: config.t3BoundEnvironmentId ?? null,
-        message: state === 'mismatch' ? t3ProfileMismatch(config.t3BoundEnvironmentId!) : null,
+        message: state === 'mismatch' ? t3ProfileProblem(config) : null,
       },
       summary: {
         total: hosts.size, links: routes.length,
@@ -481,7 +482,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const own = links();
     const known = localAdapter()?.linked().read || listed !== null;
     return buildSetupMap({
-      here: { environmentId: config.t3EnvironmentId, label: deviceName(), connection },
+      here: { environmentId: config.t3EnvironmentId, label: connector.hereName ?? deviceName(), connection },
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
       found, elsewhere: connector.elsewhere(), scannedAt, looking: !known && listing !== undefined,
@@ -603,9 +604,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     api.setErrorHandler((error, _req, reply) => {
       if (error instanceof HostError) return reply.code(error.status).send({ error: error.message });
       if (error instanceof z.ZodError || error instanceof TypeError || (error as { statusCode?: number }).statusCode === 400) {
-        return reply.code(400).send({ error: 'Check the T3 address, pairing details and machine identity.' });
+        return reply.code(400).send({ error: 'That request was not complete. Reload the page, then try again.' });
       }
-      return reply.code(502).send({ error: 'Could not reach T3. Check the route and try again.' });
+      return reply.code(502).send({ error: 'T3 did not answer. Check that the machine is on and T3 is open there, then try again.' });
     });
     api.get('/', async () => list());
     api.get('/setup-map', async () => setupMap());
@@ -643,7 +644,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         name: result?.info.label ?? deviceName(), mode: result ? 'rpc' : 'compatibility' };
     });
     api.post('/pair', async (req) => {
-      const input = pairRequest.parse(req.body);
+      const read = pairRequest.safeParse(req.body);
+      // A code with a letter missing is a slip, not a broken request.
+      if (!read.success) throw read.error.issues.some((issue) => issue.path[0] === 'code') ? badCode() : read.error;
+      const input = read.data;
       if (input.mode === 'direct') {
         const { target } = directTarget(input, config.allowInsecureLan);
         if (target.kind === 'local') {

@@ -332,13 +332,13 @@ export class T3HostAdapter {
         } catch {
           continue;
         }
-        if (this.adopt(to)) return;
+        if (await this.adopt(to)) return;
       }
     }));
   }
 
-  /** Makes an address that answered as this machine its route of that kind. */
-  private adopt(to: Target): boolean {
+  /** Makes an address that answered as this machine its route of that kind, and checks it. */
+  private async adopt(to: Target): Promise<boolean> {
     const prior = this.host.routes.find((r) => r.kind === to.kind);
     if (this.stopped || !this.host.enabled || (prior && prior.health !== 'offline')) return true;
     const session = this.session();
@@ -354,7 +354,7 @@ export class T3HostAdapter {
       this.host.routes = before;
       return false;
     }
-    void this.manager.ask(route);
+    await this.manager.ask(route);
     return true;
   }
 

@@ -42,3 +42,42 @@ For each paired machine that advertises peer links, the server SHALL read the en
 #### Scenario: Server without peer links
 - **WHEN** a paired T3 server does not advertise peer links, or refuses the request
 - **THEN** the machine shows no linked environments, its connection stays open, and it keeps syncing
+
+### Requirement: One T3 Profile per Inbox
+A Dusk data folder SHALL be bound to the T3 profile of this device's first local pairing: the environment ID of the stored machine flagged as this device, and only an ID T3's own data folder names. A fresh install SHALL have no binding until that pairing. An install upgraded with this device already stored SHALL take the binding from it at startup. When the local T3's environment ID is readable and differs from the binding, the server SHALL NOT register, pair or renew that profile as this device, SHALL NOT read its local history, and SHALL NOT route any local action, a reply, configure, settle, start, `t3` command or MCP call, to the local `t3` command or the local route. The bound machine's stored cards SHALL stay its own, and other paired machines SHALL keep working. When a binding exists and the local T3's ID cannot be read, the bound machine SHALL be treated as offline, no `local` placeholder or second copy SHALL be added, and no local action SHALL run until the ID reads again and matches. The `local` placeholder and adopting T3's runtime ID SHALL apply only to an install with no binding yet. The server SHALL NOT clear the operator's removal of the bound machine; only the operator's own pairing SHALL. On a mismatch, `GET /api/environments` SHALL carry the state, the ID the inbox is bound to, and a plain message, without that ID, saying that the T3 on this computer is not the one Dusk was set up with, that its threads are not shown, and that the README says how to use it. Connections and setup SHALL show that message as the server wrote it, and Health SHALL carry the state. The README SHALL say how to start with a fresh data folder under the heading the message names.
+
+#### Scenario: Switching T3 profiles
+- **WHEN** the operator wants this computer's Dusk to serve another T3 profile
+- **THEN** the README says to start Dusk with a fresh data folder
+
+#### Scenario: Fresh install binds at its first pairing
+- **WHEN** a fresh install with a stock T3 and no history reader completes setup and pairs this device
+- **THEN** the inbox is bound to that profile and shows its threads
+
+#### Scenario: Upgrade binds once
+- **WHEN** an install `main` ran, with this device stored, starts on this build and restarts
+- **THEN** it is bound to that profile, this device is paired once with no duplicate card or alert, and a new ask gives one card and one alert
+
+#### Scenario: Another profile with the earlier ID configured
+- **WHEN** profile A was paired, the server restarts on B's folder with A's ID configured, both hold a thread with the same ID and different asks, and the operator replies to B's card
+- **THEN** B is not paired or read, A shows offline, Connections and setup show the message, and the reply reaches no T3
+
+#### Scenario: Another profile whose ID appears later
+- **WHEN** profile A was paired and the server restarts on B's folder before B's ID is written, and B's ID is written later
+- **THEN** no placeholder is added and nothing local runs while the ID cannot be read, and once it reads the inbox refuses B and names A
+
+#### Scenario: Same IDs on a readerless profile
+- **WHEN** an open ask was synced from A, and the server restarts onto readerless B, which holds the same thread and message IDs with other text, while A runs
+- **THEN** A's ask shows once, as A's, with A's text, and B is never contacted
+
+#### Scenario: Removed profile restored
+- **WHEN** paired A stops, its ID and runtime files are removed, a compatibility pairing is tried, A is deleted, then A is restored and the server restarts
+- **THEN** the compatibility pairing is refused, no placeholder or copy is added, and A stays disconnected until the operator pairs it
+
+#### Scenario: Bound machine deleted after a switch
+- **WHEN** the server switched from A to an empty profile B and the operator deletes A
+- **THEN** nothing registers B, A's card keeps A's link and takes no action, and the inbox still names A
+
+#### Scenario: T3 stopped and started on the same profile
+- **WHEN** T3 stops and starts again on the bound profile, on another port
+- **THEN** this device goes offline, comes back, and no machine, ask or card is added twice

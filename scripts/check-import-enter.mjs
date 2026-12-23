@@ -63,6 +63,8 @@ const state = () => js(`JSON.stringify({
   button: (${FULLY_VISIBLE})(document.querySelector('[data-onb-continue]')),
   focused: document.activeElement?.hasAttribute('data-onb-continue') ?? false,
 })`).then(JSON.parse);
+/** Goes on from the step on screen. Step 2 says by name what it goes on without, when a machine is not connected. */
+const GO_ON = `(document.querySelector('[data-onb-without]') ?? document.querySelector('[data-onb-continue]'))?.click()`;
 let checks = 0;
 const revealed = [];
 let script = null;
@@ -96,7 +98,7 @@ async function arrive(n, vp, label) {
   await browser.navigate(synthetic.baseUrl + '/?onboarding=1');
   await cdp.waitFor(`Boolean(document.querySelector('[data-onb-title]'))`, 'setup open');
   for (let i = 0; i < 4 && !(await js(`Boolean(document.querySelector('[data-onb-import]'))`)); i++) {
-    await js(`document.querySelector('[data-onb-continue]')?.click()`);
+    await js(GO_ON);
     await sleep(1000);
   }
   await cdp.waitFor(`Boolean(document.querySelector('[data-onb-foot-plan]'))`, `${label}: a plan in the foot`, 20000);
@@ -169,7 +171,7 @@ try {
       await browser.navigate(synthetic.baseUrl + '/?onboarding=1');
       await cdp.waitFor(`Boolean(document.querySelector('[data-onb-title]'))`, 'setup open');
       for (let i = 0; i < 4 && !(await js(`Boolean(document.querySelector('[data-onb-import]'))`)); i++) {
-        await js(`document.querySelector('[data-onb-continue]')?.click()`);
+        await js(GO_ON);
         await sleep(400);
       }
       assert.equal(await js(`Boolean(document.querySelector('[data-onb-foot-plan]'))`), false, `${label}: the scan is still reading`);

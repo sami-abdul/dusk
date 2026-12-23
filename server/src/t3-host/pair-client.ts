@@ -17,9 +17,12 @@ const ASKING_SCOPES = [...MACHINE_SCOPES, 'access:write'];
 /** Presses that overlap share a session this young, so ten machines do not start ten commands. */
 const SHARE_MS = 30_000;
 
-/** Why T3 gave no code, in T3's own words, or `failed` for one this app does not know. */
+/**
+ * Why T3 gave no code, in T3's own words. `old_here` is a T3 on this device that does not know the
+ * question, and `failed` a reason this app does not know.
+ */
 const REFUSALS = ['unreachable', 'link_access', 'version', 'refused', 'unknown_link', 'expired', 'disabled'] as const;
-export type Refusal = (typeof REFUSALS)[number] | 'failed';
+export type Refusal = (typeof REFUSALS)[number] | 'old_here' | 'failed';
 
 export class LinkRefused extends HostError {
   constructor(readonly refusal: Refusal) { super('T3 could not pair that machine.', 409); }
@@ -37,8 +40,8 @@ export async function callOnce(
 ): Promise<{ value: unknown } | { failure: unknown }> {
   const url = await socketUrl(to, session, signal, environmentId);
   // A T3 that does not know the method answers with a frame that closes the socket, or a defect.
-  const unknown = () => new HostError('T3 on this device cannot connect machines this way. Update T3 here, or pair that machine with a link from its own T3.', 409);
-  const gone = () => new HostError('Could not reach T3 on this device.', 502);
+  const unknown = () => new LinkRefused('old_here');
+  const gone = () => new HostError('T3 on this device did not answer. Try again.', 502);
   return new Promise((resolve, reject) => {
     let opened = false;
     const socket = new WebSocket(url, {
@@ -125,7 +128,7 @@ export class LinkAsker {
   private async issue(): Promise<AskingSession> {
     const session = await issueT3Session(this.config, ASKING_SCOPES, this.closing).catch(() => null);
     if (!session) {
-      throw new HostError('T3 on this device could not be asked. Update T3 here, or pair that machine with a link from its own T3.', 409);
+      throw new HostError('T3 on this device could not be asked. Try again, or update T3 here.', 409);
     }
     return session;
   }

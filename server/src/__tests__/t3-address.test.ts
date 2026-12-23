@@ -74,6 +74,30 @@ describe('Which addresses are a route to a machine', () => {
   });
 });
 
+describe('What was pasted cannot be used', () => {
+  const says = (input: { link?: string; url?: string; code?: string }) => {
+    try { directTarget({ mode: 'direct', ...input }); } catch (error) { return (error as Error).message; }
+    return 'It was taken.';
+  };
+
+  it.each(['ABCD2345WXYZ', 'studio', CONNECT, CONNECT + '/pair', CONNECT + '/pair#token=', CONNECT + '/pair#token=AB',
+    CONNECT + '/pair#token=ABCD 2345', CONNECT + '/pair#token=ABCD2345WXYZ&token=ABCD2345WXYY', CONNECT + '/threads#token=ABCD2345WXYZ',
+    't3code://pair', 't3code://pair?pairingUrl=nonsense', 'ftp://studio.example.ts.net/pair#token=ABCD2345WXYZ',
+    CONNECT.replace('//', '//me:secret@') + '/pair#token=ABCD2345WXYZ'])('says that %s is no pairing link', (link) => {
+    expect(says({ link })).toBe('That is not a T3 pairing link. In T3 on that machine, open Settings, Sharing & access, create a pairing link and paste all of it.');
+  });
+
+  it('says so of an address and of a code, and where to copy a good one', () => {
+    const address = 'That is not a T3 address Dusk can use. Copy the address, or a new pairing link, from T3 on that machine.';
+    expect(says({ link: 'https://example.com/pair#token=ABCD2345WXYZ' })).toBe(address);
+    for (const url of ['studio', 'studio.example.ts.net:3773', 'https://example.com', CONNECT + '/threads']) {
+      expect(says({ url, code: 'ABCD2345WXYZ' }), url).toBe(address);
+    }
+    expect(says({ url: CONNECT, code: 'ABC' })).toBe('That pairing code is not complete. Copy it again from T3 on that machine.');
+    expect(says({ link: 'http://192.168.1.20:3773/pair#token=ABCD2345WXYZ' })).toMatch(/^Use an https, Tailscale or T3 Connect address\./);
+  });
+});
+
 describe('Tailscale on this device', () => {
   const nic = (address: string, more: Partial<NetworkInterfaceInfo> = {}): NetworkInterfaceInfo =>
     ({ address, family: address.includes(':') ? 'IPv6' : 'IPv4', netmask: '', mac: '00:00:00:00:00:00', internal: false, cidr: null, scopeid: 0, ...more }) as NetworkInterfaceInfo;

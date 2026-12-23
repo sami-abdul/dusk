@@ -1,173 +1,149 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cloud, Laptop, Link2, List, Map as MapIcon, Network, Plus, RefreshCw, Search, Waypoints } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Cloud, Laptop, List, Map as MapIcon, Network, Plus, RefreshCw, Search, Waypoints } from 'lucide-react';
+import { BRAND, ROUTE_KINDS, ROUTE_LABELS } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
-import {
-  discoveredMatches, environmentsApi as api, linkStatusLabel, listMatches, routeLabels, type Discovered, type Machine, type MachineList,
-  type RouteKind,
-} from '@/lib/environments-api';
-import { EnvironmentsListView, MachineActions, MachineName, type Controls } from './EnvironmentsListView';
+import { useMachines } from '@/hooks/use-machines';
+import { environmentsApi as api, saidByServer, type MachineList, type RouteKind } from '@/lib/environments-api';
+import { connectedCount, findMachines, isConnected } from '@/lib/machines';
+import { EnvironmentsListView, MachineButton, MachineName, type Controls, type Row } from './EnvironmentsListView';
 import { AddEnvironmentModal, type PairOptions } from './AddEnvironmentModal';
 import './environments.css';
 
-const routes = Object.keys(routeLabels) as RouteKind[];
 const icons = { local: Laptop, lan: Network, tailscale: Waypoints, t3_connect: Cloud };
-const live = (m: Machine) => m.status === 'online' || m.status === 'compatibility';
 const curve = (x1: number, y1: number, x2: number, y2: number) =>
   'M' + x1 + ' ' + y1 + ' C' + (x1 + x2) / 2 + ' ' + y1 + ' ' + (x1 + x2) / 2 + ' ' + y2 + ' ' + x2 + ' ' + y2;
 
-/** A machine a paired machine links to in T3. It has no route from here yet, so no line reaches it. */
-function DiscoveredNode({ item, top, controls }: { item: Discovered; top: number; controls: Controls }) {
-  const { link, via } = item;
-  return <div className="env-machine" data-linked style={{ top }}>
-    <span className="env-detail">
-      <span className="env-machine-icon"><Link2 size={17} /></span>
-      <span className="min-w-0 text-left">
-        <strong className="block truncate text-sm font-semibold" title={link.label}>{link.label}</strong>
-        <span className="block truncate text-xs text-ink-secondary">{linkStatusLabel[link.status]} · via {via.name}</span>
-      </span>
-    </span>
-    <Button type="button" size="compact" variant="secondary" disabled={controls.busy} aria-label={'Pair ' + link.label}
-      onClick={() => controls.add({ discovered: item })}>Pair</Button>
-  </div>;
-}
+/** The room each machine takes in the map, in a wide and in a narrow window. The stylesheet has the same two numbers. */
+const ROW_HEIGHT = { wide: 104, narrow: 136 };
+const ROUTE_HEIGHT = 76;
 
-function Topology({ machines, discovered, controls, details }: {
-  machines: Machine[]; discovered: Discovered[]; controls: Controls; details(m: Machine): void;
-}) {
-  const rows = machines.length + discovered.length;
-  const height = Math.max(350, rows * 94 + 32);
-  const mid = height / 2;
-  const routeY = (kind: RouteKind) => mid + (routes.indexOf(kind) - 1.5) * 76;
-  const machineY = (index: number) => mid + (index - (rows - 1) / 2) * 94;
-  const active = new Set(machines.filter(live).map((m) => m.activeRoute));
-  const layout = (compact: boolean) => {
-    const from = compact ? 180 : 415;
-    const to = compact ? 555 : 715;
-    const lines: { key: string; active: boolean; d: string }[] = routes.map((kind) => ({
-      key: kind, active: active.has(kind), d: compact
-        ? 'M180 0 V' + routeY(kind) : curve(105, mid, from, routeY(kind)),
+/** This device, the routes its machines have, and the machines. One that is not connected has no line. */
+function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls; details(row: Row): void }) {
+  const kinds = ROUTE_KINDS.filter((kind) => rows.some(({ view }) => view?.routes.some((route) => route.kind === kind)));
+  const inUse = ({ machine, view }: Row) => (isConnected(machine) ? view?.activeRoute : null);
+  const active = new Set(rows.map(inUse));
+  /** How far from the middle a node sits, in rows. */
+  const offset = (index: number, count: number) => index - (count - 1) / 2;
+  const at = (index: number, count: number) => ({ '--at': offset(index, count) }) as CSSProperties;
+  const lines = (size: keyof typeof ROW_HEIGHT) => {
+    const height = Math.max(350, rows.length * ROW_HEIGHT[size] + 32);
+    const mid = height / 2;
+    const routeY = (kind: RouteKind) => mid + offset(kinds.indexOf(kind), kinds.length) * ROUTE_HEIGHT;
+    const [from, to] = size === 'narrow' ? [180, 555] : [415, 715];
+    const drawn: { key: string; active: boolean; d: string }[] = kinds.map((kind) => ({
+      key: kind, active: active.has(kind), d: size === 'narrow' ? 'M180 0 V' + routeY(kind) : curve(105, mid, from, routeY(kind)),
     }));
-    machines.forEach((m, index) => m.routes.forEach((r) => lines.push({
-      key: m.id + ':' + r.kind, active: live(m) && m.activeRoute === r.kind,
-      d: curve(from, routeY(r.kind), to, machineY(index)),
+    rows.forEach((row, index) => row.view?.routes.forEach(({ kind }) => drawn.push({
+      key: row.machine.environmentId + ':' + kind, active: inUse(row) === kind,
+      d: curve(from, routeY(kind), to, mid + offset(index, rows.length) * ROW_HEIGHT[size]),
     })));
-    return <svg className={compact ? 'env-narrow' : 'env-wide'} aria-hidden viewBox={'0 0 1000 ' + height}
-      preserveAspectRatio="none">
-      {lines.sort((a, b) => Number(a.active) - Number(b.active)).map((line) =>
+    return <svg className={'env-' + size} aria-hidden viewBox={'0 0 1000 ' + height} preserveAspectRatio="none">
+      {drawn.sort((a, b) => Number(a.active) - Number(b.active)).map((line) =>
         <path key={line.key} d={line.d} data-active={line.active} vectorEffect="non-scaling-stroke" />)}
     </svg>;
   };
   return <div className="env-plot" data-environments-map>
-    <div className="env-source"><span>This app</span><strong><Laptop size={17} />This device</strong></div>
-    <div className="env-graph" style={{ height }}>
-      {layout(false)}{layout(true)}
-      {routes.map((kind) => {
+    <div className="env-source"><span>{BRAND.name} runs here</span><strong><Laptop size={17} />This device</strong></div>
+    <div className="env-graph" style={{ '--rows': rows.length } as CSSProperties}>
+      {lines('wide')}{lines('narrow')}
+      {kinds.map((kind, index) => {
         const Icon = icons[kind];
-        return <div className="env-route" data-active={active.has(kind)} key={kind} style={{ top: routeY(kind) }}>
-          <Icon size={16} />{routeLabels[kind]}
+        return <div className="env-route" data-active={active.has(kind)} key={kind} style={at(index, kinds.length)}>
+          <Icon size={16} />{ROUTE_LABELS[kind]}
         </div>;
       })}
-      {!rows && <div className="env-machine env-empty">
-        <strong>No machines linked</strong><span>Connect this device or pair a remote T3 server.</span>
-        <button type="button" className="env-link" onClick={() => controls.add({})}><Plus size={15} />Add environment</button>
-      </div>}
-      {machines.map((machine, index) => <div key={machine.id} className="env-machine" style={{ top: machineY(index) }}>
-        <button type="button" className="env-detail" aria-label={'Manage ' + machine.name} onClick={() => details(machine)}>
-          <MachineName machine={machine} />
-        </button>
-        <MachineActions machine={machine} controls={controls} />
+      {rows.map((row, index) => <div key={row.machine.environmentId} className="env-machine" style={at(index, rows.length)}
+        data-loose={!isConnected(row.machine) || undefined} tabIndex={-1}>
+        {row.view ? <button type="button" className="env-detail" aria-label={'Settings of ' + row.machine.label} onClick={() => details(row)}>
+          <MachineName row={row} />
+        </button> : <span className="env-detail"><MachineName row={row} /></span>}
+        <MachineButton machine={row.machine} controls={controls} />
       </div>)}
-      {discovered.map((item, index) => <DiscoveredNode key={'linked:' + item.link.environmentId} item={item}
-        top={machineY(machines.length + index)} controls={controls} />)}
     </div>
   </div>;
 }
 
-export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
-  initialData?: MachineList; initialMode?: 'map' | 'list';
-} = {}) {
-  const [mode, setMode] = useState(initialMode === 'map' ? 0 : 1);
-  const [data, setData] = useState(initialData);
+/** Settings, Connections: every T3 machine this app can see, as a map or as a list with their settings. */
+export function EnvironmentsMapView() {
+  const machines = useMachines(true);
+  const [mode, setMode] = useState(0);
+  const [list, setList] = useState<MachineList>();
   const [query, setQuery] = useState('');
   const [modal, setModal] = useState<PairOptions>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [loadError, setLoadError] = useState('');
   const sequence = useRef(0);
+  const { machines: all, lost, note, looking, scanning, reload } = machines;
+  // The routes and settings of connected machines come from their own list, read with every new state.
   const refresh = useCallback(async () => {
     const current = ++sequence.current;
-    try {
-      const next = await api.list();
-      if (current === sequence.current) { setData(next); setLoadError(''); }
-    } catch (e) { if (current === sequence.current) setLoadError((e as Error).message); }
+    const next = await api.list().catch(() => null);
+    if (next && current === sequence.current) setList(next);
   }, []);
   useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
-    return () => { clearInterval(timer); sequence.current++; };
-  }, [refresh]);
+    if (all) void refresh();
+  }, [all, refresh]);
+  useEffect(() => () => { sequence.current++; }, []);
   const controls: Controls = {
     busy, add: setModal,
-    async run(action) {
+    connect: (id) => { setError(''); machines.connect([id]); },
+    run(action) {
       if (busy) return;
       setBusy(true);
       setError('');
-      try { await action(); await refresh(); }
-      catch (e) { setError((e as Error).message); }
-      finally { setBusy(false); }
+      void action().catch((err) => setError(saidByServer(err))).finally(() => { setBusy(false); reload(); });
     },
   };
-  const search = query.toLowerCase().trim();
-  const machines = (data?.environments ?? []).filter((m) => m.name.toLowerCase().includes(search));
-  const discovered = discoveredMatches(data?.environments ?? [], search);
-  const listed = listMatches(data?.environments ?? [], search);
-  const summary = data?.summary;
-  const empty = <p className="py-10 text-center">{query ? 'No matching machines.' : 'No machines linked yet.'}</p>;
+  const rows: Row[] = findMachines(all ?? [], query)
+    .map((machine) => ({ machine, view: list?.environments.find((view) => view.id === machine.environmentId) }));
+  const none = <p className="py-10 text-center">No machine has that name.</p>;
+  const warning = lost ? `${BRAND.name} does not answer. It is asked again every few seconds.` : error || note;
   return <section className="env-view" aria-labelledby="env-heading">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 id="env-heading" className="text-lg font-semibold text-ink">Environments</h2>
-        {summary && <p className="mt-0.5 tabular-nums" role="status">
-          {summary.online} of {summary.total} online · {summary.links} {summary.links === 1 ? 'link' : 'links'}
-          {summary.degraded > 0 && <span className="text-[var(--u-high-ink)]"> · {summary.degraded} need attention</span>}
-          {summary.discovered > 0 && <> · {summary.discovered} more linked in T3</>}
-        </p>}
+        <h2 id="env-heading" className="text-lg font-semibold text-ink">Your T3 machines</h2>
+        {all && <p className="mt-0.5 tabular-nums" role="status">{connectedCount(all)}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="secondary" size="compact" leadingIcon={RefreshCw} disabled={busy}
-          onClick={() => controls.run(api.probeAll)}>{busy ? 'Updating…' : 'Update all'}</Button>
+          onClick={() => controls.run(api.probeAll)}>{busy ? 'Checking…' : 'Check again'}</Button>
         <Button type="button" variant="primary" size="compact" leadingIcon={Plus} data-add-environment
-          onClick={() => setModal({})}>Add environment</Button>
+          onClick={() => setModal({})}>Add a machine</Button>
       </div>
     </header>
     <div className="my-5 flex flex-wrap items-center justify-between gap-3">
-      <Tabs selectedIndex={mode} onSelect={setMode} idPrefix="env-mode" aria-label="Environment view" size="compact">
+      <Tabs selectedIndex={mode} onSelect={setMode} idPrefix="env-mode" aria-label="Show the machines as" size="compact">
         <TabsItem index={0} label="Map" icon={MapIcon} /><TabsItem index={1} label="List" icon={List} />
       </Tabs>
       <label className="env-search"><Search size={15} />
         <input type="search" value={query} aria-label="Find a machine" placeholder="Find a machine" onChange={(e) => setQuery(e.target.value)} />
       </label>
     </div>
-    {(error || loadError) && <p role="alert" className="mb-4 text-[var(--u-urgent-ink)]">{error || loadError}</p>}
-    {/* The server says when the T3 on this computer is another profile than this inbox's. */}
-    {data?.profile?.message && <p role="alert" className="mb-4 text-[var(--u-urgent-ink)]" data-profile-mismatch>
-      {data.profile.message}</p>}
-    {!data && !loadError && <p role="status">Loading machines…</p>}
-    {data && <>
+    {warning && <p role="alert" className="mb-4 text-[var(--u-urgent-ink)]">{warning}</p>}
+    {!all && !lost && <p role="status">Looking for your T3…</p>}
+    {all && <>
       <TabsPanel index={0} selectedIndex={mode} idPrefix="env-mode">
-        {machines.length || discovered.length || !query ? <Topology machines={machines} discovered={discovered}
-          controls={controls} details={(m) => { setQuery(m.name); setMode(1); }} /> : empty}
+        {rows.length ? <Topology rows={rows} controls={controls} details={(row) => { setQuery(row.machine.label); setMode(1); }} /> : none}
       </TabsPanel>
       <TabsPanel index={1} selectedIndex={mode} idPrefix="env-mode">
-        {listed.length ? <EnvironmentsListView machines={listed} controls={controls} /> : empty}
+        {rows.length ? <EnvironmentsListView rows={rows} controls={controls} /> : none}
       </TabsPanel>
+      {looking && <p role="status" className="mt-4">Looking for the machines your T3 links to…</p>}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <p>{mode === 0 ? 'A green line is the route in use.'
+          : `${BRAND.name} finds a machine's addresses by itself and uses the best that answers: Tailscale, then LAN, then T3 Connect.`}</p>
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
+          <button type="button" className="env-link" disabled={scanning} onClick={machines.scan}>
+            {scanning ? 'Looking on your tailnet…' : 'Look for more on my tailnet'}</button>
+          <button type="button" className="env-link" onClick={() => setModal({ several: true })}>Add several links…</button>
+        </div>
+      </div>
     </>}
-    <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-      <p>{mode === 0 ? 'Green lines show active routes.' : 'Automatic checks routes in order, starting with this device.'}</p>
-      <button type="button" className="env-link" onClick={() => setModal({ several: true })}>Link several…</button>
-    </div>
-    {modal && <AddEnvironmentModal {...modal} connectAvailable={data?.connectAvailable ?? false}
-      onLinked={() => { setQuery(''); void refresh(); }} onClose={() => setModal(undefined)} />}
+    {modal && <AddEnvironmentModal {...modal} pair={machines.pair} onClose={(added) => {
+      // A search still open could hide the machine that was just added.
+      if (added) setQuery('');
+      setModal(undefined);
+    }} />}
   </section>;
 }

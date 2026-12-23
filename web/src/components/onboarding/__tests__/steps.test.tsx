@@ -1,10 +1,9 @@
-import { BRAND, machineClusterId, T3_SETUP_GUIDANCE } from '@dusk/shared';
+import { BRAND, machineClusterId } from '@dusk/shared';
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
 import { ConnectPanel } from '../../connectors/ConnectPanel';
 import { ConnectorsStep, type ConnectorsStepApi } from '../ConnectorsStep';
-import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { idleScan, candidateChoice, type ScanState } from '../import-plan';
 import { MobilePairDialog, MobilePairPill } from '../MobilePairPill';
@@ -12,12 +11,10 @@ import { MobilePairQr } from '../MobilePairQr';
 import {
   defaultOnboardingPreferences,
   mergePreferences,
-  type OnboardingMode,
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
 } from '../onboarding-types';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
-import { T3SetupMap } from '../T3SetupMap';
 import { candidates, pairSession, scanResult } from './fixtures';
 import {
   byAttr,
@@ -473,253 +470,6 @@ describe('screen 5: alerts, quiet hours and mobile', () => {
     await click(byAttr(screen.view(), 'data-onb-push-approve', true));
     expect(screen.markup()).toContain('Approved from the lock screen');
     expect(http).not.toHaveBeenCalled();
-  });
-});
-
-describe('screen 2: connect T3', () => {
-  function mountConnect(extra: Partial<Parameters<typeof ConnectT3Step>[0]> = {}) {
-    return mount(() =>
-      ConnectT3Step({
-        mode: 'first-run',
-        environment: { localT3Detected: true, hostLabel: 'build-host' },
-        touch: false,
-        onContinue: vi.fn(),
-        onBack: vi.fn(),
-        ...extra,
-      })
-    );
-  }
-
-  it('finds the local T3 and draws it on the map', async () => {
-    const screen = await mountConnect();
-    const html = screen.markup();
-    expect(html).toContain('build-host');
-    // Found is not live, and until this device is paired the card says so.
-    expect(html).toContain('Not paired yet');
-    expect(html).not.toContain('0 live');
-    expect(html).toContain('Press Scan T3 to pair this machine');
-    expect(html).toContain(CONNECT_COPY);
-    expect(byAttr(screen.view(), 'data-onb-continue', true)['data-onb-continue-kind']).toBe('scan');
-    expect(html).toContain('Scan T3');
-    expect(html).not.toContain('Build server');
-    expect(hasAttr(screen.view(), 'data-onb-no-local')).toBe(false);
-    // Another machine paired and live: the pill counts it, while this device is still unpaired.
-    const remote = await mountConnect({
-      environments: [{ id: 'env-remote', label: 'Remote', detail: 'Tailscale', routes: ['tailscale'], activeRoute: 'tailscale', online: true }],
-    });
-    expect(remote.markup()).toContain('1 live');
-    expect(remote.markup()).not.toContain('Not paired yet');
-    const touch = await mountConnect({ touch: true });
-    expect(touch.markup()).toContain('Tap Scan T3 to pair this machine');
-  });
-
-  it('says plainly to install T3 or open it once, and the button goes on without pairing', async () => {
-    const onRetryConnect = vi.fn();
-    const missing = await mountConnect({ environment: { localT3Detected: false, hostLabel: 'x', t3: 'not_installed' }, onRetryConnect });
-    expect(hasAttr(missing.view(), 'data-onb-no-local', 'not_installed')).toBe(true);
-    expect(missing.markup()).toContain(T3_SETUP_GUIDANCE.not_installed);
-    expect(missing.markup()).toContain('Continue without pairing');
-    expect(missing.markup()).toContain('You can pair this machine later in Settings, Connections.');
-    expect(byAttr(missing.view(), 'data-onb-continue', true)['data-onb-continue-kind']).toBe('skip');
-    await click(byAttr(missing.view(), 'data-onb-local-retry', true));
-    expect(onRetryConnect).toHaveBeenCalledTimes(1);
-    // Installed but never opened: the command is there, its data folder is not.
-    const unopened = await mountConnect({ environment: { localT3Detected: true, hostLabel: 'x', t3: 'not_opened' } });
-    expect(unopened.markup()).toContain(T3_SETUP_GUIDANCE.not_opened);
-    expect(unopened.markup()).toContain('Continue without pairing');
-    // An older server says only whether it found T3.
-    const older = await mountConnect({ environment: { localT3Detected: false, hostLabel: 'x' } });
-    expect(older.markup()).toContain(T3_SETUP_GUIDANCE.not_installed);
-    // A replay keeps the sample note: it pairs nothing.
-    const replay = await mountConnect({ mode: 'preview', environment: { localT3Detected: false, hostLabel: 'x' } });
-    expect(hasAttr(replay.view(), 'data-onb-no-local', true)).toBe(true);
-    expect(replay.markup()).not.toContain('Continue without pairing');
-  });
-
-  it('switches routes and machines in the list in a replay', async () => {
-    const onEnvironmentsChange = vi.fn();
-    const screen = await mountConnect({ mode: 'preview', onEnvironmentsChange });
-    expect(screen.markup()).toContain('2 live');
-    // One list: the old map and its hub are gone, and the samples sit in the machine list with their routes.
-    expect(hasAttr(screen.view(), 'data-onb-map')).toBe(true);
-    expect(screen.markup()).not.toContain('onb-hub');
-    expect(screen.markup()).toMatch(/data-onb-route="sample-build:tailscale" aria-pressed="true"/);
-    const list = byType(screen.view(), T3SetupMap);
-    expect(list.readOnly).toBe(true);
-    await call(list.onSelect, { routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
-    expect(screen.markup()).toContain('1 live');
-    expect(screen.markup()).toMatch(/data-onb-route="sample-build:lan" aria-pressed="true"/);
-    expect(screen.markup()).toMatch(/data-onb-env="sample-lab" aria-pressed="false"/);
-    expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
-  });
-
-  it('draws the choices its caller kept, and leaves keeping a change to the caller', async () => {
-    const onEnvironmentsChange = vi.fn();
-    const kept = { routes: {}, excluded: ['sample-lab'] };
-    const screen = await mountConnect({ mode: 'preview', selection: kept, onEnvironmentsChange });
-    expect(screen.markup()).toContain('1 live');
-    expect(screen.markup()).toMatch(/data-onb-env="sample-lab" aria-pressed="false"/);
-    await call(byType(screen.view(), T3SetupMap).onSelect, { routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
-    expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
-    // The caller has not passed the change back, so the list still shows what it holds.
-    expect(screen.markup()).toMatch(/data-onb-route="sample-build:lan" aria-pressed="false"/);
-  });
-
-  it('shows the server\'s message when the T3 on this computer is another profile', async () => {
-    const message = 'This data folder belongs to the T3 profile dev-laptop. The T3 on this computer is a different profile.';
-    const refused = await mountConnect({ profileMessage: message });
-    expect(hasAttr(refused.view(), 'data-onb-profile-mismatch')).toBe(true);
-    expect(refused.markup()).toContain(message);
-    const usual = await mountConnect({ profileMessage: null });
-    expect(hasAttr(usual.view(), 'data-onb-profile-mismatch')).toBe(false);
-  });
-
-  it('offers direct pairing with no note about sign-in when this server has no T3 Connect client ID', async () => {
-    const screen = await mountConnect({ connectAvailable: false });
-    expect(hasAttr(screen.view(), 'data-onb-signin')).toBe(false);
-    expect(screen.markup()).not.toContain('sign-in is off');
-    expect(hasAttr(screen.view(), 'data-onb-connect-off')).toBe(false);
-    expect(hasAttr(screen.view(), 'data-onb-pair-toggle', true)).toBe(true);
-  });
-
-  it('shows this device as Connections lists it, and how pairing it went', async () => {
-    const paired = await mountConnect({ thisDevice: { name: 'build-host', status: 'online' } });
-    expect(paired.markup()).toContain('Connected · build-host');
-    expect(paired.markup()).toContain('1 live');
-    const history = await mountConnect({
-      environment: { localT3Detected: false, hostLabel: 'x' },
-      thisDevice: { name: 'build-host', status: 'compatibility' },
-    });
-    expect(history.markup()).toContain('Local history · build-host');
-    expect(hasAttr(history.view(), 'data-onb-no-local')).toBe(false);
-    const connecting = await mountConnect({ localConnect: { status: 'connecting' } });
-    expect(hasAttr(connecting.view(), 'data-onb-local-connect', 'connecting')).toBe(true);
-    expect(byAttr(connecting.view(), 'data-onb-continue', true).disabled).toBe(true);
-    const failed = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' } });
-    expect(failed.markup()).toContain('<span>T3 did not answer.</span>');
-    // After a failure the main button says what it does: it goes on without pairing.
-    expect(failed.markup()).toContain('Continue without pairing');
-    expect(failed.markup()).not.toContain('Scan T3 again');
-    expect(byAttr(failed.view(), 'data-onb-continue', true)['data-onb-continue-kind']).toBe('skip');
-    expect(byAttr(failed.view(), 'data-onb-continue', true).disabled).toBe(false);
-    expect(hasAttr(failed.view(), 'data-onb-local-retry')).toBe(false);
-    // With a way to pair again, the reason keeps its own line, and Try again sits below it.
-    const onRetryConnect = vi.fn();
-    const retry = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' }, onRetryConnect });
-    const reason = /<p class="onb-status"[^>]*role="status"[^>]*>(.*?)<\/p>/.exec(retry.markup());
-    expect(reason?.[1]).toContain('<span>T3 did not answer.</span>');
-    expect(reason?.[1]).not.toContain('data-onb-local-retry');
-    expect(retry.markup()).toMatch(/<\/p><button[^>]*data-onb-local-retry[^>]*>.*?Try again<\/button>/);
-    expect(retry.markup()).not.toContain('to go on without this device');
-    await click(byAttr(retry.view(), 'data-onb-local-retry', true));
-    expect(onRetryConnect).toHaveBeenCalledTimes(1);
-  });
-
-  it('is honest about T3 Connect and direct pairing when this build lacks them', async () => {
-    const screen = await mountConnect();
-    await click(byAttr(screen.view(), 'data-onb-signin', true));
-    expect(screen.markup()).toContain('T3 Connect sign-in is not in this build yet.');
-    await click(byAttr(screen.view(), 'data-onb-pair-toggle', true));
-    await click(byAttr(screen.view(), 'data-onb-pair-submit', true));
-    expect(screen.markup()).toContain('Paste a pairing link first.');
-    await type(byAttr(screen.view(), 'data-onb-pair-input', true), 'abc');
-    await click(byAttr(screen.view(), 'data-onb-pair-submit', true));
-    expect(screen.markup()).toContain('Direct pairing is not in this build yet.');
-    expect(http).not.toHaveBeenCalled();
-  });
-
-  it('hands sign-in and a pairing code to Connections when it is there', async () => {
-    const onSignInT3Connect = vi.fn(async () => undefined);
-    const onDirectPair = vi.fn(async () => 'Paired Build server.');
-    const screen = await mountConnect({ onSignInT3Connect, onDirectPair });
-    await click(byAttr(screen.view(), 'data-onb-signin', true));
-    expect(onSignInT3Connect).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }));
-    expect(screen.markup()).toContain('Signed in to T3 Connect.');
-    await click(byAttr(screen.view(), 'data-onb-pair-toggle', true));
-    await click(byAttr(screen.view(), 'data-onb-pair-kind', 'code'));
-    await type(byAttr(screen.view(), 'data-onb-pair-input', true), ' K7Q2-9XPA ');
-    // A code needs the machine's address beside it.
-    expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Enter')).toMatchObject({ prevented: true });
-    expect(onDirectPair).not.toHaveBeenCalled();
-    expect(screen.markup()).toContain('Enter the machine&#x27;s address first.');
-    // The example address is an https one, the scheme a machine across the network should use.
-    expect(byAttr(screen.view(), 'data-onb-pair-url', true).placeholder).toBe('Machine address, such as https://192.168.1.20:3773');
-    await type(byAttr(screen.view(), 'data-onb-pair-url', true), ' http://192.168.1.20:3773 ');
-    expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Enter')).toMatchObject({ prevented: true });
-    expect(onDirectPair).toHaveBeenCalledWith({ kind: 'code', value: 'K7Q2-9XPA', url: 'http://192.168.1.20:3773' });
-    expect(screen.markup()).toContain('Paired Build server.');
-    // Escape closes the pairing panel, not setup.
-    expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Escape')).toEqual({ prevented: true, stopped: true });
-    expect(hasAttr(screen.view(), 'data-onb-pair-input')).toBe(false);
-  });
-});
-
-describe('screen 2: T3 Connect sign-in', () => {
-  function mountConnect(extra: Partial<Parameters<typeof ConnectT3Step>[0]> = {}) {
-    return mount(() =>
-      ConnectT3Step({
-        mode: 'first-run',
-        environment: { localT3Detected: true, hostLabel: 'build-host' },
-        touch: false,
-        onContinue: vi.fn(),
-        onBack: vi.fn(),
-        ...extra,
-      })
-    );
-  }
-
-  it('shows the sign-in code and link while it waits, then what it paired', async () => {
-    let finish: (message: string) => void = () => undefined;
-    const onSignInT3Connect = vi.fn(
-      (session: { onPrompt: (p: { userCode: string; verificationUrl: string }) => void }) =>
-        new Promise<string>((resolve) => {
-          session.onPrompt({ userCode: 'WDJB-MJHT', verificationUrl: 'https://connect.example/device' });
-          finish = resolve;
-        })
-    );
-    const screen = await mountConnect({ onSignInT3Connect });
-    await click(byAttr(screen.view(), 'data-onb-signin', true));
-    expect(screen.markup()).toContain('WDJB-MJHT');
-    expect(screen.markup()).toContain('href="https://connect.example/device"');
-    expect(byAttr(screen.view(), 'data-onb-signin', true).disabled).toBe(true);
-    await call(() => finish('Paired Build server.'));
-    await settle();
-    expect(screen.markup()).not.toContain('WDJB-MJHT');
-    expect(screen.markup()).toContain('Paired Build server.');
-  });
-
-  it('stops a waiting sign-in on cancel and when the screen closes', async () => {
-    const signals: AbortSignal[] = [];
-    const onSignInT3Connect = vi.fn(
-      (session: { onPrompt: (p: { userCode: string; verificationUrl: string }) => void; signal: AbortSignal }) => {
-        signals.push(session.signal);
-        session.onPrompt({ userCode: 'WDJB-MJHT', verificationUrl: 'javascript:alert(1)' });
-        return new Promise<string>(() => undefined);
-      }
-    );
-    const screen = await mountConnect({ onSignInT3Connect });
-    await click(byAttr(screen.view(), 'data-onb-signin', true));
-    // Only an https link is offered as a link.
-    expect(screen.markup()).not.toContain('href="javascript');
-    await click(byAttr(screen.view(), 'data-onb-signin-cancel', true));
-    expect(signals[0].aborted).toBe(true);
-    expect(screen.markup()).toContain('Sign-in cancelled.');
-    await click(byAttr(screen.view(), 'data-onb-signin', true));
-    await screen.unmount();
-    expect(signals[1].aborted).toBe(true);
-  });
-
-  it('pairs nothing in a preview, and says so', async () => {
-    const onSignInT3Connect = vi.fn();
-    const onDirectPair = vi.fn();
-    const screen = await mountConnect({ mode: 'preview', onSignInT3Connect, onDirectPair });
-    await click(byAttr(screen.view(), 'data-onb-signin', true));
-    expect(screen.markup()).toContain('This is a preview, so nothing is paired here.');
-    await click(byAttr(screen.view(), 'data-onb-pair-toggle', true));
-    await type(byAttr(screen.view(), 'data-onb-pair-input', true), 'https://t3.example/pair#token=abcdef123');
-    await click(byAttr(screen.view(), 'data-onb-pair-submit', true));
-    expect(onSignInT3Connect).not.toHaveBeenCalled();
-    expect(onDirectPair).not.toHaveBeenCalled();
   });
 });
 

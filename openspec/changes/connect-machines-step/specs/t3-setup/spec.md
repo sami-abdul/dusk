@@ -8,7 +8,7 @@ Step 2 SHALL keep the title `Connect your T3` and SHALL say `Dusk reads your thr
 - **THEN** the head says `0 of 2 connected` and the main button says `Connect 2 machines`
 
 ### Requirement: Going On Without Pairing
-Step 2 SHALL offer a separate button to go on while this device or a machine its T3 links to is not connected. It SHALL name what is left out: `Go on without this device`, `Go on without` with the machine's name, `Go on without 2 machines`, or `Go on without connecting` when nothing is connected. No other press SHALL go on without a machine. Once the user goes on without connecting this device, the later steps SHALL say that this device is not paired, so replies cannot reach its T3, until this device is paired.
+Step 2 SHALL offer a separate button to go on while this device or a machine its T3 links to is not connected. It SHALL name what is left out: `Go on without this device`, `Go on without` with the machine's name, `Go on without 2 machines`, or `Go on without connecting` when nothing is connected. No other press SHALL go on without a machine. Once the user goes on without connecting this device, the later steps SHALL say that this device is not connected, so replies cannot reach its T3, and where to connect it, until it is connected.
 
 #### Scenario: Failed pairing
 - **WHEN** pairing this device fails on step 2
@@ -16,7 +16,7 @@ Step 2 SHALL offer a separate button to go on while this device or a machine its
 
 #### Scenario: Later steps
 - **WHEN** the user went on without connecting this device and opens a later step
-- **THEN** the screen says this device is not paired and replies cannot reach its T3
+- **THEN** the screen says this device is not connected and replies cannot reach its T3
 
 ## REMOVED Requirements
 

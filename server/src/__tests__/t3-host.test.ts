@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
-import { T3_PROFILE_UNREADABLE, t3ProfileMismatch } from '../config.js';
+import { T3_PROFILE_MISMATCH, T3_PROFILE_UNREADABLE } from '../config.js';
 import { localHistoryState, READER_BOUNDS } from '../adapters/t3-history.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { Store } from '../db.js';
@@ -3211,7 +3211,7 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     const missing = path.join(root, 'none');
     return { vaultDir: missing, wattsonDir: missing, linearEnvFile: missing, planeEnvFile: missing };
   };
-  const mismatch = (bound: string) => ({ state: 'mismatch', boundEnvironmentId: bound, message: t3ProfileMismatch(bound) });
+  const mismatch = (bound: string) => ({ state: 'mismatch', boundEnvironmentId: bound, message: T3_PROFILE_MISMATCH });
   const openAsks = (store: Store) => store.db.prepare("SELECT environment_id AS id FROM environment_asks WHERE status = 'open'").all();
   const shape = { ...ask, text: 'NEEDS YOU\nNeeds operator: Pick a shape\nDefault: wait' };
 
@@ -3247,18 +3247,18 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     // B is not paired or read. A is offline: this device's route now reaches B's T3.
     expect((await second.machines()).map((m) => [m.id, m.status, m.thisDevice])).toEqual([[a.id, 'degraded', true]]);
     expect(localHistoryState(second.config)).toBe('unreadable');
-    expect(await second.call('POST', '/discover-local')).toEqual({ status: 409, body: { error: t3ProfileMismatch(a.id) } });
-    expect(await second.call('POST', '/pair', { mode: 'local' })).toEqual({ status: 409, body: { error: t3ProfileMismatch(a.id) } });
+    expect(await second.call('POST', '/discover-local')).toEqual({ status: 409, body: { error: T3_PROFILE_MISMATCH } });
+    expect(await second.call('POST', '/pair', { mode: 'local' })).toEqual({ status: 409, body: { error: T3_PROFILE_MISMATCH } });
     // B's card, as B's reader would have filed it: the reply and the other local actions run nothing.
     const { card } = second.store.upsertCard(localCard(b.id) as never);
     const reply = await second.app.inject({ method: 'POST', url: '/api/cards/' + card.id + '/reply',
       payload: { message: 'Use blue', expectedAskMessageId: 'ask-id' } });
     expect(reply.statusCode, reply.body).not.toBe(200);
     const settle = await second.app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/settle' });
-    expect(settle.json()).toMatchObject({ error: t3ProfileMismatch(a.id) });
+    expect(settle.json()).toMatchObject({ error: T3_PROFILE_MISMATCH });
     // A sync reads none of B's history, and says why in Health.
     const synced = await second.sync.syncNow(false);
-    expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: t3ProfileMismatch(a.id) });
+    expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: T3_PROFILE_MISMATCH });
     expect(existsSync(runs)).toBe(false);
     expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
   }, 20_000);
@@ -3377,7 +3377,7 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     expect(await third.machines()).toEqual([]);
     expect((await third.call('GET')).body.profile).toEqual(mismatch(a.id));
     const synced = await third.sync.syncNow(false);
-    expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: t3ProfileMismatch(a.id) });
+    expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: T3_PROFILE_MISMATCH });
     expect(third.store.db.prepare("SELECT key FROM t3_environment_settings WHERE key LIKE 'removed:%'").all())
       .toEqual([{ key: 'removed:' + a.id }]);
     expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
@@ -3391,7 +3391,7 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     const cli = path.join(root, 't3');
     writeFileSync(cli, `#!/bin/sh\necho "$@" >> '${calls}'\n`, { mode: 0o755 });
     const config = { t3DataDir: dir, t3CliBin: cli, t3BoundEnvironmentId: 'profile-a' } as RuntimeConfig;
-    for (const [id, problem] of [['profile-b', t3ProfileMismatch('profile-a')], [null, T3_PROFILE_UNREADABLE]] as const) {
+    for (const [id, problem] of [['profile-b', T3_PROFILE_MISMATCH], [null, T3_PROFILE_UNREADABLE]] as const) {
       if (id) writeFileSync(path.join(dir, 'environment-id'), id);
       expect([t3CliBaseArgs(config), t3CliProblem(config, true)]).toEqual([null, problem]);
       expect(await dispatchToT3Thread(config, row.id, 'Use blue')).toMatchObject({ ok: false, stderr: problem, failedBeforeDelivery: true });
@@ -3476,7 +3476,8 @@ describe('Setup map of T3 machines', () => {
     host.state.links = linked;
     const t3 = localT3(host);
     const { call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
-    await vi.waitFor(async () => expect((await call('GET', '/setup-map')).body.machines).toHaveLength(2), { timeout: 5000 });
+    // The links may be there first: T3's own command names them before this device is connected.
+    await vi.waitFor(async () => expect((await call('GET', '/setup-map')).body.machines).toMatchObject([{ paired: true }, {}]), { timeout: 5000 });
     const map = (await call('GET', '/setup-map')).body;
     expect(map.scannedAt).toBeNull();
     expect(map.machines).toEqual([

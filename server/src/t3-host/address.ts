@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns';
 import { BlockList, connect, isIPv4, type LookupFunction, type Socket } from 'node:net';
+import { BRAND } from '@dusk/shared/brand';
 import { tailscaleAddresses } from '../adapters/tailscale.js';
 import { HostError, pairingCredential, type PairRequest, type RouteKind } from './types.js';
 
@@ -37,7 +38,11 @@ function allowed(kind: RouteKind, ip: string) {
   return !lan.check(ip) && !tailscale.check(ip);
 }
 
-const invalid = () => new HostError('Use a valid T3 address for the selected route.');
+const invalid = () => new HostError(
+  `That is not a T3 address ${BRAND.name} can use. Copy the address, or a new pairing link, from T3 on that machine.`);
+const notALink = () => new HostError(
+  'That is not a T3 pairing link. In T3 on that machine, open Settings, Sharing & access, create a pairing link and paste all of it.');
+export const badCode = () => new HostError('That pairing code is not complete. Copy it again from T3 on that machine.');
 const plaintext = () => new HostError(
   'Use an https, Tailscale or T3 Connect address. Plain http on a local network would show the code to others on it.');
 
@@ -111,7 +116,7 @@ export function safeLookup(kind: RouteKind): LookupFunction {
   };
 }
 
-const TAILSCALE_OFF = 'Tailscale is off on this device.';
+const TAILSCALE_OFF = 'Tailscale is off on this device. Turn it on, then try again.';
 
 /**
  * A plain http connection to a Tailscale address. It is private only inside Tailscale: with
@@ -137,21 +142,31 @@ export function socketOptions(to: Target): { family: 4; lookup: LookupFunction; 
 /** Where T3's hosted pairing page runs, for released and nightly builds. Its links name the machine in `host`. */
 const HOSTED_PAGES = ['https://app.t3.codes', 'https://nightly.app.t3.codes'];
 
-export function directTarget(input: Extract<PairRequest, { mode: 'direct' }>, allowInsecureLan = false) {
-  let { code, url } = input;
-  if (input.link) {
-    if (code || url || /[\s\\]/.test(input.link)) throw invalid();
-    let link = new URL(input.link);
+/** The machine's address and the code in a pairing link T3 made, as T3's own pages read one. */
+function readLink(raw: string): { url: string; code: string } {
+  if (/[\s\\]/.test(raw)) throw notALink();
+  let link: URL;
+  try {
+    link = new URL(raw);
     if (/^t3code(?:-[a-z]+)?:$/.test(link.protocol) && link.host === 'pair' && !link.pathname) {
       link = new URL(link.searchParams.get('pairingUrl') ?? '');
     }
-    if (!['https:', 'http:'].includes(link.protocol) || link.username || link.password ||
-        !['/pair', '/pair/', '/'].includes(link.pathname)) throw invalid();
-    const tokens = [...new URLSearchParams(link.hash.slice(1)).getAll('token'), ...link.searchParams.getAll('token')];
-    if (tokens.length !== 1) throw invalid();
-    code = tokens[0];
-    url = HOSTED_PAGES.includes(link.origin) ? link.searchParams.get('host') ?? '' : link.origin;
+  } catch {
+    throw notALink();
   }
+  const tokens = [...new URLSearchParams(link.hash.slice(1)).getAll('token'), ...link.searchParams.getAll('token')];
+  if (!['https:', 'http:'].includes(link.protocol) || link.username || link.password ||
+      !['/pair', '/pair/', '/'].includes(link.pathname) || tokens.length !== 1 || !pairingCredential.safeParse(tokens[0]).success) {
+    throw notALink();
+  }
+  return { url: HOSTED_PAGES.includes(link.origin) ? link.searchParams.get('host') ?? '' : link.origin, code: tokens[0] };
+}
+
+export function directTarget(input: Extract<PairRequest, { mode: 'direct' }>, allowInsecureLan = false) {
+  if (input.link && (input.code || input.url)) throw invalid();
+  const { url, code } = input.link ? readLink(input.link) : input;
   if (!url || !code) throw invalid();
-  return { target: target(url, input.route, allowInsecureLan), credential: pairingCredential.parse(code) };
+  const credential = pairingCredential.safeParse(code);
+  if (!credential.success) throw badCode();
+  return { target: target(url, input.route, allowInsecureLan), credential: credential.data };
 }

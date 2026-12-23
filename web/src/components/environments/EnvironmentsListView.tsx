@@ -1,136 +1,138 @@
 import { useState } from 'react';
-import { Cloud, Laptop, Link2, Plus, Server } from 'lucide-react';
+import { Cloud, Laptop, LoaderCircle, Plus, Server } from 'lucide-react';
+import type { EnvironmentRoute, SetupMapMachine } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
-import {
-  environmentsApi as api, linkStatusLabel, routeLabel, routeLabels, statusLabel, type Machine, type Patch, type RouteKind,
-} from '@/lib/environments-api';
+import { environmentsApi as api, routeLabel, type Machine, type Patch, type RouteKind } from '@/lib/environments-api';
+import { isConnected, isConnecting, machineButton, machineText } from '@/lib/machines';
 import type { PairOptions } from './AddEnvironmentModal';
 
-export type Controls = {
+/** One machine and how it stands, with its routes and settings once it has been connected. */
+export interface Row {
+  machine: SetupMapMachine;
+  view?: Machine;
+}
+
+export interface Controls {
+  /** Something other than connecting a machine is under way. */
   busy: boolean;
+  /** Opens the dialog for a pairing link. */
   add(options: PairOptions): void;
+  connect(id: string): void;
   run(action: () => Promise<unknown>): void;
-};
-export function MachineName({ machine }: { machine: Machine }) {
-  const Icon = { desktop: Laptop, server: Server, cloud: Cloud }[machine.kind];
-  const { routes, activeRoute, status } = machine;
-  const count = routes.length;
+}
+
+const icons = { desktop: Laptop, server: Server, cloud: Cloud };
+
+export function MachineName({ row: { machine, view } }: { row: Row }) {
+  const Icon = icons[view?.kind ?? (machine.source === 'this_device' ? 'desktop' : 'server')];
+  const text = machineText(machine);
   return <>
-    <span className="env-machine-icon"><Icon size={19} /><i data-status={status} /></span>
+    <span className="env-machine-icon"><Icon size={19} /><i data-state={machine.connection.state} /></span>
     <span className="min-w-0 text-left">
-      <strong className="block truncate text-sm font-semibold" title={machine.name}>{machine.name}</strong>
-      <span className="block truncate text-xs text-ink-secondary">
-        {status === 'online' && activeRoute ? routeLabel(activeRoute, machine.thisDevice) : statusLabel[status]}
-        {' · '}{count} {count === 1 ? 'link' : 'links'}
+      <span className="flex items-center gap-2">
+        <strong className="truncate text-sm font-semibold" title={machine.label}>{machine.label}</strong>
+        {machine.source === 'this_device' && <span className="env-tag">This device</span>}
       </span>
+      <span className="env-state" title={text}>{text}</span>
     </span>
   </>;
 }
 
-export function MachineActions({ machine, controls }: { machine: Machine; controls: Controls }) {
-  return <div className="ml-auto flex shrink-0 items-center gap-1">
-    <button type="button" className="env-icon" title="Add a route" aria-label={'Add a route to ' + machine.name}
-      disabled={controls.busy} onClick={() => controls.add({ machine })}><Plus /></button>
-    <button type="button" className="env-switch" role="switch" aria-checked={machine.enabled}
-      disabled={controls.busy} aria-label={'Enable ' + machine.name}
-      onClick={() => controls.run(() => api.patch(machine.id, { enabled: !machine.enabled }))}><span /></button>
-  </div>;
+/** The one button that puts a machine right, or nothing when none does. */
+export function MachineButton({ machine, controls }: { machine: SetupMapMachine; controls: Controls }) {
+  if (isConnecting(machine)) return <LoaderCircle size={16} className="ml-auto shrink-0 animate-spin" aria-hidden />;
+  const label = machineButton(machine);
+  return label && <Button type="button" size="compact" variant="secondary" className="ml-auto shrink-0"
+    aria-label={`${label}, ${machine.label}`} data-env-connect={machine.environmentId}
+    onClick={(event) => {
+      if (machine.connection.fix === 'link') return controls.add({ machine });
+      // The button goes away with the press, so its machine takes the focus and Tab goes on from there.
+      event.currentTarget.closest<HTMLElement>('[tabindex]')?.focus();
+      controls.connect(machine.environmentId);
+    }}>{label}</Button>;
 }
 
-function MachineRow({ machine, controls }: { machine: Machine; controls: Controls }) {
+/** What the last check of a route found. */
+function routeText({ health, latencyMs }: EnvironmentRoute): string {
+  if (health === 'healthy') return latencyMs === null ? 'answers' : `${latencyMs} ms`;
+  return health === 'offline' ? 'no answer' : health === 'unauthorized' ? 'refused' : 'not checked yet';
+}
+
+function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine; view: Machine; controls: Controls }) {
   const [confirm, setConfirm] = useState(false);
   const [test, setTest] = useState('');
-  const { id, activeRoute, routes, preferredRoute, enabled, status } = machine;
+  const { id, name, routes, preferredRoute, enabled, thisDevice } = view;
+  const label = (kind: RouteKind) => routeLabel(kind, thisDevice);
+  const inUse = isConnected(machine) ? view.activeRoute : null;
   const preferred = preferredRoute ?? routes[0]?.kind;
   const patch = (values: Patch) => controls.run(() => api.patch(id, values));
-  return <li className="space-y-4 border-b border-hairline py-5 first:pt-0">
-    <header className="flex items-center gap-3">
-      <MachineName machine={machine} />
-      <MachineActions machine={machine} controls={controls} />
-    </header>
+  return <>
     <div className="flex flex-wrap items-center gap-2">
-      {routes.map((r) => <span key={r.kind} data-active={r.kind === activeRoute} className="env-route-badge"
-        title={r.origin ?? 'Uses local T3 history'}>
-        {routeLabel(r.kind, machine.thisDevice)} · {r.kind === activeRoute && 'Active · '}
-        {r.health === 'healthy' && r.latencyMs !== null ? r.latencyMs + ' ms' :
-          r.health === 'unauthorized' ? 'Pair again' : r.health}
+      {routes.map((route) => <span key={route.kind} data-active={route.kind === inUse} className="env-route-badge"
+        title={route.origin ?? 'Reads the T3 history on this device'}>
+        {label(route.kind)} · {route.kind === inUse && 'in use · '}{routeText(route)}
       </span>)}
-      {machine.suggestedRoutes.map((route) => <button className="env-link" key={route.origin} type="button"
-        onClick={() => controls.add({ machine, suggestion: route })}>
-        <Plus size={14} />{routeLabels[route.kind]}</button>)}
+      {!thisDevice && <button className="env-link" type="button" onClick={() => controls.add({ machine })}>
+        <Plus size={14} />Add another address</button>}
     </div>
-    <LinkedList machine={machine} controls={controls} />
-    {activeRoute && preferred && activeRoute !== preferred &&
-      <p>Using {routeLabel(activeRoute, machine.thisDevice)} until {routeLabel(preferred, machine.thisDevice)} is stable.</p>}
-    {status === 'degraded' && <p>Offline. Open requests stay in the inbox until the machine reconnects.</p>}
-    {status === 'sign_in' && <p>Session expired. <button className="env-link" type="button"
-      onClick={() => controls.add({ machine })}>Pair again</button></p>}
+    {inUse && preferred && inUse !== preferred && <p>Uses {label(inUse)} until {label(preferred)} answers steadily.</p>}
     <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-3" disabled={controls.busy}>
-      <label>Display name
-        <input key={machine.name} maxLength={80} defaultValue={machine.name}
+      <label>Name
+        <input key={name} maxLength={80} defaultValue={name}
           onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
           onBlur={(e) => {
             const value = e.target.value.trim();
-            e.target.value = machine.name;
-            if (value && value !== machine.name) patch({ name: value });
+            e.target.value = name;
+            if (value && value !== name) patch({ name: value });
           }} />
       </label>
-      <label>Preferred route
+      <label>Route to use
         <select value={preferredRoute ?? ''} onChange={(e) => patch({ preferredRoute: e.target.value as RouteKind || null })}>
-          <option value="">Automatic</option>
-          {routes.map((r) => <option key={r.kind} value={r.kind}>{routeLabel(r.kind, machine.thisDevice)}</option>)}
+          <option value="">The best that answers</option>
+          {routes.map((r) => <option key={r.kind} value={r.kind}>{label(r.kind)} first</option>)}
         </select>
       </label>
-      <label>Open threads in
-        <select value={machine.linkOut} onChange={(e) => patch({ linkOut: e.target.value as Machine['linkOut'] })}>
-          <option value="app">T3 desktop</option><option value="web">T3 web</option>
+      <label>Open its threads in
+        <select value={view.linkOut} onChange={(e) => patch({ linkOut: e.target.value as Machine['linkOut'] })}>
+          <option value="app">The T3 app</option><option value="web">T3 on the web</option>
         </select>
       </label>
     </fieldset>
-    {machine.thisDevice && routes.some((r) => r.kind === 'local' && r.mode === 'rpc') &&
-      <label className="flex items-center gap-2"><input type="checkbox" disabled={controls.busy} checked={machine.localFallback}
-        onChange={(e) => patch({ localFallback: e.target.checked })} />Use local history and CLI if offline</label>}
+    <label className="env-check"><input type="checkbox" disabled={controls.busy} checked={enabled} data-env-enabled={id}
+      onChange={(e) => patch({ enabled: e.target.checked })} />
+      <span>Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.</span></label>
+    {thisDevice && routes.some((r) => r.kind === 'local' && r.mode === 'rpc') &&
+      <label className="env-check"><input type="checkbox" disabled={controls.busy} checked={view.localFallback}
+        onChange={(e) => patch({ localFallback: e.target.checked })} />
+        <span>Keep showing its threads while T3 is closed.</span></label>}
     <div className="flex flex-wrap items-center gap-2">
       <Button type="button" size="compact" variant="secondary" disabled={!enabled || controls.busy}
-        onClick={() => controls.run(() => api.probe(id))}>Check routes</Button>
+        onClick={() => controls.run(() => api.probe(id))}>Check now</Button>
       <Button type="button" size="compact" variant="tertiary" disabled={!enabled || controls.busy}
         onClick={() => controls.run(async () => {
           setTest('');
-          setTest((await api.test(id)).canDispatch ? 'Reply access verified. No message sent.' : 'Read access only. No message sent.');
-        })}>Test reply access</Button>
+          setTest((await api.test(id)).canDispatch ? 'Replies work. Nothing was sent.' : 'It can be read, but not answered. Nothing was sent.');
+        })}>Test replies</Button>
       {!confirm && <button type="button" className="ml-auto text-[var(--u-urgent-ink)]" disabled={controls.busy}
-        onClick={() => setConfirm(true)}>Disconnect</button>}
+        aria-label={`Disconnect ${name}`} onClick={() => setConfirm(true)}>Disconnect</button>}
     </div>
     {test && <p role="status">{test}</p>}
     {confirm && <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Confirm disconnect">
-      <span className="mr-auto">Remove all links and saved credentials for {machine.name}?</span>
+      <span className="mr-auto">Disconnect {name}? Its threads leave the inbox, and its saved access is deleted.</span>
       <Button type="button" size="compact" variant="tertiary" onClick={() => setConfirm(false)}>Cancel</Button>
       <Button type="button" size="compact" variant="secondary" disabled={controls.busy}
         onClick={() => controls.run(() => api.disconnect(id))}>Disconnect machine</Button>
     </div>}
-  </li>;
+  </>;
 }
 
-/** The machines this one links to in T3 that are not paired here, each with a Pair button. Nothing when it has none. */
-function LinkedList({ machine, controls }: { machine: Machine; controls: Controls }) {
-  const links = machine.linkedEnvironments ?? [];
-  if (!links.length) return null;
-  return <section className="env-linked" aria-label={'Linked in T3 from ' + machine.name}>
-    <h3>Linked in T3</h3>
-    <ul>{links.map((link) => <li key={link.environmentId}>
-      <Link2 size={15} aria-hidden />
-      <span className="min-w-0 flex-1">
-        <strong className="block truncate" title={link.label}>{link.label}</strong>
-        <span className="block truncate text-xs">{linkStatusLabel[link.status]}
-          {link.routeHints[0] ? ' · ' + routeLabels[link.routeHints[0].kind] : ''}</span>
-      </span>
-      <Button type="button" size="compact" variant="secondary" disabled={controls.busy} aria-label={'Pair ' + link.label}
-        onClick={() => controls.add({ discovered: { link, via: machine } })}>Pair</Button>
-    </li>)}</ul>
-  </section>;
-}
-
-export function EnvironmentsListView({ machines, controls }: { machines: Machine[]; controls: Controls }) {
-  return <ul aria-label="Machines">{machines.map((machine) =>
-    <MachineRow key={machine.id} machine={machine} controls={controls} />)}</ul>;
+export function EnvironmentsListView({ rows, controls }: { rows: Row[]; controls: Controls }) {
+  return <ul aria-label="Machines">{rows.map((row) =>
+    <li key={row.machine.environmentId} className="space-y-4 border-b border-hairline py-5 first:pt-0">
+      <header className="flex items-center gap-3" tabIndex={-1}>
+        <MachineName row={row} />
+        <MachineButton machine={row.machine} controls={controls} />
+      </header>
+      {row.view && <MachineSettings machine={row.machine} view={row.view} controls={controls} />}
+    </li>)}</ul>;
 }

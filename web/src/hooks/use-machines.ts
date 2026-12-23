@@ -1,0 +1,135 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MachineConnection, PairRequest, SetupMap, SetupMapMachine } from '@dusk/shared';
+import { environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
+import { isConnecting } from '@/lib/machines';
+
+/** What a screen of machines asks the server for. Tests pass their own. */
+export interface MachinesApi {
+  setupMap: () => Promise<SetupMap>;
+  scanTailnet: () => Promise<SetupMap>;
+  connect: (environmentIds: readonly string[]) => Promise<SetupMap>;
+  pair: (input: PairRequest) => Promise<{ environment: Pick<Machine, 'name'> }>;
+}
+
+/** How often an open screen asks again how the machines stand. */
+export const MACHINES_RECHECK_MS = 5_000;
+/** The same while one connects or T3 is still being asked for its links, whether or not the screen is open. */
+export const MACHINES_MOVING_MS = 1_000;
+
+export interface Machines {
+  /** Every machine this app can see, this device first. Null until the server has answered. */
+  machines: readonly SetupMapMachine[] | null;
+  /** T3 is still being asked which machines it links to. */
+  looking: boolean;
+  /** The server did not answer when it was last asked. */
+  lost: boolean;
+  /** What went wrong with a press or a look on the tailnet, or that the look found nothing. */
+  note: string | null;
+  /** A look on the tailnet is running. */
+  scanning: boolean;
+  connect: (ids: readonly string[]) => void;
+  scan: () => void;
+  reload: () => void;
+  /** Pairs with a link or a code. Resolves with what happened, and fails with the reason. */
+  pair: (request: PairRequest) => Promise<string>;
+}
+
+const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
+
+/**
+ * The person's machines and how each stands. The server works on a press, not this page, so the page
+ * only asks again: every few seconds while `open`, and every second while something is under way.
+ */
+export function useMachines(open: boolean, api: MachinesApi = environmentsApi): Machines {
+  const [map, setMap] = useState<SetupMap | null>(null);
+  /** Pressed here, and not yet confirmed by the server. They show as connecting at once. */
+  const [pressed, setPressed] = useState<readonly string[]>([]);
+  const [lost, setLost] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  /** Counts the answers, so the next question waits for the last one. */
+  const [answers, setAnswers] = useState(0);
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const alive = useRef(true);
+  const asked = useRef(0);
+  const shown = useRef(0);
+
+  /** Shows an answer, unless a newer one is already on screen. `turn` is when it was asked for. */
+  const show = useCallback((next: SetupMap, turn: number) => {
+    if (!alive.current || turn < shown.current) return;
+    shown.current = turn;
+    setMap(next);
+    setLost(false);
+  }, []);
+  const ask = useCallback(async (request: () => Promise<SetupMap>) => {
+    const turn = ++asked.current;
+    show(await request(), turn);
+  }, [show]);
+
+  const reload = useCallback(() => {
+    void ask(() => apiRef.current.setupMap())
+      .catch(() => { if (alive.current) setLost(true); })
+      .finally(() => { if (alive.current) setAnswers((n) => n + 1); });
+  }, [ask]);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  // Asked when setup opens, so the list is there before its screen is, and again when the screen opens.
+  useEffect(reload, [open, reload]);
+
+  const moving = Boolean(map?.looking || map?.machines.some(isConnecting));
+  const waiting = pressed.length > 0;
+  useEffect(() => {
+    // An answer from before a press was made would say that nothing happened.
+    if (!answers || waiting || (!open && !moving)) return;
+    const timer = setTimeout(() => {
+      // A tab nobody looks at asks for nothing until something is under way, or it is looked at again.
+      if (!moving && typeof document !== 'undefined' && document.hidden) setAnswers((n) => n + 1);
+      else reload();
+    }, moving ? MACHINES_MOVING_MS : MACHINES_RECHECK_MS);
+    return () => clearTimeout(timer);
+  }, [answers, moving, open, reload, waiting]);
+
+  const connect = useCallback((ids: readonly string[]) => {
+    setNote(null);
+    setPressed((now) => [...now, ...ids]);
+    void ask(() => apiRef.current.connect(ids))
+      .catch((err) => { if (alive.current) setNote(saidByServer(err)); })
+      .finally(() => {
+        if (!alive.current) return;
+        setPressed((now) => now.filter((id) => !ids.includes(id)));
+        setAnswers((n) => n + 1);
+      });
+  }, [ask]);
+
+  const scan = useCallback(() => {
+    setNote(null);
+    setScanning(true);
+    void apiRef.current.scanTailnet().then((next) => {
+      // A look takes a while, and its answer is as new as its end.
+      show(next, ++asked.current);
+      if (alive.current && !next.machines.some((m) => m.source === 'tailnet')) setNote('No other T3 found on your tailnet.');
+    }, (err) => {
+      if (alive.current) setNote(saidByServer(err));
+    }).finally(() => { if (alive.current) setScanning(false); });
+  }, [show]);
+
+  const pair = useCallback(async (request: PairRequest) => {
+    try {
+      const { environment } = await apiRef.current.pair(request);
+      return `Connected ${environment.name}.`;
+    } catch (err) {
+      throw new Error(saidByServer(err));
+    } finally {
+      reload();
+    }
+  }, [reload]);
+
+  const machines = useMemo(() => (map && pressed.length
+    ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
+    : map?.machines ?? null), [map, pressed]);
+  return { machines, looking: map?.looking ?? false, lost, note, scanning, connect, scan, reload, pair };
+}

@@ -26,8 +26,7 @@ const SAY = {
   narrow: 'T3 links to it with limited access. In T3, link it again with full access, or pair it with a link.',
   address: 'T3 has no address for it that works here. Turn on Tailscale or T3 Connect on that machine.',
   expired: 'The link to it in T3 has ended. Link it again there, or pair it with a link.',
-  elsewhere: 'T3 on this device does not link to it. Pair it with a link from its own T3.',
-  local: 'T3 on this device does not answer. Open T3 here, then try again.',
+  local: 'Needs T3 open on this device.',
   code: 'T3 did not accept its own code. Try again.',
   failed: 'It could not be connected. Try again.',
 } as const;
@@ -41,8 +40,12 @@ const REFUSED: Record<Exclude<Refusal, 'unreachable'>, Failure> = {
   unknown_link: refused('T3 on this device no longer links to it. Link it again in T3 to connect it.', null),
   expired: refused(SAY.expired, 'link'),
   disabled: refused('Linking machines is turned off in T3 on this device. Turn it on there, or pair with a link.', 'link'),
+  old_here: refused('T3 on this device is too old for this. Update T3 here, or pair it with a link.', 'link'),
   failed: refused(SAY.failed),
 };
+
+/** T3 on this device is what pairs a linked machine, so none can be paired while it is closed. */
+const NEEDS_HERE: Failure = { state: 'asleep', reason: SAY.local, fix: 'press' };
 
 type Failure = Pick<MachineConnection, 'state' | 'reason' | 'fix'>;
 
@@ -94,6 +97,10 @@ export class Connector {
   private attempts = new Map<string, Attempt>();
   private readonly asker: LinkAsker;
   private hereCheck?: { at: number; done: Promise<MachineConnection> };
+  /** T3 on this device did not answer when it was last asked, before this device was connected. */
+  private hereSilent = false;
+  /** The name T3 gave this device when it was last asked. */
+  hereName: string | null = null;
 
   constructor(private readonly deps: ConnectorDeps) {
     this.asker = new LinkAsker(deps.config, deps.closing);
@@ -113,13 +120,20 @@ export class Connector {
     return link ? JSON.stringify([link.status, link.narrow, link.targets.map((to) => to.origin)]) : '';
   }
 
+  /** Whether T3 on this device is closed, as far as this app knows. */
+  private get hereClosed(): boolean {
+    const here = this.deps.machine(this.deps.config.t3EnvironmentId);
+    return here ? here.status === 'degraded' || here.status === 'compatibility' : this.hereSilent;
+  }
+
   /** The press on a machine that runs or failed, unless what it said is old by now. */
   private attempt(id: string): Attempt | undefined {
     const key = this.key(id);
     const attempt = this.attempts.get(key);
     if (!attempt?.failure) return attempt;
     const news = this.news(id);
-    if (Date.now() - attempt.endedAt > PRESS_BOUNDS.keepMs || !attempt.news.has(news)) {
+    const old = Date.now() - attempt.endedAt > PRESS_BOUNDS.keepMs || (attempt.failure === NEEDS_HERE && !this.hereClosed);
+    if (old || !attempt.news.has(news)) {
       this.attempts.delete(key);
       return undefined;
     }
@@ -244,6 +258,7 @@ export class Connector {
       return error instanceof HostError && [404, 503].includes(error.status) ? { state: 'asleep', reason: message, fix: 'press' } : refused(message);
     }
     if (error instanceof AuthError) return refused(SAY.code);
+    if (error instanceof HostError && error.message === SAY.local) return NEEDS_HERE;
     if (error instanceof HostError) return refused(error.message, error.message === SAY.address ? 'link' : 'press');
     return this.asleep(this.kinds(id));
   }
@@ -301,13 +316,15 @@ export class Connector {
     if (link.narrow) return { route: null, ...REFUSED.link_access };
     if (link.status === 'expired') return { route: null, ...REFUSED.expired };
     if (link.unusable) return { route: null, ...refused(SAY.address, 'link') };
+    const fix = this.again(link.environmentId, false);
+    if (fix === 'press' && this.hereClosed) return { route: null, ...NEEDS_HERE };
     if (link.status === 'unreachable') return { route: null, ...this.asleep(new Set(link.targets.map((to) => to.kind))) };
-    return { state: 'ready', route: null, reason: null, fix: this.again(link.environmentId, false) };
+    return { state: 'ready', route: null, reason: null, fix };
   }
 
   /** A machine only another machine's T3 links to, or that the scan found: it takes a link from its own T3. */
   elsewhere(): MachineConnection {
-    return { state: 'ready', route: null, reason: SAY.elsewhere, fix: 'link' };
+    return { state: 'ready', route: null, reason: null, fix: 'link' };
   }
 
   /** What keeps this device from being connected whatever T3 answers, or null. */
@@ -329,6 +346,7 @@ export class Connector {
     if (attempt && !attempt.failure) return connecting;
     if (!this.hereCheck || Date.now() - this.hereCheck.at > 2_000) this.hereCheck = { at: Date.now(), done: this.lookHere() };
     const now = await this.hereCheck.done;
+    this.hereSilent = now.state === 'asleep';
     // T3 was closed when the press failed, and is open now.
     return attempt?.failure && !(attempt.failure.state === 'asleep' && now.state === 'ready') ? { route: null, ...attempt.failure } : now;
   }
@@ -337,7 +355,7 @@ export class Connector {
     const problem = this.hereProblem();
     if (problem) return { route: null, ...problem };
     try {
-      await discoverLocal(this.deps.config, this.limit(3_000));
+      this.hereName = (await discoverLocal(this.deps.config, this.limit(3_000))).info.label;
       return { state: 'ready', route: null, reason: null, fix: 'press' };
     } catch {
       return { state: 'asleep', route: null, reason: t3NotAnsweringMessage(t3InstallState(this.deps.config)), fix: 'press' };

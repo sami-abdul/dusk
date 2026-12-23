@@ -4,7 +4,7 @@ How each of the person's T3 machines is connected with one press, what its state
 ## ADDED Requirements
 
 ### Requirement: Every Machine Says Where It Stands
-The server SHALL give this device, each paired machine and each machine this device's T3 links to one state: ready to connect, connecting, connected, readable only, asleep, refused or turned off. A connected machine SHALL name the route in use. Any other SHALL say why in plain words, and what puts it right: one press, a pairing link from its own T3, or nothing here. Step 2 of setup and Connections SHALL show those states and reasons. The server SHALL keep a running press and the reason of a failed one, so a reload or a second window shows the same.
+The server SHALL give this device, each paired machine and each machine this device's T3 links to one state: ready to connect, connecting, connected, readable only, asleep, refused or turned off. A connected machine SHALL name the route in use. Any other SHALL say why in plain words, and what puts it right: one press, a pairing link from its own T3, or nothing here. A machine that only another machine's T3 links to SHALL name that machine, and one a scan found SHALL say so. Step 2 of setup and Connections SHALL show those states and reasons. The server SHALL keep a running press and the reason of a failed one, so a reload or a second window shows the same.
 
 #### Scenario: Fresh install with two linked machines
 - **WHEN** step 2 opens before anything is connected and this device's T3 links to two machines
@@ -18,20 +18,28 @@ The server SHALL give this device, each paired machine and each machine this dev
 - **WHEN** the page is reloaded while a machine is connecting, or after it failed
 - **THEN** the row shows that it is connecting, or the same reason, and the press is not made twice
 
+#### Scenario: T3 closed on this device
+- **WHEN** T3 on this device is closed and a linked machine is not connected
+- **THEN** its row says that it needs T3 open on this device, and it can be connected once T3 is open
+
 #### Scenario: Tailscale off on this device
 - **WHEN** T3 gives only Tailscale addresses for a machine and Tailscale is off on this device
 - **THEN** its row says to turn on Tailscale on this device, or T3 Connect on that machine
 
 ### Requirement: One Press Connects Every Machine It Can
-Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`. Enter and the marker of step 3 SHALL do the same. Setup SHALL move on by itself when this device and every machine this device's T3 links to are connected, and only while step 2 is open. A machine that fails SHALL keep its reason on screen with `Try again`. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, and the import step SHALL read T3 again after it.
+Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`. Enter and the marker of step 3 SHALL do the same. After a press of the main button setup SHALL move on by itself once this device and every machine this device's T3 links to are connected, and only while step 2 is open. A machine that fails SHALL keep its reason on screen with `Try again`. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, without moving setup on, and the import step SHALL read T3 again after it.
 
 #### Scenario: Two machines, one refuses
 - **WHEN** the person presses the main button, one linked machine connects and another refuses
 - **THEN** setup stays on step 2, the refused machine shows its reason and `Try again`, and a separate button offers to go on without it by name
 
 #### Scenario: All connected
-- **WHEN** the last machine a press was made for connects while step 2 is open
+- **WHEN** the main button was pressed and the last machine connects while step 2 is open
 - **THEN** setup moves to the import step, which shows the threads of every connected machine
+
+#### Scenario: One machine from its row
+- **WHEN** the person connects the last machine from its own row
+- **THEN** setup stays on step 2 and the main button says `Continue`
 
 #### Scenario: Connected later
 - **WHEN** the person goes on without a machine, and later connects it from setup or from Connections
@@ -71,7 +79,7 @@ The server SHALL keep as routes of a machine the addresses T3 gives for it: thos
 - **THEN** T3 Connect is checked at most once a minute
 
 ### Requirement: Codes And Sessions Go Only Where T3 Said
-A T3 Connect address SHALL count as one only over https, without a port, when the whole host name is `prod-`, hexadecimal digits and `.t3coderelay.com`, and it resolves to a public address. A code or a session SHALL be sent only to an address T3 gave: in a link, from the machine's own T3, or in a pairing link the person pasted. Plain http SHALL be used on this device, and on a Tailscale address only while the connection leaves over this device's own Tailscale, checked before anything is sent. Elsewhere it SHALL be refused unless insecure LAN is allowed. An address that cannot be used SHALL be said, not dropped in silence, when the machine has no other.
+A T3 Connect address SHALL count as one only over https, without a port, when the whole host name is `prod-`, hexadecimal digits and `.t3coderelay.com`, and it resolves to a public address. A code or a session SHALL be sent only to an address T3 gave, in a link or from the machine's own T3, or one the person entered, in a pairing link or beside a code. What was entered and cannot be used SHALL be refused with where to get a good one. Plain http SHALL be used on this device, and on a Tailscale address only while the connection leaves over this device's own Tailscale, checked before anything is sent. Elsewhere it SHALL be refused unless insecure LAN is allowed. An address that cannot be used SHALL be said, not dropped in silence, when the machine has no other.
 
 #### Scenario: Look-alike host
 - **WHEN** a link or a pasted pairing link names `prod-0a1b.t3coderelay.com.example.net`, `t3coderelay.com` alone, or a host with a port or a user name

@@ -60,10 +60,10 @@ export async function checkedJson(...args: Parameters<typeof requestJson>) {
 /** What T3 says about itself to anyone who asks: its ID, its name and what it offers. */
 export async function describe(to: Target, signal: AbortSignal, expected?: string) {
   const { status, data } = await requestJson(to, '/.well-known/t3/environment', signal);
-  if (status !== 200) throw new HostError('T3 does not answer at that address.', 502);
-  const info = descriptor.parse(data);
-  if (expected && expected !== info.environmentId) throw new HostError('That address belongs to a different machine.', 409);
-  return info;
+  const info = descriptor.safeParse(data);
+  if (status !== 200 || !info.success) throw new HostError('No T3 answers at that address. Check the address, and that T3 is open on that machine.', 502);
+  if (expected && expected !== info.data.environmentId) throw new HostError('That address belongs to a different machine.', 409);
+  return info.data;
 }
 
 /** T3 gives one answer to a code that is wrong, spent or too old. */

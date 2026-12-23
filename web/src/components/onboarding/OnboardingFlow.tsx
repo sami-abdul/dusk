@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CircleAlert, Moon, Sun, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useMachines } from '@/hooks/use-machines';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { isConnected } from '@/lib/machines';
 import { spring } from '@/lib/springs';
+import { connectPlan, REPLAY_PLAN } from './connect-step';
 import { ConnectorsStep } from './ConnectorsStep';
-import { ConnectT3Step, type ConnectSignInHandler, type DirectPairRequest } from './ConnectT3Step';
-import type { MapSelection } from './environments';
+import { ConnectT3Step } from './ConnectT3Step';
 import {
   clampStep,
   enterOnPlan,
@@ -34,9 +36,6 @@ import {
   mergePreferences,
   ONBOARDING_STEP_COUNT,
   ONBOARDING_STEPS,
-  type LocalConnectState,
-  type LocalMachine,
-  type OnboardingEnvironment,
   type OnboardingFinish,
   type OnboardingMode,
   type OnboardingPreferencesPatch,
@@ -69,14 +68,9 @@ export const CONNECTING_RESCAN_FOR_MS = 60_000;
 /** What the import screen says when that time is up. */
 export const CONNECTING_GAVE_UP = 'T3 is paired, and its threads have not arrived yet. Scan again in a moment.';
 
-/** What screens 3 to 5 say while this device is not paired. */
+/** What screens 3 to 5 say while this device is not connected. */
 export const UNPAIRED_NOTE =
-  'This device is not paired, so replies cannot reach its T3. You can pair it later in Settings, Connections.';
-
-/** Whether T3 has run on this device, so pairing can work. An older server only says whether it found T3. */
-function t3Ready(environment: OnboardingStateDto['environment']): boolean {
-  return (environment.t3 ?? (environment.localT3Detected ? 'ready' : 'not_installed')) === 'ready';
-}
+  'This device is not connected, so replies cannot reach its T3. Connect it on step 2, or later in Settings, Connections.';
 
 export interface OnboardingFlowProps {
   mode: OnboardingMode;
@@ -85,24 +79,6 @@ export interface OnboardingFlowProps {
   dark: boolean;
   onToggleTheme: () => void;
   onDone: (result: OnboardingFinish) => void;
-  /** Other machines for the map, from the environments work. */
-  environments?: readonly OnboardingEnvironment[];
-  /** The map's choices, kept outside the connect screen so they last across screens. */
-  environmentSelection?: MapSelection;
-  onEnvironmentsChange?: (selection: MapSelection) => void;
-  onSignInT3Connect?: ConnectSignInHandler;
-  onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
-  /** False when this server has no T3 Connect client ID. */
-  connectAvailable?: boolean;
-  /** This device in Connections, null when it is not paired yet, undefined while loading. */
-  thisDevice?: LocalMachine | null;
-  /** The server's word that the T3 on this computer is another profile than this inbox's. */
-  profileMessage?: string | null;
-  /**
-   * Pairs this device with its T3. A first run calls it when the operator continues from the connect
-   * screen and T3 was found here; a failure keeps the screen open once, with the reason.
-   */
-  onConnectLocal?: () => Promise<string | void>;
 }
 
 const STAGE_VARIANTS = {
@@ -122,15 +98,6 @@ export function OnboardingFlow({
   dark,
   onToggleTheme,
   onDone,
-  environments,
-  environmentSelection,
-  onEnvironmentsChange,
-  onSignInT3Connect,
-  onDirectPair,
-  connectAvailable,
-  thisDevice,
-  profileMessage,
-  onConnectLocal,
 }: OnboardingFlowProps) {
   const firstRun = mode === 'first-run';
   const touch = useTouchPrimary();
@@ -369,91 +336,50 @@ export function OnboardingFlow({
     return () => clearTimeout(timer);
   }, [waitingScan, flow.scan]);
 
-  // Leaving the connect screen in a first run pairs this device first, when T3 is ready here and
-  // Connections does not list it yet. When T3 is not ready or pairing failed, the button says it goes
-  // on without pairing, and does. Try again reads T3's state again, then pairs.
-  const [localConnect, setLocalConnectState] = useState<LocalConnectState>({ status: 'idle' });
-  // T3's state as Try again last read it, ahead of the one setup opened with.
-  const [checkedEnvironment, setCheckedEnvironment] = useState<OnboardingStateDto['environment'] | null>(null);
-  // This device paired from here. Connections may not list it yet if its read failed just after.
-  const [pairedHere, setPairedHere] = useState(false);
-  const environment = checkedEnvironment ?? state?.environment ?? { localT3Detected: false, hostLabel: 'This device' };
-  const localConnectRef = useRef<LocalConnectState>(localConnect);
-  const setLocalConnect = useCallback((next: LocalConnectState) => {
-    localConnectRef.current = next;
-    setLocalConnectState(next);
-  }, []);
-  const connectInputs = useRef({ onConnectLocal, thisDevice, ready: false });
-  connectInputs.current = { onConnectLocal, thisDevice, ready: t3Ready(environment) };
-  const leaveConnect = useCallback(async (retry = false) => {
-    const current = localConnectRef.current;
-    if (current.status === 'connecting') return;
-    const { onConnectLocal: connect, thisDevice: device, ready } = connectInputs.current;
-    if (!firstRun || !connect || device || (!retry && (!ready || current.status === 'failed'))) {
-      // Going on without this device. A later visit to this screen tries to pair it again.
-      if (current.status === 'failed') setLocalConnect({ status: 'idle' });
-      go(3);
-      return;
-    }
-    setLocalConnect({ status: 'connecting' });
-    if (retry) {
-      // T3 may have been installed, opened or started since setup read its state.
-      try {
-        const fresh = (await onboardingApi.getState()).environment;
-        if (mounted.current) setCheckedEnvironment(fresh);
-        if (!t3Ready(fresh)) {
-          setLocalConnect({ status: 'idle' });
-          return;
-        }
-      } catch {
-        // The pairing below says what is wrong.
-      }
-    }
-    try {
-      await connect();
-      setPairedHere(true);
-      setLocalConnect({ status: 'idle' });
-      // Read T3 again now that it is paired: a scan read before showed the sample threads.
-      void loadScan(true);
-      // The operator may have gone back while it connected: the flow moves on only from this screen.
-      if (flowRef.current.step === 2) go(3);
-    } catch (err) {
-      const message = err instanceof Error && err.message ? err.message : 'This device did not connect.';
-      setLocalConnect({ status: 'failed', message });
-    }
-  }, [firstRun, go, loadScan, setLocalConnect]);
-
-  // Start reading T3 on the connect screen, so the import screen is ready when it opens. A first
-  // run with nothing paired waits: a scan read now would show the sample threads, and a pairing on
-  // this screen reads T3 again in any case.
-  const unpaired = firstRun && !thisDevice;
+  // The person's T3 machines and what step 2's buttons do with them. The main button connects every
+  // machine it can, and setup moves on by itself once they are all connected. Nothing but the button
+  // that says so goes on without one.
+  const machines = useMachines(flow.step === 2);
+  const plan = firstRun ? connectPlan(machines) : REPLAY_PLAN;
+  const connectRef = useRef({ machines, plan });
+  connectRef.current = { machines, plan };
+  /** The main button connected machines, and setup has not moved on since. */
+  const connectPressed = useRef(false);
+  const leaveConnect = useCallback(() => {
+    const { machines: now, plan: { main } } = connectRef.current;
+    if (main.kind === 'connect') {
+      connectPressed.current = true;
+      now.connect(main.ids);
+    } else if (main.kind === 'reload') now.reload();
+    else if (main.kind !== 'wait') go(3);
+  }, [go]);
+  const pressEnded = plan.main.kind !== 'wait';
+  const allConnected = plan.main.kind === 'continue';
   useEffect(() => {
-    if (flow.step < 2 || flow.scan.status !== 'idle') return;
-    if (flow.step === 2 && unpaired) return;
-    void loadScan();
-  }, [flow.step, flow.scan.status, loadScan, unpaired]);
+    // Leaving the screen while machines connect is a choice of its own, and nothing moves after it.
+    if (flow.step !== 2) connectPressed.current = false;
+    if (!connectPressed.current || !pressEnded) return;
+    connectPressed.current = false;
+    if (allConnected) go(3);
+  }, [allConnected, flow.step, go, pressEnded]);
 
-  // A machine paired on the connect screen changes what the import screen should show.
-  const directPair = useMemo(
-    () =>
-      onDirectPair &&
-      (async (request: DirectPairRequest) => {
-        const result = await onDirectPair(request);
-        void loadScan(true);
-        return result;
-      }),
-    [loadScan, onDirectPair]
-  );
-  const signInConnect = useMemo<ConnectSignInHandler | undefined>(
-    () =>
-      onSignInT3Connect &&
-      (async (session) => {
-        const result = await onSignInT3Connect(session);
-        void loadScan(true);
-        return result;
-      }),
-    [loadScan, onSignInT3Connect]
-  );
+  // Start reading T3 on the connect screen, so the import screen is ready when it opens. A first run
+  // whose own device is not connected waits, because a scan read now would show the sample threads.
+  // A machine that connects later, on whatever screen, reads T3 again for its threads.
+  const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
+  const connected = machines.machines?.filter(isConnected).map((m) => m.environmentId).join('\n') ?? null;
+  const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isConnected(thisDevice));
+  /** The machines T3 was last read with. At first those already connected when setup opened. */
+  const readWith = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    const ids = connected?.split('\n').filter(Boolean) ?? [];
+    const before = readWith.current ?? new Set(ids);
+    const more = ids.some((id) => !before.has(id));
+    const first = flow.scan.status === 'idle';
+    const read = flow.step >= 2 && (first ? !waitsForDevice : more);
+    if (connected !== null) readWith.current = read ? new Set([...before, ...ids]) : before;
+    if (read) void loadScan(more, !first && flow.step > 2);
+  }, [connected, flow.step, flow.scan.status, loadScan, waitsForDevice]);
 
   const finish = useCallback(async () => {
     if (done.current || finishing.current) return;
@@ -522,7 +448,7 @@ export function OnboardingFlow({
         skip();
       } else if (intent === 'next') {
         event.preventDefault();
-        if (step === 2) void leaveConnect();
+        if (step === 2) leaveConnect();
         else if (step === 3) leaveImport();
         else if (step < ONBOARDING_STEP_COUNT) go(step + 1);
         else void finish();
@@ -581,7 +507,7 @@ export function OnboardingFlow({
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   // After the connect screen, a first run that went on without this device says so on every screen.
-  const unpairedNote = firstRun && thisDevice === null && !pairedHere && flow.step >= 3;
+  const unpairedNote = firstRun && flow.step >= 3 && thisDevice !== undefined && !thisDevice.paired;
 
   let screen: ReactNode;
   switch (flow.step) {
@@ -591,20 +517,12 @@ export function OnboardingFlow({
     case 2:
       screen = (
         <ConnectT3Step
-          mode={mode}
-          environment={environment}
-          environments={environments}
-          onSignInT3Connect={signInConnect}
-          onDirectPair={directPair}
-          selection={environmentSelection}
-          onEnvironmentsChange={onEnvironmentsChange}
-          connectAvailable={connectAvailable}
-          thisDevice={thisDevice}
-          profileMessage={profileMessage}
-          localConnect={localConnect}
+          live={firstRun}
+          machines={machines}
+          plan={plan}
           touch={touch}
-          onContinue={() => void leaveConnect()}
-          onRetryConnect={() => void leaveConnect(true)}
+          onContinue={leaveConnect}
+          onWithout={next}
           onBack={back}
         />
       );
@@ -685,8 +603,8 @@ export function OnboardingFlow({
                       aria-label={`Step ${n}: ${s.crumb}`}
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={n > flow.furthest || flow.finishing}
-                      // Leaving the connect screen for the import screen pairs this device first, as Scan T3 does.
-                      onClick={() => (flow.step === 2 && n === 3 ? void leaveConnect() : go(n))}
+                      // Leaving the connect screen for the import screen does what its main button does.
+                      onClick={() => (flow.step === 2 && n === 3 ? leaveConnect() : go(n))}
                     >
                       <span />
                     </button>

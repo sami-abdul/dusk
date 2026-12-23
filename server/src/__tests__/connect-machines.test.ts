@@ -41,11 +41,13 @@ const TAILSCALE = 'https://studio.example.ts.net';
 const CONNECT = 'https://prod-51d10a51d10a51d1.t3coderelay.com';
 const LAN = 'https://studio.local:3773';
 const PATIENT = { timeout: 8000, interval: 40 };
+/** A card as the feed of paired machines carries it. */
+type MachineCard = InboxCard & { environmentId?: string };
 
 /** A person's device: its T3, the `t3` command, the networks around it, and Dusk on it. */
 async function desk() {
   const laptop = await standInT3('laptop', cleanup);
-  laptop.state.capabilities = { peerLinks: true };
+  Object.assign(laptop.state, { label: 'Laptop', capabilities: { peerLinks: true } });
   const root = mkdtempSync(path.join(os.tmpdir(), 'connect-machines-'));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const dir = path.join(root, 'userdata');
@@ -91,8 +93,8 @@ async function desk() {
       ((await call('GET', '')).body.environments as EnvironmentView[]).find((e) => e.id === id);
     /** Answers the ask of a machine's thread as the page does. */
     const reply = async (id: string) => {
-      await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.environmentId)).toContain(id), PATIENT);
-      const card = (await call('GET', '/feed')).body.cards.find((c: InboxCard) => c.environmentId === id);
+      await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: MachineCard) => c.environmentId)).toContain(id), PATIENT);
+      const card = (await call('GET', '/feed')).body.cards.find((c: MachineCard) => c.environmentId === id);
       return call('POST', '/' + id + '/reply', { environmentId: id, cardId: card.id, threadId: row.id, requestId: randomUUID(), text: 'Blue', confirmed: true });
     };
     return { app, store, environments, close, secrets, call, map, machine, stands, press, until, environment, reply };
@@ -119,7 +121,7 @@ describe('One press connects a machine', () => {
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
     const ready = { state: 'ready', route: null, reason: null, fix: 'press' };
     expect(await dusk.map()).toEqual({ scannedAt: null, looking: false, machines: [
-      { environmentId: 'laptop', label: expect.any(String), source: 'this_device', paired: false, routes: [{ kind: 'local', origin: null }], connection: ready },
+      { environmentId: 'laptop', label: 'Laptop', source: 'this_device', paired: false, routes: [{ kind: 'local', origin: null }], connection: ready },
       { environmentId: 'studio', label: 'Studio', source: 'linked', paired: false, routes: [{ kind: 'tailscale', origin: TAILSCALE }], connection: ready },
       { environmentId: 'mini', label: 'Mini', source: 'linked', paired: false,
         routes: [{ kind: 'tailscale', origin: 'https://mini.example.ts.net' }], connection: ready },
@@ -261,6 +263,8 @@ describe('Where a code goes', () => {
       expect(await dusk.call('POST', '/pair', { mode: 'direct', link: again }))
         .toEqual({ status: 403, body: { error: 'That pairing code is wrong, already used or too old. Make a new one in T3, then try again.' } });
     }
+    const slip = await dusk.call('POST', '/pair', { mode: 'direct', url: CONNECT, code: 'ABCD 2345' });
+    expect(slip).toEqual({ status: 400, body: { error: 'That pairing code is not complete. Copy it again from T3 on that machine.' } });
     // The pairing that works is left as it was.
     expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route: 't3_connect' });
   });
@@ -276,7 +280,7 @@ describe('Where a code goes', () => {
 });
 
 describe('A machine that cannot be connected says why', () => {
-  const cases: [string, Partial<Link> & { asleep?: true }, Partial<MachineConnection>][] = [
+  const cases: [string, Partial<Link> & { asleep?: true; hereOff?: true; hereOld?: true }, Partial<MachineConnection>][] = [
     ['asleep', { asleep: true }, { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.', fix: 'press' }],
     ['with a T3 that is too old', { refuses: 'version' },
       { state: 'refused', reason: 'Its T3 is too old for this. Update T3 on that machine, then try again.', fix: 'press' }],
@@ -284,15 +288,21 @@ describe('A machine that cannot be connected says why', () => {
       { state: 'refused', reason: 'Its T3 refused. On that machine, check Settings, Sharing & access in T3, then try again.', fix: 'press' }],
     ['linked with limited access', { access: 'approval-required' },
       { state: 'refused', reason: 'T3 links to it with limited access. In T3, link it again with full access, or pair it with a link.', fix: 'link' }],
+    ['while linking machines is turned off in T3 here', { hereOff: true },
+      { state: 'refused', reason: 'Linking machines is turned off in T3 on this device. Turn it on there, or pair with a link.', fix: 'link' }],
+    ['while T3 here is too old', { hereOld: true },
+      { state: 'refused', reason: 'T3 on this device is too old for this. Update T3 here, or pair it with a link.', fix: 'link' }],
     ['whose link has ended', { status: 'expired' },
       { state: 'refused', reason: 'The link to it in T3 has ended. Link it again there, or pair it with a link.', fix: 'link' }],
     ['with no address that can be used', { urls: ['http://192.168.1.20:3773'] },
       { state: 'refused', reason: 'T3 has no address for it that works here. Turn on Tailscale or T3 Connect on that machine.', fix: 'link' }],
   ];
-  it.each(cases)('one %s', async (_name, { asleep, ...link }, expected) => {
+  it.each(cases)('one %s', async (_name, { asleep, hereOff, hereOld, ...link }, expected) => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE], link);
     if (asleep) await studio.close();
+    if (hereOff) d.laptop.state.linksOff = true;
+    if (hereOld) d.laptop.state.capabilities = null;
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
     await dusk.press('studio');
@@ -349,25 +359,35 @@ describe('A machine that cannot be connected says why', () => {
     await dusk.until('studio', 'connected');
   });
 
-  it('this device, while its T3 is closed, and it connects once T3 is open', async () => {
+  it('this device, while its T3 is closed, and every machine that waits for it, and they connect once T3 is open', async () => {
     const d = await desk();
     await d.link('studio', [TAILSCALE]);
+    await d.link('mini', ['https://mini.example.ts.net']);
     d.runs(1024);
     const dusk = await d.open();
-    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
     const closed = await dusk.stands('laptop');
     expect(closed).toMatchObject({ state: 'asleep', route: null, fix: 'press' });
+    const waits = { state: 'asleep', route: null, reason: 'Needs T3 open on this device.', fix: 'press' };
+    expect(await dusk.stands('studio')).toEqual(waits);
     await dusk.press('laptop', 'studio');
     await dusk.until('laptop', 'asleep');
-    await dusk.until('studio', 'refused');
-    expect((await dusk.stands('laptop'))?.reason).toBe(closed?.reason);
-    expect((await dusk.stands('studio'))?.reason).toBe('T3 on this device does not answer. Open T3 here, then try again.');
+    await dusk.until('studio', 'asleep');
+    expect(await dusk.stands('laptop')).toEqual(closed);
+    expect(await dusk.stands('studio')).toEqual(waits);
     expect(d.ran('auth')).toBe(0);
+    // Once T3 is open, none of them says it waits, pressed before or not.
     d.runs();
-    await vi.waitFor(async () => expect((await dusk.stands('laptop'))?.state).toBe('ready'), PATIENT);
+    for (const id of ['laptop', 'studio', 'mini']) await dusk.until(id, 'ready');
     await dusk.press('laptop', 'studio');
     await dusk.until('laptop', 'connected');
     await dusk.until('studio', 'connected');
+
+    // T3 is closed again. The machine that is connected stays so, and the other one waits.
+    await d.laptop.close();
+    await dusk.until('laptop', 'asleep');
+    expect(await dusk.stands('mini')).toEqual(waits);
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route: 'tailscale' });
   });
 });
 
@@ -417,6 +437,19 @@ describe('A machine that was paired before', () => {
     await dusk.press('studio');
     await dusk.until('studio', 'connected');
     expect((await dusk.reply('studio')).status).toBe(200);
+  });
+
+  it('is found again at a new address that T3 holds for it, with the session it has', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate'], { tailscale: 'https://earlier-name.example.ts.net' });
+    const dusk = await d.open();
+    await vi.waitFor(async () => {
+      await dusk.environments.checkLocal();
+      expect((await dusk.stands('studio'))?.state).toBe('connected');
+    }, PATIENT);
+    expect((await dusk.environment('studio'))?.routes.map((r) => r.origin)).toEqual([TAILSCALE]);
+    expect([d.laptop.state.pairClientAsked, studio.state.codesTried]).toEqual([[], []]);
   });
 
   it('takes a pairing link when this device\'s T3 does not link to it', async () => {
@@ -501,7 +534,7 @@ describe('The routes of one machine', () => {
     await dusk.press('laptop', 'studio');
     await dusk.until('studio', 'connected');
     await vi.waitFor(async () => expect((await dusk.environment('studio'))?.routes.map((r) => r.health)).toEqual(['healthy', 'healthy', 'healthy']), PATIENT);
-    const cards = async () => (await dusk.call('GET', '/feed')).body.cards.filter((c: InboxCard) => c.environmentId === 'studio').length;
+    const cards = async () => (await dusk.call('GET', '/feed')).body.cards.filter((c: MachineCard) => c.environmentId === 'studio').length;
     await vi.waitFor(async () => expect(await cards()).toBe(1), PATIENT);
 
     d.net.shut(TAILSCALE);
