@@ -3,6 +3,8 @@ dist/
 web/dist/
 server/dist/
 data/
+.versions/
+backups/
 .venv/
 voice/.venv/
 voice/__pycache__/

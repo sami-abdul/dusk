@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { commandPath } from './files.js';
 
 /**
  * The GitHub CLI's own sign-in, read with `gh auth status`. Only the account login leaves this
@@ -12,7 +13,7 @@ export const runGh: GhRunner = (args) =>
     execFile(
       'gh',
       args,
-      { timeout: 10_000, maxBuffer: 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
+      { timeout: 10_000, maxBuffer: 1024 * 1024, env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
       (error, stdout, stderr) => {
         const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
         if (err && err.code === 'ENOENT') return resolve(null);

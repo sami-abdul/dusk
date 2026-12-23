@@ -2840,7 +2840,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       </FluidProvider>
     );
     expect(html).toContain('data-decision-row-conflict');
-    expect(html).toContain('Another tab deferred or updated this item');
+    expect(html).toContain('This item changed in another tab. Review it before sending.');
     expect(html).toContain('data-review-latest-decision');
     expect(html).toContain('Review latest');
     const staleSendBtn = html.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
@@ -3707,7 +3707,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     );
     expect(conflictHtml).toContain('data-decision-row-conflict');
     expect(conflictHtml).toContain('data-conflict-reason="default_changed"');
-    expect(conflictHtml).toContain("The agent&#x27;s proposed default changed — review before sending");
+    expect(conflictHtml).toContain("The agent&#x27;s default changed. Review it before sending.");
     expect(conflictHtml).toContain('data-review-latest-decision');
     expect(conflictHtml).toContain('Review latest');
     const disabledSendBtn = conflictHtml.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
