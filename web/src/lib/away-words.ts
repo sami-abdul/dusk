@@ -17,6 +17,9 @@ export interface AwayWords {
   hint: string;
 }
 
+/** What the page that a browser keeps says once Dusk answers. */
+export const OPENING: AwayWords = { title: `${BRAND.name} is opening`, hint: '' };
+
 /**
  * What a page says while Dusk is away. `computer` is the name of the computer Dusk runs on, empty when
  * it is not known, and `null` for a page that is open on that computer.

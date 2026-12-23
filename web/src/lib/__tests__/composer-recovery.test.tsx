@@ -58,13 +58,14 @@ describe('early boot recovery', () => {
       setTimeout, clearTimeout, location: { reload },
     };
     runInNewContext(script, { document, window });
-    return { events, shown: () => shown, button, reload };
+    return { window, events, shown: () => shown, button, reload };
   }
 
-  it.each(['entry', 'vendor', 'late entry'])('shows a working reload button on %s failure', (reason) => {
-    const { events, shown, button, reload } = boot();
+  it.each(['entry', 'vendor', 'late entry', 'start'])('shows a working reload button on %s failure', (reason) => {
+    const { window, events, shown, button, reload } = boot();
     if (reason === 'late entry') vi.runAllTimers();
-    events.get('error')!({ target: reason === 'vendor' ? { tagName: 'LINK', rel: 'modulepreload' } : { tagName: 'SCRIPT' } });
+    const target = { vendor: { tagName: 'LINK', rel: 'modulepreload' }, start: window }[reason] ?? { tagName: 'SCRIPT' };
+    events.get('error')!({ target });
     vi.runAllTimers();
     expect(shown()).toContain('role="status"');
     expect(shown()).toContain('could not load');
@@ -79,6 +80,16 @@ describe('early boot recovery', () => {
     vi.advanceTimersByTime(200);
     expect(shown()).toContain('is still loading');
     expect(shown()).not.toMatch(/could not load|<button/);
+  });
+
+  it('offers to reload once the loading takes longer than usual, and says it is still loading', () => {
+    const { shown, button, reload } = boot();
+    vi.advanceTimersByTime(29_000);
+    expect(shown()).not.toContain('<button');
+    vi.advanceTimersByTime(1_000);
+    expect(shown()).toMatch(/is still loading[^]*<button/);
+    button.onclick();
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it('disarms the timer and capture listener when React mounts', () => {

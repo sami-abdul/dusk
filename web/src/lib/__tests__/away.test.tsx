@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,16 +6,19 @@ import { BRAND } from '@dusk/shared/brand';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { ConnectorsView } from '@/components/connectors';
 import { createThreadTimelineController, LIVE_TIMELINE_POLL_MS } from '@/components/inbox/useThreadTimeline';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { comeBack, mount, settle, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { restartWithToast } from '@/components/restart/restart-toast';
 import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
-import { ASK_EVERY_MS, awayNow, lastAlive, OLD_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
-import { awayWords, START_WITH, type Away } from '@/lib/away-words';
-import { installChunkPreloadRecovery, lazyPart, loadAhead, tryGuardedChunkReload } from '@/lib/chunk-recovery';
+import { ASK_EVERY_MS, awayNow, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
+import { awayWords, OPENING, START_WITH, type Away } from '@/lib/away-words';
+import { createRetryableLazy, installChunkPreloadRecovery, lazyPart, loadAhead, tryGuardedChunkReload } from '@/lib/chunk-recovery';
 import { ABOUT_KEY } from '@/lib/dusk-about';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { canReach, NoAnswerError, reach } from '@/lib/reach';
+import { followDusk, startManagedSseStream, type EventSourceLike } from '@/lib/live-events';
+import { canReach, NoAnswerError, reach, unreachable } from '@/lib/reach';
 import { awayPage, shellFiles } from '../../../vite/brand-shell';
 
 const HERE = '127.0.0.1';
@@ -33,9 +37,9 @@ let store: Map<string, string>;
 let watch: DuskWatch | undefined;
 
 /** Opens a page at this address, with its live connection up. */
-function open(hostname: string, hushed?: () => boolean): DuskWatch {
+function open(hostname: string): DuskWatch {
   win.location.hostname = hostname;
-  watch = watchDusk({ connect, hushed });
+  watch = watchDusk(connect);
   watch.alive();
   return watch;
 }
@@ -164,23 +168,93 @@ describe('whether Dusk answers', () => {
     expect(lastAlive()).toBe(Date.now() - 4_000);
   });
 
-  it('leaves a restart to its own message, and still connects after it', async () => {
-    let restarting = true;
-    http.mockImplementation(nothing);
-    open(HERE, () => restarting).broken();
-    await pass(20_000);
-    expect(awayNow()).toBeNull();
-    http.mockImplementation(status(200));
-    await pass(2_000);
-    restarting = false;
+  it('starts a lost connection once, and leaves it alone while it loads or tries again by itself', async () => {
+    const live = open(THERE);
+    live.broken();
+    await pass(OLD_MS);
+    live.broken();
+    await pass(60_000);
     expect(connect).toHaveBeenCalledOnce();
   });
 
-  it('does not connect in a rush while Dusk answers and the live connection still fails', async () => {
-    open(THERE).broken();
-    await pass(30_000);
-    expect(connect.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(connect.mock.calls.length).toBeLessThanOrEqual(4);
+  it('starts it anew each time Dusk was away', async () => {
+    const live = open(THERE);
+    for (const times of [1, 2]) {
+      http.mockImplementation(status(502));
+      live.broken();
+      await pass(6_000);
+      expect(awayNow()).toBe('stopped');
+      http.mockImplementation(status(200));
+      await pass(20_000);
+      expect(connect).toHaveBeenCalledTimes(times);
+    }
+  });
+});
+
+describe('the live connection', () => {
+  const sources: Source[] = [];
+  class Source extends EventTarget implements EventSourceLike {
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onmessage = null;
+    onerror: (() => void) | null = null;
+    close = vi.fn();
+    constructor() {
+      super();
+      sources.push(this);
+    }
+  }
+
+  const load = vi.fn();
+  const stream = {
+    createEventSource: () => new Source(), closedReadyState: 2,
+    onSnapshotData: () => true, onFetchSnapshot: load, onDisconnectedChange: () => {},
+  };
+  const last = () => sources.at(-1)!;
+  const breaks = () => {
+    last().readyState = 2;
+    last().onerror!();
+  };
+  const brings = () => last().dispatchEvent(Object.assign(new Event('snapshot'), { data: '{}' }));
+  beforeEach(() => {
+    sources.length = 0;
+    load.mockReset();
+  });
+
+  it('starts anew at once, but not while its first event is on the way', async () => {
+    const { again, stop } = startManagedSseStream(stream);
+    breaks();
+    again();
+    // The next try that was planned is this one.
+    await pass(20_000);
+    expect(sources).toHaveLength(2);
+    last().onopen!();
+    again();
+    expect([sources.length, last().close.mock.calls.length]).toEqual([2, 0]);
+    brings();
+    again();
+    expect([sources.length, load.mock.calls.length]).toEqual([3, 2]);
+    stop();
+  });
+
+  it('is back as soon as Dusk is', async () => {
+    const stop = followDusk(stream);
+    brings();
+    http.mockImplementation(nothing);
+    breaks();
+    await pass(5_000);
+    expect(awayNow()).toBe('stopped');
+    const tried = sources.length;
+    http.mockImplementation(status(200));
+    await pass(ASK_EVERY_MS);
+    expect(sources).toHaveLength(tried + 1);
+    const heard = lastAlive();
+    brings();
+    expect(lastAlive()).toBeGreaterThan(heard);
+    stop();
+    http.mockClear();
+    await pass(60_000);
+    expect([sources.length, http.mock.calls.length, last().close.mock.calls.length]).toEqual([tried + 1, 0, 1]);
   });
 });
 
@@ -196,6 +270,14 @@ describe('a request without an answer', () => {
       expect(failure).toBeInstanceOf(TypeError);
       expect((failure as Error).message).toContain(words);
       expect((failure as Error).message).not.toContain('fetch');
+    });
+
+  it.each([[HERE, slow, 'does not answer'], [THERE, status(502), 'is not running']])(
+    'has the reason of the line on top at %s', async (hostname, answer, words) => {
+      http.mockImplementation(answer);
+      open(hostname).broken();
+      await pass(15_000);
+      expect(unreachable()).toContain(words);
     });
 
   it('is also one that a proxy answered, unlike an error of Dusk itself', async () => {
@@ -231,19 +313,30 @@ describe('a screen that opens while Dusk is stopped', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   });
 
-  it('is loaded before, with the parts inside it, also when another one fails', async () => {
-    const inside = vi.fn(async () => part);
-    const broken = vi.fn(() => Promise.reject(new Error('gone')));
-    lazyPart(broken);
+  it('is loaded before, with the parts inside it, also when another one gets lost', async () => {
+    const [inside, shown] = [vi.fn(async () => part), vi.fn(async () => part)];
+    const lost = vi.fn(async () => part).mockRejectedValueOnce(new Error('gone'));
+    lazyPart(lost);
+    createRetryableLazy(shown);
     lazyPart(async () => {
       lazyPart(inside);
       return part;
     });
+    const loads = () => [inside, shown, lost].map((load) => load.mock.calls.length);
+    await Promise.all([loadAhead(), loadAhead()]);
+    expect(loads()).toEqual([1, 1, 1]);
+    // Dusk is back: what got lost comes now, and nothing comes twice.
     await loadAhead();
-    expect(inside).toHaveBeenCalledOnce();
     await loadAhead();
-    expect(inside).toHaveBeenCalledOnce();
-    expect(broken).toHaveBeenCalledOnce();
+    expect(loads()).toEqual([1, 1, 2]);
+  });
+
+  it('is every part there is', () => {
+    const src = new URL('../../', import.meta.url);
+    const alone = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(
+      (file) => /\.tsx?$/.test(file) && !/__tests__|chunk-recovery/.test(file) && /\blazy\(/.test(readFileSync(new URL(file, src), 'utf8'))
+    );
+    expect(alone, 'use lazyPart, which loads a part ahead').toEqual([]);
   });
 
   it('reloads the page only when somebody opened it', async () => {
@@ -284,7 +377,10 @@ describe('a screen that opens while Dusk is stopped', () => {
     remove();
   });
 
-  it('loads what it shows as soon as Dusk is back', async () => {
+  it.each([
+    ['the connection broke', (live: DuskWatch) => live.broken()],
+    ['the connection only went silent', () => {}],
+  ])('loads what it shows as soon as Dusk is back after %s', async (_, lose) => {
     const [failed, fine] = [vi.fn(), vi.fn()];
     await mount(() => {
       useAgainWhenBack(true, failed);
@@ -292,7 +388,10 @@ describe('a screen that opens while Dusk is stopped', () => {
       return null;
     });
     const live = open(THERE);
-    live.broken();
+    http.mockImplementation(nothing);
+    lose(live);
+    await pass(QUIET_MS + 6_000);
+    expect(awayNow()).toBe('silent');
     expect(failed).not.toHaveBeenCalled();
     live.alive();
     live.alive();
@@ -359,6 +458,17 @@ describe('the line on top', () => {
       `${BRAND.name} is not running. ${START_WITH} ${COMMAND.replaceAll('&', '&amp;')} Copy What you see is from 14:32. This page carries on by itself.`
     );
     expect(line(false)).not.toContain('What you see');
+  });
+
+  it('leaves a restart to its own message until somebody closes that, and nothing can be sent meanwhile', async () => {
+    const running = { bootId: 'first', canRestart: true, problem: null, runs: 'terminal', command: COMMAND };
+    http.mockImplementation(async () => Response.json(running));
+    restartWithToast();
+    await pass(500);
+    await goAway(HERE, nothing);
+    expect([awayNow(), canReach(), line()]).toEqual(['stopped', false, '']);
+    toast.dismiss();
+    expect(line()).toContain('is not running');
   });
 
   it('names the computer on another device, and never a command of that computer', async () => {
@@ -433,7 +543,8 @@ describe('opening Dusk while it is stopped', () => {
         hidden: false, documentElement: { dataset: { away: proxy }, classList: { add() {} } },
         getElementById: (id: string) => parts.get(id) ?? parts.set(id, { textContent: '', hidden: true }).get(id),
       },
-      window: win, localStorage, location: { hostname, reload }, navigator: { onLine: online }, fetch: http, setInterval, AbortSignal, TypeError,
+      window: win, localStorage, location: { hostname, reload }, navigator: { onLine: online }, fetch: http,
+      setInterval, setTimeout, AbortSignal, TypeError,
     });
     const text = (id: string) => (parts.get(id)?.hidden === false || id !== 'start' ? parts.get(id)?.textContent ?? '' : '');
     return { title: () => text('title'), hint: () => text('hint'), command: () => text('command'), reload };
@@ -450,6 +561,15 @@ describe('opening Dusk while it is stopped', () => {
     store.clear();
     expect(visit(THERE).title()).toBe(awayWords('silent', '').title);
     expect(visit(THERE, { online: false }).title()).toBe(awayWords('offline', '').title);
+  });
+
+  it('gives Dusk its time to open before it tries once more', async () => {
+    const seen = visit(THERE);
+    await pass(20_000);
+    expect(seen.reload).toHaveBeenCalledOnce();
+    expect([seen.title(), seen.hint()]).toEqual([OPENING.title, '']);
+    await pass(20_000);
+    expect(seen.reload).toHaveBeenCalledTimes(2);
   });
 
   it('shows the command on its own computer, and opens Dusk as soon as it answers', async () => {

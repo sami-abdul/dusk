@@ -54,16 +54,16 @@ import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useRenewedAlerts } from '@/hooks/usePushNotifications';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
-import { useAway, watchDusk, type DuskWatch } from '@/lib/away';
+import { useAgainWhenBack, useAway } from '@/lib/away';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import { openThread } from '@/lib/environments-api';
 import {
+  followDusk,
   notifyLiveSnapshot,
   notifyTimelineUpdated,
   notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
-  startManagedSseStream,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
 import {
@@ -87,7 +87,6 @@ import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
-import { restartUnderWay } from '@/lib/restart-api';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
@@ -362,16 +361,6 @@ export function App() {
   const [barsCovered, setBarsCovered] = useState(false);
   // Whether Dusk answers at all. When it does again, everything is loaded anew.
   const away = useAway();
-  const duskWatch = useRef<DuskWatch | null>(null);
-  useEffect(() => {
-    if (authRequired) return;
-    const watch = watchDusk({ connect: () => setAuthNonce((n) => n + 1), hushed: restartUnderWay });
-    duskWatch.current = watch;
-    return () => {
-      duskWatch.current = null;
-      watch.stop();
-    };
-  }, [authRequired]);
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
   const loaded = Boolean(snapshot);
   useEffect(() => {
@@ -379,6 +368,7 @@ export function App() {
     const timer = setTimeout(() => void loadAhead(), LOAD_AHEAD_MS);
     return () => clearTimeout(timer);
   }, [loaded]);
+  useAgainWhenBack(loaded, () => void loadAhead());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
@@ -597,6 +587,8 @@ export function App() {
     refreshProviderCatalog(true);
   }, [authRequired, authNonce, refreshProviderCatalog]);
 
+  useAgainWhenBack(true, refreshProviderCatalog);
+
   useEffect(() => {
     if (!authRequired && (view === 'settings' || newWorkstreamOpen)) {
       refreshProviderCatalog(true);
@@ -665,18 +657,15 @@ export function App() {
 
     void loadSnapshot(snapshotController.signal);
 
-    const stopSse = startManagedSseStream({
+    const stopSse = followDusk({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
       onFetchSnapshot: () => loadSnapshot(),
       onDisconnectedChange: (disconnected) => {
-        if (!active) return;
-        setSseDisconnected(disconnected);
-        if (disconnected) duskWatch.current?.broken();
+        if (active) setSseDisconnected(disconnected);
       },
       onActivity: () => {
         receivedSse = true;
-        duskWatch.current?.alive();
       },
       onSnapshotData: (rawData) => {
         try {

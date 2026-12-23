@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { formatLocalTime } from '@/lib/api';
-import { lastAlive, useAway } from '@/lib/away';
+import { lastAlive, useAwayToTell } from '@/lib/away';
 import { awayWords, START_WITH, type Away } from '@/lib/away-words';
 import { duskAbout } from '@/lib/dusk-about';
 import { onDuskComputer } from '@/lib/dusk-computer';
@@ -13,7 +13,7 @@ import './away.css';
  * line, so it covers nothing. `hasState` is false while the page has nothing of Dusk's to show.
  */
 export function AwayStrip({ hasState }: { hasState: boolean }) {
-  const away = useAway();
+  const away = useAwayToTell();
   const line = useRef<HTMLDivElement>(null);
   // An iPhone pushes the page up under its keyboard. The line stays on what is seen of it.
   const top = useVisualViewport(away !== null)?.top;

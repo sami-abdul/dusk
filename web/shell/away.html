@@ -67,7 +67,7 @@
         };
 
         const show = (away) => {
-          const { title, hint } = WORDS[place][away];
+          const { title, hint } = away ? WORDS[place][away] : WORDS.opening;
           const command = here && away === 'stopped' && about.command;
           const say = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
           say('title', title.replace('{name}', () => about.name));
@@ -84,14 +84,18 @@
           }
         };
 
-        let asking = false;
+        let busy = false;
         const look = async () => {
-          if (asking || document.hidden) return;
-          asking = true;
+          if (busy || document.hidden) return;
+          busy = true;
           const away = await ask();
-          asking = false;
-          if (away === null) location.reload();
-          else show(away);
+          show(away);
+          if (away === null) {
+            location.reload();
+            // That can take its time on a slow phone, and reloading again would start it anew.
+            await new Promise((done) => setTimeout(done, 30000));
+          }
+          busy = false;
         };
         show(document.documentElement.dataset.away || unanswered());
         setInterval(look, 2000);

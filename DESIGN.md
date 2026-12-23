@@ -79,6 +79,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - One line on top of the page says why, and what to do (`AwayStrip`, with the words in `web/src/lib/away-words.ts`). Nothing else on a page reports a lost connection, and a gap of a few seconds, such as a restart, passes without a word.
 - The line covers nothing. `web/src/components/away/away.css` moves the page and every layer that fills the window down by its height. Give a new layer of that kind `fixed inset-0`, or a rule there.
 - A request to the server goes through `apiFetch` or `reach`, so an answer that never came reads as a sentence.
+- A part of the page that loads on its own goes through `lazyPart`, so it still opens after Dusk stopped. What it could not read, it reads again with `useAgainWhenBack`.
 
 ## Comms
 

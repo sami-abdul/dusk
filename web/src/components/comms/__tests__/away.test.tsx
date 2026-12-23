@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CommsView } from '@/components/CommsView';
 import { Nobody } from '@/components/comms/states';
 import { forgetAboutForTest } from '@/components/comms/useCommsAbout';
+import { useStoredItems } from '@/components/comms/useStoredItems';
+import { useWholePeople } from '@/components/comms/useWholePeople';
 import { comeBack } from '@/components/onboarding/__tests__/harness';
 import { ago, chat, DAY, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { errorWords } from '@/lib/comms-words';
@@ -50,6 +52,22 @@ it.each<[string, string, () => unknown]>([
   await act(async () => vi.advanceTimersByTime(100));
   await page.unmount();
   expect([before, reads(path)]).toEqual([1, 2]);
+});
+
+it('forgets that a conversation failed also when somebody else is open by then', async () => {
+  const [conversation, person] = [older, { ...dana!, olderConversations: 1 }];
+  const items = await mount(() => useStoredItems(new Map()));
+  const people = await mount(() => useWholePeople([]));
+  await act(async () => {
+    items.now().read([conversation]);
+    people.now().readAll(person);
+  });
+  const states = () => [items.now().stateOf([conversation.itemId]), people.now().stateOf(person)];
+  expect(states()).toEqual(['failed', 'failed']);
+  await comeBack();
+  expect(states()).toEqual(['loading', 'loading']);
+  await items.unmount();
+  await people.unmount();
 });
 
 it('says why a request got no answer', async () => {

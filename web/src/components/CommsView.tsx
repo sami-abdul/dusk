@@ -247,11 +247,6 @@ export function CommsView({
   }, [view, readAll]);
   const states = view ? [whole.stateOf(view.person), stored.stateOf(shown.map(({ itemId }) => itemId))] : [];
   const readState = states.includes('failed') ? 'failed' : states.includes('loading') ? 'loading' : 'ready';
-  const readAgain = () => {
-    stored.retry();
-    whole.retry();
-  };
-  useAgainWhenBack(readState === 'failed', readAgain);
 
   /** The message to show: the one that was named, or the one the conversation stands for once it is read. */
   const target = useMemo(() => {
@@ -522,7 +517,10 @@ export function CommsView({
                     offline={offline}
                     stamp={stamp}
                     read={readState}
-                    onReadAgain={readAgain}
+                    onReadAgain={() => {
+                      stored.retry();
+                      whole.retry();
+                    }}
                     onReadEarlier={
                       view.thread.entries.length > reach
                         ? () => setBack({ key: view.thread.key, count: reach + READ_AT_ONCE })

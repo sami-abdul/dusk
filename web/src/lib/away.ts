@@ -19,16 +19,16 @@ export const QUIET_MS = 20_000;
 /** After this long what the page shows is old, and the connection is dead even if the browser has not noticed. */
 export const OLD_MS = 35_000;
 const ANSWER_LIMIT_MS = 5_000;
-/** How often a page connects anew while Dusk answers and the live connection still fails. */
-const CONNECT_EVERY_MS = 10_000;
 
 let away: Away | null = null;
+let toldElsewhere = false;
 const readers = new Set<() => void>();
+const changed = () => { for (const reader of readers) reader(); };
 
 function setAway(next: Away | null): void {
   if (next === away) return;
   away = next;
-  for (const reader of readers) reader();
+  changed();
 }
 
 /** Why Dusk cannot be reached, or `null` while it answers. */
@@ -40,6 +40,16 @@ export function subscribeAway(reader: () => void): () => void {
 }
 
 export const useAway = (): Away | null => useSyncExternalStore(subscribeAway, awayNow, awayNow);
+
+/** Whether another message says that Dusk is away, as while a restart asked for on this page runs. */
+export function tellElsewhere(on: boolean): void {
+  toldElsewhere = on;
+  changed();
+}
+
+const toTell = () => (toldElsewhere ? null : away);
+/** The same as `useAway`, for the line on top: `null` while another message says it. */
+export const useAwayToTell = (): Away | null => useSyncExternalStore(subscribeAway, toTell, toTell);
 
 /** One question to Dusk. `null` when it answers, `slow` when no answer came in time. */
 async function ask(): Promise<Away | 'slow' | null> {
@@ -83,13 +93,6 @@ export interface DuskWatch {
   stop(): void;
 }
 
-export interface DuskWatchOptions {
-  /** Dusk answers and the live connection is gone: load everything and connect. */
-  connect: () => void;
-  /** True while another message already says what goes on, as during a restart. */
-  hushed?: () => boolean;
-}
-
 let askNow: (() => void) | null = null;
 let aliveAt = 0;
 
@@ -99,15 +102,23 @@ export const doubtDusk = (): void => askNow?.();
 /** When Dusk last gave a sign of life. What the page shows is from then. */
 export const lastAlive = (): number => aliveAt;
 
-/** Watches over one open page until `stop`. */
-export function watchDusk({ connect, hushed = () => false }: DuskWatchOptions): DuskWatch {
+/**
+ * Watches over one open page until `stop`. When the live connection was lost and Dusk answers again,
+ * it calls `connect` once. From then on the connection tries again by itself.
+ */
+export function watchDusk(connect: () => void): DuskWatch {
   aliveAt = Date.now();
   let connected = true;
-  let connectedAt = -Infinity;
+  let due = false;
   let failingSince: number | null = null;
   let slowOnes = 0;
   let asking = false;
   let stopped = false;
+
+  const lose = () => {
+    due ||= connected;
+    connected = false;
+  };
 
   const step = async () => {
     // Nobody sees a hidden page. It asks as soon as somebody does.
@@ -120,21 +131,22 @@ export function watchDusk({ connect, hushed = () => false }: DuskWatchOptions): 
     if (stopped || (connected && aliveAt >= askedAt)) return;
     const old = Date.now() - aliveAt > OLD_MS;
     if (found === null) {
-      const wasAway = away !== null;
+      // A connection from before a time away or a long silence is dead, even if the browser has not noticed.
+      if (away !== null || old) lose();
       failingSince = null;
       slowOnes = 0;
       setAway(null);
-      if (wasAway || old) connected = false;
-      if (connected || (!wasAway && Date.now() - connectedAt < CONNECT_EVERY_MS)) return;
-      connectedAt = Date.now();
-      connect();
+      if (due) connect();
+      due = false;
       return;
     }
     failingSince ??= askedAt;
+    // What the lost connection tries meanwhile fails too, and the longer that lasts, the longer it waits.
+    due ||= !connected;
     slowOnes = found === 'slow' ? slowOnes + 1 : 0;
     // One late answer can be a slow network. Two in a row are not, nor is one after a long silence.
     if (slowOnes === 1 && !old && away === null) return;
-    if (away === null && ((!old && Date.now() - failingSince < GRACE_MS) || hushed())) return;
+    if (away === null && !old && Date.now() - failingSince < GRACE_MS) return;
     setAway(found === 'slow' ? 'silent' : found);
   };
 
@@ -152,16 +164,17 @@ export function watchDusk({ connect, hushed = () => false }: DuskWatchOptions): 
 
   return {
     alive() {
-      const back = !connected;
+      const back = !connected || failingSince !== null;
       aliveAt = Date.now();
       connected = true;
+      due = false;
       failingSince = null;
       slowOnes = 0;
       setAway(null);
       if (back) for (const waiter of waiters) waiter();
     },
     broken() {
-      connected = false;
+      lose();
       void step();
     },
     stop() {

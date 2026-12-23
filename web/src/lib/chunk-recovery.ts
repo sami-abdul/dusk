@@ -255,11 +255,19 @@ export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ def
   return lazy(load);
 }
 
-/** Loads every part nobody opened yet, so that each still opens when Dusk stops later. */
+/**
+ * Loads every part nobody opened yet, so that each still opens when Dusk stops later. What does not
+ * come is loaded with the next call.
+ */
 export async function loadAhead(): Promise<void> {
+  if (loadingAhead) return;
   loadingAhead = true;
+  const lost: typeof parts = [];
   // A part can bring parts of its own.
-  while (parts.length) await Promise.allSettled(parts.splice(0).map((load) => load()));
+  while (parts.length) {
+    await Promise.all(parts.splice(0).map((load) => load().catch(() => void lost.push(load))));
+  }
+  parts.push(...lost);
   loadingAhead = false;
 }
 
@@ -416,7 +424,7 @@ export interface RetryableLazyHandle<T extends ComponentType<any>> {
  * Attempt 0 uses the original static-analyzable `loader` so Vite code-splits and preloads normally;
  * subsequent retries create a new `React.lazy` that imports the resolved chunk URL with a fresh
  * `?retry=<attempt>` query parameter (bypassing the browser ESM rejected-module cache) or re-invokes
- * `loader()` cleanly in non-browser/Vitest environments.
+ * `loader()` cleanly in non-browser/Vitest environments. `loadAhead` loads it too.
  */
 export function createRetryableLazy<T extends ComponentType<any>>(
   loader: () => Promise<RetryableLazyModule<T>>,
@@ -465,6 +473,7 @@ export function createRetryableLazy<T extends ComponentType<any>>(
     });
 
   let currentLazy: LazyExoticComponent<T> = buildLazy(0);
+  parts.push(loader);
 
   return {
     getComponent: () => currentLazy,

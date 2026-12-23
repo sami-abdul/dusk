@@ -23,12 +23,17 @@ function subscribe(reader: () => void): () => void {
 
 export const useCanReach = (): boolean => useSyncExternalStore(subscribe, canReach, canReach);
 
-/** Why no request gets through, in one sentence. */
+/** Why no request gets through, in one sentence. It is the reason the line on top gives, or will give. */
 export function unreachable(): string {
-  if (onDuskComputer()) return `${BRAND.name} is not running.`;
-  return typeof navigator !== 'undefined' && navigator.onLine === false
-    ? 'This device is offline.'
-    : `${BRAND.name} does not answer.`;
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  switch (awayNow() ?? (onDuskComputer() ? 'stopped' : offline ? 'offline' : 'silent')) {
+    case 'stopped':
+      return `${BRAND.name} is not running.`;
+    case 'silent':
+      return `${BRAND.name} does not answer.`;
+    case 'offline':
+      return 'This device is offline.';
+  }
 }
 
 /** A request that got no answer. What it asked for may have happened all the same. */

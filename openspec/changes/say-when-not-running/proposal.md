@@ -17,7 +17,7 @@ When Dusk stops, or its computer sleeps, the page hardly says so.
 - A request that got no answer says "Dusk is not running" or "Dusk does not answer" wherever its error is shown. The 502 of a proxy such as Tailscale Serve counts as no answer.
 - Every part of the page loads two seconds after the Inbox, so each screen and window still opens while Dusk is stopped. What a screen could not load, it loads as soon as Dusk answers.
 - Opening or reloading the page while Dusk is stopped shows a page of Dusk's own with the same words and the command, which opens Dusk as soon as it answers. The browser keeps this page from an earlier visit.
-- A page that takes longer than eight seconds to load, as on a slow phone, says that it is still loading. Until now it said that Dusk could not load, with a button that starts the wait again.
+- A page that takes longer than eight seconds to load, as on a slow phone, says that it is still loading. Until now it said that Dusk could not load, with a button that starts the wait again. The button now comes after thirty seconds, or at once when the page really could not load.
 
 A phone that opens Dusk over plain http keeps the browser's own error page: browsers keep a page only for https and for the computer itself.
 
@@ -31,6 +31,7 @@ A phone that opens Dusk over plain http keeps the browser's own error page: brow
 ## Impact
 
 - `web/src/lib/away.ts`, `away-words.ts`, `reach.ts`, `dusk-about.ts`, `dusk-computer.ts` and `web/src/components/away/` (new).
-- `web/src/lib/chunk-recovery.ts` and the screens that load something: Workstreams, Settings, the tools, the setup steps and the messages of a thread.
-- `web/src/App.tsx`, `web/src/main.tsx`, `web/src/lib/api.ts`, `pr11-api.ts`, `connectors-api.ts`, `restart-api.ts`, `web/src/components/onboarding/onboarding-api.ts`, and the notices of the reply box in `web/src/components/composer/`.
+- `web/src/lib/live-events.ts`: the live connection can be started anew without stopping what is loading.
+- `web/src/lib/chunk-recovery.ts` and the screens that load something: Workstreams, Comms, Settings, the tools, the setup steps and the messages of a thread. `web/vite.config.ts` writes one stylesheet instead of one for each part.
+- `web/src/App.tsx`, `web/src/main.tsx`, `web/src/lib/api.ts`, `pr11-api.ts`, `connectors-api.ts`, `web/src/components/restart/restart-toast.tsx`, `web/src/components/onboarding/onboarding-api.ts`, and the notices of the reply box in `web/src/components/composer/`.
 - `web/index.html`, `web/shell/sw.js`, `web/shell/away.html` (new), `web/vite/brand-shell.ts`.

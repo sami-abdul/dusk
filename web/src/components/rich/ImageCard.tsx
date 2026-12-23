@@ -1,14 +1,15 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { Globe, ImageOff, RotateCw } from 'lucide-react';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton, LoadingSpinner } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { mediaUrl } from '@/lib/api';
+import { lazyPart } from '@/lib/chunk-recovery';
 import { cn } from '@/lib/utils';
 import { fileNameOf } from './text';
 
-const Lightbox = lazy(() => import('./Lightbox'));
+const Lightbox = lazyPart(() => import('./Lightbox'));
 
 export interface RichImage {
   /** What the message gave: an absolute local path or an http(s) address. */
