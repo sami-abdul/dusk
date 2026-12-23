@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { commandPath } from '../adapters/files.js';
 import type { ReviewPill, TrackerPullRequest } from '../types.js';
 import { mapLimited, streamFor, type SourceWorkstream, type TrackerConfig, type TrackerWorkspace } from './sources.js';
 
@@ -106,7 +107,7 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
 const execute = promisify(execFile);
 export type Gh = (args: string[]) => Promise<string>;
 const gh: Gh = async args => (await execute('gh', args, {
-  timeout: 30_000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+  timeout: 30_000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1' },
 })).stdout;
 
 const pullRequestsQuery = `

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
+import { commandPath } from '../adapters/files.js';
 import type { AutomationSettingsState, RuntimeConfig } from '../types.js';
 import { t3ProfileProblem } from '../config.js';
 import { resolveProviderHomePath } from './provider-catalog.js';
@@ -154,7 +155,7 @@ export async function runStructuredLlm<T>(
   try {
     const schemaJson = JSON.stringify(schema);
     const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER, LANG: process.env.LANG,
+      PATH: commandPath(), HOME: process.env.HOME, USER: process.env.USER, LANG: process.env.LANG,
       TMPDIR: process.env.TMPDIR,
     };
     // Holds the schema and the empty folder the program works in, so no project's settings reach it.
