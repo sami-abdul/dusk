@@ -179,11 +179,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       // The run the row calls active has ended, which T3 may have said in a row that could not be read.
       const ended = projection.runs.find((r) => r.id === row.activeRunId && r.status !== 'queued' && !active.has(r.status));
       if (ended) {
-        setRun(row, ended);
-        // The read is the thread's last word on its latest run, unless it lists another that may have started since.
-        const newest = projection.runs.every((r) => r === ended
-          || (Number.isFinite(time(r.startedAt)) && time(r.startedAt) <= time(ended.startedAt)));
-        if (newest) said.run = event.sequence ?? said.run;
+        // Its latest run is the one that is active now, or else the one that started last.
+        const began = (r: Run) => (active.has(r.status) ? Infinity : r.status === 'queued' ? -Infinity : time(r.startedAt));
+        const latest = projection.runs.reduce((a, b) => (began(b) > began(a) ? b : a), ended);
+        setRun(row, latest);
+        // Only T3's list says whether a run that began since counts as the latest, so its next row does.
+        if (latest === ended) said.run = event.sequence ?? said.run;
       }
     }
     for (const request of projection.runtimeRequests) {

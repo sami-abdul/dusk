@@ -73,8 +73,8 @@ async function anotherMachine(id = 'studio') {
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
     firstMessage: null as object | null,
-    /** How a thread's run stands, when that differs from the thread's row. */
-    runs: new Map<string, string>(),
+    /** A thread's own list of its runs, when it says more than the thread's row. */
+    runs: new Map<string, object[]>(),
     /** Turned off: nothing answers at its address. */
     away: false,
     /** The person ended Dusk's session in T3. */
@@ -114,7 +114,7 @@ async function anotherMachine(id = 'studio') {
     // Only the list says when a person last wrote.
     thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
     messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
-    runs: [{ id: `run:${threadId}:1`, status: state.runs.get(threadId) ?? rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
+    runs: state.runs.get(threadId) ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
   });
   sockets.on('connection', (client) => {
     socket = client;
@@ -357,7 +357,7 @@ describe('Repository details on T3\'s thread list stream', () => {
     const unreadable = (id: string) => ({ ...t3.rows.get(id)!, status: { state: 'completed' } }) as Listed;
     // Meanwhile the running thread finished with an ask, and so did an idle one. T3 lists both in a new shape.
     t3.hold(unreadable('import'), [said('u3', 'user', 'Run it', 0), said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6)]);
-    for (const id of ['import', 'totals']) t3.state.runs.set(id, 'completed');
+    for (const id of ['import', 'totals']) t3.state.runs.set(id, [{ id: `run:${id}:1`, status: 'completed', startedAt: at(0) }]);
     t3.hold(unreadable('totals'), [said('u2', 'user', 'Check them', 0), said('ask-totals', 'assistant', NEEDS('up or down'), 6)]);
     t3.drop();
     await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'totals']), { timeout: 5000 });
@@ -757,13 +757,20 @@ describe('A failed run on another machine', () => {
     expect([await words(inbox), inbox.alerts]).toEqual([card, [`@studio/${Object.keys(card)[0]}`]]);
   }, 20_000);
 
-  it('keeps its card when the message that opens the thread\'s stream already says that it failed', async () => {
+  /** The other machine with a thread that its list calls running, while the thread's own stream opens with these runs. */
+  async function opensWith(...runs: { id: string; status: string; startedAt: string | null }[]) {
     const t3 = await anotherMachine();
     const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
     t3.hold(running, []);
-    t3.state.runs.set('import', 'failed');
+    t3.state.runs.set('import', runs);
     t3.state.sequence = 14;
-    const inbox = await dusk(t3);
+    return { t3, inbox: await dusk(t3), running };
+  }
+
+  it('keeps its card when the message that opens the thread\'s stream already says that it failed', async () => {
+    // What waits for its turn, or never had one, is no newer run.
+    const { t3, inbox, running } = await opensWith({ id: 'run:import:3', status: 'queued', startedAt: null },
+      { id: 'run:import:2', status: 'cancelled', startedAt: null }, { id: 'run:import:1', status: 'failed', startedAt: at(0) });
     const card = { 'import/failed:run:import:1': 'Run failed' };
     await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
     t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, 12));
@@ -774,6 +781,18 @@ describe('A failed run on another machine', () => {
     await inbox.shows('Nightly import, row 15');
     expect(await words(inbox)).toEqual({});
   }, 20_000);
+
+  it.each([['is running', 'running'], ['has ended', 'completed']])(
+    'has no card when the message that opens the thread\'s stream says that a newer run %s, until T3\'s list says otherwise', async (_which, status) => {
+      const { t3, inbox, running } = await opensWith({ id: 'run:import:2', status, startedAt: at(2) }, { id: 'run:import:1', status: 'failed', startedAt: at(0) });
+      await vi.waitFor(async () => expect((await inbox.feed()).threads.map((t) => t.status)).toEqual([status]), { timeout: 5000 });
+      await later();
+      expect([await words(inbox), inbox.alerts]).toEqual([{}, []]);
+      // The row of that moment comes after it, and names the run that counts for T3.
+      t3.send(t3.updated({ ...running, ...failedNow().row, title: 'Nightly import, row 13' }, 13));
+      await inbox.shows('Nightly import, row 13');
+      expect(await words(inbox)).toEqual({ 'import/failed:run:import:1': 'Run failed' });
+    }, 20_000);
 
   it('has its card back when T3 tries the same run again and it fails again, and the card can be answered', async () => {
     const { t3, inbox, running } = await watched();

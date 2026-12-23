@@ -28,8 +28,8 @@
 ## 5. Check
 
 - [x] 5.1 The same steps against a real T3, on main and on this branch
-- [ ] 5.2 A snooze with the machine offline, and a failed run with the agent's report, against a real T3
-- [ ] 5.3 Typecheck, tests and build
+- [x] 5.2 A snooze with the machine offline, and a failed run with the agent's report, against a real T3
+- [x] 5.3 Typecheck, tests and build
 
 ## 6. A list row that is a moment behind
 
@@ -37,5 +37,6 @@
 - [x] 6.2 T3's numbers decide whether a row may change a thread's run and its requests
 - [x] 6.3 A card opens again when T3 names its ask again, and a failure is as old as the end of its run
 - [x] 6.4 The thread's own messages name the run and when it ended
-- [ ] 6.5 Runs that fail, questions and approvals against a real T3, on main and with this change
-- [ ] 6.6 The checks of 5.2 once more with this change, against the other T3 version
+- [x] 6.5 Runs that fail, questions and approvals against a real T3, on main and with this change
+- [x] 6.6 The checks of 5.2 once more with this change, against the other T3 version
+- [x] 6.7 The message that opens a thread's stream can name a newer run than the one that failed, or one that waits

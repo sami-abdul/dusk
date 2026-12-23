@@ -90,7 +90,7 @@ A failed run of a paired machine SHALL raise one alert, whether T3's list names 
 - **THEN** the report's card opens
 
 ### Requirement: An Older List Row Takes Nothing Back
-T3 numbers the rows of its thread list and the messages of a single thread alike. A row with a lower number than the last message in which the thread itself spoke of its latest run SHALL NOT change which run that is, how it stands or when it started and ended. A row with a lower number than the last message in which the thread itself spoke of its requests SHALL NOT take a pending request away. A request that T3 said is no longer pending SHALL NOT come back with a row, and a row that still names it SHALL NOT take another request away. The rest of such a row SHALL apply. A full list SHALL count as newer than everything before it, and a row without a number SHALL apply as a whole.
+T3 numbers the rows of its thread list and the messages of a single thread alike. A row with a lower number than the last message in which the thread itself spoke of its latest run SHALL NOT change which run that is, how it stands or when it started and ended. A row with a lower number than the last message in which the thread itself spoke of its requests SHALL NOT take a pending request away. A request that T3 said is no longer pending SHALL NOT come back with a row, and a row that still names it SHALL NOT take another request away. The rest of such a row SHALL apply. A full list SHALL count as newer than everything before it, and a row without a number SHALL apply as a whole. When the thread's own list of its runs says that the run the row calls active has ended, the thread SHALL show the run that is active now, or else the one that started last, and with a run that is newer than the ended one the next list row SHALL decide.
 
 #### Scenario: Failed run
 - **WHEN** a thread's own message says that its run failed and a list row from before that comes after it
@@ -99,6 +99,10 @@ T3 numbers the rows of its thread list and the messages of a single thread alike
 #### Scenario: Failure in the message that opens the thread's stream
 - **WHEN** the server starts to follow a thread that the list calls running, the first message says that its run failed, and a list row from before that comes after it
 - **THEN** the run's card stays
+
+#### Scenario: Newer run in the message that opens the thread's stream
+- **WHEN** that first message says that the run failed and that a newer run is active or has ended
+- **THEN** no card is filed and no alert goes out for the failed run, unless T3's next list row still names it
 
 #### Scenario: Question or approval
 - **WHEN** a thread's own message says that it asks a question or for an approval, and a list row from before that comes after it
@@ -113,7 +117,7 @@ T3 numbers the rows of its thread list and the messages of a single thread alike
 - **THEN** the card of the second run stays
 
 ### Requirement: A Card Opens Again When T3 Names Its Ask Again
-The card of a failed run that closed because T3 no longer said that the run failed SHALL open again when T3 says so again. The card of a question or an approval that closed because T3 no longer said that it waits SHALL open again when T3 names it as pending again. Neither SHALL raise a second alert. A failure SHALL count as being from when its run ended: what the person wrote before that end does not answer it, and a later change of the thread, such as a new title, raises no alert for a run that failed before the first start of the updated server.
+The card of a failed run that closed because T3 no longer said that the run failed SHALL open again when T3 says so again. The card of a question or an approval that closed because T3 no longer said that it waits SHALL open again when T3 names it as pending again. Neither SHALL raise a second alert. A failure SHALL count as being from when its run ended, or from when the agent wrote its own report on it: what the person wrote before that does not answer it, and a later change of the thread, such as a new title, raises no alert for a run that failed before the first start of the updated server.
 
 #### Scenario: The same run tried again
 - **WHEN** T3 starts a failed run again under the same ID, the person writes in the thread meanwhile, and the run fails again
