@@ -1,13 +1,34 @@
-import { commsItemIdOf, groupCommsRows, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
+import { commsCallDay, commsItemIdOf, groupCommsRows, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
 import { isWaitingOnOperator } from '@dusk/shared/sorting';
-import { isAutomatedSender, isOperatorSender, openMessages } from '../collectors/comms.js';
+import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
-import type { CommsItem, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
+import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
 /** The same for one person's conversations on each channel. Slack files one per message. */
 const LISTED_ON_CHANNEL = 10;
+
+/** A stored conversation, draft or call, with what the panel needs from all of a person's at once. */
+export interface StoredRow {
+  order: number;
+  row: CommsRow;
+  /** The oldest message stored, and the newest of each side. */
+  firstAt: string | null;
+  theirsAt: string | null;
+  yoursAt: string | null;
+  /** The T3 thread that wrote a draft. */
+  threadId: string | null;
+  /** The messages that wait for an answer, with what they ask. */
+  open: { message: CommsMessage; asks: string[] }[];
+}
+
+/** What the panel needs of a workspace besides the person's own rows. */
+interface WorkspaceRows {
+  calls: StoredRow[];
+  /** The full names of everyone in it, as `commsFullName` spells them. */
+  fullNames: Set<string>;
+}
 
 const isOpen = ({ next }: CommsPersonConversation) => next === 'you' || next === 'draft';
 
@@ -27,8 +48,10 @@ function listed(person: CommsPerson): CommsPerson {
  * the rows that changed, so a snapshot does not read every conversation again.
  */
 export class CommsPeople {
-  private readonly rows = new Map<string, { order: number; row: CommsRow }>();
+  private readonly rows = new Map<string, StoredRow>();
   private groups: ReturnType<typeof groupCommsRows> = { people: [], personOf: new Map() };
+  /** The rows by person and by workspace. Made when a panel first asks after a change. */
+  private index: { own: Map<string | undefined, StoredRow[]>; workspaces: Map<string, WorkspaceRows> } | null = null;
   /** False until a read went through to the end, so a failed one is made again in full. */
   private complete = false;
 
@@ -42,10 +65,11 @@ export class CommsPeople {
     const changed = this.complete ? noted : 'all';
     if (changed !== 'all' && changed.size === 0) return this.groups;
     this.complete = false;
+    this.index = null;
     if (changed === 'all') this.rows.clear();
     else for (const id of changed) this.rows.delete(id);
     for (const { order, item } of this.store.readCommsInOrder(changed)) {
-      this.rows.set(item.id, { order, row: this.read(item) });
+      this.rows.set(item.id, this.read(order, item));
     }
     const inOrder = [...this.rows.values()].sort((a, b) => a.order - b.order);
     this.groups = groupCommsRows(inOrder.map(({ row }) => row));
@@ -53,14 +77,31 @@ export class CommsPeople {
     return this.groups;
   }
 
-  private read(item: CommsItem): CommsRow {
-    const team = this.config.workspaces.find((workspace) => workspace.id === item.workspace)?.teamMemberNames ?? [];
-    const isSomeoneElse = (sender: string) => isOperatorSender(sender, team) || isAutomatedSender(sender);
-    const open = !isWaitingOnOperator(item) ? [] : openMessages(item, this.config.operatorNames, team)
-      .map(({ message }) => message).filter((message) => message.sentAt);
+  teamOf(workspaceId: string): string[] {
+    return this.config.workspaces.find((workspace) => workspace.id === workspaceId)?.teamMemberNames ?? [];
+  }
+
+  private read(order: number, item: CommsItem): StoredRow {
+    const team = this.teamOf(item.workspace);
+    const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
+    const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
+    const dated = open.map(({ message }) => message).filter((message) => message.sentAt);
     // A question a teammate left for the operator is no word of the person. Alone it still waits.
-    const theirs = open.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? open[0];
-    return readCommsRow(item, { waitingSince: theirs?.sentAt, isSomeoneElse });
+    const theirs = dated.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? dated[0];
+    const row = readCommsRow(item, { waitingSince: theirs?.sentAt, isSomeoneElse });
+    const said = row.kind === 'chat' ? (item.messages ?? []).filter((message) => message.sentAt && message.external !== false) : [];
+    // In a group everyone but the operator is the other side.
+    const isNotThem = row.group ? teamOrMachine([]) : isSomeoneElse;
+    const sentDraft = row.kind === 'draft' && item.state === 'approved' ? item.updatedAt : null;
+    return {
+      order,
+      row,
+      firstAt: said[0]?.sentAt ?? (row.kind === 'call' ? commsCallDay(item) : sentDraft),
+      theirsAt: said.findLast((message) => !message.isOperator && !isNotThem(message.sender))?.sentAt ?? null,
+      yoursAt: item.linkedReply?.answer?.at ?? said.findLast((message) => message.isOperator)?.sentAt ?? sentDraft,
+      threadId: row.kind === 'draft' ? item.threadId : null,
+      open,
+    };
   }
 
   /** The people of the workspaces that are shown, newest first. */
@@ -80,5 +121,25 @@ export class CommsPeople {
     const { people, personOf } = this.current();
     const personId = personOf.get(commsItemIdOf(id));
     return people.find((person) => person.id === personId) ?? null;
+  }
+
+  /** The same, with all their rows, also drafts that were replaced, and what their workspace holds. */
+  detailsOf(id: string): ({ person: CommsPerson; own: StoredRow[] } & WorkspaceRows) | null {
+    const person = this.personOf(id);
+    if (!person) return null;
+    const { own, workspaces } = this.index ??= this.indexRows();
+    return { person, own: own.get(person.id) ?? [], ...workspaces.get(person.workspace)! };
+  }
+
+  private indexRows(): NonNullable<typeof this.index> {
+    const workspaces = new Map<string, WorkspaceRows>();
+    for (const entry of this.rows.values()) {
+      const { workspace, kind, group, fullName } = entry.row;
+      const { calls, fullNames } = workspaces.get(workspace) ?? { calls: [], fullNames: new Set<string>() };
+      workspaces.set(workspace, { calls, fullNames });
+      if (kind === 'call') calls.push(entry);
+      if (kind === 'chat' && !group && fullName) fullNames.add(fullName);
+    }
+    return { own: Map.groupBy(this.rows.values(), ({ row }) => this.groups.personOf.get(row.itemId)), workspaces };
   }
 }
