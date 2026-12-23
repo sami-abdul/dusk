@@ -17,14 +17,33 @@ export const LOW_ROOM_PCT = 25;
 /** What the list says when Dusk could not read it again. T3 not answering has its own words, from the server. */
 export const LIST_NOT_READ_AGAIN = 'The list could not be read again, so it may be out of date. Press Check again in a moment.';
 
+/** What there is to pick from, or why there is nothing. */
+export type PlanOffer =
+  | { kind: 'plans'; plans: TidyingPlans }
+  /** T3 answered, and has no plan that can run tidying. */
+  | { kind: 'none' }
+  /** The plans could not be read. `why` is the server's own word on it, when it gave one. */
+  | { kind: 'unread'; why: string | null };
+
+/** What the plans last read offer, null when none were read. `stale` says that the newest read failed. */
+export function planOffer(plans: TidyingPlans | null, stale = false): PlanOffer {
+  // A read that failed takes no card away.
+  if (plans?.candidates.length) return { kind: 'plans', plans: stale ? { ...plans, notes: [LIST_NOT_READ_AGAIN] } : plans };
+  // That an earlier read found none says nothing once a later one failed.
+  if (!plans || stale) return { kind: 'unread', why: null };
+  return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none' };
+}
+
 /**
- * The pick as this plan offers it now: the same model, with a thinking level that model takes. Null
- * when the pick names another plan, or a model this one no longer has.
+ * The pick as this plan offers it now: the same model, with a thinking level that model takes. A pick
+ * without a level leaves it to the plan's own program, which any model allows. Null when the pick
+ * names another plan, or a model this one no longer has.
  */
 export function fitPick(plan: MaintenanceModelCandidate, pick: MaintenanceModelConfig): MaintenanceModelConfig | null {
   const model = plan.providerInstanceId === pick.providerInstanceId && plan.models.find((m) => m.id === pick.model);
   if (!model) return null;
-  return { ...pick, effort: model.efforts.some((e) => e.value === pick.effort) ? pick.effort : model.recommendedEffort };
+  const taken = pick.effort === null || model.efforts.some((e) => e.value === pick.effort);
+  return { ...pick, effort: taken ? pick.effort : model.recommendedEffort };
 }
 
 /** What a card stands for before the person changes its model: the plan as it runs now, or its lightest model. */
@@ -39,7 +58,9 @@ export function cardPick(plan: MaintenanceModelCandidate, inUse: MaintenanceMode
 /** The model and thinking level in words, such as "Claude Haiku 5.5 · Low effort". */
 export function pickModelText(plan: MaintenanceModelCandidate, pick: MaintenanceModelConfig): string {
   const model = plan.models.find((m) => m.id === pick.model);
-  const effort = pick.effort && (model?.efforts.find((e) => e.value === pick.effort)?.label ?? pick.effort);
+  const effort = pick.effort
+    ? model?.efforts.find((e) => e.value === pick.effort)?.label ?? pick.effort
+    : model?.efforts.length ? 'Default' : null;
   return [model?.label ?? pick.model, effort && `${effort} effort`].filter(Boolean).join(' · ');
 }
 

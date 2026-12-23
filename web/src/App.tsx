@@ -33,8 +33,9 @@ import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
-import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
+import { phoneAddress } from '@/components/onboarding/phone-address';
+import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useOnboardingSources } from '@/components/onboarding/live-sources';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -1113,7 +1114,7 @@ export function App() {
             <div className="mt-auto pt-3">
               {!authRequired && onboarding.showPill && (
                 <div className="px-0.5 pb-2.5">
-                  <MobilePairPill onDismiss={onboarding.dismissPill} />
+                  <PhoneReminder address={phoneAddress(snapshot?.tailscaleUrl)} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
@@ -1367,7 +1368,6 @@ export function App() {
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     snapshot={snapshot}
-                    providerCatalog={providerCatalog}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
@@ -1562,6 +1562,7 @@ export function App() {
                     thisDevice={onboardingSources.thisDevice}
                     profileMessage={onboardingSources.profileMessage}
                     onConnectLocal={onboardingSources.onConnectLocal}
+                    phoneAddress={phoneAddress(snapshot?.tailscaleUrl)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
