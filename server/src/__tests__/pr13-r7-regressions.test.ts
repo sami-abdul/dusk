@@ -32,7 +32,7 @@ describe('Paired-machine asks after Codex R7', () => {
       host: { id: ENV, name: 'Studio', kind: 'desktop', activeRoute: 'tailnet', linkOut: null, enabled: true, addedAt: at(0) },
       status: 'online',
     } as unknown as T3HostAdapter;
-    const aggregate = new EnvironmentAggregator(config, asks);
+    const aggregate = new EnvironmentAggregator(config, asks, store);
     aggregate.attach(adapter);
     return { asks, aggregate };
   }
