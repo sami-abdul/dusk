@@ -2,7 +2,7 @@
 
 ### Requirement: The token check follows the matched route
 
-When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route, the sign-in route and the redemption of a phone's one-time pairing code SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request to the API SHALL be refused, and a route added later SHALL need the token unless it is added to that short list. Two kinds of answers need no token, because they hold nothing of the person's and never run a route's own code: the files of the page itself, and the answer to a browser's CORS preflight.
+When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route and the sign-in route, which takes the token or a phone's one-time code, SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request to the API SHALL be refused, and a route added later SHALL need the token unless it is added to that short list. Two kinds of answers need no token, because they hold nothing of the person's and never run a route's own code: the files of the page itself, and the answer to a browser's CORS preflight.
 
 #### Scenario: No token on any other route
 
@@ -16,8 +16,8 @@ When an access token is set, the server SHALL decide whether a request needs it 
 
 #### Scenario: The open routes still work
 
-- **WHEN** a request without the token asks for the health route, signs in with the right token, or redeems a phone's pairing code
-- **THEN** the route answers as before
+- **WHEN** a request without the token asks for the health route, or signs in with the right token or a phone's one-time code
+- **THEN** the route answers
 
 #### Scenario: A tool's sign-in callback without the token
 
@@ -32,7 +32,7 @@ When an access token is set, the server SHALL decide whether a request needs it 
 
 ### Requirement: Without a token only the owner's devices get in
 
-A copy without an access token listens on its own computer only, but another program there, such as Tailscale Serve, can publish it to every device of a tailnet or to the internet. The server SHALL take a request as sent from the computer itself only when it asks for a loopback address and carries no header that a proxy adds. Any other request SHALL run a route outside the short list only when Tailscale on that computer reports that it came from a device of the owner: the computer itself, a device signed in as the person who owns the computer, or a device of a person named in the `tailscaleUsers` setting. A computer that carries a tag belongs to nobody. It SHALL count as a person's own only when the tailnet carries that person's login as its name and Tailscale lists nobody else on it, guests aside. A name or an address in the request SHALL count only as far as Tailscale confirms it, and when the server cannot find out, it SHALL refuse. The page SHALL then say that this copy is private and what its owner can do.
+A copy without an access token listens on its own computer only, but another program there, such as Tailscale Serve, can publish it to every device of a tailnet or to the internet. The server SHALL take a request as sent from the computer itself only when it asks for a loopback address and carries no header that a proxy adds. Any other request SHALL run a route outside the short list only when Tailscale on that computer reports that it came from a device of the owner: the computer itself, a device signed in as the person who owns the computer, or a device of a person named in the `tailscaleUsers` setting. A browser that the owner signed in with a phone's code gets in as well, see `phone-access`. A computer that carries a tag belongs to nobody. It SHALL count as a person's own only when the tailnet carries that person's login as its name and Tailscale lists nobody else on it, guests aside. A name or an address in the request SHALL count only as far as Tailscale confirms it, and when the server cannot find out, it SHALL refuse. The page SHALL then say that this copy is private and what its owner can do.
 
 #### Scenario: The owner's phone
 
@@ -74,7 +74,7 @@ A copy without an access token listens on its own computer only, but another pro
 #### Scenario: A copy with a token
 
 - **WHEN** an access token is set
-- **THEN** every request needs it, whichever device sent it
+- **THEN** every request needs it or a sign-in made under it, whichever device sent it
 
 ### Requirement: Alerts go only where the page would open
 

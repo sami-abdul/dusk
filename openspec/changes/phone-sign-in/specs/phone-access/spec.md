@@ -2,7 +2,7 @@
 
 ### Requirement: The code opens Dusk on the phone
 
-The last screen of setup and Settings SHALL show a code that a phone's camera opens as a link to this Dusk. The link SHALL use an address a phone can reach: the one in the settings when it is not this computer's own loopback address, or else the https address that Tailscale forwards to Dusk's port. When there is none, the screen SHALL say what is missing and the command that sets it up, and SHALL NOT show a code. An address that Tailscale opens to the internet SHALL NOT be used.
+The last screen of setup and Settings SHALL show a code that a phone's camera opens as a link to this Dusk. The link SHALL use an address a phone can reach: an https address in the settings, or else the https address that Tailscale forwards to Dusk's port, or else a plain http address in the settings that is not this computer's own loopback address. Dusk SHALL ask Tailscale each time the screen opens. When there is no address, the screen SHALL say what is missing and the command that sets it up, and SHALL NOT show a code. An address that Tailscale opens to the internet SHALL NOT be found by itself.
 
 #### Scenario: Tailscale carries Dusk
 
@@ -14,9 +14,20 @@ The last screen of setup and Settings SHALL show a code that a phone's camera op
 - **WHEN** Tailscale is missing, signed out or does not forward to Dusk
 - **THEN** the screen names that step, shows the command to copy, and offers to check again
 
+#### Scenario: The address typed by hand
+
+- **WHEN** Tailscale forwards an address to Dusk and somebody types it on a phone, with nothing set in the settings and no restart
+- **THEN** the server answers to that name
+- **AND** who is let in is decided as for any other request
+
+#### Scenario: The computer gets another name
+
+- **WHEN** the machine is renamed in Tailscale and the screen with the code opens again, or a request comes for the new name
+- **THEN** the code and the server use the new name, and the server no longer answers to the old one
+
 ### Requirement: A code signs in once
 
-Each code SHALL work once, for ten minutes, and SHALL stop working when a newer one is made. The page SHALL take the code out of the address before it does anything else, and SHALL spend it only when the person presses the button. Signing in SHALL set a cookie that scripts cannot read, and SHALL NOT return the access token.
+Each code SHALL work once, for ten minutes, and SHALL stop working when a newer one is made. The page SHALL take the code out of the address before it does anything else, and SHALL spend it only when the person presses the button. Signing in SHALL set a cookie that scripts cannot read, and SHALL NOT return the access token. When the answer to a sign-in is lost, the same page SHALL be able to ask again with the same code.
 
 #### Scenario: First sign-in
 
@@ -28,14 +39,15 @@ Each code SHALL work once, for ten minutes, and SHALL stop working when a newer 
 - **WHEN** a code that was used, replaced or is older than ten minutes is opened
 - **THEN** the page says that it no longer works and how to get a new one, and nothing is signed in
 
-#### Scenario: Guessing
+#### Scenario: The answer is lost
 
-- **WHEN** ten wrong codes or tokens were tried within a minute
-- **THEN** every further try in that minute is refused, also a right one
+- **WHEN** the network goes away right after the press and the person presses again
+- **THEN** the phone is signed in once
+- **AND** somebody else with that code is refused
 
 ### Requirement: A phone stays signed in until it is signed out
 
-A sign-in SHALL last while it is used and SHALL end after 90 days without use. It SHALL end when the person signs it out and when the access token changes. It SHALL work whether or not an access token is set.
+A sign-in SHALL last while it is used and SHALL end after 90 days without use. It SHALL end when the person signs it out and when the access token changes. It SHALL work whether or not an access token is set. A sign-in made with a code SHALL last also when its person is later left out of the people whose Tailscale devices get in, and Settings SHALL say so.
 
 #### Scenario: Closed and opened again
 
@@ -44,26 +56,84 @@ A sign-in SHALL last while it is used and SHALL end after 90 days without use. I
 
 #### Scenario: Another access token
 
-- **WHEN** Dusk starts with an access token other than the one the sign-ins were made under
+- **WHEN** Dusk starts with an access token other than the one the sign-ins were made under, or with one where there was none
 - **THEN** every sign-in has ended
 
 ### Requirement: Signed-in devices are listed and can be signed out
 
-Settings SHALL list every signed-in phone and browser with a plain name, when it signed in and when it was last used, and SHALL mark the one in use. Signing one out SHALL refuse its next request, close its live updates and stop its alerts at once. The list SHALL hold no text that a browser sent.
+Settings SHALL list every signed-in phone and browser with a plain name, when it signed in and when it was last used, and SHALL mark the one in use. Signing one out SHALL refuse its next request, close its live updates and stop its alerts at once. On a copy without an access token it SHALL also keep out the Tailscale device of that sign-in, until it signs in with a new code. The list SHALL hold no text that a browser sent.
 
 #### Scenario: A lost phone
 
 - **WHEN** the person signs a phone out on the computer
 - **THEN** its open page stops getting updates and shows the sign-in, and it gets no more alerts
 
-### Requirement: The phone's address needs a sign-in
+#### Scenario: A lost phone on the owner's own Tailscale account
 
-A request for an address that Dusk found by itself SHALL need a sign-in or the access token, also when no access token is set. Where the server itself can prove that the request comes from the owner, that proof SHALL count as well. The routes that are open to everyone stay open there.
+- **WHEN** no access token is set and the person signs out a phone that Tailscale gives to the owner
+- **THEN** that phone is refused although Tailscale would let it in, and a new code lets it in again
+
+#### Scenario: A device that never used a code
+
+- **WHEN** no access token is set and a device of the owner's Tailscale account opens Dusk without a code
+- **THEN** it is not in the list, and Settings says where to remove a lost one
+
+### Requirement: Nothing stays on a phone that was signed out
+
+At the first refusal the page SHALL drop cards, conversations and typed text from its memory, from the browser's storage and caches, and SHALL take back the alerts that still stand on the device. It SHALL then show the sign-in. The browser SHALL be told to keep no answer of the server's API. When a refusal is not a signing out, because the server cannot find out now whose device it is, or because an update ended the older kind of sign-in, the page SHALL ask for a sign-in and SHALL keep typed text.
+
+#### Scenario: The phone is opened after it was signed out
+
+- **WHEN** a signed-out phone's page asks the server for anything
+- **THEN** the sign-in shows, and no card, name, message or typed text is left in the page, its storage or its caches
+
+#### Scenario: Tailscale does not answer
+
+- **WHEN** the server refuses a device only because Tailscale does not answer
+- **THEN** the page keeps what was typed, and it is there again once the device is let in
+
+### Requirement: The address asked for never lets anybody in
+
+The server SHALL NOT take a request as sent from the computer itself because of the host it asks for. A request that came through any proxy SHALL count as somebody else's, whatever host it names, and SHALL need a sign-in, the access token or a device that Tailscale gives to the owner.
+
+#### Scenario: A visitor asks for this computer
+
+- **WHEN** a device on the same network sends `127.0.0.1`, `localhost` or `[::1]` as the host through Tailscale
+- **THEN** the server treats it as that device, and answers 401 unless the device is let in
 
 #### Scenario: Somebody else on the same network
 
-- **WHEN** a device without a sign-in asks for data on that address
+- **WHEN** a device without a sign-in that is not the owner's asks for data
 - **THEN** the server answers 401
+
+### Requirement: Guessing is limited and locks nobody out
+
+After ten wrong codes or tokens within a minute, the server SHALL refuse further typed ones from that visitor for the rest of the minute, also a right one, and after a hundred from all visitors together it SHALL refuse them from every visitor. The code of the link SHALL NOT count and SHALL NOT be refused for this reason. The computer that Dusk runs on SHALL have a count of its own, which nobody else can use up.
+
+#### Scenario: Somebody guesses
+
+- **WHEN** a visitor typed ten wrong codes within a minute
+- **THEN** the next one is refused, with the words to wait a minute
+
+#### Scenario: Somebody tries to keep the owner out
+
+- **WHEN** strangers keep sending wrong codes from many addresses
+- **THEN** a phone that scans a fresh code is signed in
+- **AND** a person at the computer itself can sign in with the access token
+
+### Requirement: The cookie tells nothing
+
+The cookie of a sign-in SHALL hold a random value and nothing else. Over https it SHALL be marked `Secure` and carry a name that only this exact host can set. The server SHALL take the scheme from a proxy only on a connection from this computer.
+
+#### Scenario: Behind Tailscale
+
+- **WHEN** a phone signs in through Tailscale's https address
+- **THEN** its cookie is named with `__Host-`, and is `Secure`, `HttpOnly` and `SameSite=Strict`
+
+#### Scenario: Somebody copies the database
+
+- **WHEN** somebody reads the server's stored sign-ins and codes
+- **THEN** they hold hashes, and none of them opens Dusk
 
 ### Requirement: The sign-in page says where to find the code
 
@@ -73,3 +143,17 @@ The page SHALL take a code or the access token in one field, and SHALL say where
 
 - **WHEN** the person types a code that does not work
 - **THEN** the page says so and keeps the field ready for another
+
+### Requirement: One press sets Tailscale up
+
+When Tailscale is there and does not carry Dusk, the screen SHALL offer a button that runs the shown command, and SHALL keep the command under it. The button SHALL take an https port that serves nothing yet, SHALL NOT change or replace an address that serves something, and SHALL NOT open an address to the internet. When Tailscale answers with a link to allow https first, the screen SHALL show that link.
+
+#### Scenario: The port is taken
+
+- **WHEN** another service already answers at the machine's https address
+- **THEN** Dusk gets another https port, and the other service stays as it was
+
+#### Scenario: Tailscale refuses
+
+- **WHEN** Tailscale does not let Dusk change its settings
+- **THEN** the screen says so in plain words and shows the command to type
