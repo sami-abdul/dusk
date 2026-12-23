@@ -429,7 +429,7 @@
 }
 
 .onb-overlay :focus-visible,
-.onb-pair-pill :focus-visible,
+.onb-phone-pill :focus-visible,
 .onb-modal :focus-visible {
   outline: 2px solid var(--focus-ring, var(--brand));
   outline-offset: 2px;
@@ -846,8 +846,7 @@
 /* Screen 4: the tidying plan */
 .onb-float[data-onb-tidying] { max-width: 448px; }
 .onb-tidy-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--ink); }
-.onb-tidy-none { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px 0 6px; font-size: 13px; line-height: 19px; }
-.onb-tidy-none p { margin: 0 0 6px; color: var(--ink-secondary); text-wrap: pretty; }
+.onb-float .plan-none { padding: 14px 0 6px; }
 .onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
 
 /* Screen 5: connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
@@ -872,7 +871,7 @@
 .onb-svc-form .onb-btn { align-self: flex-start; }
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
-/* Screen 6: alerts, the phone and the QR dock */
+/* Screen 6: alerts and the phone */
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;
@@ -941,40 +940,13 @@
   border: 1px solid rgb(255 255 255 / 0.16);
   border-radius: 15px;
   padding: 10px 11px;
-  margin-bottom: 9px;
 }
 .onb-lock-top { display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; color: rgb(255 255 255 / 0.78); margin-bottom: 4px; }
-.onb-lock-title { font-size: 12.5px; font-weight: 600; margin-bottom: 7px; min-height: 18px; display: flex; align-items: center; gap: 6px; }
-.onb-lock-title svg { width: 13px; height: 13px; flex-shrink: 0; }
-.onb-lock-actions { display: flex; gap: 5px; }
-.onb-lock-btn {
-  appearance: none;
-  border: 1px solid rgb(255 255 255 / 0.22);
-  background: rgb(255 255 255 / 0.12);
-  color: #ffffff;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 99px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.onb-lock-btn svg { width: 11px; height: 11px; }
-.onb-lock-btn[data-primary] { background: linear-gradient(135deg, #c2410c, #b45309); border-color: transparent; }
-.onb-lock-btn:hover { background-color: rgb(255 255 255 / 0.18); }
-.onb-widgets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
-.onb-widget { background: rgb(255 255 255 / 0.08); border-radius: 10px; padding: 6px 7px; text-align: center; }
-.onb-widget strong { display: block; font-size: 14px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.onb-widget span { font-size: 10px; color: rgb(255 255 255 / 0.74); }
+.onb-lock-title { font-size: 12.5px; font-weight: 600; margin-bottom: 2px; }
+.onb-lock-text { font-size: 11.5px; line-height: 1.4; color: rgb(255 255 255 / 0.78); }
 
-.onb-qr-dock {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
+.onb-phone-panel {
+  padding: 12px 14px;
   border-radius: 16px;
   background: var(--onb-glass);
   -webkit-backdrop-filter: blur(16px);
@@ -982,70 +954,16 @@
   border: 1px solid var(--onb-glass-border);
   box-shadow: 0 10px 26px rgb(18 24 42 / 0.14);
 }
-.onb-qr-box {
-  width: 112px;
-  height: 112px;
-  border-radius: 10px;
-  background: #ffffff;
-  padding: 5px;
-  flex-shrink: 0;
-  border: 1px solid rgb(18 24 42 / 0.1);
-  display: grid;
-  place-items: center;
-}
-.onb-qr-box svg { width: 100%; height: 100%; display: block; }
-.onb-qr-retry {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: #12182a;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
-.onb-qr-retry svg { width: 16px; height: 16px; }
-.onb-qr-dock[data-variant="modal"] {
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  background: var(--surface-subtle);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
-  border-color: var(--hairline);
-  padding: 16px;
-}
-.onb-qr-dock[data-variant="modal"] .onb-qr-box { width: 196px; height: 196px; padding: 8px; }
-.onb-qr-dock[data-variant="modal"] .onb-qr-meta { align-items: center; }
-.onb-qr-dock[data-variant="modal"] .onb-badges { justify-content: center; }
-.onb-qr-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
-.onb-qr-title { font-size: 13px; font-weight: 650; }
-.onb-qr-sub { font-size: 11.5px; color: var(--ink-tertiary); }
-.onb-code { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
-.onb-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
-.onb-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 8px;
-  background: var(--ink);
-  color: var(--surface);
-  text-decoration: none;
-  white-space: nowrap;
-}
-.onb-badge svg { width: 12px; height: 12px; }
-.onb-badge[aria-disabled="true"] { background: var(--surface-subtle); color: var(--ink-tertiary); }
+.onb-phone-panel h2 { font-size: 13px; font-weight: 650; margin-bottom: 6px; }
+.onb-phone-how { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-secondary); }
+ol.onb-phone-how + .onb-phone-how { margin-top: 6px; }
+ol.onb-phone-how { list-style: decimal; padding-left: 17px; display: flex; flex-direction: column; gap: 5px; }
+.onb-phone-how li::marker { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
+.onb-phone-address { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
+.onb-phone-address > :first-child { min-width: 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; user-select: all; }
 
-/* Sidebar pill and its modal */
-.onb-pair-pill {
+/* The reminder in the sidebar and its window */
+.onb-phone-pill {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -1055,7 +973,7 @@
   background: var(--surface-raised);
   padding: 3px 3px 3px 4px;
 }
-.onb-pair-open {
+.onb-phone-open {
   appearance: none;
   flex: 1;
   min-width: 0;
@@ -1073,9 +991,9 @@
   cursor: pointer;
   text-align: left;
 }
-.onb-pair-open:hover { background: var(--hover); }
-.onb-pair-open svg { width: 14px; height: 14px; color: var(--ink-secondary); flex-shrink: 0; }
-.onb-pair-sub { display: block; font-size: 11px; font-weight: 400; color: var(--ink-tertiary); }
+.onb-phone-open:hover { background: var(--hover); }
+.onb-phone-open svg { width: 14px; height: 14px; color: var(--ink-secondary); flex-shrink: 0; }
+.onb-phone-sub { display: block; font-size: 11px; font-weight: 400; color: var(--ink-tertiary); }
 
 .onb-modal-scrim {
   position: fixed;
@@ -1149,7 +1067,7 @@
     border-top: 1px solid var(--hairline);
     background: var(--surface-raised);
   }
-  .onb-tidy-none { padding-bottom: 14px; }
+  .onb-float .plan-none { padding-bottom: 14px; }
   /* A card brought into view, by a pick or the Tab key, stops above that foot */
   .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 150px; }
   .onb-foot-plan { flex: none; }

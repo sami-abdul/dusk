@@ -82,7 +82,7 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { MaintenancePlanner } from './services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -101,7 +101,7 @@ import {
 } from './services/media.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleMatchesCard } from './services/preferences.js';
+import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
@@ -1914,6 +1914,19 @@ export async function createApp(opts?: {
     return { settings: automation.settings };
   });
 
+  // The plans tidying can run on, best first, as setup's tidying step lists them. `fresh=1` asks T3 again.
+  app.get('/api/automation/plans', async (req, reply) => {
+    const { fresh } = z.object({ fresh: z.string().max(5).optional() }).parse(req.query);
+    reply.header('Cache-Control', 'private, no-store');
+    return {
+      plans: await listTidyingPlans(
+        maintenancePlanner,
+        { profile: () => t3ProfileOnDisk(config), inUse: () => automation.planInUse() },
+        { fresh: fresh === '1' }
+      ),
+    };
+  });
+
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
     // that is still the profile on disk.
@@ -3150,7 +3163,7 @@ export async function createApp(opts?: {
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
       // Replace any prior boost/demote rule for this same target so the latest operator choice wins
-      store.deletePriorityRulesForTarget(matchField, matchValue);
+      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name);
       store.addRule({
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,

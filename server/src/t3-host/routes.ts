@@ -56,9 +56,9 @@ type Automatic = {
   signal: AbortSignal;
 };
 
-/** This device's name when T3 does not give one. */
+/** This device's name when T3 does not give one. macOS adds `.local` to the one the person gave it. */
 function deviceName() {
-  const name = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().slice(0, 64);
+  const name = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
   return name || 'This device';
 }
 

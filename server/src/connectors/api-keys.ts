@@ -260,7 +260,7 @@ const SERVICE_MATCHERS: readonly [string, RegExp][] = [
   ['jira', /jira|atlassian/i],
   ['slack', /slack/i],
   ['missive', /missive/i],
-  ['outlook-zoho', /outlook|zoho|office365|microsoft365/i],
+  ['outlook-zoho', /outlook|office365|microsoft365/i],
 ];
 
 /** The catalog service an MCP server points at, from its name, host and package words. */

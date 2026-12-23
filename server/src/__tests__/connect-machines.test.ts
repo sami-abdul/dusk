@@ -399,8 +399,11 @@ describe('A machine that cannot be connected says why', () => {
     await d.link('studio', [TAILSCALE]);
     await d.link('mini', ['https://mini.example.ts.net']);
     d.runs(1024);
+    vi.spyOn(os, 'hostname').mockReturnValue('Danas-MacBook-Pro.local');
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
+    // Until T3 says its name, this device has the one the person gave it. The end of it is from macOS.
+    expect((await dusk.machine('laptop'))?.label).toBe('Danas-MacBook-Pro');
     const closed = await dusk.stands('laptop');
     expect(closed).toMatchObject({ state: 'asleep', route: null, fix: 'press' });
     const waits = { state: 'asleep', route: null, reason: 'Needs T3 open on this device.', fix: 'press' };
