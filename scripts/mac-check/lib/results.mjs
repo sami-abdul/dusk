@@ -1,0 +1,59 @@
+/** What the parts left behind, and the one line about it on the commit. */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { APP } from '../../lib/product.mjs';
+import { PARTS } from './machines.mjs';
+
+/**
+ * Reads the results in a folder. Silence is not success: a part without a result, or one that was cut
+ * off halfway, counts as failed. Of two results of a part, the later round's counts. With `attempt`,
+ * only what that attempt of the run left counts.
+ */
+export function readResults(folder, expected, attempt) {
+  const results = new Map(expected.map((name) => [name, { finished: false, points: [] }]));
+  const files = fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }) : [];
+  for (const file of files.filter((name) => path.basename(name) === 'result.json').sort()) {
+    try {
+      const result = JSON.parse(fs.readFileSync(path.join(folder, file), 'utf8'));
+      if (attempt === undefined || result.attempt === attempt) results.set(path.basename(path.dirname(file)), result);
+    } catch {
+      // Cut off while it was written, so what is known without it stands.
+    }
+  }
+  const failed = [];
+  const unfinished = [];
+  for (const [part, { finished, points }] of results) {
+    for (const point of points) if (point.state === 'failed') failed.push({ part, ...point });
+    if (finished) continue;
+    unfinished.push(part);
+    failed.push({ part, title: points.length > 0 ? `it broke off after ${points.length} points` : 'it left no result', saw: 'GitHub had no free Mac for it, or it was stopped. The page of the run says which.' });
+  }
+  const points = [...results.values()].flatMap((result) => result.points);
+  const ok = points.filter((point) => point.state === 'ok').length;
+  const untried = points.filter((point) => point.state === 'skipped' || point.state === 'not reached').length;
+  const line = failed.length > 0 ? `${failed.length} of ${points.length + unfinished.length} points failed`
+    : untried > 0 ? `${ok} points are ok, ${untried} could not be tried` : `All ${ok} points are ok`;
+  return { results, failed, unfinished, line: `${line}: ${[...results.keys()].join(', ')}` };
+}
+
+/** The status a run of these parts has. Only a run of every part speaks for the commit as a whole. */
+export function statusName(parts) {
+  const name = `${APP.toLowerCase()}/mac`;
+  return PARTS.every((part) => parts.includes(part)) ? name : `${name} (${parts.join(', ')})`;
+}
+
+/** Puts the outcome on the commit. One bad moment at GitHub must not lose it, so it is tried five times. */
+export async function publish({ repository, commit, url }, { results, failed, line }, tries = 5) {
+  try {
+    execFileSync('gh', [
+      'api', `repos/${repository}/statuses/${commit}`, '--silent',
+      '-f', `state=${failed.length === 0 ? 'success' : 'failure'}`, '-f', `context=${statusName([...results.keys()])}`,
+      '-f', `description=${line.slice(0, 140)}`, '-f', `target_url=${url}`,
+    ], { stdio: 'inherit', timeout: 30_000 });
+  } catch (err) {
+    if (tries <= 1) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    await publish({ repository, commit, url }, { results, failed, line }, tries - 1);
+  }
+}

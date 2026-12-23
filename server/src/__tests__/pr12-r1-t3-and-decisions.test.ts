@@ -26,7 +26,6 @@ import {
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
-import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 import { cardResolutions } from '../services/card-dedup.js';
 import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
@@ -79,10 +78,6 @@ if (args[0] === 'sql') {
   process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
 }
 `;
-
-// The fake T3 command answers each history read in this process, so a sync does not start dozens of
-// node processes one after another.
-beforeEach(() => readFixturesInProcess());
 
 function minsAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
