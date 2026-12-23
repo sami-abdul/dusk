@@ -154,7 +154,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
     reply.header('Cache-Control', 'private, no-store');
     const body = scanPreviewRequestSchema.parse(req.body ?? {});
     const overrides = body.workspaceOverrides ?? deps.store.read().preferences.workspaceOverrides;
-    const preview = await deps.scanner.preview({ overrides, refresh: body.refresh });
+    const preview = await deps.scanner.preview({ overrides, refresh: body.refresh, freshPlans: body.freshPlans });
     return { ok: true, preview };
   });
 
