@@ -42,7 +42,8 @@ import {
   type T3Dispatch,
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
-import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import type { MacOs } from './adapters/macos.js';
+import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
 import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
@@ -637,12 +638,7 @@ export async function createApp(opts?: {
     syncOnConnect?: boolean;
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
-  whatsapp?: {
-    platform?: NodeJS.Platform;
-    paths?: WhatsAppMacPaths;
-    env?: NodeJS.ProcessEnv;
-    executablePath?: string;
-  };
+  whatsapp?: WhatsAppMacOptions & { macos?: MacOs };
   /** The process a restart from the page starts again. Tests replace parts of it. */
   restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
@@ -683,9 +679,7 @@ export async function createApp(opts?: {
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
-  const whatsapp = new WhatsAppIntake(
-    store, config, createWhatsAppMacAdapter(opts?.whatsapp ?? {}), opts?.whatsapp?.env, opts?.whatsapp?.executablePath
-  );
+  const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
   // new install waits until the operator finishes setup.
