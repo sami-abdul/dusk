@@ -18,7 +18,8 @@ if [ "$tool" = supervise ]; then
   shift
   child=
   ending=
-  trap 'ending=1; [ -z "$child" ] || kill "$child"' TERM
+  # Like systemd, it lets a program go on that was halted, so that it can end.
+  trap 'ending=1; [ -z "$child" ] || { kill "$child"; kill -CONT "$child"; }' TERM
   while [ -z "$ending" ]; do
     "$@" >>"$state/$name.log" 2>&1 &
     child=$!
@@ -56,7 +57,7 @@ case $tool in
           start "$name" "$@"
         fi
         ;;
-      show) read_or "$name.pid" 0 ;;
+      show) printf 'MainPID=%s\nActiveState=%s\n' "$(read_or "$name.pid" 0)" "$(alive "$name" && echo activating || echo inactive)" ;;
     esac
     ;;
   launchctl)
@@ -71,6 +72,8 @@ case $tool in
       while IFS= read -r word; do set -- "$@" "$word"; done <<WORDS
 $(sed -n '/<array>/,/<\/array>/s/.*<string>\(.*\)<.*/\1/p' "$file" | sed 's/&amp;/\&/g')
 WORDS
+      log=$(sed -n '/<key>StandardErrorPath</{n;s/.*<string>\(.*\)<.*/\1/p;}' "$file")
+      [ -z "$log" ] || ln -sf "$log" "$state/$name.log"
       start "$name" "$@"
       echo "$file" >"$state/$name.file"
       exit
@@ -83,7 +86,9 @@ WORDS
     # The real one can answer before the job is gone, too.
     if [ "$1" = bootout ]; then kill "$(read_or "$name.manager")"; fi
     if [ "$1" = print ]; then
-      printf 'gui/501/%s = {\n\tpath = %s\n\tstate = running\n\tpid = %s\n}\n' "$name" "$(read_or "$name.file")" "$(read_or "$name.pid")"
+      pid=$(read_or "$name.pid")
+      now=${pid:+"state = running\n\tpid = $pid"}
+      printf "gui/501/%s = {\n\tpath = %s\n\t${now:-state = spawn scheduled}\n}\n" "$name" "$(read_or "$name.file")"
     fi
     ;;
   journalctl)
