@@ -1,0 +1,250 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { expect, vi } from 'vitest';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { Store } from '../../db.js';
+import { createApp } from '../../index.js';
+import { EnvironmentStore } from '../../t3-host/store.js';
+import type { Environment } from '../../t3-host/types.js';
+import type { InboxCard } from '../../types.js';
+
+const cleanup: (() => void | Promise<void>)[] = [];
+/** Closes what a test opened, the last first. Each test file calls it after every test. */
+export async function cleanUp() {
+  vi.restoreAllMocks();
+  for (const f of cleanup.splice(0).reverse()) await f();
+}
+
+export const start = Date.parse('2026-12-01T09:00:00.000Z');
+export const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
+export const NEEDS = (ask: string) => `Ready for you.\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
+
+type Said = { id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean };
+type Command = { type: string; commandId: string; messageId: string; threadId: string; text: string };
+
+/**
+ * One thread of a T3, as far as a reply goes. It does what T3 0.1.17 and 0.1.18 were seen to do: a
+ * command ID is taken once, whatever it says the second time and also on a new connection. A message
+ * starts a run, which names it. A read holds the newest messages, and after them the last message the
+ * agent was sent when that one is older. Only the list says when a person last wrote.
+ */
+export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
+  const token = randomUUID();
+  const messages: Said[] = [];
+  const runs: { id: string; status: string; startedAt: string; userMessageId: string | null }[] = [];
+  const taken = new Map<string, number>();
+  let finish = () => {};
+  let minute = 0;
+  const state = {
+    /**
+     * What becomes of the next command. `answer lost`: T3 takes it, and the connection breaks before
+     * it says so. `no answer`: T3 takes it and says nothing. `command lost`: the connection breaks
+     * before T3 has it. `slow`: the connection breaks while T3 works on it, and `finish()` writes it.
+     */
+    next: 'taken' as 'taken' | 'answer lost' | 'no answer' | 'command lost' | 'refused' | 'slow',
+    /** T3 does not show the thread any more. */
+    gone: false,
+    /** Every command that reached T3, also the ones it knew already. */
+    commands: [] as Command[],
+    /** How many of the newest messages a read holds. */
+    window: 40,
+    title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
+    /** The question or approval that T3 waits on. */
+    pending: null as object | null,
+  };
+  const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
+    const now = at(++minute);
+    messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false });
+    if (role === 'user') runs.push({ id: 'run-' + minute, status: 'completed', startedAt: now, userMessageId: messageId });
+    state.updatedAt = now;
+    return messageId;
+  };
+  say('user', 'Pick a colour for the header');
+  const askId = say('assistant', text);
+  const thread = () => ({
+    createdBy: 'user', creationSource: 'web', id: 'thread-1', projectId: 'project-1', title: state.title, providerInstanceId: 'claudeAgent',
+    modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: 'thread-1' },
+    forkedFrom: null, latestRunId: runs.at(-1)!.id, activeRunId: null, status: state.pending ? 'waiting' : 'completed', pendingRuntimeRequest: state.pending,
+    latestVisibleMessage: null, createdAt: at(0), updatedAt: state.updatedAt, archivedAt: state.archivedAt, settledAt: null, snoozedUntil: null, deletedAt: null,
+  });
+  const row = () => ({ ...thread(), latestUserAuthoredMessageAt: messages.findLast((m) => m.createdBy === 'user')?.createdAt ?? null });
+  const read = () => {
+    const newest = messages.slice(-state.window);
+    const sent = messages.findLast((m) => m.role === 'user');
+    return sent && !newest.includes(sent) ? [...newest, sent] : newest;
+  };
+
+  const server = createServer((req, res) => {
+    const respond = (data: unknown, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    if (req.url === '/.well-known/t3/environment') {
+      return respond({ environmentId: id, label: id, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
+    }
+    if (req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
+    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
+    if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    respond({}, 404);
+  });
+  const sockets = new WebSocketServer({ server, path: '/ws' });
+  let list: { socket: WebSocket; requestId: string } | undefined;
+  const update = () => list?.socket.send(JSON.stringify({ _tag: 'Chunk', requestId: list.requestId,
+    values: [{ kind: 'thread.updated', location: 'active', thread: row() }] }));
+  sockets.on('connection', (socket) => {
+    socket.on('message', (data) => {
+      const { _tag, tag, payload, id: requestId } = JSON.parse(data.toString());
+      if (_tag === 'Ping') return void socket.send(JSON.stringify({ _tag: 'Pong' }));
+      if (_tag !== 'Request') return;
+      const chunk = (value: object) => socket.send(JSON.stringify({ _tag: 'Chunk', requestId, values: [value] }));
+      const exit = (value: object) => socket.send(JSON.stringify({ _tag: 'Exit', requestId, exit: value }));
+      if (tag === 'orchestration.subscribeShell') {
+        list = { socket, requestId };
+        return chunk({ kind: 'snapshot', snapshot: { threads: [row()] } });
+      }
+      if (tag === 'subscribeServerConfig') return chunk({ type: 'snapshot', config: { environment: { environmentId: id }, providers: [] } });
+      if (tag === 'orchestration.getThreadProjection') {
+        if (state.gone) return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ThreadNotFoundError' } } });
+        return exit({ _tag: 'Success', value: { thread: thread(), messages: read(), runs, runtimeRequests: state.pending ? [state.pending] : [] } });
+      }
+      if (tag !== 'orchestration.dispatchCommand') return exit({ _tag: 'Success', value: {} });
+      const what = state.next;
+      state.next = 'taken';
+      if (what === 'command lost') return socket.terminate();
+      state.commands.push(payload);
+      if (what === 'refused') return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2CommandError' } } });
+      const write = () => {
+        if (taken.has(payload.commandId)) return;
+        say('user', payload.text, { id: payload.messageId });
+        taken.set(payload.commandId, taken.size + 1);
+      };
+      if (what === 'slow') { finish = write; return socket.terminate(); }
+      write();
+      if (what === 'answer lost') return socket.terminate();
+      if (what === 'no answer') return;
+      exit({ _tag: 'Success', value: { sequence: taken.get(payload.commandId) } });
+      update();
+    });
+  });
+  const listen = (port = 0) => new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
+  await listen();
+  const { port } = server.address() as AddressInfo;
+  const stop = async () => {
+    for (const socket of sockets.clients) socket.terminate();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  cleanup.push(async () => { sockets.close(); await stop(); });
+  const sent = () => messages.filter((m) => m.role === 'user').slice(1);
+  return {
+    id, askId, state, stop, start: () => listen(port), finish: () => finish(), origin: 'http://127.0.0.1:' + port,
+    session: { token, scopes: ['orchestration:read', 'orchestration:operate'], expiresAt: Date.now() + 3_600_000 },
+    /** The agent writes, and the thread list says that the thread changed. */
+    agent(text: string) { const messageId = say('assistant', text); update(); return messageId; },
+    /** The agent of another thread writes to this one, as `t3 thread send` does. */
+    otherAgent(text: string) { const messageId = say('user', text, { by: 'agent' }); update(); return messageId; },
+    /** The agent goes on for so many messages, and only then the list says that the thread changed. */
+    goesOn(count: number) { for (let i = 1; i <= count; i++) say('assistant', `Still at it, step ${i}.`); update(); },
+    /** T3 takes a message out of the thread, such as when a person goes back in it. */
+    drops(messageId: string) { messages.splice(messages.findIndex((m) => m.id === messageId), 1); update(); },
+    /** T3 sends its list row for the thread again. */
+    update,
+    /** What the thread was sent, after the message that started it. */
+    answers: () => sent().map((m) => m.text),
+    answerIds: () => sent().map((m) => m.id),
+    /** A person writes in T3 itself. */
+    person(text: string) { const messageId = say('user', text); update(); return messageId; },
+  };
+}
+export type FakeT3 = Awaited<ReturnType<typeof fakeT3>>;
+
+/** A folder of a test's own. */
+export function folder() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'reply-once-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A `t3` command that notes what it is given and then does what the script says. */
+export function command(script: string) {
+  const dir = folder();
+  const cli = path.join(dir, 't3');
+  const log = path.join(dir, 'log');
+  writeFileSync(cli, `#!/bin/sh\ncat >> '${log}'; echo >> '${log}'\n${script}\n`, { mode: 0o755 });
+  return { cli, sent: () => (existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : []) };
+}
+
+/** Pairs with a T3, or pairs again. `history`: it is this device's own. `scopes`: what the code allows. */
+export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session.scopes } = {}) {
+  const seed = new Store(dbPath);
+  const machine: Environment = {
+    id: t3.id, name: t3.id[0].toUpperCase() + t3.id.slice(1), kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true,
+    localFallback: history, linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
+    routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
+  };
+  new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
+  seed.close();
+}
+
+/**
+ * Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine, so its
+ * history is here to read, unless `reads` is off. `history`: it goes on reading that while the connection
+ * is away. `scopes`: what the code it was paired with allows. With `dbPath` it starts again on what it had,
+ * and with `asleep` it does not wait for the machine.
+ */
+export async function startInbox(t3: FakeT3, { own = false, reads = true, history = false, dbPath = '', cli = 'missing-cli',
+  scopes = t3.session.scopes, asleep = false } = {}) {
+  if (!dbPath) {
+    dbPath = path.join(folder(), 'inbox.sqlite');
+    pair(t3, dbPath, { history, scopes });
+  }
+  const none = path.join(path.dirname(dbPath), 'none');
+  // The reader of this device's history, which finds no question that waits in T3.
+  const reader = path.join(path.dirname(dbPath), 'reader');
+  writeFileSync(reader, `#!/bin/sh
+for last; do :; done
+case "$last" in
+  *"'ok' AS reader"*) echo '[{"reader":"ok","threads":0,"messages":0,"runs":0,"json":1}]' ;;
+  *) echo '[]'; exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const data = path.join(path.dirname(dbPath), 'userdata');
+  if (own) {
+    mkdirSync(data, { recursive: true });
+    writeFileSync(path.join(data, 'environment-id'), t3.id);
+    writeFileSync(path.join(data, 'statev2.sqlite'), '');
+  }
+  const { app, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
+    t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: own ? data : path.join(none, 'userdata'), t3CliBin: cli,
+    t3HistoryBin: reads ? reader : 'missing-reader', apiToken: null,
+    vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
+  } });
+  let open = true;
+  const close = async () => { if (open) { open = false; await app.close(); } };
+  cleanup.push(close);
+  const post = async (url: string, payload: object) => {
+    const res = await app.inject({ method: 'POST', url, payload });
+    const { error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage } = res.json();
+    return { status: res.statusCode, error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage };
+  };
+  const online = () => vi.waitFor(async () => {
+    await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+    expect((await app.inject('/api/environments')).json().environments).toMatchObject([{ status: 'online' }]);
+  }, { timeout: 5000 });
+  const status = async () => (await app.inject('/api/environments')).json().environments[0].status as string;
+  /** The asks of the cards on the list that the link keeps. */
+  const linked = async () => (await app.inject('/api/environments/feed')).json().cards.map((c: InboxCard) => c.summary) as string[];
+  /** Waits until those are the asks on the list. */
+  const shows = (...asks: string[]) => vi.waitFor(async () => expect(await linked()).toEqual(asks), { timeout: 5000 });
+  /** Turns the machine off or on in Connections. */
+  const turn = (enabled: boolean) => app.inject({ method: 'PATCH', url: `/api/environments/${t3.id}`, payload: { enabled } });
+  if (!asleep) await online();
+  return { app, store, post, online, status, linked, shows, turn, close, dbPath };
+}
+export type Inbox = Awaited<ReturnType<typeof startInbox>>;
+
+/** Whatever T3 sends right after an answer is through. */
+export const later = () => new Promise((resolve) => setTimeout(resolve, 150));

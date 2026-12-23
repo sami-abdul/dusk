@@ -473,7 +473,8 @@ export type CardExpectations = z.output<typeof cardExpectations>;
 
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
-  message: z.string().max(8000).trim().min(1),
+  /** T3 takes 64,000 characters. The ask it quotes for the agent goes in front. */
+  message: z.string().max(60_000).trim().min(1),
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),

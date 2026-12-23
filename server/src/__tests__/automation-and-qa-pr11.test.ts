@@ -448,9 +448,9 @@ describe('Guarding writes from stale tabs', () => {
     expect(local.statusCode).toBe(400);
     expect(local.json().error).toBe('No T3 thread is linked to this card');
     expect(server.store.getCardById('local')?.status).toBe('open');
-    const tooLong = await post('/api/cards/local/reply', { message: 'a'.repeat(8001) });
+    const tooLong = await post('/api/cards/local/reply', { message: 'a'.repeat(60_001) });
     expect(tooLong.statusCode).toBe(400);
-    expect(tooLong.json().error).toBe('Message exceeds the 8,000 character limit');
+    expect(tooLong.json().error).toBe('Message exceeds the 60,000 character limit');
     expect(send).not.toHaveBeenCalled();
   });
 
