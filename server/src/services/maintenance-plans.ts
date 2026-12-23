@@ -1,7 +1,7 @@
 import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingModel, TidyingPlans } from '@dusk/shared/types';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
-import type { ProviderCatalogEntry } from './provider-catalog.js';
+import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
 
 /**
  * Which T3 subscription runs background tidying. Setup, Settings and the automation service all ask
@@ -27,8 +27,8 @@ export interface PlanInputs {
   /** The kit's readings, the fallback for quota. */
   subscriptions: readonly SubscriptionStatus[];
   canRun: (providerInstanceId: string, driver: string) => boolean;
-  /** The plan tidying runs on, which stays on the list while it is off in T3. */
-  inUse?: string | null;
+  /** The plan tidying runs on, which stays on the list while it is off in T3, with the model picked. */
+  inUse?: MaintenanceModelConfig | null;
 }
 
 function pickModel(models: ProviderCatalogEntry['models']): ProviderCatalogEntry['models'][number] | undefined {
@@ -125,6 +125,16 @@ function tidyingModel(model: ProviderCatalogEntry['models'][number]): TidyingMod
 }
 
 /**
+ * T3 names no models for a plan that is off or signed out, so those on its card are a guess. The model
+ * and level tidying runs on are not gone because of that, and the card keeps them.
+ */
+function keepPicked(models: TidyingModel[], driver: string, { model, effort }: MaintenanceModelConfig): TidyingModel[] {
+  if (models.some((m) => m.id === model && (effort === null || m.efforts.some((e) => e.value === effort)))) return models;
+  const efforts = effort === null ? [] : [{ value: effort, label: formatOptionValueLabel(driver, effort) }];
+  return [...models.filter((m) => m.id !== model), { id: model, label: model, efforts, recommendedEffort: effort }];
+}
+
+/**
  * Every subscription this device could run tidying on. The lightest model at low effort is the default.
  * One that is off in T3 is left out, as T3's own lists do, unless tidying runs on it: then it is there
  * with that reason.
@@ -136,11 +146,14 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
   for (const entry of inputs.providers) {
     const id = entry.providerInstanceId;
     if (entry.unused || !entry.models.length || !MAINTENANCE_DRIVERS.has(entry.driver)) continue;
+    const said = t3.get(id);
+    const picked = inputs.inUse?.providerInstanceId === id ? inputs.inUse : null;
     // Nothing starts on a plan that is off, so whether its program runs here is not asked.
-    if (isOff(entry, t3.get(id)) ? id !== inputs.inUse : !inputs.canRun(id, entry.driver)) continue;
+    if (isOff(entry, said) ? !picked : !inputs.canRun(id, entry.driver)) continue;
     const lightest = pickModel(entry.models)!;
     const model = tidyingModel(lightest);
-    const quota = quotaFor(entry, t3.get(id), inputs.connected ?? inputs.t3 !== null, subs.get(id));
+    const models = entry.models.map(tidyingModel);
+    const quota = quotaFor(entry, said, inputs.connected ?? inputs.t3 !== null, subs.get(id));
     out.push({
       providerInstanceId: id,
       displayName: entry.displayName,
@@ -149,7 +162,7 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
       driver: entry.driver,
       status: quota.healthy ? 'ok' : quota.note === 'Signed out in T3' ? 'signed_out' : 'limited',
       quota,
-      models: entry.models.map(tidyingModel),
+      models: picked && said && !said.models?.length ? keepPicked(models, entry.driver, picked) : models,
       recommendedModel: model.id,
       recommendedEffort: model.recommendedEffort,
       effortOptionId: effortOption(lightest)?.id ?? null,
@@ -295,11 +308,11 @@ export class MaintenancePlanner {
   /**
    * Every plan. `live` says whether T3 named them itself just now. When it did not, `notes` says why
    * they may be out of date, or why there are none. `options.fresh` asks T3 again instead of reusing an
-   * answer up to a minute old, as after signing in to a plan there. `options.inUse` names the plan
+   * answer up to a minute old, as after signing in to a plan there. `options.inUse` is the plan
    * tidying runs on, read once T3 has answered. Never throws.
    */
   async candidates(
-    options: { fresh?: boolean; inUse?: () => string | null } = {}
+    options: { fresh?: boolean; inUse?: () => MaintenanceModelConfig | null } = {}
   ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], notes: [refused], live: false };
@@ -344,6 +357,6 @@ export async function listTidyingPlans(
   options: { fresh?: boolean } = {}
 ): Promise<TidyingPlans> {
   const profile = read.profile();
-  const { candidates, notes } = await planner.candidates({ ...options, inUse: () => read.inUse()?.providerInstanceId ?? null });
+  const { candidates, notes } = await planner.candidates({ ...options, inUse: read.inUse });
   return { candidates: rankPlans(candidates), inUse: read.inUse(), profile, notes };
 }

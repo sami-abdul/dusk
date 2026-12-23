@@ -137,6 +137,10 @@ Dusk SHALL pick no subscription for the person, and SHALL send no stored convers
 - **WHEN** the person turns the chosen subscription off in T3
 - **THEN** the next pass uses another subscription with room, and Settings says that the chosen one is turned off in T3
 
+#### Scenario: No models named for the chosen plan
+- **WHEN** the chosen plan is off or signed out in T3, and T3 then names no models for it
+- **THEN** its card keeps the picked model and level, stays marked as in use, and says why it cannot run, and nothing says that the model is gone
+
 #### Scenario: Nothing can serve
 - **WHEN** every subscription is out of room or signed out
 - **THEN** one Needs You card says tidying has no subscription, and it closes when one can serve again
