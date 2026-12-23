@@ -19,6 +19,7 @@ import {
   rowRevision,
   selectSafeDefaults,
   type DecisionDraft,
+  withNote,
   type RowDraft,
   type RowModel,
 } from './logic';
@@ -179,7 +180,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
-  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null }) => {
+  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null; carry?: boolean }) => {
     const liveQuestionsHash = currentQuestionsHashRef.current;
     setDraft((current) => {
       const nextHash =
@@ -188,11 +189,8 @@ export function useDecisionDraft(card: InboxCard | null) {
           : opts && opts.baseQuestionsHash !== undefined
             ? opts.baseQuestionsHash
             : (liveQuestionsHash ?? undefined);
-      if (current.note === note && current.baseQuestionsHash === nextHash) return current;
-      const next: DecisionDraft = { ...current, note };
-      if (nextHash !== undefined) next.baseQuestionsHash = nextHash;
-      else delete next.baseQuestionsHash;
-      return next;
+      if (current.note === note && current.baseQuestionsHash === nextHash && !opts?.carry) return current;
+      return withNote(current, note, nextHash, Boolean(opts?.carry));
     });
   }, []);
 

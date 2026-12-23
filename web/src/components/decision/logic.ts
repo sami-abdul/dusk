@@ -74,6 +74,27 @@ export interface DecisionDraft {
   note: string;
   /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
   baseQuestionsHash?: string | null;
+  /**
+   * Set when "Go back" on a question about a draft put this note back in the composer. Such a note
+   * survives one change of ask on the same card, since a newer draft is the usual reason for the
+   * question. It is never sent by itself.
+   */
+  carryNote?: true;
+}
+
+/** The draft with a new composer note. `carry` marks text that Go back put back; clearing the note drops the mark. */
+export function withNote(
+  current: DecisionDraft,
+  note: string,
+  baseQuestionsHash: string | null | undefined,
+  carry = false
+): DecisionDraft {
+  const next: DecisionDraft = { ...current, note };
+  if (baseQuestionsHash !== undefined) next.baseQuestionsHash = baseQuestionsHash;
+  else delete next.baseQuestionsHash;
+  if (carry || (current.carryNote && note.trim() !== '')) next.carryNote = true;
+  else delete next.carryNote;
+  return next;
 }
 
 export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
@@ -815,8 +836,12 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
   try {
     const parsed = JSON.parse(raw) as Partial<DecisionDraft> | null;
     if (!parsed || typeof parsed !== 'object') return emptyDraft(askMessageId);
-    // A draft written against an older ask answers questions that are no longer on the card.
-    if ((parsed.askMessageId ?? null) !== askMessageId) return emptyDraft(askMessageId);
+    // A draft written against an older ask answers questions that are no longer on the card. Only a
+    // note that Go back put back moves to the newer ask, once, without its answers.
+    if ((parsed.askMessageId ?? null) !== askMessageId) {
+      const carried = parsed.carryNote === true && typeof parsed.note === 'string' ? parsed.note : '';
+      return carried.trim() ? { ...emptyDraft(askMessageId), note: carried } : emptyDraft(askMessageId);
+    }
     const rows: Record<string, RowDraft> = {};
     const valid: DecisionChoice[] = ['default', 'approve', 'override', 'hold', 'done'];
     for (const [key, value] of Object.entries(parsed.rows ?? {})) {
@@ -854,6 +879,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       reopened,
       note: typeof parsed.note === 'string' ? parsed.note : '',
       ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
+      ...(parsed.carryNote === true && typeof parsed.note === 'string' && parsed.note.trim() ? { carryNote: true as const } : {}),
     };
   } catch {
     return emptyDraft(askMessageId);

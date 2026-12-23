@@ -1,3 +1,4 @@
+import type { DraftLaterActivity } from '@dusk/shared';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,6 +20,7 @@ import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { LinkedReply } from '@/components/composer/LinkedReply';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
+import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { WhatsAppReplyBox } from '@/components/whatsapp/WhatsAppReplyBox';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
@@ -299,7 +301,9 @@ export function classifyCommsRevisionError(err: unknown): {
 }
 
 export interface CommsRevisionAttemptResult {
-  outcome: 'sent' | 'uncertain' | 'failed' | 'blocked_uncertain' | 'skipped';
+  outcome: 'sent' | 'uncertain' | 'failed' | 'blocked_uncertain' | 'skipped' | 'asked';
+  /** For `asked`: what came after the draft. Nothing was sent. */
+  laterActivity?: DraftLaterActivity;
   clientRequestId?: string;
   uncertainRevision?: UncertainCommsRevision;
   snapshot?: DashboardSnapshot;
@@ -312,6 +316,32 @@ export interface CommsRevisionAttemptResult {
  * - Emits a warning (never definite-failure copy) for uncertain outcomes.
  * - Clears `clientRequestId` only on success or definite pre-dispatch failure (`dispatchFailedBeforeDelivery`).
  */
+/** How a revision was asked when the server answered with a question: a retry keeps its flags and ID. */
+export interface CommsRevisionRetry {
+  allowRetry: true;
+  confirmNotDelivered?: boolean;
+  overrideClientRequestId?: string;
+}
+
+/**
+ * What "Ask for the change anyway" sends: the text in the box now. Only a question that came from
+ * Retry revision, where the box was never the source, falls back to the asked text; otherwise an
+ * empty box sends nothing and the button is off. A retry keeps its retry flags and request ID while
+ * the text is the same, so it is not blocked as uncertain again; edited text is a new request.
+ */
+export function laterRevisionRequest(
+  ask: { note?: string; retry?: CommsRevisionRetry; activity: { messageId: string } },
+  boxNote: string
+): { note: string; opts: { sendAnyway: string; allowRetry?: boolean; confirmNotDelivered?: boolean; overrideClientRequestId?: string } } {
+  const asked = (ask.note ?? '').trim();
+  const note = boxNote.trim() || (ask.retry ? asked : '');
+  const sameRequest = note === asked && ask.retry;
+  return {
+    note,
+    opts: { sendAnyway: ask.activity.messageId, ...(sameRequest ? ask.retry : {}) },
+  };
+}
+
 export async function executeCommsRevisionRequest(args: {
   item: CommsItem;
   note: string;
@@ -319,6 +349,8 @@ export async function executeCommsRevisionRequest(args: {
   allowRetry?: boolean;
   confirmNotDelivered?: boolean;
   overrideClientRequestId?: string;
+  /** After the person answered a question about later activity: the newest later message they saw. */
+  sendAnyway?: string;
   confirmComms?: typeof api.confirmComms;
 }): Promise<CommsRevisionAttemptResult> {
   const text = args.note.trim();
@@ -357,6 +389,7 @@ export async function executeCommsRevisionRequest(args: {
       expectedBodyHash: bodyHash,
       clientRequestId,
       ...(sendConfirmNotDelivered ? { confirmNotDelivered: true } : {}),
+      ...(args.sendAnyway ? { sendAnyway: args.sendAnyway } : {}),
     });
     clearCommsRequestId(storageKey);
     clearUncertainCommsRevision(args.item.workspace, args.item.id);
@@ -364,6 +397,11 @@ export async function executeCommsRevisionRequest(args: {
     toast.success('Revision request sent to thread');
     return { outcome: 'sent', clientRequestId, snapshot: res.snapshot };
   } catch (err) {
+    // A question, not a failure: nothing was sent, and the person decides.
+    if (err instanceof ApiError && err.laterActivity) {
+      clearCommsRequestId(storageKey);
+      return { outcome: 'asked', clientRequestId, laterActivity: err.laterActivity };
+    }
     const classified = classifyCommsRevisionError(err);
     if (classified.definitePreDispatchFailure) {
       clearCommsRequestId(storageKey);
@@ -559,6 +597,15 @@ export function CommsView({
   const [archivingId, setArchivingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [uncertainConfirmId, setUncertainConfirmId] = useState<string | null>(null);
+  /** A question the server asked before sending a draft: something came after it in its thread. */
+  const [laterAsk, setLaterAsk] = useState<{
+    id: string;
+    mode: 'send' | 'revise';
+    activity: DraftLaterActivity;
+    note?: string;
+    retry?: CommsRevisionRetry;
+    target?: { id: string; contact: string; channel: string; workspace: string; bodyHash: string; eventId: string | null; notDelivered?: boolean };
+  } | null>(null);
   const handledJumpNonceRef = useRef<number | null>(null);
 
   // An explicit jump from outside (the command palette) widens the view once, so the target
@@ -872,7 +919,7 @@ export function CommsView({
   const requestRevision = async (
     item: CommsItem,
     note: string,
-    opts?: { allowRetry?: boolean; confirmNotDelivered?: boolean; overrideClientRequestId?: string }
+    opts?: { allowRetry?: boolean; confirmNotDelivered?: boolean; overrideClientRequestId?: string; sendAnyway?: string }
   ) => {
     const text = note.trim();
     if (!text || revising || revisingRef.current) return;
@@ -886,8 +933,26 @@ export function CommsView({
         allowRetry: opts?.allowRetry,
         confirmNotDelivered: opts?.confirmNotDelivered,
         overrideClientRequestId: opts?.overrideClientRequestId,
+        sendAnyway: opts?.sendAnyway,
       });
-      if (result.outcome === 'sent') {
+      if (result.outcome === 'asked' && result.laterActivity) {
+        setLaterAsk({
+          id: item.id,
+          mode: 'revise',
+          activity: result.laterActivity,
+          note: text,
+          ...(opts?.allowRetry
+            ? {
+                retry: {
+                  allowRetry: true as const,
+                  confirmNotDelivered: opts.confirmNotDelivered,
+                  overrideClientRequestId: opts.overrideClientRequestId ?? result.clientRequestId,
+                },
+              }
+            : {}),
+        });
+      } else if (result.outcome === 'sent') {
+        setLaterAsk((prev) => (prev?.id === item.id ? null : prev));
         setUncertainRevision((prev) => (prev?.commsId === item.id ? null : prev));
         if (result.snapshot) onSnapshot(result.snapshot);
         setRevisionNoteState('');
@@ -904,6 +969,59 @@ export function CommsView({
       setRevising(false);
     }
   };
+
+  /**
+   * Tells T3 the operator sent a draft. When something came after the draft in its thread, the server
+   * asks first and nothing is sent: the question shows above the slider, and I sent this one repeats the
+   * request naming the newest later message the operator saw.
+   */
+  const confirmDraftSent = async (
+    target: { id: string; contact: string; channel: string; workspace: string; bodyHash: string; eventId: string | null; notDelivered?: boolean },
+    sendAnyway?: string
+  ) => {
+    setConfirmingId(target.id);
+    const storageKey = `ci.commsConfirm.${target.id}.${target.bodyHash}`;
+    const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
+    try {
+      const res = await api.confirmComms(target.id, 'approved_sent', undefined, {
+        expectedBodyHash: target.bodyHash,
+        expectedEventId: target.eventId,
+        expectedContact: target.contact,
+        expectedChannel: target.channel,
+        clientRequestId,
+        ...(target.notDelivered ? { confirmNotDelivered: true } : {}),
+        ...(sendAnyway ? { sendAnyway } : {}),
+      });
+      clearCommsRequestId(storageKey);
+      clearUncertainCommsRevision(target.workspace, target.id);
+      setUncertainRevision((prev) => (prev?.commsId === target.id ? null : prev));
+      setUncertainConfirmId(null);
+      setLaterAsk((prev) => (prev?.id === target.id ? null : prev));
+      if (draftStorageKey) clearScopedDraft(draftStorageKey);
+      if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
+      onSnapshot(res.snapshot);
+      toast.success(`Marked sent for ${target.contact}`);
+    } catch (err) {
+      if (err instanceof ApiError && err.laterActivity) {
+        setLaterAsk({ id: target.id, mode: 'send', activity: err.laterActivity, target });
+      }
+      if (err instanceof ApiError && err.uncertainConfirmation) {
+        setUncertainConfirmId(target.id);
+      }
+      if (
+        err instanceof ApiError &&
+        (err.dispatchFailedBeforeDelivery ||
+          (err.status >= 400 && err.status < 500 && err.status !== 409))
+      ) {
+        clearCommsRequestId(storageKey);
+      }
+      throw err;
+    } finally {
+      setConfirmingId((cur) => (cur === target.id ? null : cur));
+    }
+  };
+
+  const activeLaterAsk = active && laterAsk?.id === active.id ? laterAsk : null;
 
   const empty = query.trim() || channelFilter !== 'all' ? EMPTY_COPY.all : EMPTY_COPY[tab];
 
@@ -1198,33 +1316,20 @@ export function CommsView({
                             variant="secondary"
                             loading={confirmingId === active.id}
                             disabled={confirmingId === active.id}
-                            onClick={async () => {
+                            onClick={() => {
                               if (confirmingId === active.id) return;
-                              setConfirmingId(active.id);
-                              const storageKey = `ci.commsConfirm.${active.id}.${activeBodyHash}`;
-                              const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
-                              try {
-                                const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
-                                  expectedBodyHash: activeBodyHash,
-                                  expectedEventId: active.sourceMessageId ?? null,
-                                  expectedContact: active.contact,
-                                  expectedChannel: active.channel,
-                                  clientRequestId,
-                                  confirmNotDelivered: true,
-                                });
-                                clearCommsRequestId(storageKey);
-                                clearUncertainCommsRevision(active.workspace, active.id);
-                                setUncertainRevision((prev) => (prev?.commsId === active.id ? null : prev));
-                                setUncertainConfirmId(null);
-                                if (draftStorageKey) clearScopedDraft(draftStorageKey);
-                                if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
-                                onSnapshot(res.snapshot);
-                                toast.success(`Marked sent for ${active.contact}`);
-                              } catch (err) {
+                              confirmDraftSent({
+                                id: active.id,
+                                contact: active.contact,
+                                channel: active.channel,
+                                workspace: active.workspace,
+                                bodyHash: activeBodyHash,
+                                eventId: active.sourceMessageId ?? null,
+                                notDelivered: true,
+                              }).catch((err: unknown) => {
+                                if (err instanceof ApiError && err.laterActivity) return;
                                 toast.error('Not confirmed', { description: (err as Error).message });
-                              } finally {
-                                setConfirmingId((cur) => (cur === active.id ? null : cur));
-                              }
+                              });
                             }}
                           >
                             Retry T3 confirmation
@@ -1232,8 +1337,32 @@ export function CommsView({
                         </div>
                       </div>
                     )}
+                    {activeLaterAsk && (
+                      <LaterActivityNotice
+                        activity={activeLaterAsk.activity}
+                        mode={activeLaterAsk.mode}
+                        busy={activeLaterAsk.mode === 'send' ? confirmingId === active.id : revising}
+                        sendDisabled={
+                          activeLaterAsk.mode === 'revise' && !laterRevisionRequest(activeLaterAsk, revisionNote).note
+                        }
+                        onDontSend={() => setLaterAsk(null)}
+                        onSendAnyway={() => {
+                          const ask = activeLaterAsk;
+                          if (ask.mode === 'revise') {
+                            const next = laterRevisionRequest(ask, revisionNote);
+                            void requestRevision(active, next.note, next.opts);
+                          } else if (ask.target) {
+                            confirmDraftSent(ask.target, ask.activity.messageId).catch((err: unknown) => {
+                              if (err instanceof ApiError && err.laterActivity) return;
+                              toast.error('Not confirmed', { description: (err as Error).message });
+                            });
+                          }
+                        }}
+                      />
+                    )}
                     <DraftConfirmBar
                       key={activeDraftConfirmKey}
+                      isQuietError={(error) => error instanceof ApiError && Boolean(error.laterActivity)}
                       confirmKey={activeDraftConfirmKey}
                       onInteractionStart={pinActiveSelection}
                       channel={active.channel}
@@ -1262,40 +1391,14 @@ export function CommsView({
                           );
                         }
                         if (confirmingId === targetId) return;
-                        setConfirmingId(targetId);
-                        const storageKey = `ci.commsConfirm.${targetId}.${targetBodyHash}`;
-                        const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
-                        try {
-                          const res = await api.confirmComms(targetId, 'approved_sent', undefined, {
-                            expectedBodyHash: targetBodyHash,
-                            expectedEventId: targetEventId,
-                            expectedContact: targetContact,
-                            expectedChannel: targetChannel,
-                            clientRequestId,
-                          });
-                          clearCommsRequestId(storageKey);
-                          clearUncertainCommsRevision(targetWorkspace, targetId);
-                          setUncertainRevision((prev) => (prev?.commsId === targetId ? null : prev));
-                          setUncertainConfirmId(null);
-                          if (draftStorageKey) clearScopedDraft(draftStorageKey);
-                          if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
-                          onSnapshot(res.snapshot);
-                          toast.success(`Marked sent for ${targetContact}`);
-                        } catch (err) {
-                          if (err instanceof ApiError && err.uncertainConfirmation) {
-                            setUncertainConfirmId(targetId);
-                          }
-                          if (
-                            err instanceof ApiError &&
-                            (err.dispatchFailedBeforeDelivery ||
-                              (err.status >= 400 && err.status < 500 && err.status !== 409))
-                          ) {
-                            clearCommsRequestId(storageKey);
-                          }
-                          throw err;
-                        } finally {
-                          setConfirmingId((cur) => (cur === targetId ? null : cur));
-                        }
+                        await confirmDraftSent({
+                          id: targetId,
+                          contact: targetContact,
+                          channel: targetChannel,
+                          workspace: targetWorkspace,
+                          bodyHash: targetBodyHash,
+                          eventId: targetEventId,
+                        });
                       }}
                     />
                     {activeUncertainRevision && (
@@ -1352,7 +1455,8 @@ export function CommsView({
                     )}
                     {active.threadId && (
                       <InputMessage
-                        key={activeDraftConfirmKey}
+                        // Its own key: sharing the confirm bar's key left a copy of the bar behind on each update.
+                        key={`revision:${activeDraftConfirmKey}`}
                         data-revision-composer
                         value={revisionNote}
                         onValueChange={setRevisionNote}

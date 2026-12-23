@@ -3,13 +3,14 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { needsReplyContext } from '@dusk/shared';
+import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { useOnlineStatus } from '@/components/composer/ComposerEdgeBanners';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
+import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
 import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
@@ -902,6 +903,14 @@ export function CardDetail({
 
   const [uncertainConfirmKey, setUncertainConfirmKey] = useState<string | null>(null);
   const [retryingUncertainConfirm, setRetryingUncertainConfirm] = useState(false);
+  /** A question the server asked before confirming the draft: something came after it in its thread. */
+  const [laterAsk, setLaterAsk] = useState<{
+    cardId: string;
+    confirmKey: string;
+    activity: DraftLaterActivity;
+    notDelivered: boolean;
+  } | null>(null);
+  const [sendingAnyway, setSendingAnyway] = useState(false);
 
   const confirmDraftSent = async (
     confirmNotDelivered = false,
@@ -909,7 +918,8 @@ export function CardDetail({
     expectedDraftBody = serverDraftBody,
     expectedDraftId: string | null = draftId,
     expectedDraftContact: string | null = draftMetaContact,
-    expectedDraftChannel: string | null = draftMetaChannel
+    expectedDraftChannel: string | null = draftMetaChannel,
+    sendAnyway?: string
   ) => {
     const liveIdentity = cardDraftIdentityRef.current;
     if (
@@ -948,6 +958,7 @@ export function CardDetail({
         confirmSent: true,
         confirmNotDelivered,
         clientRequestId,
+        ...(sendAnyway ? { sendAnyway } : {}),
       });
       try {
         window.sessionStorage.removeItem(storageKey);
@@ -955,10 +966,19 @@ export function CardDetail({
         // ignore
       }
       setUncertainConfirmKey(null);
+      setLaterAsk(null);
       clearScopedDraft(draftStorageKey);
       onSnapshot(res.snapshot);
       cardToast.success('Marked sent and notified thread', toastLink);
     } catch (err) {
+      if (err instanceof ApiError && err.laterActivity) {
+        setLaterAsk({
+          cardId: card.id,
+          confirmKey: expectedConfirmKey,
+          activity: err.laterActivity,
+          notDelivered: confirmNotDelivered,
+        });
+      }
       if (err instanceof ApiError && err.uncertainConfirmation) {
         setUncertainConfirmKey(storageKey);
       }
@@ -976,6 +996,10 @@ export function CardDetail({
       throw err;
     }
   };
+
+  const confirmLaterAsk =
+    laterAsk && laterAsk.cardId === card.id && laterAsk.confirmKey === cardDraftConfirmKey ? laterAsk : null;
+  const laterQueueItem = messageQueue.items.find((item) => item.delivery === 'failed' && item.laterActivity);
 
   // ── Tracker triage rows ride under the ask ──
   const linkedTrackers: TrackerItem[] = useMemo(() => {
@@ -1612,6 +1636,7 @@ export function CardDetail({
                     try {
                       await confirmDraftSent(true);
                     } catch (err) {
+                      if (err instanceof ApiError && err.laterActivity) return;
                       cardToast.error('Not confirmed', { ...toastLink, description: (err as Error).message });
                     } finally {
                       setRetryingUncertainConfirm(false);
@@ -1623,10 +1648,70 @@ export function CardDetail({
               </div>
             </div>
           )}
+          {reply.laterAsk && !laterQueueItem && (
+            <div className="shrink-0">
+              <LaterActivityNotice
+                activity={reply.laterAsk.activity}
+                mode="revise"
+                busy={reply.sending}
+                onSendAnyway={() => void reply.answerLaterAsk()}
+                onDontSend={reply.dismissLaterAsk}
+              />
+            </div>
+          )}
+          {laterQueueItem?.laterActivity && (
+            <div className="shrink-0">
+              <LaterActivityNotice
+                activity={laterQueueItem.laterActivity}
+                mode="revise"
+                onSendAnyway={() =>
+                  messageQueue.retryItem(laterQueueItem.id, { sendAnyway: laterQueueItem.laterActivity!.messageId })
+                }
+                onDontSend={() => {
+                  // Nothing was sent. Put the typed text back in an empty composer so it is not lost,
+                  // also when the next sync moves the card to the newer draft's ask.
+                  if (!reply.hasNote && laterQueueItem.text.trim()) reply.setNote(laterQueueItem.text, { carry: true });
+                  messageQueue.cancelQueued(laterQueueItem.id);
+                }}
+              />
+            </div>
+          )}
+          {open && isDraftCard && confirmLaterAsk && (
+            <div className="shrink-0">
+              <LaterActivityNotice
+                activity={confirmLaterAsk.activity}
+                mode="send"
+                busy={sendingAnyway}
+                onDontSend={() => setLaterAsk(null)}
+                onSendAnyway={async () => {
+                  if (sendingAnyway) return;
+                  setSendingAnyway(true);
+                  try {
+                    await confirmDraftSent(
+                      confirmLaterAsk.notDelivered,
+                      cardDraftConfirmKey,
+                      serverDraftBody,
+                      draftId,
+                      draftMetaContact,
+                      draftMetaChannel,
+                      confirmLaterAsk.activity.messageId
+                    );
+                  } catch (err) {
+                    if (!(err instanceof ApiError && err.laterActivity)) {
+                      cardToast.error('Not confirmed', { ...toastLink, description: (err as Error).message });
+                    }
+                  } finally {
+                    setSendingAnyway(false);
+                  }
+                }}
+              />
+            </div>
+          )}
           {open && isDraftCard && (
             <div className="shrink-0">
               <DraftConfirmBar
                 key={cardDraftConfirmKey}
+                isQuietError={(error) => error instanceof ApiError && Boolean(error.laterActivity)}
                 confirmKey={cardDraftConfirmKey}
                 channel={draftChannel}
                 contact={draftContact}
@@ -1641,7 +1726,7 @@ export function CardDetail({
                     draftMetaChannel
                   )
                 }
-                disabled={reply.sending || retryingUncertainConfirm}
+                disabled={reply.sending || retryingUncertainConfirm || sendingAnyway}
               />
             </div>
           )}

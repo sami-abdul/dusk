@@ -17,6 +17,8 @@ export interface DraftConfirmBarProps {
   onInteractionStart?: () => void;
   /** Runs after the operator slid to confirm they sent the message themselves. */
   onConfirm: () => Promise<void> | void;
+  /** An error the caller shows itself, such as a question about later activity: no toast for it. */
+  isQuietError?: (error: unknown) => boolean;
   disabled?: boolean;
   className?: string;
 }
@@ -32,6 +34,7 @@ export function DraftConfirmBar({
   confirmKey,
   onInteractionStart,
   onConfirm,
+  isQuietError,
   disabled = false,
   className,
 }: DraftConfirmBarProps) {
@@ -90,11 +93,12 @@ export function DraftConfirmBar({
             onConfirm={async () => {
               await onConfirm();
             }}
-            onConfirmError={(error) =>
+            onConfirmError={(error) => {
+              if (isQuietError?.(error)) return;
               toast.error('Not confirmed', {
                 description: error instanceof Error && error.message ? error.message : 'Try again in a moment.',
-              })
-            }
+              });
+            }}
           >
             Slide after sending
           </GlassSlideToConfirm>

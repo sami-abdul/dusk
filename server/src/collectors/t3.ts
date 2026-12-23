@@ -2958,35 +2958,165 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
 }
 
+const sameContact = (a: string, b: string) =>
+  a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+const sameChannel = (a: string, b: string) =>
+  normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
+
+/** A message's text as the collector reads it: a very long one keeps its start and its end. */
+function asCollectedText(text: string): string {
+  const chars = Array.from(text);
+  if (chars.length <= 24000) return text;
+  return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;
+}
+
 /**
- * Whether a draft's source message is gone from its thread, or a person's reply or a newer draft came
- * after it, the two things that retire a draft when its thread is scanned. Read by ID for a thread the
- * last pass did not scan. Status and closing messages after a draft leave it standing. Null when it
- * cannot be read.
+ * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or
+ * through its run. A rollback in T3 marks the run `rolled_back` and keeps its messages. A message can
+ * name its run itself, or only through its turn item or the run that it started.
  */
-export async function t3DraftSourceSuperseded(
+export const liveMessageSql = (m: string) => `(COALESCE(json_extract(${m}.payload_json, '$.deletedAt'), '') = ''
+  AND COALESCE(json_extract(${m}.payload_json, '$.cancelledAt'), '') = ''
+  AND COALESCE(json_extract(${m}.payload_json, '$.canceledAt'), '') = ''
+  AND lower(trim(COALESCE(json_extract(${m}.payload_json, '$.status'), ''))) NOT IN ('deleted', 'rolled_back', 'cancelled', 'canceled')
+  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+    WHERE r.run_id = ${m}.run_id AND r.status = 'rolled_back')
+  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+    LEFT JOIN orchestration_v2_projection_runs ir ON ir.run_id = i.run_id
+    WHERE i.thread_id = ${m}.thread_id AND json_extract(i.payload_json, '$.messageId') = ${m}.message_id
+    AND (i.status IN ('rolled_back', 'cancelled', 'canceled') OR ir.status = 'rolled_back'))
+  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs ur
+    WHERE ur.thread_id = ${m}.thread_id AND json_extract(ur.payload_json, '$.userMessageId') = ${m}.message_id
+    AND ur.status = 'rolled_back'))`;
+
+/** What came after a draft that the person should see before it is sent. */
+export interface DraftLaterActivity {
+  /** `user`: the operator wrote in the thread; `draft`: a newer draft for the same person and channel; `done`: the agent finished. */
+  reason: 'user' | 'draft' | 'done';
+  messageId: string;
+  /** A short plain excerpt: the user's words, or the newer draft's first line. Null for `done`. */
+  excerpt: string | null;
+  at: string | null;
+  /** For `draft`: the person and channel the newer draft is for, as the draft names them. */
+  contact?: string;
+  channel?: string;
+}
+
+export type DraftCheck =
+  | { verdict: 'send' }
+  | { verdict: 'refuse' }
+  | { verdict: 'unreadable' }
+  | { verdict: 'ask'; later: DraftLaterActivity };
+
+/**
+ * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
+ * when the list is full and none of it matches, an older row might, so the check asks.
+ */
+const LATER_CANDIDATES = 100;
+const EXCERPT_CHARS = 160;
+
+function excerptOf(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const chars = Array.from(flat);
+  return chars.length <= EXCERPT_CHARS ? flat : `${chars.slice(0, EXCERPT_CHARS - 1).join('')}\u2026`;
+}
+
+/**
+ * The check right before a draft goes to T3, read by ID. It refuses only on facts: the source message
+ * is missing, deleted or rolled back, its thread is archived or deleted, or the source no longer holds
+ * this draft word for word. It asks when something came after the draft that might matter: a live
+ * message from the user that this server did not write (`ownMessageIds`), a newer draft for the same
+ * person and channel, or a DONE from the agent. It names the newest such message. Otherwise it sends.
+ * Anything T3 cannot answer is 'unreadable'. Nothing is kept, so every try reads again.
+ */
+export async function t3DraftCheck(
   config: RuntimeConfig,
-  threadId: string,
-  messageId: string
-): Promise<boolean | null> {
-  const message = sqlId(messageId);
-  if (!isValidThreadId(threadId) || !message) return null;
+  draft: { threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string | null },
+  ownMessageIds: readonly string[] = []
+): Promise<DraftCheck> {
+  const { threadId, sourceMessageId } = draft;
+  if (!sourceMessageId) return { verdict: 'refuse' };
+  const message = sqlId(sourceMessageId);
+  if (!isValidThreadId(threadId) || !message) return { verdict: 'unreadable' };
   const thread = threadId.replace(/'/g, "''");
-  const { rows, error } = await runT3Sql<{ present: number; newer: number }>(
+  // Own messages the list cannot hold are left out, so they count as the user's: the check then asks.
+  const own = watchedIdList(ownMessageIds);
+  const after = `(SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
+      WHERE message_id = ${message} AND thread_id = '${thread}')`;
+  const later = (kind: string, where: string, limit: number) => `SELECT * FROM (SELECT '${kind}' AS kind, m.message_id AS id,
+      json_extract(m.payload_json, '$.text') AS text, m.created_at AS at, m.rowid AS row, NULL AS live
+    FROM orchestration_v2_projection_messages m, ${after} s
+    WHERE m.thread_id = '${thread}' AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
+    AND ${liveMessageSql('m')} AND ${where}
+    ORDER BY m.created_at DESC, m.rowid DESC LIMIT ${limit})`;
+  type Row = { kind: string; id: string | null; text: string | null; at: string | null; row: number | null; live: number | string | null };
+  // The first row always comes back, so an empty answer is a failed read, not a missing source.
+  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<Row>(
     config,
-    `SELECT
-      (SELECT COUNT(*) FROM orchestration_v2_projection_messages
-        WHERE message_id = ${message} AND thread_id = '${thread}') AS present,
-      (SELECT COUNT(*) FROM orchestration_v2_projection_messages m,
-        (SELECT created_at AS at, rowid AS row FROM orchestration_v2_projection_messages
-          WHERE message_id = ${message}) s
-        WHERE m.thread_id = '${thread}'
-        AND (m.created_at > s.at OR (m.created_at = s.at AND m.rowid > s.row))
-        AND (m.role = 'user' OR m.payload_json GLOB '*Draft for*')) AS newer`,
-    1
-  );
-  if (error || rows.length !== 1) return null;
-  return Number(rows[0].present) === 0 || Number(rows[0].newer) > 0;
+    `SELECT 'source' AS kind, NULL AS id, src.text, src.at, src.row, src.live
+      FROM (SELECT 1) LEFT JOIN (SELECT json_extract(m.payload_json, '$.text') AS text, m.created_at AS at, m.rowid AS row,
+          (${liveMessageSql('m')} AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t
+            WHERE t.thread_id = m.thread_id AND t.archived_at IS NULL AND t.deleted_at IS NULL)) AS live
+        FROM orchestration_v2_projection_messages m
+        WHERE m.message_id = ${message} AND m.thread_id = '${thread}') src ON 1
+      UNION ALL ${later('user', `m.role = 'user'${own ? ` AND m.message_id NOT IN (${own})` : ''}`, 1)}
+      UNION ALL ${later('draft', `m.role = 'assistant' AND m.payload_json GLOB '*Draft for*'`, LATER_CANDIDATES + 1)}
+      UNION ALL ${later('done', `m.role = 'assistant' AND m.payload_json GLOB '*DONE*'`, LATER_CANDIDATES + 1)}`,
+    1 + 1 + 2 * (LATER_CANDIDATES + 1)
+  ));
+  const source = rows.find((r) => r.kind === 'source');
+  if (error || !source) return { verdict: 'unreadable' };
+  const rest = rows.filter((r) => r !== source);
+  if (Number(source.live) !== 1) return { verdict: 'refuse' };
+  // The source must still hold this draft word for word: T3 can edit a message in place. The inbox
+  // filed it from the text as the collector reads it, which shortens a very long message.
+  const forThem = (d: { contact: string; channel: string }) =>
+    sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel);
+  const body = String(draft.fullText ?? '').trim();
+  const holds = (text: string) => extractDraftBlocks(text).some((d) => forThem(d) && d.body === body);
+  const sourceText = String(source.text ?? '');
+  if (!holds(asCollectedText(sourceText)) && !holds(sourceText)) return { verdict: 'refuse' };
+
+  const found: (DraftLaterActivity & { row: number })[] = [];
+  const pick = (kind: string) => rest.filter((r) => r.kind === kind && r.id);
+  const user = pick('user')[0];
+  if (user) {
+    found.push({ reason: 'user', messageId: user.id!, excerpt: excerptOf(String(user.text ?? '')), at: user.at, row: Number(user.row) });
+  }
+  // The SQL only finds rows that mention a draft; the contact and channel are matched here, the way
+  // the collector reads them, since SQLite's lower() and a plain search miss names outside ASCII.
+  const draftRows = pick('draft');
+  const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
+  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) =>
+    extractDraftBlocks(asCollectedText(String(r.text ?? ''))).some(forThem));
+  if (newerDraft) {
+    const newer = extractDraftBlocks(asCollectedText(String(newerDraft.text ?? ''))).find(forThem)!;
+    found.push({
+      reason: 'draft', messageId: newerDraft.id!, excerpt: firstLine(newer.body),
+      at: newerDraft.at, row: Number(newerDraft.row), contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
+    });
+  } else if (draftRows.length > LATER_CANDIDATES) {
+    // More later drafts than one read holds, none of them for this person and channel: an older one
+    // might be. Ask about the newest rather than send.
+    const r = draftRows[0];
+    const shown = extractDraftBlocks(asCollectedText(String(r.text ?? '')))[0];
+    found.push({
+      reason: 'draft', messageId: r.id!, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: Number(r.row),
+      ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
+    });
+  }
+  const doneRows = pick('done');
+  const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
+    parseClosingBlock(asCollectedText(String(r.text ?? '')), r.at ?? undefined)?.state === 'DONE');
+  // As above: a full list with no DONE in it asks about its newest row.
+  const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
+  if (doneRow) found.push({ reason: 'done', messageId: doneRow.id!, excerpt: null, at: doneRow.at, row: Number(doneRow.row) });
+  if (found.length === 0) return { verdict: 'send' };
+  const newest = found.reduce((a, b) =>
+    String(b.at ?? '') > String(a.at ?? '') || (String(b.at ?? '') === String(a.at ?? '') && b.row > a.row) ? b : a);
+  const laterActivity: DraftLaterActivity = { ...newest };
+  delete (laterActivity as Partial<typeof newest>).row;
+  return { verdict: 'ask', later: laterActivity };
 }
 
 /**

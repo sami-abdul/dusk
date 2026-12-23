@@ -120,7 +120,20 @@ if (args[0] === 'sql') {
   if (rows.length === 0) process.exitCode = 1;
 } else {
   fs.appendFileSync(file('cli-calls.log'), JSON.stringify(args) + '\\n');
-  process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
+  let messageId = 'msg-cli';
+  // A send lands in the thread as T3 writes it: a user message with an ID in T3's shape.
+  if (args[0] === 'thread' && args[1] === 'send') {
+    const threadId = args[args.length - 2];
+    const text = fs.readFileSync(0, 'utf8');
+    messageId = 'native-item:msg_cli-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '%3Atext%3A0' + '%3Ap'.repeat(20);
+    const at = new Date().toISOString();
+    const { DatabaseSync } = require('node:sqlite');
+    const w = new DatabaseSync(file('statev2.sqlite'));
+    w.prepare('INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json) VALUES (?, ?, NULL, \\'user\\', 0, ?, ?, ?)')
+      .run(messageId, threadId, at, at, JSON.stringify({ createdBy: 'user', text }));
+    w.close();
+  }
+  process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId }));
 }
 `;
 
@@ -397,13 +410,388 @@ async function draftServer() {
   return drafts[0];
 }
 
-/** Confirms twice: the second is the retry a person makes after a refusal. */
+type Answer = { statusCode: number; json: () => { code?: string; laterActivity?: { reason: string; messageId: string; excerpt: string | null; at: string | null; contact?: string; channel?: string } } };
+
+/** Confirms twice: the second is the retry a person makes after a refusal. A refusal asks nothing. */
 async function expectRefusedTwice(id: string) {
   const first = await confirm(id);
   const retry = await confirm(id);
   expect([first.statusCode, retry.statusCode]).toEqual([409, 409]);
+  expect([first.json().code, retry.json().code]).toEqual([undefined, undefined]);
   expect(sends()).toEqual([]);
 }
+
+/** The question a send gets when something came after the draft. Nothing is sent. */
+function expectAsked(res: Answer, reason: 'user' | 'draft' | 'done') {
+  expect(res.statusCode).toBe(409);
+  const body = res.json();
+  expect(body.code).toBe('later_activity');
+  expect(body.laterActivity?.reason).toBe(reason);
+  return body.laterActivity!;
+}
+
+/** Asks on the first try and on a plain retry, sends nothing, and returns what it asked about. */
+async function expectAskedTwice(id: string, reason: 'user' | 'draft' | 'done') {
+  const first = expectAsked(await confirm(id), reason);
+  expectAsked(await confirm(id), reason);
+  expect(sends()).toEqual([]);
+  return first;
+}
+
+const sendAnyway = (id: string, messageId: string) =>
+  post(`/api/comms/${encodeURIComponent(id)}/confirm`, { action: 'approved_sent', sendAnyway: messageId });
+
+/** Moves everything in the draft's thread 16 days back, past the window the full read scans. */
+function ageDraftThread(ids: string[]) {
+  const old = (ms: number) => new Date(Date.now() - 16 * 24 * 3600 * 1000 + ms).toISOString();
+  ['m-run-user', ...ids].forEach((id, i) => {
+    projection.prepare(`UPDATE orchestration_v2_projection_messages SET created_at = ?, updated_at = ? WHERE message_id = ?`).run(old(i * 1000), old(i * 1000), shaped(id));
+  });
+  projection.prepare(`UPDATE orchestration_v2_projection_turn_items SET updated_at = ? WHERE thread_id = 'th-run'`).run(old(5000));
+  projection.prepare(`UPDATE orchestration_v2_projection_runs SET requested_at = ? WHERE run_id = 'run-1'`).run(old(0));
+  seedThread('th-run', 'Alpha Running', old(5000));
+  bumpDbMtime(9000);
+}
+
+const later = () => new Date(Date.now() + 1000).toISOString();
+
+describe('a draft is refused only on facts', { timeout: 60_000 }, () => {
+  it('refuses a draft whose source message was deleted, also on a retry', async () => {
+    const draft = await draftServer();
+    projection.prepare(`DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?`).run(shaped('m-d1'));
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('ti-m-d1'));
+    bumpDbMtime(9000);
+    await server!.sync.syncT3Fast();
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('refuses a draft whose run was rolled back while its messages stay', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    setStatus('runs', 'run-1', 'rolled_back');
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('refuses a draft edited in T3 in place, with no new message or time, in a thread past the scan window', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    ageDraftThread(['m-d1']);
+    projection
+      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?`)
+      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE.replace('first version', 'edited version'), runId: 'run-1' }), shaped('m-d1'));
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('refuses a draft whose source message T3 marked deleted, also on a retry', async () => {
+    const draft = await draftServer();
+    projection
+      .prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?`)
+      .run(JSON.stringify({ createdBy: 'agent', text: DRAFT_ONE, runId: 'run-1', deletedAt: new Date().toISOString() }), shaped('m-d1'));
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('refuses a draft in an archived thread', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    projection.prepare(`UPDATE orchestration_v2_projection_threads SET archived_at = ? WHERE thread_id = 'th-run'`).run(new Date().toISOString());
+    bumpDbMtime(9000);
+    await expectRefusedTwice(draft.id);
+  });
+
+  it('refuses a revision for a draft a sync archived', async () => {
+    const draft = await draftServer();
+    publish('m-d2', DRAFT_TWO, t2);
+    bumpDbMtime(9000);
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCommsById(draft.id)?.state).toBe('archived');
+    const res = await post(`/api/comms/${encodeURIComponent(draft.id)}/action`, {
+      action: 'request_revision',
+      revisionNote: 'Shorter, please.',
+    });
+    expect(res.statusCode).toBe(409);
+    expect(sends()).toEqual([]);
+  });
+});
+
+describe('a draft asks when something came after it', { timeout: 60_000 }, () => {
+  it('asks about a later message from the user, with its words and time', async () => {
+    const draft = await draftServer();
+    const at = later();
+    seedMessage('m-discard', 'th-run', 'user', 'Discard that draft, do not send it.', at, 'run-1');
+    bumpDbMtime(9000);
+    const asked = await expectAskedTwice(draft.id, 'user');
+    expect(asked.excerpt).toBe('Discard that draft, do not send it.');
+    expect(asked.at).toBe(at);
+    expect(asked.messageId).toBe(shaped('m-discard'));
+  });
+
+  it('never sends a draft replaced while the read before the send was out', async () => {
+    const draft = await draftServer();
+    busyThreadWrite();
+    fs.writeFileSync(
+      file('inject.json'),
+      JSON.stringify({
+        match: 'SELECT title FROM orchestration_v2_projection_threads WHERE thread_id',
+        stmts: [
+          [
+            `INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+             VALUES (?, 'th-run', 'run-1', 'assistant', 0, ?, ?, ?)`,
+            [shaped('m-d2'), t2, t2, JSON.stringify({ createdBy: 'agent', text: DRAFT_TWO, runId: 'run-1' })],
+          ],
+        ],
+      })
+    );
+    const res = await confirm(draft.id);
+    expect(fs.existsSync(file('inject.json'))).toBe(false);
+    const asked = expectAsked(res, 'draft');
+    expect(asked.excerpt).toBe('Hello Alex, the second version of the note.');
+    expect([asked.contact, asked.channel]).toEqual(['Alex', 'Email']);
+    expect(sends()).toEqual([]);
+  });
+
+  it('asks about a newer draft in a thread older than the scan window, on every try', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    publish('m-d2', DRAFT_TWO, t2);
+    ageDraftThread(['m-d1', 'm-d2']);
+    const tries = [await confirm(draft.id), await confirm(draft.id), await confirm(draft.id)];
+    for (const res of tries) expectAsked(res, 'draft');
+    expect(sends()).toEqual([]);
+  });
+
+  it('asks about a DONE in a thread older than the scan window', async () => {
+    const draft = await draftServer();
+    await freezeFingerprint();
+    seedMessage('m-done', 'th-run', 'assistant', 'Sent the note myself.\n\nDONE', t2, 'run-1');
+    ageDraftThread(['m-d1', 'm-done']);
+    const asked = await expectAskedTwice(draft.id, 'done');
+    expect(asked.excerpt).toBeNull();
+  });
+
+  it('sends on the first I sent this one', async () => {
+    const draft = await draftServer();
+    seedMessage('m-question', 'th-run', 'user', 'Can you check the venue hours?', later(), 'run-1');
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'user');
+    const res = await sendAnyway(draft.id, asked.messageId);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('asks again when something newer arrived before I sent this one', async () => {
+    const draft = await draftServer();
+    seedMessage('m-question', 'th-run', 'user', 'Can you check the venue hours?', later(), 'run-1');
+    bumpDbMtime(9000);
+    const first = expectAsked(await confirm(draft.id), 'user');
+    seedMessage('m-question-2', 'th-run', 'user', 'Also hold the second paragraph.', new Date(Date.now() + 2000).toISOString(), 'run-1');
+    bumpDbMtime(10000);
+    const second = expectAsked(await sendAnyway(draft.id, first.messageId), 'user');
+    expect(second.messageId).toBe(shaped('m-question-2'));
+    expect(sends()).toEqual([]);
+    const res = await sendAnyway(draft.id, second.messageId);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('asks before a revision request, which Ask for the change anyway then sends', async () => {
+    const draft = await draftServer();
+    seedMessage('m-question', 'th-run', 'user', 'Wait, which venue?', later(), 'run-1');
+    bumpDbMtime(9000);
+    const revise = (extra: Record<string, unknown> = {}) => post(`/api/comms/${encodeURIComponent(draft.id)}/action`, {
+      action: 'request_revision', revisionNote: 'Shorter, please.', ...extra,
+    });
+    const asked = expectAsked(await revise(), 'user');
+    expect(sends()).toEqual([]);
+    expect((await revise({ sendAnyway: asked.messageId })).statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('sends a current draft in a busy thread with a later draft for someone else', async () => {
+    const draft = await draftServer();
+    for (let i = 0; i < 5; i += 1) busyThreadWrite();
+    publish('m-other', DRAFT_OTHER, t2);
+    seedMessage('m-progress', 'th-run', 'assistant', 'Still checking the venue list.', later(), 'run-1');
+    bumpDbMtime(12000);
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+});
+
+describe('the cases the second review blocked on', { timeout: 60_000 }, () => {
+  const draftFor = (contact: string, channel: string, body: string, ask: string) =>
+    `**Draft for ${contact}, ${channel}**\n\n${body}\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: Hold it`;
+
+  it('asks about a scoped "Any updates?" followed by a DONE', async () => {
+    const draft = await draftServer();
+    seedMessage('m-ping', 'th-run', 'user', '[Re: Pick cache backend] Any updates?', later(), 'run-1');
+    seedMessage('m-done', 'th-run', 'assistant', 'Checked the cache.\n\nDONE', new Date(Date.now() + 2000).toISOString(), 'run-1');
+    bumpDbMtime(9000);
+    await expectAskedTwice(draft.id, 'done');
+  });
+
+  it('sends the Email draft after the WhatsApp draft for the same person was confirmed from the Inbox', async () => {
+    seedOpenAsks();
+    publish('m-wa', draftFor('Alex', 'WhatsApp', 'Hello Alex, a short note by message.', 'Approve the message'), t1);
+    publish('m-em', draftFor('Alex', 'Email', 'Hello Alex, the longer note by mail.', 'Approve the mail'), t2);
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.kind === 'outbound_draft' && c.metadata.draftChannel === 'WhatsApp');
+    expect(card).toBeDefined();
+    const inbox = await post(`/api/cards/${encodeURIComponent(card!.id)}/reply`, { message: 'Confirmed sent.', confirmSent: true });
+    expect(inbox.statusCode).toBe(200);
+    bumpDbMtime(9000);
+    const email = pendingDrafts().find((d) => d.channel === 'Email')!;
+    const res = await confirm(email.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('sends a draft after a default was taken on another card in the same thread', async () => {
+    seedThread('th-ask', 'Alpha Decision', t1);
+    seedMessage('m-d1', 'th-ask', 'assistant', DRAFT_ONE, t0);
+    seedMessage('m-ask', 'th-ask', 'assistant', ASK, t1);
+    await startServer();
+    const ask = server!.store.listCards('open').find((c) => c.threadId === 'th-ask' && c.kind !== 'outbound_draft');
+    expect(ask).toBeDefined();
+    const taken = await post(`/api/cards/${encodeURIComponent(ask!.id)}/take-default`, {});
+    expect(taken.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+    bumpDbMtime(9000);
+    const draft = pendingDrafts().find((d) => d.threadId === 'th-ask')!;
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('asks once about a separate Email draft that mentions updated venue hours, and I sent this one sends', async () => {
+    const draft = await draftServer();
+    publish('m-venue', draftFor('Alex', 'Email', 'Hello Alex, here are the updated venue hours.', 'Approve the venue note'), later());
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'draft');
+    expect(asked.messageId).toBe(shaped('m-venue'));
+    expect(sends()).toEqual([]);
+    expect((await sendAnyway(draft.id, asked.messageId)).statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('sends after a later message whose run was rolled back, also when only its turn item names the run', async () => {
+    const draft = await draftServer();
+    seedRun('run-2', 'th-run', 'rolled_back', t2, t2);
+    seedMessage('m-undone', 'th-run', 'user', 'Discard that draft.', later(), 'run-2');
+    seedMessage('m-undone-2', 'th-run', 'user', 'Do not send it.', new Date(Date.now() + 2000).toISOString(), null);
+    seedTurnItem('ti-undone-2', 'th-run', 'user_message', 'completed', t2, { runId: 'run-2', messageId: 'm-undone-2' });
+    bumpDbMtime(9000);
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('sends after a later message that was cancelled', async () => {
+    const draft = await draftServer();
+    const at = later();
+    projection
+      .prepare(`INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json) VALUES (?, 'th-run', NULL, 'user', 0, ?, ?, ?)`)
+      .run(shaped('m-cancelled'), at, at, JSON.stringify({ createdBy: 'user', text: 'Hold it.', cancelledAt: at }));
+    bumpDbMtime(9000);
+    const res = await confirm(draft.id);
+    expect(res.statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+});
+
+describe('the third review of the draft question', { timeout: 60_000 }, () => {
+  const at = (ms: number) => new Date(Date.now() + 1000 + ms).toISOString();
+  const draftFor = (who: string, channel: string, body: string) =>
+    `**Draft for ${who}, ${channel}**\n\n${body}\n\nNEEDS YOU\nNeeds operator: Approve the note\nDefault: Hold it`;
+
+  it('asks about a newer draft for a contact whose name is outside ASCII', async () => {
+    seedOpenAsks();
+    publish('m-elodie-1', draftFor('Élodie Durand', 'Email', 'Bonjour Élodie, the first version.'), t1);
+    await startServer();
+    const draft = pendingDrafts().find((d) => d.contact === 'Élodie Durand');
+    expect(draft).toBeDefined();
+    publish('m-elodie-2', draftFor('ÉLODIE DURAND', 'Email', 'Bonjour Élodie, the second version.'), at(0));
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft!.id), 'draft');
+    expect(asked.messageId).toBe(shaped('m-elodie-2'));
+    expect(sends()).toEqual([]);
+  });
+
+  it('finds an Email replacement behind more than ten later WhatsApp drafts for the same person', async () => {
+    const draft = await draftServer();
+    publish('m-replacement', draftFor('Alex', 'Email', 'Hello Alex, the replacement note.'), at(0));
+    for (let i = 1; i <= 12; i += 1) {
+      publish(`m-whatsapp-${i}`, draftFor('Alex', 'WhatsApp', `Hi Alex, WhatsApp note ${i}.`), at(i * 10));
+    }
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'draft');
+    expect(asked.messageId).toBe(shaped('m-replacement'));
+    expect(sends()).toEqual([]);
+  });
+
+  it('asks when more later drafts came than one read holds and none of them is for this person and channel', async () => {
+    const draft = await draftServer();
+    publish('m-replacement-old', draftFor('Alex', 'Email', 'Hello Alex, an older replacement.'), at(0));
+    for (let i = 1; i <= 101; i += 1) {
+      publish(`m-busy-${i}`, draftFor('Alex', 'WhatsApp', `Hi Alex, busy note ${i}.`), at(i * 10));
+    }
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'draft');
+    expect(asked.messageId).toBe(shaped('m-busy-101'));
+    expect(sends()).toEqual([]);
+  });
+
+  it('finds a DONE behind more than ten later messages that only mention DONE', async () => {
+    const draft = await draftServer();
+    seedMessage('m-done-real', 'th-run', 'assistant', 'Sent it myself.\n\nDONE\nNeeds operator: nothing\nDefault: none', at(0), 'run-1');
+    for (let i = 1; i <= 12; i += 1) {
+      seedMessage(`m-mentions-done-${i}`, 'th-run', 'assistant', `Step ${i} is DONE, more to come.`, at(i * 10), 'run-1');
+    }
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'done');
+    expect(asked.messageId).toBe(shaped('m-done-real'));
+    expect(sends()).toEqual([]);
+  });
+});
+
+describe('a draft confirmed from the Inbox', { timeout: 60_000 }, () => {
+  it('asks about later activity, and I sent this one sends', async () => {
+    const draft = await draftServer();
+    const card = server!.store.listCards('open').find((c) => c.kind === 'outbound_draft');
+    expect(card).toBeDefined();
+    seedMessage('m-question', 'th-run', 'user', 'Wait, which venue?', later(), 'run-1');
+    bumpDbMtime(9000);
+    const reply = (extra: Record<string, unknown> = {}) =>
+      post(`/api/cards/${encodeURIComponent(card!.id)}/reply`, { message: 'Confirmed sent.', confirmSent: true, ...extra });
+    const asked = expectAsked(await reply(), 'user');
+    expect(sends()).toEqual([]);
+    expect((await reply({ sendAnyway: asked.messageId })).statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+    expect(draft.threadId).toBe('th-run');
+  });
+
+  it('asks before a revision reply, and Ask for the change anyway with the same request ID sends it', async () => {
+    await draftServer();
+    const card = server!.store.listCards('open').find((c) => c.kind === 'outbound_draft');
+    expect(card).toBeDefined();
+    seedMessage('m-done-late', 'th-run', 'assistant', 'All set.\n\nDONE\nNeeds operator: nothing\nDefault: none', later(), 'run-1');
+    bumpDbMtime(9000);
+    const reply = (extra: Record<string, unknown> = {}) =>
+      post(`/api/cards/${encodeURIComponent(card!.id)}/reply`, {
+        message: 'Make it shorter.',
+        markDone: false,
+        clientRequestId: 'req-revise-1',
+        ...extra,
+      });
+    const asked = expectAsked(await reply(), 'done');
+    expect(sends()).toEqual([]);
+    expect((await reply({ sendAnyway: asked.messageId })).statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+});
 
 describe('an alert pushes only after a clean check of its thread', { timeout: 60_000 }, () => {
   /** An ask in the General thread whose first push is still due. */

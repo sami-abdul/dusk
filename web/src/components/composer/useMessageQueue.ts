@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DraftLaterActivity } from '@dusk/shared';
 import {
   api,
   ApiError,
@@ -45,6 +46,8 @@ export interface QueueDispatchPayload {
   startedAt?: number;
   /** Original File objects retained so clicking Edit on a failed bubble restores attachments too. */
   files?: File[];
+  /** Newest later T3 message the operator saw when choosing Ask for the change anyway on a draft card. */
+  sendAnyway?: string;
 }
 
 export interface QueuedMessageItem {
@@ -60,6 +63,8 @@ export interface QueuedMessageItem {
   errorStatus: number | null;
   timedOut: boolean;
   nonRetryable?: boolean;
+  /** Set when the server asked before sending: something came after the draft in its thread. */
+  laterActivity?: DraftLaterActivity | null;
   payload: QueueDispatchPayload;
 }
 
@@ -272,19 +277,21 @@ export function markQueueItemSending(
   startedAt = Date.now(),
   baseline?: string[]
 ): QueuedMessageItem[] {
-  return items.map((item) =>
-    item.id === id
-      ? {
-          ...item,
-          payload: { ...item.payload, startedAt, preSendMessageIds: baseline ?? item.payload.preSendMessageIds },
-          delivery: 'sending',
-          errorMessage: null,
-          errorStatus: null,
-          timedOut: false,
-          nonRetryable: false,
-        }
-      : item
-  );
+  return items.map((item) => {
+    if (item.id !== id) return item;
+    // An answer to a question is good for this one attempt: a later Retry, also after a reload,
+    // asks again instead of reusing it.
+    const { sendAnyway: _answered, ...payload } = item.payload;
+    return {
+      ...item,
+      payload: { ...payload, startedAt, preSendMessageIds: baseline ?? item.payload.preSendMessageIds },
+      delivery: 'sending' as const,
+      errorMessage: null,
+      errorStatus: null,
+      timedOut: false,
+      nonRetryable: false,
+    };
+  });
 }
 
 export function markQueueItemSent(
@@ -337,6 +344,7 @@ export function resetFailedItemForRetry(
           errorStatus: null,
           timedOut: false,
           nonRetryable: false,
+          laterActivity: null,
         }
       : item
   );
@@ -946,6 +954,8 @@ export function useMessageQueue({
     const dispatchStartedAt = Date.now();
 
     const baseline = cardRef.current.id === dispatchCardId ? timelineRef.current.map((turn) => turn.id) : undefined;
+    // Read before marking: marking the item as sending drops the answer from what is kept.
+    const sendAnyway = candidate.payload.sendAnyway;
     const sending = setCardOutboxItems(dispatchCardId, (prev) =>
       markQueueItemSending(prev, candidate.id, dispatchStartedAt, baseline)
     );
@@ -1005,6 +1015,7 @@ export function useMessageQueue({
             lane: payload.lane,
             attachments: payload.attachments,
             clientRequestId: payload.clientRequestId ?? candidate.id,
+            ...(sendAnyway ? { sendAnyway } : {}),
           }
         );
         receipt = result;
@@ -1041,6 +1052,16 @@ export function useMessageQueue({
       }
     } catch (err) {
       const formatted = formatQueueErrorMessage(err, onlineRef.current, dispatched);
+      if (err instanceof ApiError && err.laterActivity) {
+        // Nothing was sent: hold the bubble at the head of the queue and let the card ask.
+        const laterActivity = err.laterActivity;
+        setCardOutboxItems(dispatchCardId, (prev) =>
+          markQueueItemFailed(prev, candidate.id, formatted).map((item) =>
+            item.id === candidate.id ? { ...item, laterActivity } : item
+          )
+        );
+        return;
+      }
       const askChangedDuringFlight =
         cardRef.current.id === dispatchCardId &&
         (cardRef.current.askMessageId ?? null) !== (candidate.payload.expectedAskMessageId ?? null);
@@ -1171,15 +1192,26 @@ export function useMessageQueue({
     [updateItems, onClearComposer, pumpQueue]
   );
 
-  /** Retries a failed bubble (or resumes a paused queued bubble) in place and resumes FIFO dispatch. */
+  /**
+   * Retries a failed bubble (or resumes a paused queued bubble) in place and resumes FIFO dispatch.
+   * `sendAnyway` names the newest later message the operator saw when the server asked first.
+   */
   const retryItem = useCallback(
-    (id: string) => {
+    (id: string, opts?: { sendAnyway?: string }) => {
       const targetCard = cardRef.current;
       if (outboxEditingItemByCard.get(targetCard.id) === id) {
         outboxEditingItemByCard.delete(targetCard.id);
       }
       outboxPausedCards.delete(targetCard.id);
-      updateItems((prev) => resetFailedItemForRetry(prev, id), targetCard.id);
+      updateItems(
+        (prev) =>
+          resetFailedItemForRetry(prev, id).map((item) =>
+            item.id === id && opts?.sendAnyway
+              ? { ...item, payload: { ...item.payload, sendAnyway: opts.sendAnyway } }
+              : item
+          ),
+        targetCard.id
+      );
       void pumpQueue(targetCard);
     },
     [updateItems, pumpQueue]

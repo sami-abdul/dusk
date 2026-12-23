@@ -13,6 +13,7 @@ import {
   rowDraftStaleReason,
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import type { DraftLaterActivity } from '@dusk/shared';
 import { api, ApiError, type DecisionSelection, type ExpectedReplyItem } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
@@ -299,6 +300,39 @@ export function buildExpectedReplyItems(
   return items.length > 0 ? items : undefined;
 }
 
+/**
+ * What to do with a failed reply or decision. `ask`: the server asked about something that came
+ * after a draft, and nothing was sent; the text stays and the card shows the question.
+ */
+export function cardReplyFailureAction(f: {
+  status: number;
+  message: string;
+  laterActivity: boolean;
+  uncertainDelivery: boolean;
+  hasThread: boolean;
+  hasOriginal: boolean;
+}): 'ask' | 'replayed' | 'uncertain' | 'conflict' | 'failed' {
+  if (f.status === 409 && f.laterActivity) return 'ask';
+  if (f.status === 409 && /already dispatched/i.test(f.message) && f.hasOriginal) return 'replayed';
+  if (f.uncertainDelivery && f.hasThread) return 'uncertain';
+  if (f.status === 409) return 'conflict';
+  return 'failed';
+}
+
+/**
+ * The text to put back when a newer ask clears an unconfirmed reply that the person kept by
+ * pressing "Go back" on its question: its note, when the composer is empty. Anything else keeps
+ * the old behaviour, which clears the record and leaves the composer as it is.
+ */
+export function textToRestoreAfterAskChange(
+  record: { wentBack?: true; note: string } | null,
+  composerNote: string
+): string | null {
+  if (!record?.wentBack) return null;
+  if (composerNote.trim() || !record.note.trim()) return null;
+  return record.note;
+}
+
 interface PendingSend {
   selections: DecisionSelection[];
   note: string;
@@ -328,6 +362,8 @@ export interface UnconfirmedSend extends PendingSend {
   hasPreSendBaseline?: boolean;
   /** `missing` once a check of the thread did not find it. */
   checked: 'not_yet' | 'missing';
+  /** Set when the person pressed Go back on the question a retry of this reply got. */
+  wentBack?: true;
 }
 
 const sentHistoryByScope = new Map<string, string[]>();
@@ -470,6 +506,14 @@ export function useCardReply({
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
   const { files = [], uploads = {}, lane = null, missing = [] } = staged ?? {};
   const [sending, setSending] = useState(false);
+  /** A question the server asked before a reply on a draft card went to T3. Nothing was sent. */
+  const [laterAskState, setLaterAsk] = useState<{
+    cardId: string;
+    askMessageId: string | null;
+    payload: PendingSend;
+    activity: DraftLaterActivity;
+    confirmNotDelivered: boolean;
+  } | null>(null);
   const [unconfirmed, setUnconfirmedState] = useState<UnconfirmedSend | null>(() =>
     readUnconfirmed(card.id, card.askMessageId ?? null)
   );
@@ -638,6 +682,8 @@ export function useCardReply({
   // Bind pending timeouts, staged attachments, and lane switches strictly to the ask they were
   // created against. When a newer ask arrives on the same card, clear stale state so a retry can
   // never answer ask B with ask A's reply. Switching to another card restores that card's staged files.
+  const unconfirmedRef = useRef<UnconfirmedSend | null>(unconfirmed);
+  unconfirmedRef.current = unconfirmed;
   const boundAskRef = useRef<{
     cardId: string;
     askMessageId: string | null;
@@ -659,6 +705,10 @@ export function useCardReply({
         questionsHash: currentQuestionsHash,
       };
       clearDraftAfterEnqueue();
+      // A reply kept by Go back is cleared with the old ask like any other, but its text goes back
+      // into an empty composer under the newer ask, so nothing typed is lost. It is not sent.
+      const restore = textToRestoreAfterAskChange(unconfirmedRef.current, noteRef.current);
+      if (restore !== null) decision.setNote(restore);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('This card updated with a newer ask', {
@@ -836,7 +886,7 @@ export function useCardReply({
   );
 
   const dispatch = useCallback(
-    async (payload: PendingSend, opts?: { confirmNotDelivered?: boolean }): Promise<boolean> => {
+    async (payload: PendingSend, opts?: { confirmNotDelivered?: boolean; sendAnyway?: string }): Promise<boolean> => {
       if (inFlight.current || inFlightCardSends.has(card.id)) return false;
       inFlight.current = true;
       inFlightCardSends.add(card.id);
@@ -912,6 +962,7 @@ export function useCardReply({
             lane: payload.lane,
             attachments,
             ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
+            ...(opts?.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
             clientRequestId,
           });
           onSnapshot(result.snapshot);
@@ -965,11 +1016,30 @@ export function useCardReply({
         const original = stored?.clientRequestId === clientRequestId ? stored : null;
         // A concurrent timeline refresh may already have verified this retry.
         if (payload.clientRequestId && !original) return false;
-        if (status === 409 && /already dispatched/i.test(message) && original) {
+        const action = cardReplyFailureAction({
+          status,
+          message,
+          laterActivity: Boolean(isApiErr && err.laterActivity),
+          uncertainDelivery: isUncertainDelivery,
+          hasThread: Boolean(card.threadId),
+          hasOriginal: Boolean(original),
+        });
+        if (action === 'ask' && isApiErr && err.laterActivity) {
+          // Nothing was sent. Keep the text and any unconfirmed record, and let the card ask.
+          if (mounted.current) {
+            setLaterAsk({
+              cardId: card.id,
+              askMessageId: expectedAskMessageId,
+              payload: { ...payload, clientRequestId },
+              activity: err.laterActivity,
+              confirmNotDelivered: Boolean(opts?.confirmNotDelivered),
+            });
+          }
+        } else if (action === 'replayed' && original) {
           // Idempotency refused a replay. Keep the first attempt's original baseline.
           writeUnconfirmed(card.id, { ...original, checked: 'not_yet' });
           onSent?.();
-        } else if (isUncertainDelivery && card.threadId) {
+        } else if (action === 'uncertain') {
           const record: UnconfirmedSend = {
             ...payload,
             clientRequestId,
@@ -990,7 +1060,7 @@ export function useCardReply({
               description: 'Return to that card to verify before sending again.',
             });
           }
-        } else if (status === 409) {
+        } else if (action === 'conflict') {
           resolveUnconfirmedOutboxItems(card.id, clientRequestId);
           writeUnconfirmed(card.id, null);
           if (mounted.current) setUnconfirmedState(null);
@@ -1397,6 +1467,35 @@ export function useCardReply({
     toastLink,
   ]);
 
+  const laterAsk =
+    laterAskState && laterAskState.cardId === card.id && laterAskState.askMessageId === (card.askMessageId ?? null)
+      ? laterAskState
+      : null;
+
+  /** Ask for the change anyway: the same reply again, naming the newest later message the person saw. */
+  const answerLaterAsk = useCallback(async () => {
+    const ask = laterAsk;
+    if (!ask) return;
+    setLaterAsk(null);
+    const ok = await dispatch(ask.payload, {
+      confirmNotDelivered: ask.confirmNotDelivered,
+      sendAnyway: ask.activity.messageId,
+    });
+    if (ok) resolveUnconfirmedOutboxItems(card.id, ask.payload.clientRequestId);
+  }, [laterAsk, dispatch, card.id]);
+
+  /**
+   * Go back: back to where the person was before Retry. The unconfirmed record and its request ID
+   * stay, so a first attempt that lands late is still recognised and its text is not sent twice.
+   */
+  const dismissLaterAsk = useCallback(() => {
+    const ask = laterAsk;
+    if (!ask) return;
+    setLaterAsk(null);
+    const requestId = ask.payload.clientRequestId;
+    setUnconfirmed((prev) => (prev && requestId && prev.clientRequestId === requestId ? { ...prev, wentBack: true } : prev));
+  }, [laterAsk, setUnconfirmed]);
+
   const dismissUnconfirmed = useCallback(() => {
     resolveUnconfirmedOutboxItems(card.id, unconfirmed?.clientRequestId);
     setUnconfirmed(null);
@@ -1445,6 +1544,9 @@ export function useCardReply({
     checkUnconfirmed,
     retryUnconfirmed,
     dismissUnconfirmed,
+    laterAsk,
+    answerLaterAsk,
+    dismissLaterAsk,
     /** Typed text, files or a staged lane that would be lost by leaving. */
     dirty: hasNote || files.length > 0 || missing.length > 0 || lane !== null,
   };

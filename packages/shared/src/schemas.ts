@@ -467,6 +467,8 @@ export const cardReplyRequestSchema = z.object({
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),
   confirmNotDelivered: z.boolean().optional().default(false),
+  /** After a `later_activity` answer: the ID of the newest later message the person saw. */
+  sendAnyway: z.string().min(1).max(4096).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: z.string().max(200).nullable().optional(),
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
@@ -601,7 +603,11 @@ export const commsActionRequestSchema = z.object({
   expectedLastInboundAt: z.string().max(128).nullable().optional(),
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
+  /** After a `later_activity` answer: the ID of the newest later message the person saw. */
+  sendAnyway: z.string().min(1).max(4096).optional(),
 });
+
+export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;

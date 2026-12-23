@@ -15,6 +15,7 @@ import {
   cardReplyRequestSchema,
   cardStatusRequestSchema,
   commsActionRequestSchema,
+  LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
   type CardExpectations,
 } from '@dusk/shared/schemas';
@@ -39,10 +40,11 @@ import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } f
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
-import { stopReaders } from './adapters/t3-history.js';
+import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
+  t3DraftCheck,
   type DispatchedReplyRecord,
   extractDraftBlocks,
   getT3DbChangeSignature,
@@ -692,6 +694,63 @@ export async function createApp(opts?: {
       turnItemId: String(row.turn_item_id),
       questionsHash: liveHash,
     };
+  }
+
+  /**
+   * The check right before a draft is confirmed or sent back for revision, from Comms or the Inbox.
+   * It refuses only on facts, asks when something came after the draft in its thread, and sends
+   * otherwise. The person answers an ask with I sent this one or Ask for the change anyway, which
+   * repeats the request with the ID of the newest later message they saw; it goes to T3 only while
+   * that is still the newest. Nothing is kept.
+   * Returns true when it answered the request.
+   */
+  /** Notes the ID of a message this server just wrote into a thread, when the CLI reported one. */
+  function recordOwnMessage(threadId: string, stdout: string): void {
+    try {
+      store.recordOwnT3Message(threadId, extractDispatchedMessageId(stdout));
+    } catch (err) {
+      console.warn('[t3] could not note an own message:', err);
+    }
+  }
+
+  async function askOrRefuseDraft(
+    reply: FastifyReply,
+    draft: { threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string | null },
+    sendAnyway: string | undefined
+  ): Promise<boolean> {
+    // A draft that did not come from a T3 message, such as one from a Comms file, has nothing in T3
+    // that could change it.
+    if (!t3HistoryAvailable(config) || !draft.sourceMessageId || draft.threadId.startsWith('@')) return false;
+    let own: string[];
+    try {
+      own = store.ownT3MessageIds(draft.threadId);
+    } catch {
+      own = [];
+    }
+    const check = await t3DraftCheck(config, draft, own).catch(() => ({ verdict: 'unreadable' as const }));
+    if (check.verdict === 'send') return false;
+    if (check.verdict === 'ask') {
+      if (sendAnyway !== undefined && sendAnyway === check.later.messageId) return false;
+      reply.code(409).send({
+        error: 'Something happened in this thread after this draft. Nothing was sent to T3.',
+        code: LATER_ACTIVITY_CODE,
+        laterActivity: check.later,
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
+    if (check.verdict === 'refuse') {
+      reply.code(409).send({
+        error: 'This draft is no longer the latest in T3. Nothing was sent to T3.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
+    reply.code(503).send({
+      error: 'Could not read T3 right now. Nothing was sent to T3; retry shortly.',
+      dispatchFailedBeforeDelivery: true,
+    });
+    return true;
   }
 
   async function blockWaitingPrompt(
@@ -2095,8 +2154,25 @@ export async function createApp(opts?: {
         ) {
           return reply;
         }
+        // A draft confirmed or revised from the Inbox gets the same check by ID as one from Comms, in
+        // place of the ask check: it refuses on facts and asks about later activity, which the person
+        // can answer with I sent this one. A card the collector filed without a parsed draft keeps the ask check.
+        const checksDraft = card.kind === 'outbound_draft' && Boolean(card.askMessageId) &&
+          Boolean(cardDraftContact && cardDraftChannel && cardDraftBody) && t3HistoryAvailable(config) &&
+          !card.threadId.startsWith('@');
+        if (!messageId && checksDraft &&
+            await askOrRefuseDraft(reply, {
+              threadId: card.threadId,
+              sourceMessageId: card.askMessageId ?? null,
+              contact: cardDraftContact!,
+              channel: cardDraftChannel!,
+              fullText: cardDraftBody,
+            }, body.sendAnyway)) {
+          return reply;
+        }
         if (
           !messageId &&
+          !checksDraft &&
           !isNativeRuntimeReq &&
           (await blockStaleLiveT3Ask(reply, card, {
             checkAllItems: true,
@@ -3296,6 +3372,7 @@ export async function createApp(opts?: {
         .code(res.timedOut ? 504 : 502)
         .send({ error: res.stderr || 'Failed to switch lane' });
     }
+    recordOwnMessage(threadId, res.stdout);
     store.recordAudit({
       action: 'switch_lane',
       targetType: 'thread',
@@ -3644,6 +3721,7 @@ export async function createApp(opts?: {
             dispatchFailedBeforeDelivery: preDelivery, threadLink,
           });
         }
+        recordOwnMessage(threadId, sent.stdout);
       } else if (!respondRes.ok) {
         if (respondRes.rejected) releaseClaim();
         if (respondRes.unavailable) {
@@ -3788,29 +3866,21 @@ export async function createApp(opts?: {
         }
       }
 
-      // What the inbox shows of a T3 draft can be read from answers kept against the fingerprint,
-      // which may miss a draft replaced during a running run. T3 is read again before anything goes
-      // to it, and a draft that changed or closed in that read is refused below.
-      if ((body.action === 'approved_sent' || body.action === 'request_revision') && item.threadId) {
-        const fresh = await sync.readT3BeforeSend(item.threadId, item.sourceMessageId).catch(
-          (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) })
-        );
-        if (!fresh.ok && 'changed' in fresh && fresh.changed) {
-          return reply.code(409).send({ error: 'The draft changed. Review the latest version.', dispatchFailedBeforeDelivery: true });
+      // The last check before a draft goes to T3, read by ID. A draft no longer pending is refused here.
+      const refuseStaleDraft = async (): Promise<boolean> => {
+        if (!item.threadId) return false;
+        if (item.state !== 'pending_review') {
+          reply.code(409).send({ error: `Draft is already ${item.state}`, dispatchFailedBeforeDelivery: true });
+          return true;
         }
-        if (!fresh.ok) {
-          return reply.code(503).send({
-            error: 'Could not read T3 right now. Nothing was sent to T3; retry shortly.',
-            dispatchFailedBeforeDelivery: true,
-          });
-        }
-        const cur = store.getCommsById(id);
-        if (!cur || cur.state !== item.state || cur.fullText !== item.fullText || cur.threadId !== item.threadId ||
-            cur.sourceMessageId !== item.sourceMessageId || cur.contact !== item.contact || cur.channel !== item.channel) {
-          return reply.code(409).send({ error: 'The draft changed. Review the latest version.', dispatchFailedBeforeDelivery: true });
-        }
-      }
-
+        return askOrRefuseDraft(reply, {
+          threadId: item.threadId,
+          sourceMessageId: item.sourceMessageId ?? null,
+          contact: item.contact,
+          channel: item.channel,
+          fullText: item.fullText,
+        }, body.sendAnyway);
+      };
       const inboundChanged = (current: CommsItem) =>
         body.expectedLastInboundAt !== undefined &&
         (current.lastInboundAt ?? current.lastActivityAt ?? current.createdAt ?? null) !== body.expectedLastInboundAt;
@@ -3963,6 +4033,7 @@ export async function createApp(opts?: {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         if (await blockWaitingPrompt(reply, item.threadId)) return reply;
+        if (await refuseStaleDraft()) return reply;
         if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
         try {
           store.assertWritable();
@@ -3992,6 +4063,7 @@ export async function createApp(opts?: {
           });
         }
         recordOutcome(commsRequestKey, 'confirmed');
+        recordOwnMessage(item.threadId, res.stdout);
         try {
           store.recordAudit({
             action: 'draft_revision',
@@ -4016,6 +4088,10 @@ export async function createApp(opts?: {
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 &&
           await blockWaitingPrompt(reply, item.threadId)) return reply;
+      // Checked before the request is reserved, so a refusal leaves no reservation behind.
+      if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 && await refuseStaleDraft()) {
+        return reply;
+      }
       if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
       if (!alreadyNotifiedT3 && !reserveRequest(commsRequestKey, {
         retryInterrupted: body.confirmNotDelivered,
@@ -4068,6 +4144,7 @@ export async function createApp(opts?: {
             dispatchFailedBeforeDelivery: preDelivery,
           });
         }
+        recordOwnMessage(item.threadId, res.stdout);
         if (confirmReceiptKeys.length > 0) {
           confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
         }
