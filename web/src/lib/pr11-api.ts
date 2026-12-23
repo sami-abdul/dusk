@@ -411,16 +411,6 @@ export function normalizeProviderCatalogPayload(res: unknown): ProviderCatalogEn
     if (!providerId) continue;
     const driver = String(rec.provider ?? rec.driver ?? '').trim() || 'other';
     const label = String(rec.label ?? rec.displayName ?? providerId).trim();
-    const shortCode =
-      typeof rec.shortCode === 'string' && rec.shortCode.trim()
-        ? rec.shortCode.trim()
-        : typeof rec.shortBadge === 'string' && rec.shortBadge.trim()
-          ? rec.shortBadge.trim()
-          : undefined;
-    const accentColor =
-      typeof rec.accentColor === 'string' && rec.accentColor.trim()
-        ? rec.accentColor.trim()
-        : '#6366f1';
     const rawStatus = String(rec.status ?? 'unknown');
     const status =
       rawStatus === 'ok' || rawStatus === 'limited' || rawStatus === 'signed_out' || rawStatus === 'unknown'
@@ -480,8 +470,6 @@ export function normalizeProviderCatalogPayload(res: unknown): ProviderCatalogEn
       providerId,
       label,
       provider: driver,
-      shortCode,
-      accentColor,
       status,
       models,
       defaultModel: typeof rec.defaultModel === 'string' ? rec.defaultModel : null,

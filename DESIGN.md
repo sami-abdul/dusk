@@ -80,6 +80,15 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - The line covers nothing. `web/src/components/away/away.css` moves the page and every layer that fills the window down by its height. Give a new layer of that kind `fixed inset-0`, or a rule there.
 - A request to the server goes through `apiFetch` or `reach`, so an answer that never came reads as a sentence.
 
+## Comms
+
+- Three columns from 1280px: people (276 to 340px), the conversation, and the panel about the person (272 to 340px). From 1024px a button opens the panel over the page. Below that one column shows at a time. On a phone the conversation covers the app's bars, and the panel comes up from below.
+- One row of 54px per person: initials with the channel at the foot, the name, whose turn it is, the time the list is sorted by, and the last line. "Your turn" is the only word in a row that takes the brand colour.
+- One line above the messages says whose turn it is and why. The sentences of the list, that line and the panel come from `web/src/lib/comms-words.ts`, so they never disagree.
+- The composer says in one line what will happen and as whom. Every way to a person ends in the slider, or in WhatsApp's own send button.
+- An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
+- The conversation and the panel each add one entry to the browser's history on a phone, so the back gesture closes the top layer and never leaves the app.
+
 ## Motion
 
 - Fluid springs (`spring.fast`, `spring.moderate`, `spring.slow` in `web/src/lib/springs.ts`) and the Fluid hover highlight that glides from row to row.

@@ -25,6 +25,6 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 ## Impact
 
-- Server: `connectors/machine-check.ts`, `connectors/routes.ts`, `connectors/index.ts`, `connectors/catalog.ts`, `connectors/api-keys.ts`, a new `connectors/intake.ts`, wiring in `index.ts`, the end of a full pass in `sync.ts`, and the unused T3 call in `t3-host/`.
+- Server: `connectors/machine-check.ts`, `connectors/routes.ts`, `connectors/index.ts`, `connectors/catalog.ts`, `connectors/api-keys.ts`, a new `linked-accounts/intake.ts`, wiring in `index.ts`, the end of a full pass in `sync.ts`, and the unused T3 call in `t3-host/`.
 - Shared: `contracts/connectors.ts`.
 - Web: `onboarding/ConnectorsStep.tsx`, new shared rows and hook in `components/connectors/`, `ConnectPanel.tsx`, `ConnectorsView.tsx`, `service-logos.tsx`, `ProviderLogo.tsx`, `whatsapp/WhatsAppSetupRow.tsx`.

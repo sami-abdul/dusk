@@ -9,6 +9,10 @@ import inspector from 'node:inspector/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+// It ends with the script that started it, also while it is still starting.
+if (!process.connected) process.exit(0);
+process.on('disconnect', () => process.exit(0));
+
 const settings = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const { createApp } = await import(pathToFileURL(path.join(settings.root, 'server', 'dist', 'index.js')).href);
 
@@ -89,5 +93,4 @@ process.on('message', async ({ id, name, args }) => {
     process.send({ id, error: String(error?.stack ?? error) });
   }
 });
-process.on('disconnect', () => process.exit(0));
 process.send({ ready: true });

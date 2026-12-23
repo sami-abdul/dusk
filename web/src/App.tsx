@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BRAND, brandPageTitle } from '@dusk/shared';
+import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -898,10 +898,9 @@ export function App() {
   const handleJumpToComms = useCallback(
     (commsId: string) => {
       if (snapshot) {
-        const item = snapshot.comms.find((c) => c.id === commsId);
-        if (item && workspaceFilter !== 'all' && item.workspace !== workspaceFilter) {
-          setWorkspaceFilter('all');
-        }
+        const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
+          ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
+        if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, nonce: Date.now() });
@@ -1359,6 +1358,14 @@ export function App() {
                     onSelectId={setSelectedCommsId}
                     onSnapshot={setSnapshot}
                     onBusyChange={setCommsBusy}
+                    nowMs={clockMs}
+                    offline={away !== null}
+                    syncing={syncing}
+                    onSync={() => void handleSync()}
+                    onWorkspaceFilter={setWorkspaceFilter}
+                    onOpenConnectors={openConnectors}
+                    onLeave={() => setView('inbox')}
+                    onCover={setBarsCovered}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
