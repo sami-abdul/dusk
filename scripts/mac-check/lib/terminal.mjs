@@ -56,6 +56,11 @@ export class Terminal {
     return lines.join('\n').trim();
   }
 
+  /** Everything the window showed since it opened. */
+  text() {
+    return plain(this.screen).trim();
+  }
+
   #count() {
     return fs.readFileSync(this.events, 'utf8').split('\n').filter(Boolean);
   }
@@ -105,6 +110,17 @@ export class Terminal {
       await sleep(100);
     }
     return { ready: false, status: null, output: this.#shown(command, from) };
+  }
+
+  /** Types an answer to what the running command asks, and waits until that command has ended. */
+  async answer(text, { timeoutMs = 60_000 } = {}) {
+    const from = this.screen.length;
+    const started = Date.now();
+    this.#type(text);
+    const status = await this.#ended(this.running, timeoutMs);
+    if (status === null) await this.interrupt();
+    await sleep(150);
+    return { status, seconds: (Date.now() - started) / 1000, output: this.#shown('', from) };
   }
 
   /** Presses Ctrl+C, unless the command has ended by itself, and waits until it has ended. */
