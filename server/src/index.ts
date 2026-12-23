@@ -133,6 +133,7 @@ import type {
 } from './types.js';
 import { readBuildId } from './build-info.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
+import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
@@ -1696,7 +1697,8 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
-  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts, config, liveThreads: environments.liveThreads });
+  const summaries = new CommsSummaries(store);
+  registerCommsPeopleRoutes(app, { store, people: sync.people, summaries, contexts, config, liveThreads: environments.liveThreads });
 
   // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
   const maintenancePlanner = new MaintenancePlanner({
@@ -1711,7 +1713,9 @@ export async function createApp(opts?: {
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
   });
-  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner);
+  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, {
+    people: sync.people, summaries, hiddenWorkspaces: () => contexts.getState().hiddenWorkspaceIds,
+  });
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.

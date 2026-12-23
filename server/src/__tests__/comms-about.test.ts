@@ -8,6 +8,7 @@ import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { aboutPerson } from '../comms/about.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
+import { CommsSummaries } from '../comms/summaries.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
@@ -88,7 +89,7 @@ const issue = (issueKey: string, title: string, patch: Partial<TrackerItem> = {}
 });
 
 function about(id: string | { id: string }): CommsAbout {
-  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, linkedWork, config });
+  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, summaries: new CommsSummaries(store), linkedWork, config });
   // The page checks nothing, so the shape is held here.
   return commsAboutSchema.parse(answer);
 }
@@ -142,7 +143,7 @@ describe('where things stand with a person', () => {
       ['El acceso no funciona. ¿Lo puedes mirar?', item.messages![1].sentAt, item.messages![1].id],
       ['¿Hay novedades?', at(2 * DAY), item.messages![3].id],
     ]);
-    expect(said.status.line).toBe('2 things from them wait for your answer.');
+    expect(said.status.line).toBe('2 things wait for you.');
     // A greeting alone still waits.
     expect(about(chat('Ida Holm', ['Hallo!'])).status.line).toBe('They wrote: “Hallo!” You have not answered.');
   });
@@ -183,7 +184,7 @@ describe('where things stand with a person', () => {
       { conversationKey: 'whatsapp-mac:1203630001@g.us', subject: 'Launch crew (group)' });
     const said = about(item);
     expect(texts(said.waitingOnYou)).toEqual(['Dana Reyes: Kommt das Plakat heute?', 'Ida Holm: Ich brauche es auch.']);
-    expect(said.status.line).toBe('2 things in this chat wait for your answer.');
+    expect(said.status.line).toBe('2 things in this chat wait for you.');
     expect(fact(said, 'Who writes here')).toEqual([['Dana Reyes, Ida Holm']]);
     const answer = draft('Launch crew', 'Das Plakat kommt morgen.', 60);
     expect(about(item).work).toEqual([]);

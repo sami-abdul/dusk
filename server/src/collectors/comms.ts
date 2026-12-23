@@ -2433,7 +2433,7 @@ export function openMessages(
 }
 
 /** What someone wrote themselves, without the mail they answer or forward. */
-function ownWords(text: string): string {
+export function ownWords(text: string): string {
   const own = stripForwardedAndQuoted(text);
   return own.replace(/^[ \t]*>.*$/gm, '').trim() || own;
 }

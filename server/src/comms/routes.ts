@@ -6,10 +6,12 @@ import type { CommsItemResponse, RuntimeConfig } from '../types.js';
 import { aboutPerson } from './about.js';
 import { LinkedWork, type LiveThreads } from './linked-work.js';
 import type { CommsPeople } from './people.js';
+import type { CommsSummaries } from './summaries.js';
 
 export interface CommsPeopleRouteDeps {
   store: Store;
   people: CommsPeople;
+  summaries: CommsSummaries;
   contexts: ContextService;
   config: Pick<RuntimeConfig, 'operatorNames'>;
   liveThreads: LiveThreads;
@@ -17,7 +19,7 @@ export interface CommsPeopleRouteDeps {
 
 /** Comms as people. Every route sits behind the server's sign-in hook, like the rest of `/api`. */
 export function registerCommsPeopleRoutes(
-  app: FastifyInstance, { store, people, contexts, config, liveThreads }: CommsPeopleRouteDeps
+  app: FastifyInstance, { store, people, summaries, contexts, config, liveThreads }: CommsPeopleRouteDeps
 ): void {
   const linkedWork = new LinkedWork(store, liveThreads);
   const isHidden = (workspace: string) => contexts.getState().hiddenWorkspaceIds.includes(workspace);
@@ -36,7 +38,7 @@ export function registerCommsPeopleRoutes(
   app.get('/api/comms/people/:id/about', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const person = people.personOf((req.params as { id: string }).id);
-    const about = person && !isHidden(person.workspace) ? aboutPerson(person.id, { store, people, linkedWork, config }) : null;
+    const about = person && !isHidden(person.workspace) ? aboutPerson(person.id, { store, people, summaries, linkedWork, config }) : null;
     return about ?? reply.code(404).send({ error: 'This person is no longer in Comms.' });
   });
 }

@@ -120,7 +120,7 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 - **THEN** the thread is linked to neither
 
 ### Requirement: Summary Inside The Tidying Promise
-A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL make one summary per state of the conversation, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary that no longer covers the last message SHALL NOT be shown as current. Text in a message SHALL be treated as data.
+A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL send the text of their messages without links and keys, and with each its channel, the subject of a mail, the name of its writer and the day it was written, and nothing else about the person. Dusk SHALL make one summary per state of these conversations, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary SHALL be shown only while these conversations are as they were when it was made. Text in a message SHALL be treated as data, and a summary SHALL NOT change who has the next move or close a conversation. An open point that Dusk finds in a message the summary does not mention SHALL stay listed.
 
 #### Scenario: Not agreed
 - **WHEN** the person did not agree to background tidying
@@ -133,6 +133,39 @@ A summary SHALL be made only when the person agreed to background tidying, on a 
 #### Scenario: Nobody waits
 - **WHEN** none of a person's conversations waits on the operator
 - **THEN** no text of theirs is sent
+
+#### Scenario: Hidden or taken out while tidying runs
+- **WHEN** the operator hides a workspace or takes a chat out of Dusk while tidying runs
+- **THEN** no further message of it is sent, and no summary of it is kept
+- **AND** a summary that was made of the chat before goes with it
+
+#### Scenario: They write while the plan reads
+- **WHEN** a new message comes in before the plan has answered
+- **THEN** that answer is thrown away, and the next run makes a summary that covers the new message
+
+#### Scenario: Nothing new came in
+- **WHEN** tidying runs again and the messages are the same, also after an answer that could not be used
+- **THEN** they are not sent again
+
+#### Scenario: A question the plan leaves out
+- **WHEN** Dusk finds an open question in the messages, and the summary does not mention that message
+- **THEN** the panel lists the question after the points of the summary, and the status line counts it
+
+#### Scenario: A link nobody sent
+- **WHEN** an answer holds a link, an address or a long number that is in none of the messages
+- **THEN** the answer is not used
+
+#### Scenario: Answered another way
+- **WHEN** a person waits for an answer by WhatsApp, and the operator has written them by email since, or had a call with them
+- **THEN** no summary is made, because it would not know of that answer
+
+#### Scenario: One short question
+- **WHEN** all that waits is one short message
+- **THEN** no summary is made, because the status line quotes the message
+
+#### Scenario: The day is full
+- **WHEN** the plan was asked forty times within 24 hours
+- **THEN** no further summary is asked for until the oldest of these calls is a day old, and the panel shows the facts
 
 ### Requirement: No Names In Logs
 Dusk SHALL NOT write a contact's name, address, number or message text to a log when it groups people, answers for a person or makes a summary.

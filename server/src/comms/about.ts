@@ -4,9 +4,12 @@ import {
   askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutLinkMarks, withoutSmallTalk,
 } from '../collectors/comms.js';
 import type { Store } from '../db.js';
-import type { CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, RuntimeConfig } from '../types.js';
+import type {
+  CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary, RuntimeConfig,
+} from '../types.js';
 import type { LinkedWork } from './linked-work.js';
 import type { CommsPeople, StoredRow } from './people.js';
+import { coveredBy, messageKey, type CommsSummaries, type KeptSummary, type Side } from './summaries.js';
 
 /** Of someone with a long history, what is open and the newest conversations are read. */
 const READ_OPEN = 50;
@@ -20,8 +23,8 @@ const LISTED_WRITERS = 6;
 const ONE_THING_MS = 10 * 60_000;
 
 type Said = { message: CommsMessage; asks: string[] };
-/** An open point with the sender's name apart, so the status line can quote it. */
-type Point = CommsOpenPoint & { sender: string | null };
+/** An open point with the sender's name apart, so the status line can quote it, and the messages it was read from. */
+type Point = CommsOpenPoint & { sender: string | null; sources: string[] };
 
 const ms = (at: string | null | undefined) => Date.parse(at ?? '') || 0;
 const oldestFirst = (a: { at: string | null }, b: { at: string | null }) => ms(a.at) - ms(b.at);
@@ -48,8 +51,9 @@ function clipAsk(text: string, max: number): string {
 /** What one conversation leaves open, one point for each thing. */
 function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage) => string | null): Point[] {
   const points: Point[] = [];
-  const add = (from: CommsMessage, text: string, part = 0) => points.push({
-    id: [itemId, from.id, part].join('/'), text: clipAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null, sender: senderOf(from),
+  const add = (from: CommsMessage, text: string, part = 0, all = [from]) => points.push({
+    id: [itemId, from.id, part].join('/'), text: clipAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null,
+    sender: senderOf(from), sources: all.map(({ id }) => messageKey(itemId, id)),
   });
   let lead: CommsMessage[] = [];
   const close = () => {
@@ -57,7 +61,7 @@ function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage
       const whole = inOneLine(lead.map(({ text }) => text));
       // After a long story only the question fits.
       const asking = Array.from(whole).length > POINT_CHARS ? lead.find(({ text }) => askingParts(text).length > 0) : undefined;
-      add(asking ?? lead[0], asking?.text ?? whole);
+      add(asking ?? lead[0], asking?.text ?? whole, 0, lead);
     }
     lead = [];
   };
@@ -80,10 +84,22 @@ function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage
   return points;
 }
 
+const shown = ({ sender, sources: _, ...point }: Point): CommsOpenPoint => ({ ...point, text: sender ? `${sender}: ${point.text}` : point.text });
+
+/**
+ * The summary with its lists made whole. What a plan leaves out is still open, so a point that was found
+ * in a message it does not mention comes after its own.
+ */
+function withFound({ sources, ...summary }: KeptSummary, found: Record<Side, Point[]>): CommsSummary {
+  const both = (side: Side) =>
+    [...summary[side], ...found[side].filter((point) => !point.sources.some((key) => sources[side].includes(key))).map(shown)];
+  return { ...summary, waitingOnYou: both('waitingOnYou'), waitingOnThem: both('waitingOnThem') };
+}
+
 const quoted = (text: string) => `“${clipAsk(text, QUOTE_CHARS)}”`;
 
 function statusOf(
-  person: CommsPerson, onYou: Point[], onThem: Point[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
+  person: CommsPerson, onYou: Point[], listed: number, onThem: Point[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
 ): CommsAbout['status'] {
   const isGroup = person.kind === 'group';
   if (person.next === 'you') {
@@ -91,8 +107,8 @@ function statusOf(
     const drafted = draft ? ' A draft is ready.' : '';
     const answered = wroteSince ? 'You wrote since, but this is still open.' : 'You have not answered.';
     const line = !first ? `They wrote. ${answered}`
-      : onYou.length === 1 ? `${first.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(first.text)) ? 'asked' : 'wrote'}: ${quoted(first.text)} ${answered}`
-      : `${onYou.length > 9 ? 'Many' : onYou.length} things ${isGroup ? 'in this chat' : 'from them'} wait for your answer.`;
+      : listed === 1 ? `${first.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(first.text)) ? 'asked' : 'wrote'}: ${quoted(first.text)} ${answered}`
+      : `${listed > 9 ? 'Many' : listed} things${isGroup ? ' in this chat' : ''} wait for you.`;
     return { line: line + drafted, since: person.waitingSince, tone: 'attention' };
   }
   if (person.next === 'draft') {
@@ -132,15 +148,17 @@ const DRAFT_SENT_BACK = 'You asked for changes';
 export interface AboutDeps {
   store: Store;
   people: CommsPeople;
+  summaries: CommsSummaries;
   linkedWork: LinkedWork;
   config: Pick<RuntimeConfig, 'operatorNames'>;
 }
 
 /**
- * What Dusk knows about one person, from its own database and without a model. Takes a person's or a
+ * What Dusk knows about one person, from its own database. It asks no model: a summary that tidying
+ * wrote before is shown while it is about their messages as they are. Takes a person's or a
  * conversation's ID. What it does not know is left out.
  */
-export function aboutPerson(id: string, { store, people, linkedWork, config }: AboutDeps): CommsAbout | null {
+export function aboutPerson(id: string, { store, people, summaries, linkedWork, config }: AboutDeps): CommsAbout | null {
   const found = people.detailsOf(id);
   if (!found) return null;
   const { person, own } = found;
@@ -172,24 +190,29 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
     madeAt: draftItem.updatedAt,
     line: clipLine(withoutCodeMarks(draftItem.fullText || draftItem.preview), LINE_CHARS),
   } : null;
+  const covered = coveredBy(found, (itemId) => items.get(itemId));
+  const kept = covered && summaries.get(covered.state);
+  const summary = kept && withFound(kept, { waitingOnYou: onYou, waitingOnThem: onThem });
+
+  // The page lists the points of the summary when there is one, so the status counts those.
+  const listed = (summary?.waitingOnYou ?? onYou).length;
   // Also on another channel, or with a draft confirmed as sent that the chat does not show yet.
-  const askedAt = onYou.length === 1 ? ms(onYou[0].at) : 0;
+  const askedAt = listed === 1 ? ms(onYou[0]?.at) : 0;
   const wroteSince = askedAt > 0 && own.some(({ yoursAt }) => ms(yoursAt) > askedAt);
 
   const names = linkedWork.namesOf(isGroup ? [] : own, found.fullNames);
   // Filed under their name, or with a title that names them.
   const calls = [...own.filter(({ row }) => row.kind === 'call'), ...found.calls.filter(({ row }) => linkedWork.isNamedIn(row.name, names))];
-  const shown = ({ sender, ...point }: Point): CommsOpenPoint => ({ ...point, text: sender ? `${sender}: ${point.text}` : point.text });
   return {
     personId: person.id,
-    status: statusOf(person, onYou, onThem, draft, items.get(talk.itemId), wroteSince),
+    status: statusOf(person, onYou, listed, onThem, draft, items.get(talk.itemId), wroteSince),
     facts: factsOf(person, own, isGroup ? [...items.values()] : [], isTheirs),
     waitingOnYou: onYou.map(shown),
     waitingOnThem: onThem.map(shown),
     draft,
     calls: { next: null, last: lastCall(store, calls) },
     work: linkedWork.of(person.workspace, own, names),
-    summary: null,
+    summary,
   };
 }
 

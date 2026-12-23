@@ -30,6 +30,9 @@ interface WorkspaceRows {
   fullNames: Set<string>;
 }
 
+/** A person with all their rows, also drafts that were replaced, and what their workspace holds. */
+export type PersonDetails = { person: CommsPerson; own: StoredRow[] } & WorkspaceRows;
+
 const isOpen = ({ next }: CommsPersonConversation) => next === 'you' || next === 'draft';
 
 function listed(person: CommsPerson): CommsPerson {
@@ -123,8 +126,7 @@ export class CommsPeople {
     return people.find((person) => person.id === personId) ?? null;
   }
 
-  /** The same, with all their rows, also drafts that were replaced, and what their workspace holds. */
-  detailsOf(id: string): ({ person: CommsPerson; own: StoredRow[] } & WorkspaceRows) | null {
+  detailsOf(id: string): PersonDetails | null {
     const person = this.personOf(id);
     if (!person) return null;
     const { own, workspaces } = this.index ??= this.indexRows();
