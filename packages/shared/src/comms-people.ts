@@ -66,9 +66,9 @@ const NAME_LABEL_RE = /^(\S.*?)\s*(?:[([{|@•·:]|\s[-–—]\s|\s(?:via|from|a
 const LEADING_LABEL_RE = /^[([{][^)\]}]*[)\]}]\s*/;
 // Mail directories write "Reyes, Dana" and "de Vries, Anna". Elsewhere a comma starts a label or the next name.
 const LAST_FIRST_RE = /^((?:\p{Ll}+\s+)*[^\s,]+),\s*([^\s,]+(?:\s+[^\s,]+)?)$/u;
-// "Dana & Lee", "Dana UND Lee" and "Dana/Northwind". In "Maria E Lopez" the letter is an initial.
+// "Dana & Lee", "Dana UND Lee" and "Dana/Northwind". In "Maria E Lopez" the letter is an initial, in capitals nobody knows.
 const SEVERAL_NAMES_RE = /[,;/&+]|\s(?:and|und|et|en|och|og)\s/iu;
-const SEVERAL_BY_ONE_LETTER_RE = /\s[ye]\s/u;
+const SEVERAL_BY_ONE_LETTER_RE = /\s[ye]\s|^[^\p{Ll}]*\s[YE]\s[^\p{Ll}]*$/u;
 const words = (list: string) => new Set(list.split(' '));
 // "the client", "Uncle Bob" and "Dana WhatsApp" say too little: two of them need not be the same person.
 const NOT_A_NAME = words('client clients customer customers contact team group everyone all inbox support office ' +
@@ -276,9 +276,12 @@ export function commsCallDay(item: Pick<CommsItem, 'sourceFile'>): string | null
 function lastActivityOf(item: CommsItem, isCall: boolean): string {
   if (item.direction === 'outbound_draft') return item.updatedAt;
   const at = item.linkedReply?.answer?.at ?? item.lastActivityAt ?? item.updatedAt;
-  // For a call this is when its file was last written: today, after a copy of the folder.
+  // For a call this is when its file was last written: today, after a copy of the folder. The day in its
+  // name can be ahead of that, because it is the day where the call was.
   const day = isCall ? commsCallDay(item) : null;
-  return day && !at.startsWith(day) ? `${day}T12:00:00.000Z` : at;
+  if (!day || at.startsWith(day)) return at;
+  const noon = `${day}T12:00:00.000Z`;
+  return at < noon ? at : noon;
 }
 
 export function readCommsRow(

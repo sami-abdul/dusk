@@ -100,7 +100,7 @@ describe('who is one person', () => {
     expect(commsFullName('Jean-Pierre Dupont')).toBe(commsFullName('Jean Pierre DUPONT'));
     expect(commsFullName('Abdul Rahman Khan')).toBe('abdul rahman khan');
     expect(commsFullName('Maria E Lopez')).toBe('maria lopez');
-    for (const contact of ['Maria e Joana', 'Anna und Max', 'ANNA UND MAX', 'Anna Und Max', 'Anna ET Max']) expect(commsFullName(contact), contact).toBeNull();
+    for (const contact of ['Maria e Joana', 'MARIA Y JOANA', 'Anna und Max', 'ANNA UND MAX', 'Anna Und Max', 'Anna ET Max']) expect(commsFullName(contact), contact).toBeNull();
     expect(names(
       item({ contact: 'Jean-Pierre', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Jean-Pierre', ...chat('491700000002@s.whatsapp.net') }),
     )).toHaveLength(2);
@@ -412,6 +412,9 @@ it('reads the day of a call from the name of its file', () => {
   const call = item({ contact: 'Dana Reyes', channel: 'Calls', waitReason: 'call', sourceFile: '2026-12-02-kickoff.md', lastActivityAt: at(20) });
   const [dana] = groupCommsPeople([call, item({ contact: 'Dana Reyes', lastActivityAt: at(5), fullText: 'Hello' })]);
   expect(dana.conversations.map(({ kind, lastActivityAt }) => [kind, lastActivityAt])).toEqual([['chat', at(5)], ['call', '2026-12-02T12:00:00.000Z']]);
+  // Half past midnight where the call was, still the day before in UTC. It is not ahead of now.
+  const [late] = groupCommsPeople([{ ...call, lastActivityAt: '2026-12-01T19:30:00.000Z' }]);
+  expect(late.lastActivityAt).toBe('2026-12-01T19:30:00.000Z');
 });
 
 it('counts people who wait by the rule of the badge', () => {

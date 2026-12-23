@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import { clipLine, commsDisplayName, isRelayAddress } from '@dusk/shared/comms-people';
 import {
-  askingParts, openQuestions, sharesTopicWithAsk, teamBesides, teamOrMachine, withoutSmallTalk,
+  askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutSmallTalk,
 } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type { CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, RuntimeConfig } from '../types.js';
@@ -32,38 +32,54 @@ const newestOf = (rows: readonly StoredRow[], side: 'theirsAt' | 'yoursAt') =>
 const inOneLine = (texts: string[]) =>
   texts.map((text, index) => (index < texts.length - 1 && !/[\p{P}\p{Extended_Pictographic}]$/u.test(text.trim()) ? `${text.trim()}.` : text.trim())).join(' ');
 
+/** Cuts a text to one line of `max` characters that still holds the question, when there is one. */
+function clipAsk(text: string, max: number): string {
+  const whole = clipLine(text, Infinity);
+  if (Array.from(whole).length <= max) return whole;
+  const asks = clipLine(askingParts(whole).join(' '), Infinity) || whole;
+  const chars = Array.from(asks);
+  const end = chars.findIndex((char) => '?？؟'.includes(char)) + 1;
+  if (end <= max) return clipLine(asks, max);
+  // One long sentence says at its end what they want to know.
+  const tail = chars.slice(end - max + 1, end).join('');
+  return `…${tail.slice(tail.indexOf(' ') + 1)}`;
+}
+
 /** What one conversation leaves open, one point for each thing. */
 function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage) => string | null): Point[] {
   const points: Point[] = [];
   const add = (from: CommsMessage, text: string, part = 0) => points.push({
-    id: [itemId, from.id, part].join('/'), text: clipLine(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null, sender: senderOf(from),
+    id: [itemId, from.id, part].join('/'), text: clipAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null, sender: senderOf(from),
   });
   let lead: CommsMessage[] = [];
   const close = () => {
-    if (lead.length > 0) add(lead[0], inOneLine(lead.map(({ text }) => text)));
+    if (lead.length > 0) {
+      const whole = inOneLine(lead.map(({ text }) => text));
+      // After a long story only the question fits.
+      const asking = Array.from(whole).length > POINT_CHARS ? lead.find(({ text }) => askingParts(text).length > 0) : undefined;
+      add(asking ?? lead[0], asking?.text ?? whole);
+    }
     lead = [];
   };
   const real = said.filter(({ message, asks }) => asks.length > 0 || withoutSmallTalk(message.text));
   for (const { message, asks } of real.length > 0 ? real : said.slice(-1)) {
     const previous = lead.at(-1);
     if (previous && (previous.sender !== message.sender || Math.abs(ms(message.sentAt) - ms(previous.sentAt)) > ONE_THING_MS)) close();
-    const asked = askingParts(message.text);
-    if (asks.length > 1 || (asks.length === 1 && asks[0] !== message.text && asked.some((part) => part !== asks[0]))) {
+    if (asks.length > 1 || (asks.length === 1 && asks[0] !== message.text && askingParts(message.text).some((part) => part !== asks[0]))) {
       // Two questions are two points, and one that was answered already is none.
       close();
       asks.forEach((ask, part) => add(message, ask, part));
       continue;
     }
-    // "Can you look at it?" says little without the rest. Of a long mail only the question fits.
-    const plain = withoutSmallTalk(message.text) || message.text;
-    lead.push({ ...message, text: Array.from(plain).length > POINT_CHARS ? asked.join(' ') || plain : plain });
+    // "Can you look at it?" says little without the rest.
+    lead.push({ ...message, text: withoutSmallTalk(message.text) || message.text });
     if (asks.length > 0) close();
   }
   close();
   return points;
 }
 
-const quoted = (text: string) => `“${clipLine(text, QUOTE_CHARS)}”`;
+const quoted = (text: string) => `“${clipAsk(text, QUOTE_CHARS)}”`;
 
 function statusOf(
   person: CommsPerson, onYou: Point[], onThem: Point[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
@@ -155,8 +171,9 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
     madeAt: draftItem.updatedAt,
     line: clipLine(draftItem.fullText || draftItem.preview, LINE_CHARS),
   } : null;
-  const wroteSince = onYou.length === 1 && Boolean(items.get(onYou[0].itemId)?.messages?.some((message) =>
-    message.isOperator && message.external !== false && ms(message.sentAt) > ms(onYou[0].at)));
+  // Also on another channel, or with a draft confirmed as sent that the chat does not show yet.
+  const askedAt = onYou.length === 1 ? ms(onYou[0].at) : 0;
+  const wroteSince = askedAt > 0 && own.some(({ yoursAt }) => ms(yoursAt) > askedAt);
 
   const names = linkedWork.namesOf(isGroup ? [] : own, found.fullNames);
   // Filed under their name, or with a title that names them.
@@ -187,14 +204,14 @@ function askedOfThem(
 ): Point[] {
   // A linked account files one conversation per message, and what was sent from here is with the message it answers.
   type Placed = CommsMessage & { itemId: string };
-  const threads = new Map<string, { messages: Placed[]; key: string | null; open: boolean }>();
+  const threads = new Map<string, { messages: Placed[]; key: string | null; channelGroup: string; open: boolean }>();
   for (const { itemId, next, channelGroup, kind } of person.conversations) {
     const item = kind === 'chat' ? items.get(itemId) : undefined;
     if (!item) continue;
     const key = `${channelGroup}:${item.conversationKey ?? itemId}`;
     // Newest first, so the first one says whether the thread is over. "Thanks" and a sticker answer nothing.
     const open = next === 'you' || next === 'them' || item.waitReason === 'acknowledged' || item.waitReason === 'bridge_stub';
-    const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, open };
+    const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;
     thread.messages.push(...(item.messages ?? []).map((message) => ({ ...message, itemId })));
@@ -204,7 +221,7 @@ function askedOfThem(
   for (const { messages } of all) messages.sort((a, b) => ms(a.sentAt) - ms(b.sentAt));
 
   const isAnsweredIn = (theirs: CommsMessage[], ask: string, at: string | null) =>
-    theirs.some((later) => ms(later.sentAt) > ms(at) && sharesTopicWithAsk(ask, later.text));
+    theirs.some((later) => ms(later.sentAt) > ms(at) && speaksAbout(ask, later.text));
   const points = all.filter(({ open }) => open).flatMap((thread) => {
     const asked = openQuestions({ conversationKey: thread.key, messages: thread.messages }, names, team)
       .flatMap(({ message, asks }) => toPoints((message as Placed).itemId, [{ message, asks }], () => null));
@@ -216,14 +233,15 @@ function askedOfThem(
   // A draft confirmed as sent is a message too, until the channel is read again and shows it.
   for (const { itemId, next, channelGroup, kind } of person.conversations) {
     const item = kind === 'draft' && next === 'them' ? items.get(itemId) : undefined;
-    if (!item || own.some(({ row, theirsAt }) => row.channelGroup === channelGroup && ms(theirsAt) > ms(item.createdAt))) continue;
+    if (!item) continue;
     const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: item.fullText };
     const said = all.flatMap(({ messages }) => messages);
     const yours = said.filter(({ isOperator }) => isOperator).map(({ text }) => clipLine(text, Infinity));
-    for (const { asks } of openQuestions({ messages: [message] }, names, team)) {
-      const news = asks.filter((ask) => !yours.some((text) => text.includes(clipLine(ask, Infinity))) && !isAnsweredIn(said.filter(isTheirs), ask, item.updatedAt));
-      if (news.length > 0) points.push(...toPoints(itemId, [{ message, asks: news }], () => null));
-    }
+    const since = all.filter((thread) => thread.channelGroup === channelGroup).flatMap(({ messages }) => messages).filter(({ sentAt }) => ms(sentAt) > ms(message.sentAt));
+    const asks = openQuestions({ messages: [message, ...since] }, names, team).find(({ message: { sentAt } }) => sentAt === message.sentAt)?.asks ?? [];
+    // It may have gone out, and been answered, before you confirmed it.
+    const open = asks.filter((ask) => !yours.some((text) => text.includes(clipLine(ask, Infinity))) && !isAnsweredIn(said.filter(isTheirs), ask, item.createdAt));
+    if (open.length > 0) points.push(...toPoints(itemId, [{ message, asks: open }], () => null));
   }
   return points.sort(oldestFirst);
 }

@@ -147,6 +147,25 @@ describe('where things stand with a person', () => {
     const story = 'We moved to the new office last week and the team is slowly settling in. '.repeat(4);
     expect(texts(about(chat('Dana Reyes', [`${story}Could you send the invoice again? Best, Dana`], { channel: 'Email' })).waitingOnYou))
       .toEqual(['Could you send the invoice again?']);
+    // The same in short messages, and in one sentence that never ends.
+    const lines = ['The shop is slow since the update of last night, in every browser we have.', 'The page with the orders does not open on the phone at all.',
+      'Clearing the cache changed nothing, and neither did a new start of the server.'];
+    const slow = about(chat('Ida Holm', [...lines, 'Can you roll it back tonight?']));
+    expect(slow).toMatchObject({ status: { line: 'They asked: “Can you roll it back tonight?” You have not answered.' }, waitingOnYou: [{ text: 'Can you roll it back tonight?' }] });
+    const long = about(chat('Lena Falk', [`We tried two browsers and three laptops, and the page with the orders stays empty on all of them and also on the phone, so can you roll the update back tonight?`]));
+    expect(long.status.line).toMatch(/^They asked: “….*on the phone, so can you roll the update back tonight\?” You have not answered\.$/);
+    expect(long.status.line.length).toBeLessThan(170);
+  });
+
+  it('keeps a question that stands in one sentence with small talk', () => {
+    const item = chat('Dana Reyes', ['Hey, how are you, can you send me the invoice? Thanks a lot.']);
+    expect(about(item)).toMatchObject({
+      status: { line: 'They asked: “Hey, how are you, can you send me the invoice? Thanks a lot.” You have not answered.' },
+      waitingOnYou: [{ text: 'Hey, how are you, can you send me the invoice? Thanks a lot.' }],
+    });
+    // You answered by email. The chat does not know that.
+    chat('Dana Reyes', ['> The invoice is attached.'], { channel: 'Email' });
+    expect(about(item).status.line).toBe('They asked: “Hey, how are you, can you send me the invoice? Thanks a lot.” You wrote since, but this is still open.');
   });
 
   it('names who asked in a group, and links no work by the name of the group', () => {
@@ -243,10 +262,13 @@ describe('what you asked that they did not answer', () => {
     expect(unanswered('> Hey! How are you?')).toEqual([]);
     expect(unanswered('> Hallo, wie geht’s?')).toEqual([]);
     expect(unanswered('> The plan is attached. Let me know if you have any questions.')).toEqual([]);
-    for (const offer of ['Let me know if you need anything else.', 'Do you have any questions?', 'If you have any further questions, please call me.',
-      'Please find the invoice attached.', 'Please don’t hesitate to call.', 'Let me know if I can help.']) expect(unanswered(`> ${offer}`), offer).toEqual([]);
+    for (const offer of ['How are you, Dana?', 'Hello?', 'Wie geht’s? 😊', 'Let me know if you need anything else.', 'Do you have any questions?',
+      'If there is anything else, feel free to write me.', 'If you have any further questions, please call me.', 'Please find the invoice attached.',
+      'Please don’t hesitate to call.', 'Let me know if I can help.']) expect(unanswered(`> ${offer}`), offer).toEqual([]);
     for (const ask of ['How are you getting on with the logo?', 'Do you have any feedback on the contract draft?', 'If you have any time today, could you review the contract?',
-      'Let me know if you want me to start.', 'Could you please see whether the login works?', 'Let me know if we can meet on Friday.']) expect(unanswered(`> ${ask}`), ask).toEqual([ask]);
+      'Let me know if you want me to start.', 'Could you please see whether the login works?', 'Let me know if we can meet on Friday.',
+      'Hi Dana, how are you, could you share the numbers for March?', 'Hallo Dana, wie geht’s, kannst du mir das Logo schicken?',
+      'Please send me the logo and let me know if you have any questions.']) expect(unanswered(`> ${ask}`), ask).toEqual([ask]);
     expect(texts(about(chat('Dana Reyes', ['The logo is done. Do you have any feedback on the colours?'])).waitingOnYou))
       .toEqual(['The logo is done. Do you have any feedback on the colours?']);
   });
@@ -256,6 +278,12 @@ describe('what you asked that they did not answer', () => {
     expect(texts(about(mail).waitingOnThem)).toHaveLength(2);
     chat('Dana Reyes', ['Das Logo ist unterwegs.']);
     expect(texts(about(mail).waitingOnThem)).toEqual(['Und wann passt Ihnen ein Termin?']);
+
+    const contract = chat('Ida Holm', ['> Could you send me the signed contract?'], { channel: 'Email' });
+    chat('Ida Holm', ['Could you call me about the poster? And which contract do you mean?']);
+    expect(texts(about(contract).waitingOnThem)).toEqual(['Could you send me the signed contract?']);
+    chat('Ida Holm', ['Here is the contract, can you check it?']);
+    expect(texts(about(contract).waitingOnThem)).toEqual([]);
   });
 
   it('reads one chat that a linked account files message by message, with what was sent from here', () => {
@@ -309,6 +337,13 @@ describe('drafts', () => {
     store.updateCommsState(mail.id, 'approved');
     chat('Ida Holm', [[60 * DAY, 'Freitag passt.']]);
     expect(texts(about(mail).waitingOnThem)).toEqual(['Und wo treffen wir uns?']);
+    // They wrote about something else while the draft waited for you.
+    const late = draft('Lena Falk', 'Can we meet on Friday?', 30);
+    chat('Lena Falk', [[33, 'Hello, still there?']]);
+    store.updateCommsState(late.id, 'approved');
+    expect(about(late)).toMatchObject({
+      status: { line: 'They asked: “Hello, still there?” You wrote since, but this is still open.' }, waitingOnThem: [{ text: 'Can we meet on Friday?', messageId: null }],
+    });
   });
 });
 

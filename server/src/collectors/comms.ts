@@ -636,10 +636,10 @@ const LEXICAL_STOP_WORDS = new Set([
   'into', 'your', 'ours', 'here', 'very', 'more', 'most', 'only', 'over', 'such', 'ready',
 ]);
 
-export function sharesTopicWithAsk(askText: string, replyText: string): boolean {
+function sharesTopicWithAsk(askText: string, replyText: string, saysNothing: ReadonlySet<string> = new Set()): boolean {
   const words = (s: string) =>
     new Set(
-      (s.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((w) => !LEXICAL_STOP_WORDS.has(w))
+      (s.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((w) => !LEXICAL_STOP_WORDS.has(w) && !saysNothing.has(w))
     );
   const askWords = words(askText);
   if (askWords.size === 0) return false;
@@ -2435,26 +2435,59 @@ const SMALL_TALK_RE = new RegExp(`(?<!\\p{L})(?:how (?:are|have) (?:you|things)(
   `what['’]?s up|wie geht(?:['’]?s| es)(?: dir| euch| ihnen)?|alles (?:gut|klar)(?: bei (?:dir|euch|ihnen))?|qu[eé] tal(?: todo| est[aá]s)?|` +
   `c[oó]mo (?:est[aá][sn]?|vas?|andas|te va|vai)|(?:comment )?[çc]a va(?: bien)?|comment (?:vas|allez)[- ](?:tu|vous)|(?:tu vas|vous allez) bien|` +
   `come (?:stai|sta|va)|tutto bene|tudo (?:bem|bom)|hoe gaat het(?: met (?:je|jou|u))?|alles goed|nas[ıi]ls[ıi]n(?:[ıi]z)?|как дела)` +
-  `(?:\\s+\\p{L}+)?\\s*(?:[?？؟!.,]|$)|كيف حالك|कैसे (?:हो|हैं)|お元気|你好吗|잘 지내`, 'iu');
-// "Let me know if you have any questions", and a way to say that a file is attached. "Do you have any feedback?" asks.
-const OFFER_RE = new RegExp(`\\bif (?:you (?:have|need)|there(?: is| are|['’]s)) (?:(?:any|some|more|further|other|additional) )*` +
-  `(?:questions?|queries|concerns?|doubts?|issues?|problems?|trouble|help|anything|something)\\b|\\blet me know if anything\\b|` +
-  `\\bif (?:i|we) can (?:help|assist|support|do)\\b|\\bdo you (?:have (?:any )?(?:(?:more|further|other) )?(?:questions?|queries)|need (?:any (?:more |further )?help|anything))\\b|` +
-  `\\bfeel free\\b|\\b(?:do not|don['’]?t) hesitate\\b|\\bplease (?:find|see)\\b[^?]*\\b(?:attached|attachment|enclosed|below|above)\\b|\\bplease note\\b`, 'i');
+  `(?:\\s+\\p{L}+)?\\s*(?:[?？؟!.,]|$)|كيف حالك|कैसे (?:हो|हैं)|お元気|你好吗|잘 지내`, 'giu');
+// "Let me know if you have any questions" asks for nothing. "Do you have any feedback on the poster?" does.
+const HAVE_QUESTIONS = `(?:you (?:have|need)|there(?: is| are|['’]s)) (?:(?:any|some|more|further|other|additional) )*` +
+  `(?:questions?|queries|concerns?|doubts?|issues?|problems?|trouble|help|anything|something)\\b(?: (?:else|about|on|regarding|with|from|or)\\b[^,;.?!]*)?`;
+const OFFER_RE = new RegExp(`^\\W*(?:and |but |so )?if ${HAVE_QUESTIONS}[^?]*|\\bif ${HAVE_QUESTIONS}|\\blet me know if anything\\b[^,;.?!]*|` +
+  `\\bif (?:i|we) can (?:help|assist|support|do)\\b[^,;.?!]*|` +
+  `\\bdo you (?:have (?:any )?(?:(?:more|further|other) )?(?:questions?|queries)|need (?:any (?:more |further )?help|anything))\\b[^,;.?!]*|` +
+  `(?:please )?(?:\\bfeel free|\\b(?:do not|don['’]?t) hesitate)\\b[^,;.?!]*`, 'gi');
+/** What goes with an offer. Alone, "let me know" asks. */
+const GET_IN_TOUCH_RE = /\b(?:(?:please|just|do|and) )*(?:let (?:me|us) know|(?:contact|call|ask|write|message|text) (?:me|us)|reach out|get in touch)\b/gi;
+/** A way to say that a file is attached, or that something is so. */
+const POLITE_STATEMENT_RE = /\bplease (?:(?:find|see)\b[^?]*\b(?:attached|attachment|enclosed|below|above)|note)\b/gi;
 
 const GREETING_RE = new RegExp(`^\\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|hallo|moin|servus|guten (?:morgen|tag|abend)|hola|` +
   `buen[oa]s(?: d[ií]as| tardes| noches)?|salut|bonjour|bonsoir|coucou|ciao|buongiorno|buonasera|ol[áa]|oi|bom dia|boa tarde|merhaba|selam|cześć|hej|` +
   `привет|здравствуйте|مرحبا|السلام عليكم|नमस्ते|こんにちは|お疲れ様です|你好|안녕하세요)(?:[\\s,]+\\p{L}+){0,2}[^\\p{L}\\p{N}]*$`, 'iu');
 
-const isSmallTalk = (sentence: string) => SMALL_TALK_RE.test(sentence) || OFFER_RE.test(sentence);
+const countWords = (text: string) =>
+  text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{M}\p{N}]+/gu)?.length ?? 0;
 
-/** A text without greetings, small talk and offers. Empty when it holds nothing else. */
-export const withoutSmallTalk = (text: string): string =>
-  text.split(SENTENCE_BREAK_RE).filter((part) => !GREETING_RE.test(part) && !isSmallTalk(part)).join(' ');
+/** A sentence without small talk and offers. Empty when nothing else is said, as in "How are you, Dana?". */
+function besidesSmallTalk(sentence: string): string {
+  if (GREETING_RE.test(sentence) || countWords(sentence) === 0) return '';
+  const withoutOffer = sentence.replace(OFFER_RE, ' ');
+  const rest = (withoutOffer === sentence ? sentence : withoutOffer.replace(GET_IN_TOUCH_RE, ' ')).replace(SMALL_TALK_RE, ' ');
+  return rest === sentence || (countWords(rest) > 2 && !GREETING_RE.test(rest)) ? rest : '';
+}
+
+/** A text without the sentences that are only a greeting, small talk or an offer. Empty when it holds nothing else. */
+export const withoutSmallTalk = (text: string): string => text.split(SENTENCE_BREAK_RE).filter(besidesSmallTalk).join(' ');
 
 /** The sentences of a text that ask for something. */
 export const askingParts = (text: string): string[] =>
-  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(part) && !isSmallTalk(part));
+  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(besidesSmallTalk(part).replace(POLITE_STATEMENT_RE, ' ')));
+
+/** Words of four letters or more in which two messages agree that are about different things. */
+const WORDS_OF_ASKING = new Set((`could would should please send sent share shared give given tell know need want like look check make take
+  kannst können könnt könnte könnten könntest würde würden würdest bitte schick schicke schicken schickst sende senden gibst geben sagen brauche brauchen
+  nicht eine einen einem einer habe haben sind wird werden auch oder aber dass wenn dann schon noch mehr sehr euch ihnen unser unsere dein deine mein meine
+  diese dieser dieses mich dich
+  puedes puede pueden podrías podría podéis favor envía enviar envías mandar mandas manda necesito necesitas quiero tienes tiene para como pero esta este esto
+  está cuando porque también todo gracias hola
+  peux pouvez pourrais pourriez peut envoyer envoie envoyez besoin avez avec pour dans vous nous votre notre plaît merci bonjour cette quand mais plus être sont
+  puoi potresti potete favore mandarmi inviare inviarmi bisogno avete quando questo questa sono anche grazie ciao della
+  pode podes poderia podia enviar envia preciso precisa você isso também obrigado
+  kunt kunnen willen alsjeblieft alstublieft sturen stuur geven nodig heeft hebben voor niet deze maar naar jullie`).split(/\s+/));
+
+/**
+ * Whether a message on another channel says something about what was asked, as "Here is the contract, can
+ * you check it?" does. "Which contract do you mean?" only asks back.
+ */
+export const speaksAbout = (ask: string, text: string): boolean =>
+  sharesTopicWithAsk(ask, text.split(/(?<=[.!?？؟;,])\s+/).filter((part) => askingParts(part).length === 0).join(' '), WORDS_OF_ASKING);
 
 /**
  * What the operator asked and nobody on the other side answered: the same rules, seen from the other
