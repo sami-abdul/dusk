@@ -1690,7 +1690,7 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
-  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts });
+  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts, config, liveThreads: environments.liveThreads });
 
   // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
   const maintenancePlanner = new MaintenancePlanner({
@@ -3124,7 +3124,7 @@ export async function createApp(opts?: {
 
     let snapshot;
     try {
-      snapshot = await sync.syncNow(false);
+      snapshot = await sync.syncNow(false, { accounts: false });
     } catch {
       snapshot = sync.emitSnapshot();
     }
@@ -3287,7 +3287,7 @@ export async function createApp(opts?: {
       summary: `Switched thread to ${body.provider} (${body.model})`,
       detail: null,
     });
-    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false);
+    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -3333,7 +3333,7 @@ export async function createApp(opts?: {
       summary: `Switched thread lane to ${body.lane}`,
       detail: null,
     });
-    const snapshot = await sync.syncNow(false);
+    const snapshot = await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -4198,7 +4198,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      sync.syncInBackground('with the account now in use');
+      void sync.accountChanged(item.source);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -4213,8 +4213,7 @@ export async function createApp(opts?: {
         : `Moved ${item.issueKey} due date to ${body.dueDate}`,
       detail: item.title,
     });
-    const snapshot = await sync.syncNow(false);
-    return { ok: true, snapshot };
+    return { ok: true, snapshot: sync.trackerItemChanged(item, body) };
   });
 
   // ---- Preference Rules ----
@@ -4423,6 +4422,9 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
+  const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
+    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
+  };
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
@@ -4445,19 +4447,17 @@ export async function createApp(opts?: {
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
-    // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
+    // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
-      if (connectorId !== 'linear' && connectorId !== 'plane') return;
-      sync.syncInBackground('after a tracker disconnect');
-      trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
+      void sync.accountChanged(connectorId);
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
     },
-    // What waits in a tool comes in when it is connected, not at the next timed sync.
+    // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
       if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
-      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a connect failed'));
-      if (connectorId !== 'linear' && connectorId !== 'plane') return;
+      void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
-      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker connect failed'));
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
     },
     setup: {
       read: (id) => toolReads.of(id),
