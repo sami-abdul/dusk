@@ -30,7 +30,7 @@ Two faults sit behind the same screen. While macOS shows its own question about 
 
 ## Impact
 
-- `packages/shared/src/restart.ts`, `server/src/restart.ts`, `server/src/index.ts`, `server/src/onboarding/routes.ts`, `scripts/keep-running.sh`, `web/src/components/restart/`, `web/src/components/onboarding/useOnboardingController.ts`.
+- `packages/shared/src/restart.ts`, `server/src/restart.ts`, `server/src/index.ts`, `server/src/onboarding/routes.ts`, `scripts/keep-running.sh` with `server/src/__tests__/keep-running.test.ts`, `web/src/components/restart/`, `web/src/components/onboarding/useOnboardingController.ts`.
 - `packages/shared/src/whatsapp.ts`, `packages/shared/src/comms-people.ts`, `server/src/adapters/whatsapp-mac.ts`, `server/src/adapters/macos.ts`, `server/src/adapters/guarded-open.ts`, `server/src/whatsapp/`, `server/src/sync.ts`, `web/src/components/whatsapp/`, `web/src/lib/whatsapp-api.ts`, `web/src/lib/restart-api.ts`, `web/src/components/rich/CopyAction.tsx`.
 - Setup, where the steps open in a row: `web/src/components/onboarding/ConnectorsStep.tsx`, `web/src/components/onboarding/OnboardingFlow.tsx`, `web/src/components/onboarding/flow-state.ts`.
 - `web/src/components/NotLetIn.tsx`, which asked for a restart, and `scripts/lib/made-up-whatsapp.mjs`, which puts a made-up WhatsApp on a throwaway Mac.
