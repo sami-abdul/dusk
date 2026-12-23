@@ -1,0 +1,120 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { linkedItemCard } from '../linked-accounts/index.js';
+import { accountsBench, type AccountsBench } from './fakes/bench.js';
+import { make, type FakeRequest, type ServiceId } from './fakes/services.js';
+
+vi.mock('../collectors/t3.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../collectors/t3.js')>()),
+  getT3DbChangeSignature: vi.fn(() => null),
+}));
+
+let bench: AccountsBench;
+afterEach(async () => {
+  await bench?.close();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const cardsWith = (text: string) => bench.store.listCards().filter((card) => card.title.includes(text));
+const statusOf = (text: string) => cardsWith(text).map((card) => card.status);
+
+/** Closes a card the way the screen does. */
+async function close(text: string) {
+  const [card] = cardsWith(text);
+  const res = await bench.app.inject({ method: 'POST', url: `/api/cards/${card.id}/status`, payload: { status: 'done' } });
+  expect(res.statusCode).toBe(200);
+}
+
+/** Connects an account and waits until it was read. */
+async function read(id: ServiceId, values?: Record<string, string>) {
+  const { requests } = bench.services.services[id];
+  await bench.connect(id, values);
+  const before = requests.length;
+  await bench.tick();
+  expect(requests.length).toBeGreaterThan(before);
+}
+
+describe('a card the person closed stays closed while its item is still open at the service', () => {
+  it.each([['github', 'Pull request 1'], ['gitlab', 'To-do 1'], ['jira', 'Ticket 1']] as const)(
+    'over a disconnect of %s', async (id, title) => {
+      bench = await accountsBench();
+      bench.services.fill();
+      await read(id);
+      await close(title);
+      await bench.disconnect(id);
+      await bench.tick();
+      expect(statusOf(title)).toEqual(['done']);
+      await read(id);
+      expect(statusOf(title)).toEqual(['done']);
+    });
+
+  it.each([
+    // Another site, another server and another person at the same service.
+    ['jira', 'Ticket 1', { site: 'southwind.atlassian.net' }, (req: FakeRequest) => req.url.host.startsWith('southwind'), { issues: [], isLast: true }],
+    ['gitlab', 'To-do 1', { baseUrl: 'https://git.southwind.example' }, (req: FakeRequest) => req.url.host.includes('southwind'), []],
+    ['github', 'Pull request 1', { apiKey: 'key-of-lee' }, (req: FakeRequest) => req.headers.get('authorization')!.endsWith('key-of-lee'), { total_count: 0, items: [] }],
+  ] as const)('over a visit to another account of %s and back', async (id, title, other, isOther, nothing) => {
+    bench = await accountsBench();
+    bench.services.fill();
+    bench.services.services[id].instead = (req) => {
+      if (!isOther(req)) return undefined;
+      return { body: /user$|myself$/.test(req.url.pathname) ? { login: 'lee-park', username: 'lee-park', displayName: 'Lee Park' } : nothing };
+    };
+    await read(id);
+    await close(title);
+    await read(id, other);
+    await read(id);
+    expect(statusOf(title)).toEqual(['done']);
+  });
+
+  it('and shows it again once the item was gone for the same account and came back', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await read('github');
+    await close('Pull request 1');
+    const asked = bench.services.github.review.splice(0);
+    await bench.tick();
+    bench.services.github.review.push(...asked);
+    await bench.tick();
+    expect(statusOf('Pull request 1')).toEqual(['open']);
+  });
+
+  it('also when a GitLab to-do without a link was closed under the ID an earlier version gave it', async () => {
+    bench = await accountsBench();
+    const old = (externalId: string, title: string, url: string | null = null) => bench.store.upsertCard(linkedItemCard(
+      { connectorId: 'gitlab', externalId, reason: 'Assigned', title, where: null, url, from: null, updatedAt: null }, 'work', new Date().toISOString()
+    )).card.id;
+    for (const id of [old('todo-1', 'To-do 1'), old('todo-2', 'Something else'), old('todo-3', 'To-do 3', 'https://git.southwind.example/a/-/issues/3')]) {
+      bench.store.updateCardStatus(id, 'done');
+    }
+    bench.services.gitlab.todos.push(...[1, 2, 3].map((n) => make.gitlabTodo(n, { target_url: null })));
+    await read('gitlab');
+    // The second had another title and the third a link, so those two are other to-dos.
+    expect([statusOf('To-do 1'), statusOf('To-do 2'), statusOf('To-do 3').sort()]).toEqual([['done'], ['open'], ['done', 'open']]);
+  });
+});
+
+describe('a change to a tracker item', () => {
+  it.each([
+    ['linear', 'linear:linear-issue-1', { apiKey: 'key-of-lee' }],
+    ['plane', 'plane:project-1:plane-issue-1', { apiKey: 'key-of-lee' }],
+  ] as const)('goes out only with the %s account the item was read with', async (id, item, other) => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await read(id);
+    const changes = () => bench.services.services[id].requests.filter((req) => req.method === 'PATCH' || req.body.includes('issueUpdate'));
+    // The other account can be connected and not read, so the screen still shows what the first one read.
+    bench.services.services[id].instead = (req) => {
+      const connects = req.body.includes('viewer { name email }') || (req.url.pathname.endsWith('/projects/') && !req.url.search);
+      return connects ? undefined : { status: 503, body: null };
+    };
+    await bench.connect(id, other);
+    await bench.tick();
+    for (const payload of [{ close: true }, { dueDate: '2999-01-01' }]) {
+      const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent(item)}/mutate`, payload });
+      expect([res.statusCode, res.json().error]).toEqual([409, expect.stringContaining('was read with a different')]);
+    }
+    expect(changes()).toEqual([]);
+  });
+});
