@@ -129,6 +129,18 @@ describe('a draft in the composer', () => {
     expect([again.now().text, again.now().note]).toEqual(['Hi Dana, Friday works for me.', 'Mention the badges.']);
   });
 
+  it('offers what was typed for a draft that goes away while this one is open', async () => {
+    const before = newDraft();
+    const item = { ...before, id: `${before.id}-new`, fullText: 'Hi Dana, Friday works.' };
+    rememberTyped(before, { text: 'Hi Dana, Thursday, gladly.' });
+    const using = (...ids: string[]) => () =>
+      useDraftActions({ item, waiting: new Set(ids), stamp: '1', onSnapshot: vi.fn(), onConfirmed: vi.fn() });
+    const { now, again } = await mount(using(before.id, item.id));
+    expect(now().older).toBeNull();
+    await again(using(item.id));
+    expect(now().older).toEqual({ itemId: before.id, text: 'Hi Dana, Thursday, gladly.', note: null });
+  });
+
   it('waits three seconds for the answer and no longer', async () => {
     vi.useFakeTimers();
     check.mockReturnValue(new Promise(() => {}));

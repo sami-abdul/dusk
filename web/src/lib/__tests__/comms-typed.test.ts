@@ -91,6 +91,28 @@ describe('what was typed and not sent', () => {
     expect(typedForOlderDraft(third)).toMatchObject({ itemId: first.id, text: 'Thursday works, thank you.' });
   });
 
+  it('is offered to the draft in its place, also when another one was changed after it and still waits', () => {
+    writeDraftText(first, 'Thursday works, thank you.');
+    writeDraftText(second, 'Thursday works for us!');
+    // The agent replaced the first one. The second one waits as before
+    const instead = { ...first, id: `instead-${thread}`, fullText: 'Thursday is fine.' };
+    const waiting = new Set([second.id, instead.id]);
+    expect(typedForOlderDraft(instead, waiting)).toEqual({ itemId: first.id, text: 'Thursday works, thank you.', note: null });
+    forgetTyped(instead, waiting);
+    expect(typedForOlderDraft(instead, waiting)).toBeNull();
+    expect(readDraftText(second).text).toBe('Thursday works for us!');
+    expect(typedForOlderDraft(instead)).toMatchObject({ itemId: second.id, text: 'Thursday works for us!' });
+  });
+
+  it('keeps the text of a draft when its note comes after another draft was changed', () => {
+    writeDraftText(first, 'Thursday works, thank you.');
+    writeDraftText(second, 'Thursday works for us!');
+    rememberTyped(first, { note: 'Mention the badges.' });
+    const third = { ...second, id: `third-${thread}`, fullText: 'Friday works.' };
+    expect(typedForOlderDraft(third, new Set([second.id, third.id])))
+      .toEqual({ itemId: first.id, text: 'Thursday works, thank you.', note: 'Mention the badges.' });
+  });
+
   it('goes along when its workspace gets another name', () => {
     writeReply(first, 'My own answer');
     markReplyOpened(first, new Set(['m1']));

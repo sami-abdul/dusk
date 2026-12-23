@@ -257,6 +257,16 @@ describe('Archive', () => {
     expect((await archiving([mira])).now()!.onDrafts).toBeNull();
   });
 
+  it('says so when the first went away and the next was refused', async () => {
+    vi.spyOn(api, 'confirmComms')
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([]) })
+      .mockRejectedValueOnce(new Error('The draft changed.'));
+    const view = await archiving([dana, answer]);
+    await act(async () => view.now()!.onAll());
+    expect(toast.error).toHaveBeenCalledWith('Only a part was archived', { description: 'The draft changed.' });
+    expect(view.onArchived).not.toHaveBeenCalled();
+  });
+
   it('stops at the first refusal and moves on to nobody', async () => {
     const confirm = vi.spyOn(api, 'confirmComms').mockRejectedValue(new Error('A new message came in.'));
     const view = await archiving([dana, answer]);

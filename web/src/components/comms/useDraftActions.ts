@@ -85,6 +85,13 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
   // ---- Text and note ----
   const [draft, setDraft] = useState(() => readDraftText(item));
   const [older, setOlder] = useState(() => typedForOlderDraft(item, waiting));
+  // A draft that waited beside this one can go away while this one is open. Then its text is on offer
+  const waits = [...waiting].sort().join('|');
+  const [seenWaits, setSeenWaits] = useState(waits);
+  if (seenWaits !== waits) {
+    setSeenWaits(waits);
+    setOlder(typedForOlderDraft(item, waiting));
+  }
   const [uncertainRevision, setUncertainRevision] = useState<UncertainCommsRevision | null>(() =>
     readUncertainCommsRevision(item.workspace, item.id, bodyHash, true)
   );

@@ -27,75 +27,63 @@ export interface TypedForDraft {
   note: string | null;
 }
 
-interface Slot extends TypedForDraft {
-  /** What was typed for the draft before this one, until it is taken over or dropped. */
-  before: TypedForDraft | null;
-}
-
-function typedIn(saved: Partial<TypedForDraft> | null | undefined): TypedForDraft | null {
-  if (typeof saved?.itemId !== 'string') return null;
-  return {
+function typedIn(saved: Partial<TypedForDraft> | null | undefined): TypedForDraft[] {
+  if (typeof saved?.itemId !== 'string') return [];
+  return [{
     itemId: saved.itemId,
     text: typeof saved.text === 'string' ? saved.text : null,
     note: typeof saved.note === 'string' ? saved.note : null,
-  };
+  }];
 }
 
-function readSlot(item: Draft): Slot | null {
+/** What was typed for the drafts that share this one's thread, person and channel, newest first. */
+function readSlot(item: Draft): TypedForDraft[] {
   const raw = readScopedDraft(slotKey(item), '')?.value;
-  if (!raw) return null;
+  if (!raw) return [];
   try {
-    const saved = JSON.parse(raw) as Partial<Slot>;
-    const typed = typedIn(saved);
-    return typed && { ...typed, before: typedIn(saved.before) };
+    const saved = JSON.parse(raw) as unknown;
+    return Array.isArray(saved) ? saved.flatMap(typedIn) : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-const isEmpty = ({ text, note }: TypedForDraft) => text === null && note === null;
-/** What the slot holds for a draft other than this one. */
-const olderIn = (slot: Slot | null, item: Pick<Draft, 'id'>): TypedForDraft | null => {
-  if (!slot || slot.itemId === item.id) return slot?.before ?? null;
-  return isEmpty(slot) ? slot.before : { itemId: slot.itemId, text: slot.text, note: slot.note };
-};
+function writeSlot(item: Draft, typed: readonly TypedForDraft[]): void {
+  if (typed.length === 0) clearScopedDraft(slotKey(item));
+  else writeScopedDraft(slotKey(item), JSON.stringify(typed), '');
+}
+
 const NONE: ReadonlySet<string> = new Set();
 
 /** Remembers typed text beside the draft's own key, so a draft that replaces this one can offer it. */
 export function rememberTyped(item: Draft, typed: { text?: string; note?: string }): void {
-  const current = readSlot(item);
-  const base = current?.itemId === item.id ? current : { itemId: item.id, text: null, note: null };
-  const next: Slot = {
-    itemId: item.id,
-    text: typed.text === undefined ? base.text : typed.text === item.fullText ? null : typed.text,
-    note: typed.note === undefined ? base.note : typed.note.trim() ? typed.note : null,
-    before: olderIn(current, item),
-  };
-  if (isEmpty(next) && !next.before) clearScopedDraft(slotKey(item));
-  else writeScopedDraft(slotKey(item), JSON.stringify(next), '');
+  const slot = readSlot(item);
+  const others = slot.filter(({ itemId }) => itemId !== item.id);
+  const base = slot.find(({ itemId }) => itemId === item.id);
+  const text = typed.text === undefined ? (base?.text ?? null) : typed.text === item.fullText ? null : typed.text;
+  const note = typed.note === undefined ? (base?.note ?? null) : typed.note.trim() ? typed.note : null;
+  writeSlot(item, text === null && note === null ? others : [{ itemId: item.id, text, note }, ...others]);
 }
 
 /**
- * What was typed for the draft before this one, or null when nothing was. `waiting` are the drafts
- * that still wait to be checked: one of those was not replaced, and has its own text.
+ * The newest of what was typed for the drafts before this one, or null when nothing was. `waiting`
+ * are the drafts that still wait to be checked: those were not replaced, and have their own text.
  */
 export function typedForOlderDraft(item: Draft, waiting: ReadonlySet<string> = NONE): TypedForDraft | null {
-  const older = olderIn(readSlot(item), item);
-  if (!older || waiting.has(older.itemId)) return null;
+  const older = readSlot(item).find(({ itemId }) => itemId !== item.id && !waiting.has(itemId));
+  if (!older) return null;
   return older.text === item.fullText && older.note === null ? null : older;
 }
 
 /** Drops everything typed for this draft, and for the ones before it, but not for one that still waits. */
 export function forgetTyped(item: Draft, waiting: ReadonlySet<string> = NONE): void {
   const slot = readSlot(item);
-  for (const id of new Set([slot?.itemId, slot?.before?.itemId])) {
-    if (id === undefined || id === item.id || waiting.has(id)) continue;
+  const stays = ({ itemId }: TypedForDraft) => itemId !== item.id && waiting.has(itemId);
+  for (const { itemId: id } of slot.filter((typed) => !stays(typed))) {
     clearScopedDraft(draftKey({ id, workspace: item.workspace }));
     clearScopedDraft(noteKey({ id, workspace: item.workspace }));
   }
-  const other = olderIn(slot, item);
-  if (other && waiting.has(other.itemId)) writeScopedDraft(slotKey(item), JSON.stringify(other), '');
-  else clearScopedDraft(slotKey(item));
+  writeSlot(item, slot.filter(stays));
   clearScopedDraft(draftKey(item));
   clearScopedDraft(noteKey(item));
 }

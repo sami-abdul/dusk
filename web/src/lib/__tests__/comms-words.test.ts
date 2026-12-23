@@ -155,6 +155,11 @@ describe('names in a sentence', () => {
     expect(['Dana Reyes', 'Reyes, Dana', 'D. Reyes', 'Dana', 'dana@northwind.example', '+15550001111'].map((one) => name(one)))
       .toEqual(['Dana', 'Dana', 'D. Reyes', 'Dana', 'dana@northwind.example', '+15550001111']);
     expect(name('Launch crew', 'group')).toBe('Launch crew');
+    expect(['Maria van der Berg', 'Kofi from Harbor', 'dana reyes', 'Parcel notices'].map((one) => name(one)))
+      .toEqual(['Maria', 'Kofi', 'dana', 'Parcel notices']);
+    // A call is stored under its title
+    const call = chat({ id: 'call', contact: 'Weekly Planning', channel: 'Calls', lines: [[HOUR, 'them', 'Agreed on the order.']] });
+    expect(shortName(directoryOf([call]).people[0]!)).toBe('Weekly Planning');
     expect(['Email', 'WhatsApp', ''].map(onChannel)).toEqual(['by email', 'in WhatsApp', 'in the channel']);
   });
 });

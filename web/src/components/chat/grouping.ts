@@ -17,8 +17,6 @@ export interface ChatMessage {
   truncated?: boolean;
   delivery?: ChatDelivery;
   variant?: ChatVariant;
-  /** The account an outgoing message went out from, when it is known. */
-  via?: string;
 }
 
 export type ChatRow =

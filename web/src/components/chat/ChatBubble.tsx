@@ -225,7 +225,6 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
 
         {(clock || message.delivery) && (
           <div className="mt-1 flex items-center justify-end gap-1.5 font-mono text-[10.5px] leading-[14px] tabular-nums text-[var(--ink-tertiary)]">
-            {message.via && last && <span data-message-via className="min-w-0 truncate font-sans">{message.via}</span>}
             {clock && <time dateTime={message.sentAt ?? undefined}>{clock}</time>}
             {isQueued ? (
               <span

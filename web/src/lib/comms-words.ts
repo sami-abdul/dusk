@@ -151,13 +151,20 @@ export function fullMoment(iso: string | null | undefined): string {
 export const isToday = (iso: string | null | undefined, nowMs: number) =>
   Boolean(iso) && localDayKey(iso!) === localDayKey(new Date(nowMs).toISOString());
 
-/** What to call someone in a sentence: a person's first name, a group or an address in full. */
-export function shortName(person: Pick<CommsPerson, 'kind' | 'name'>): string {
-  if (person.kind === 'group' || person.name.includes('@') || /^[+\d]/.test(person.name)) return person.name;
-  const words = person.name.split(/\s+/);
+/** Small words in a person's name, or before what somebody added to it. "Parcel notices" has another one, so it names no person. */
+const SMALL_IN_NAMES = new Set(('af al av bin bint da das de del della den der des di do dos du el ibn la las le los ten ter van vom von zu zum zur ' +
+  'at aus from of the via').split(' '));
+
+/** What to call someone in a sentence: a person's first name. A group, an address, a call and a machine keep theirs in full. */
+export function shortName(person: Pick<CommsPerson, 'kind' | 'name'> & Partial<Pick<CommsPerson, 'conversations'>>): string {
+  const { kind, name, conversations } = person;
+  if (kind === 'group' || name.includes('@') || /^[+\d]/.test(name)) return name;
+  if (conversations?.length && conversations.every((conversation) => conversation.kind === 'call')) return name;
+  const words = name.split(/\s+/);
   // "Reyes, Dana" puts the first name last
   if (words.length > 1 && words[0].endsWith(',')) return words[1];
-  return words.length > 1 && Array.from(words[0]).length > 1 && !words[0].endsWith('.') ? words[0] : person.name;
+  if (/^\p{Lu}/u.test(name) && words.some((word) => /^\p{Ll}/u.test(word) && !SMALL_IN_NAMES.has(word))) return name;
+  return words.length > 1 && Array.from(words[0]).length > 1 && !words[0].endsWith('.') ? words[0] : name;
 }
 
 export type Turn = 'you' | 'draft' | 'them' | 'none';
