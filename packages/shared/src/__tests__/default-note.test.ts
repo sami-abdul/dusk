@@ -14,6 +14,9 @@ describe('what a default says when it proposes no action', () => {
     ['I will wait for your answer, as the refund goes out at once', 'the refund goes out at once'],
     ['Hold the release until you confirm; the old version stays live.', 'the old version stays live'],
     ['Do not proceed: the key is missing', 'the key is missing'],
+    ['wait, because I use the small plan at 18:00 anyway', 'I use the small plan at 18:00 anyway'],
+    ['wait, 412 files would be gone', '412 files would be gone'],
+    ["wait, we don't have the key", "we don't have the key"],
   ])('keeps the reason in "%s"', (line, reason) => {
     expect(readDefaultNote(line)).toEqual({ waits: true, text: reason });
   });
@@ -32,6 +35,10 @@ describe('what a default says when it proposes no action', () => {
     'wait for the next window',
     'use the recommended option above',
     'make no changes',
+    'wait until you answer; if nothing by 18:00, use the small plan',
+    'wait. At 22:00 PKT I use the small plan.',
+    'none, I decide at 22:05 PKT',
+    "hold for now, we'll go on at 22:05 PKT",
   ])('keeps the agent\'s own words when they are more than waiting: "%s"', (line) => {
     expect(readDefaultNote(line)).toEqual({ waits: false, text: line });
   });

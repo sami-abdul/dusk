@@ -277,7 +277,9 @@ function extractBodyNumberedDecisions(
         filteredInformationalCount++;
         continue;
       }
-      const own = itemDeadline([askRaw, ...ctxParts].join('\n'), rawDefault, anchorIso);
+      // A line that stops without a full stop goes on in the next one: "approve it by" / "18:00?"
+      const wording = [askRaw, ...ctxParts].join('\n').replace(/(?<![.!?:;])\n(?![-*#]|[A-Za-z][\w ]{0,20}:\s)/g, ' ');
+      const own = itemDeadline(wording, rawDefault, anchorIso);
       const inherit = !own.deadlinePkt && defInfo.hasDefault;
 
       parsed.push({

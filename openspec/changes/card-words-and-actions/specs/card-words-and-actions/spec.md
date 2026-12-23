@@ -31,7 +31,7 @@ A notice or a closed card SHALL say "sent" only when a message went to an agent,
 - **THEN** the card moves to Closed, nothing is sent, and the notice says that the agent was not told
 
 ### Requirement: Deadlines Come From The Agent
-A deadline SHALL come from the agent's default or from a stated deadline in the ask. A time that is part of a question SHALL NOT become a deadline. When both lines hold a time, a stated deadline in the ask SHALL win over a mere time in the default, and the default SHALL win over any other time in the ask.
+A deadline SHALL come from the agent's default, from a stated deadline in the ask, or from the time at which the ask tells the person to act. A time that is part of a question SHALL NOT become a deadline. When both lines hold a time, a stated deadline in the ask SHALL win over a mere time in the default, and the default SHALL win over any other time in the ask.
 
 #### Scenario: Now inside a question
 - **WHEN** an agent asks "Round the tax once on the order total, or on every line as the shop does now?" with the default "once on the order total, at 22:05"
@@ -40,6 +40,14 @@ A deadline SHALL come from the agent's default or from a stated deadline in the 
 #### Scenario: A weekly time inside a question
 - **WHEN** an agent asks "Send this report to the team every Monday at 09:00?" with the default "yes, starting next Monday"
 - **THEN** the card has no deadline
+
+#### Scenario: The person is asked to act at a time
+- **WHEN** an agent asks "Can you approve this today?" or "The shop is down. Can you restart the server now?"
+- **THEN** the card is due today, or says "Now", whatever the agent does later
+
+#### Scenario: A deadline stated before the question
+- **WHEN** an agent asks "Decision needed by 18:00: ship A or B?"
+- **THEN** the card is due at 18:00
 
 #### Scenario: A stated deadline
 - **WHEN** an agent asks "Can you approve the budget by 18:00?"

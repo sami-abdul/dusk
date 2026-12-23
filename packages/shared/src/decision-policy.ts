@@ -30,6 +30,10 @@ const WAITING =
 const ONLY_WAITS = /\b(?:you|your|operator|i hear|further notice|for now)\b/i;
 const NAMES_A_TIME = /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight|then)\b/i;
 const BEFORE_A_REASON = /[,.;:]\s+(?:(?:because|since|as)\s+)?|\s+[\u2013\u2014-]+\s+(?:because\s+)?|\s+\((?:because\s+)?|\s+(?:because|since)\s+/i;
+// "I use the small plan" is something the agent does. "I cannot do this without you" is why it waits.
+const GOES_ON = /^(?:and|then|until|till|or|otherwise|unless|if)\b/i;
+const AGENT_ACTS =
+  /\bthen\s+I\b|\b(?:I|[Ww]e)(?:['\u2019](?:ll|m|re))?\s+(?!(?:can|could|do|did|will|would|am|are|is)(?:\s+not|n['\u2019]t)\b|(?:cannot|won['\u2019]t|not|need|have|had|lack|am|are|was|were)\b)[a-z]/;
 
 export interface DefaultNote {
   /** True when `text` is why the agent waits. False when it is what the agent does by itself. */
@@ -53,7 +57,8 @@ export function readDefaultNote(raw: string | null | undefined): DefaultNote | n
   if (!cut) return null;
   const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /[\s.)]+$/ : /[\s.]+$/, '');
   if (!reason) return null;
-  return /^(?:and|then|until|till|or|otherwise|unless)\b/i.test(reason) ? own : { waits: true, text: reason };
+  const explained = /\b(?:because|since|as)\s+$/i.test(cut[0]);
+  return !explained && (GOES_ON.test(reason) || AGENT_ACTS.test(reason)) ? own : { waits: true, text: reason };
 }
 
 const SUBORDINATE_CONDITION_PREFIX =
