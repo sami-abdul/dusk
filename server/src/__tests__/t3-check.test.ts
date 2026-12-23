@@ -108,6 +108,11 @@ describe('what counts as lost', () => {
 });
 
 describe('what Dusk has to show', () => {
+  it('names each thread once, so that none is forgotten', async () => {
+    const { scene } = await oneThread();
+    await expect(scene.ask('laptop', 'Paint the door')).rejects.toThrow('gave the name "Paint the door" to two threads');
+  });
+
   it('leaves out a thread that was wrong once, but not those of a machine that was not asked about', async () => {
     const { scene, shown } = await oneThread();
     shown.cards = 0;

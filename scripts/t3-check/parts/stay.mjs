@@ -80,7 +80,7 @@ export async function run({ report, rig, scene, minutes, out }) {
 
     const snoozed = [];
     for (const machine of BOTH) {
-      const name = machine === 'laptop' ? 'Book the train' : 'Book the ferry';
+      const name = machine === 'laptop' ? 'Book the bus' : 'Book the ferry';
       await report.point(`A card of ${WHERE[machine]} that is snoozed in ${APP} goes away`, async () => {
         await scene.newAsk(machine, name);
         await scene.alerted([name]);
