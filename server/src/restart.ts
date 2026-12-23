@@ -142,6 +142,8 @@ export function createRestarter(options: RestarterOptions): Restarter {
   function command(node: string | null): string {
     const built = fs.existsSync(startFile);
     if (service && built && node) return service.restart;
+    // Its own service file still fits, and `keep-running.sh` refuses one that was written by hand.
+    if (service && ours && node) return `cd ${quote(root)} && pnpm build && ${service.restart}`;
     const name = !service || service.name === DEFAULT_SERVICE ? '' : ` --name ${quote(service.name)}`;
     const start = service ? `scripts/keep-running.sh install${name}` : 'pnpm start';
     return `cd ${quote(root)} && ${built || !ours ? '' : 'pnpm build && '}${start}`;
@@ -169,7 +171,10 @@ export function createRestarter(options: RestarterOptions): Restarter {
     process.off('SIGINT', stop);
     // Someone stopped the program while it closed. The shutdown handler ends it.
     if (stopped) return;
-    p.execve!(node, [node, ...p.execArgv, ...p.argv], p.env);
+    // A job's name is inherited by all it starts. Once launchd has adopted this process, the new copy
+    // would take that job for itself, so it gets the name of a program started from a terminal.
+    const env = p.platform === 'darwin' && !service ? { ...p.env, XPC_SERVICE_NAME: '0' } : p.env;
+    p.execve!(node, [node, ...p.execArgv, ...p.argv], env);
   }
 
   return {
@@ -190,11 +195,21 @@ export function registerRestartRoutes(app: FastifyInstance, restarter: Restarter
     return restarter.status();
   });
 
+  let closing = false;
+  let dropIdle: NodeJS.Timeout | undefined;
+  app.addHook('preClose', async () => {
+    closing = true;
+    // The server drops idle connections only once, as it starts to close. A browser keeps the one of a
+    // request that was still running, and that would hold the close for over a minute.
+    dropIdle = setInterval(() => app.server.closeIdleConnections(), 100).unref();
+  });
+  app.addHook('onClose', async () => { clearInterval(dropIdle); });
+
   app.post('/api/restart', async (_req, reply) => {
     const status = restarter.status();
     if (!status.canRestart) return reply.code(409).send({ error: status.problem, ...status });
-    // `close` comes once the page has this answer, or has gone away.
-    reply.raw.once('close', () => void restarter.restart());
+    // `close` comes once the page has this answer, or has gone away. A stop that came first wins.
+    reply.raw.once('close', () => { if (!closing) void restarter.restart(); });
     return reply.code(202).send(status);
   });
 }
