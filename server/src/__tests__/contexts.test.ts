@@ -553,7 +553,8 @@ describe('background work of a hidden context', () => {
     await server.sync.syncNow();
     await setHidden('Studio', true);
     askInThread('t-services', 'services rollout', 'Which region goes first?');
-    expect(await server.sync.syncT3Fast()).toMatchObject({ ran: true, snapshot: { cards: [], workstreams: [] } });
+    expect(await server.sync.syncT3Fast()).toMatchObject({ ran: true });
+    expect(server.sync.buildSnapshot()).toMatchObject({ cards: [], workstreams: [] });
     expect(collected('services')).toMatchObject({
       cards: [['decision', 'open', expect.stringContaining('Which region')]],
       workstreams: [['services rollout', 'needs_you', 1]],
