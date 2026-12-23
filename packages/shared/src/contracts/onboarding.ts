@@ -178,7 +178,7 @@ export interface TidyingPlans {
   inUse: MaintenanceModelConfig | null;
   /** The T3 profile these plans were read under, or `local` when T3's folder names none. */
   profile: string;
-  /** What could not be read, in plain words. */
+  /** Why there are none, or why they may be out of date, in plain words. Empty when T3 named them just now. */
   notes: string[];
 }
 

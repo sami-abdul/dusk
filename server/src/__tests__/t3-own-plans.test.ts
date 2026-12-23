@@ -4,12 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
+import { AutomationService, PLAN_CARD_ID } from '../services/automation.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
-import { buildMaintenanceCandidates, MaintenancePlanner, T3_NO_ANSWER, T3_NOT_CONNECTED } from '../services/maintenance-plans.js';
+import {
+  buildMaintenanceCandidates, MaintenancePlanner, T3_NO_ANSWER, T3_NOT_CONNECTED, T3_SETTINGS_UNREAD,
+} from '../services/maintenance-plans.js';
 import { ProviderCatalogService, resolveProviderHomePath, type ProviderCatalogEntry } from '../services/provider-catalog.js';
-import { parseProviderLimits } from '../t3-host/provider-limits.js';
+import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
 
 // A T3 that nobody changed has no settings file. Its Codex and Claude plans are only in its own answer,
 // so these tests start from that answer, as T3 0.1.18 gave it, cut to what is read here.
@@ -204,7 +208,7 @@ describe('where a run on such a plan starts', () => {
 });
 
 describe('a first setup with a T3 that nobody changed', () => {
-  async function setup(t3: ReturnType<typeof t3Says> | null, paired: boolean) {
+  async function setup(t3: ReturnType<typeof t3Says> | null, connected: boolean) {
     vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
     const built = await createApp({
       dbPath: ':memory:', uploadsDir: file('uploads'), disableTimer: true, webDistDir: file('not-built'),
@@ -216,7 +220,7 @@ describe('a first setup with a T3 that nobody changed', () => {
     });
     vi.spyOn(built.environments, 'registerLocal').mockResolvedValue(undefined);
     vi.spyOn(built.environments, 'localProviderLimits').mockResolvedValue(t3);
-    vi.spyOn(built.environments, 'localPaired').mockReturnValue(paired);
+    vi.spyOn(built.environments, 'localConnected').mockReturnValue(connected);
     const plansOnScreen = async () =>
       (await built.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh: true } })).json().preview.maintenance;
     return { ...built, plansOnScreen };
@@ -242,21 +246,38 @@ describe('a first setup with a T3 that nobody changed', () => {
     }
   });
 
-  it('never says there is no plan while T3 is not connected or does not answer', async () => {
-    for (const [answer, paired, notes] of [
-      [null, false, [T3_NOT_CONNECTED]],
-      [null, true, [T3_NO_ANSWER]],
-      // T3 always names the drivers it knows, so nothing at all is an answer nobody could read.
-      [[], true, [T3_NO_ANSWER]],
-      [t3Says({ ...codex, ...notFound }), true, []],
-    ] as const) {
-      const { app, plansOnScreen } = await setup(answer as never, paired);
+  const screens = async (cases: readonly (readonly [T3ProviderLimits[] | null, boolean, string[]])[], ids: string[]) => {
+    for (const [answer, connected, notes] of cases) {
+      const { app, plansOnScreen } = await setup(answer, connected);
       try {
-        expect(await plansOnScreen(), JSON.stringify(notes)).toMatchObject({ candidates: [], notes });
+        const listed = await plansOnScreen();
+        expect(listed.notes).toEqual(notes);
+        expect(listed.candidates.map((c: { providerInstanceId: string }) => c.providerInstanceId), JSON.stringify(notes)).toEqual(ids);
       } finally {
         await app.close();
       }
     }
+  };
+
+  it('never says there is no plan while T3 is not connected or does not answer', async () => {
+    await screens([
+      [null, false, [T3_NOT_CONNECTED.none]],
+      [null, true, [T3_NO_ANSWER.none]],
+      // T3 always names the drivers it knows, so nothing at all is an answer nobody could read.
+      [[], true, [T3_NO_ANSWER.none]],
+      [t3Says({ ...codex, ...notFound }), true, []],
+    ], []);
+  });
+
+  it('says so above the plans its files name, which are not all it has', async () => {
+    settings({ providerInstances: { studio: { driver: 'claudeAgent', displayName: 'Studio Max', config: { homePath: file('home', 'studio') } } } });
+    await screens([[null, false, [T3_NOT_CONNECTED.some]], [null, true, [T3_NO_ANSWER.some]]], ['studio']);
+    await screens([[t3Says({ ...claude, instanceId: 'studio' }, codex), true, []]], ['codex', 'studio']);
+  });
+
+  it('says that T3\'s settings file could not be read when that is what keeps its plans from running', async () => {
+    fs.symlinkSync(file('elsewhere.json'), file('t3', 'settings.json'));
+    await screens([[t3Says(codex), true, [T3_SETTINGS_UNREAD]], [null, true, [T3_SETTINGS_UNREAD]]], []);
   });
 });
 
@@ -279,6 +300,25 @@ describe('reading the plans', () => {
     expect(plan.quota).toMatchObject({ exhausted: true, healthy: false, headroomPct: null, note: null });
   });
 
+  it('keeps the plans read just before when "Check again" gets no answer, and says that they may be out of date', async () => {
+    let t3: T3ProviderLimits[] | null = t3Says({ ...claude, instanceId: 'studio', auth: { status: 'unauthenticated' } });
+    const planner = new MaintenancePlanner({
+      getCatalog: async (_fresh, answer) => ({ live: answer !== null, providers: [entry] }),
+      t3Limits: async () => t3, t3Connected: () => true, canRun: () => true, listSubscriptions: () => [],
+    });
+    const read = async (fresh: boolean) => {
+      const { candidates, notes, live } = await planner.candidates({ fresh });
+      return { note: candidates[0].quota.note, notes, live };
+    };
+    expect(await read(false)).toEqual({ note: 'Signed out in T3', notes: [], live: true });
+    t3 = null;
+    expect(await read(true)).toEqual({ note: 'Signed out in T3', notes: [T3_NO_ANSWER.some], live: false });
+    // Nobody asked T3 again: its answer from just before still counts as its own.
+    expect(await read(false)).toEqual({ note: 'Signed out in T3', notes: [], live: true });
+    t3 = t3Says({ ...claude, instanceId: 'studio' });
+    expect(await read(true)).toEqual({ note: 'No usage reading yet', notes: [], live: true });
+  });
+
   it('"Check again" starts its own read, and an older answer that comes later does not replace it', async () => {
     const answers: ((models: string[]) => void)[] = [];
     const client = { callTool: () => new Promise((resolve) => {
@@ -298,5 +338,43 @@ describe('reading the plans', () => {
     expect(await models(joined)).toEqual(['new']);
     expect(await models(service.getCatalog(store))).toEqual(['new']);
     expect(answers).toHaveLength(2);
+  });
+});
+
+describe('a run while T3 is not there to name its plans', () => {
+  const codexPick = { provider: 'codex', model: 'gpt-5.6-mini', effort: 'low' };
+  /** Tidying as after a restart with T3 down: the plans come from T3's files, and `plan` is the person's pick. */
+  function tidying(plan: typeof codexPick) {
+    settings({ providerInstances: { studio: { driver: 'claudeAgent', displayName: 'Studio Max', config: { homePath: file('home', 'studio') } } } });
+    const store = new Store(':memory:');
+    const runtime = { ...loadConfig(), t3DataDir: file('t3') };
+    let t3: T3ProviderLimits[] | null = null;
+    const planner = new MaintenancePlanner({
+      getCatalog: async (_fresh, answer) => answer
+        ? { providers: catalog().fromT3(noSubscriptions, answer), live: true }
+        : { providers: (await catalog().getCatalog(noSubscriptions)).providers, live: false },
+      t3Limits: async () => t3, t3TtlMs: 0, listSubscriptions: () => [],
+      canRun: (id) => Boolean(resolveProviderHomePath(config(), id)?.binaryPath),
+    });
+    const automation = new AutomationService(store, runtime, () => ({}) as never, planner);
+    automation.update(plan, { profile: 'A' });
+    return { automation, store, answers: (next: T3ProviderLimits[]) => { t3 = next; } };
+  }
+
+  it('stays on the Codex plan T3 has by itself, though T3\'s files name only another plan', async () => {
+    const { automation, store, answers } = tidying(codexPick);
+    expect(await automation.choosePlan()).toEqual(codexPick);
+    expect(automation.settings.providerNote).toBeNull();
+    expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
+    // Once T3 answers, its word on the plan counts again.
+    answers(t3Says({ ...claude, instanceId: 'studio' }, { ...codex, auth: { status: 'unauthenticated' } }));
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
+    expect(automation.settings.providerNote).toMatch(/^Codex is signed out in T3, so tidying used Studio Max this time\./);
+  });
+
+  it('moves on from a plan the person had named there and took out, which the files do show', async () => {
+    const { automation } = tidying({ ...codexPick, provider: 'northwind' });
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
+    expect(automation.settings.providerNote).toMatch(/is no longer in T3/);
   });
 });

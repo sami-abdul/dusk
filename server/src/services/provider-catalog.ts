@@ -219,6 +219,12 @@ function readJson(directory: string, filename: string): Json {
   return readJsonFile(directory, filename) ?? {};
 }
 
+/** Whether T3's settings file is there and cannot be read. No plan resolves then, whatever T3 lists. */
+export function t3SettingsUnread(config: Config): boolean {
+  const directory = dataDir(config);
+  return directory !== null && readJsonFile(directory, 'settings.json') === null;
+}
+
 function instances(settings: Json): [string, Json][] {
   const source = settings.providerInstances;
   const entries: [unknown, unknown][] = Array.isArray(source)

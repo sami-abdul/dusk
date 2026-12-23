@@ -12,7 +12,7 @@ Settings, Automation & Rules SHALL ask for the tidying plan with the same senten
 - **THEN** the cards are in view, none is picked, and the plan with the most room is marked Recommended
 
 ### Requirement: Plans T3 Has By Itself
-T3 has a Codex and a Claude plan without any settings of the person's, and names them only in its own answer. Once the T3 on this computer is connected, Dusk SHALL list them like the plans the person named in T3, in a first setup too, with the name, models and state T3 reports. Tidying SHALL be able to run on them with the program and the sign-in folder T3 uses. A plan T3 has by itself whose program it cannot find SHALL NOT be listed. A plan the person named in T3 whose program it cannot find SHALL be listed with that reason. When T3's settings file is there and cannot be read, Dusk SHALL NOT assume such a plan, so tidying never runs on another account than T3 does.
+T3 has a Codex and a Claude plan without any settings of the person's, and names them only in its own answer. Once the T3 on this computer is connected, Dusk SHALL list them like the plans the person named in T3, in a first setup too, with the name, models and state T3 reports. Tidying SHALL be able to run on them with the program and the sign-in folder T3 uses. A plan T3 has by itself whose program it cannot find SHALL NOT be listed. A plan the person named in T3 whose program it cannot find SHALL be listed with that reason. When T3's settings file is there and cannot be read, Dusk SHALL NOT assume such a plan, so tidying never runs on another account than T3 does. A list T3 did not send itself, such as the one from its files while T3 is offline, cannot name such a plan and SHALL NOT count against it: tidying the person picked it for stays on it.
 
 #### Scenario: A T3 nobody changed
 - **WHEN** a person who is signed in to Codex and changed nothing in T3 connects it and opens the tidying step
@@ -24,7 +24,11 @@ T3 has a Codex and a Claude plan without any settings of the person's, and names
 
 #### Scenario: Settings file not readable
 - **WHEN** T3's settings file is there and holds no valid JSON
-- **THEN** no plan runs from T3's default folders
+- **THEN** no plan runs from T3's default folders, and setup says that T3's settings file could not be read, not that there is no plan
+
+#### Scenario: T3 offline after the pick
+- **WHEN** the person picked the Codex plan T3 has by itself, T3 is offline, and its files name only another plan
+- **THEN** the next pass uses Codex, nothing goes to the other plan, and Settings does not say that the picked plan is gone from T3
 
 #### Scenario: Levels the program takes
 - **WHEN** T3 lists "Ultrathink" for a Claude model, which it writes into the prompt and Claude Code does not take as a level

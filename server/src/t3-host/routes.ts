@@ -673,8 +673,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         return { state: 'refused' };
       }
     },
-    /** Whether this device is paired over RPC, online or not. */
-    localPaired: () => ![undefined, 'compatibility'].includes(hosts.get(config.t3EnvironmentId)?.status),
+    /** Whether this device's T3 is paired, turned on and lets this server in, so it answers once it can be reached. */
+    localConnected: () => ['online', 'connecting', 'degraded'].includes(hosts.get(config.t3EnvironmentId)?.status ?? ''),
     /** Whether this device is paired and online, so its T3 can be asked. */
     localOnline: () => hosts.get(config.t3EnvironmentId)?.status === 'online',
     /** This device's T3 providers with their health and quota, or null when it is not connected over RPC. */

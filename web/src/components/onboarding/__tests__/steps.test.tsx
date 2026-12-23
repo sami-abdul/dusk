@@ -321,7 +321,7 @@ describe('screen 4: the plan for tidying', () => {
     expect(html).toContain('asks you in Needs You as soon as there is a plan.');
     expect(html).toContain('Pick a plan later');
     expect(html).not.toContain(TIDYING_DISCLOSURE.slice(0, 20));
-    expect(hasAttr(screen.view(), 'role', 'radiogroup')).toBe(false);
+    expect(html).not.toContain('role="radiogroup"');
     await click(byAttr(screen.view(), 'data-onb-check-again', true));
     expect(onCheckAgain).toHaveBeenCalledTimes(1);
     await click(button(screen));
@@ -354,8 +354,48 @@ describe('screen 4: the plan for tidying', () => {
     const without = await mountTidying({ pick: codexPick, elsewhere: { plan: null } });
     expect(without.screen.markup()).toContain('You went on without a plan in another window. Press the button below to use Codex.');
     expect((await mountTidying({ elsewhere: { plan: null } })).screen.markup()).toContain('You went on without a plan in another window. Pick one here to use it.');
-    // A plan the list no longer has is not named.
-    expect(hasAttr((await mountTidying({ elsewhere: { plan: 'gone' } })).screen.view(), 'data-onb-picked-elsewhere')).toBe(false);
+    // Picked with a model this list no longer has: the button is off, so it is not said to keep the plan.
+    const retired = await mountTidying({ pick: { ...claudePick, model: 'retired-model' }, elsewhere: { plan: 'claude-side' } });
+    expect(retired.screen.markup()).toContain('You picked Claude in another window. Pick a plan here to go on.');
+  });
+
+  it('says so too when the plan another window picked is not on this window\'s list, or there is no list', async () => {
+    const theirs = { providerInstanceId: 'new-plan', model: 'small', effort: null };
+    const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: theirs, maintenanceConsent: { plan: theirs, profile: 'env-A' } };
+    const flow = { prefs, pick: theirs, elsewhere: { plan: 'new-plan' } };
+    const unknown = await mountTidying(flow);
+    expect(unknown.screen.markup()).toContain('You picked another plan in another window. Press Check again to see it here.');
+    expect(button(unknown.screen).disabled).toBe(true);
+    const unread = await mountTidying({ ...flow, scan: { status: 'error', result: null, error: 'down' } });
+    expect(unread.screen.markup()).toContain('You picked another plan in another window. Continue keeps it.');
+    expect(foot(unread.screen)).toBe('keep');
+    const loading = await mountTidying({ ...flow, scan: { ...idleScan, status: 'loading' } });
+    expect(byAttr(loading.screen.view(), 'data-onb-picked-elsewhere').children).toBe('You picked another plan in another window.');
+  });
+
+  it('says above the cards when T3 did not send the list just now, and keeps an agreed plan it lacks', async () => {
+    const note = 'T3 did not answer, so this list may be out of date. Press Check again in a moment.';
+    const scan = plans({ candidates: scanResult().maintenance.candidates.slice(1), notes: [note] });
+    const { screen } = await mountTidying({ scan });
+    expect(byAttr(screen.view(), 'data-onb-list-note').children).toBe(note);
+    expect(screen.markup()).toContain('role="radiogroup"');
+    expect(button(screen).disabled).toBe(true);
+    const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } };
+    const agreed = await mountTidying({ scan, prefs, pick: codexPick });
+    expect(agreed.screen.markup()).toMatch(/data-onb-continue[^>]*><span class="onb-btn-label">Continue</);
+    expect(agreed.screen.markup()).toContain('The plan you picked before stays.');
+    // A card picked here is agreed to with what tidying sends beside the button, as always.
+    await call(byType(agreed.screen.view(), PlanCards).onPick, claudePick);
+    expect(foot(agreed.screen)).toBe('agree');
+    expect(agreed.screen.markup()).toContain('Tidy with Claude');
+    expect(hasAttr((await mountTidying()).screen.view(), 'data-onb-list-note')).toBe(false);
+  });
+
+  it('says that tidying stays on the plan it uses now, where it has one, rather than that it will ask', async () => {
+    const { screen } = await mountTidying({ scan: plans({ candidates: [], inUse: codexPick, notes: ['T3 did not send its list of plans.'] }) });
+    expect(foot(screen)).toBe('later');
+    expect(screen.markup()).toContain('You can go on. Tidying stays on the plan it uses now.');
+    expect(screen.markup()).not.toContain('asks you in Needs You');
   });
 
   it('shows no key cap on a touch screen or while the button is off', async () => {

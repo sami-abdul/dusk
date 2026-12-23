@@ -1,14 +1,14 @@
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { PlanCards } from '../tidying/PlanCards';
-import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState } from './flow-state';
+import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
 import type { MaintenanceModelConfig } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
 const ASK_ID = 'onb-tidy-ask';
 
 /** What the main button says: the plan it agrees to, or what is missing while it is off. */
-function buttonLabel(answer: ReturnType<typeof tidyingAnswer>, reading: boolean): string {
+function buttonLabel(answer: TidyingAnswer, reading: boolean): string {
   switch (answer?.kind) {
     case 'agree':
       return `Tidy with ${answer.plan.displayName}`;
@@ -21,11 +21,37 @@ function buttonLabel(answer: ReturnType<typeof tidyingAnswer>, reading: boolean)
   }
 }
 
+/** What another window decided about the plan, and what can be done about it here. Null when none did. */
+function elsewhereText(elsewhere: FlowState['elsewhere'], offer: TidyingOffer, answer: TidyingAnswer): string | null {
+  if (!elsewhere) return null;
+  const listed = offer.kind === 'plans' ? offer.plans.candidates : [];
+  const here = answer?.kind === 'agree' ? answer.plan : null;
+  if (elsewhere.plan === null) {
+    const next = here ? ` Press the button below to use ${here.displayName}.` : listed.length ? ' Pick one here to use it.' : '';
+    return `You went on without a plan in another window.${next}`;
+  }
+  const theirs = listed.find((plan) => plan.providerInstanceId === elsewhere.plan);
+  const picked = `You picked ${theirs?.displayName ?? 'another plan'} in another window.`;
+  if (here && here.providerInstanceId !== elsewhere.plan) return `${picked} Press the button below to use ${here.displayName} instead.`;
+  if (answer?.kind === 'keep') return `${picked} Continue keeps it.`;
+  if (theirs) return `${picked} ${here ? 'Keep it with the button below, or pick another plan.' : 'Pick a plan here to go on.'}`;
+  return offer.kind === 'reading' ? picked : `${picked} Press Check again to see it here.`;
+}
+
+/** What the foot says beside the button: what tidying sends, or what happens without a pick here. */
+function footText(answer: TidyingAnswer, inUse: boolean): string {
+  if (answer?.kind === 'keep') return 'The plan you picked before stays.';
+  if (answer?.kind !== 'later') return TIDYING_DISCLOSURE;
+  return inUse
+    ? 'You can go on. Tidying stays on the plan it uses now.'
+    : `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`;
+}
+
 /**
  * Screen 4: which plan runs tidying. Every plan is listed and none is picked for the person. The
  * button stays off until one is, then names it, and pressing it is the agreement to that plan, with
  * the sentence on what tidying sends beside it. Without a plan to list, the screen says why, and the
- * person can go on: the inbox asks once a plan appears.
+ * person can go on: the inbox asks once a plan appears. A list T3 did not send just now says so.
  */
 export function TidyingStep({
   flow,
@@ -46,10 +72,7 @@ export function TidyingStep({
   const answer = tidyingAnswer(flow);
   const reading = offer.kind === 'reading';
   const missing = offer.kind === 'none' || offer.kind === 'unread';
-  const theirs = offer.kind === 'plans' && flow.elsewhere?.plan
-    ? offer.plans.candidates.find((plan) => plan.providerInstanceId === flow.elsewhere?.plan) ?? null
-    : null;
-  const skippedElsewhere = flow.elsewhere?.plan === null;
+  const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
   const label = buttonLabel(answer, reading);
 
   return (
@@ -76,6 +99,11 @@ export function TidyingStep({
         </div>
 
         <div className="onb-float-body">
+          {elsewhere && <p className="onb-tidy-note" role="status" data-onb-picked-elsewhere>{elsewhere}</p>}
+          {offer.kind === 'plans' && offer.plans.notes.map((note) => (
+            <p key={note} className="onb-tidy-note" role="status" data-onb-list-note>{note}</p>
+          ))}
+
           {reading && (
             <div className="flex flex-col gap-2 py-2" role="status" aria-label="Reading your plans">
               {[0, 1, 2].map((i) => (
@@ -86,20 +114,6 @@ export function TidyingStep({
 
           {offer.kind === 'plans' && (
             <div className="py-2">
-              {theirs && (
-                <p className="onb-tidy-note" role="status" data-onb-picked-elsewhere>
-                  You picked {theirs.displayName} in another window.{' '}
-                  {answer?.kind === 'agree' && answer.plan !== theirs
-                    ? `Press the button below to use ${answer.plan.displayName} instead.`
-                    : 'Keep it with the button below, or pick another plan.'}
-                </p>
-              )}
-              {skippedElsewhere && (
-                <p className="onb-tidy-note" role="status" data-onb-picked-elsewhere>
-                  You went on without a plan in another window.{' '}
-                  {answer?.kind === 'agree' ? `Press the button below to use ${answer.plan.displayName}.` : 'Pick one here to use it.'}
-                </p>
-              )}
               <PlanCards plans={offer.plans} pick={flow.pick} onPick={onPick} labelledBy={ASK_ID} />
             </div>
           )}
@@ -122,11 +136,7 @@ export function TidyingStep({
         <div className="onb-float-foot" data-has-plan>
           {/* What tidying sends sits by the button that agrees to it, so both are on screen when it is pressed. */}
           <p className="onb-note onb-foot-plan" data-onb-tidy-foot={answer?.kind ?? 'off'}>
-            {missing
-              ? answer?.kind === 'keep'
-                ? 'The plan you picked before stays.'
-                : `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`
-              : TIDYING_DISCLOSURE}
+            {footText(answer, Boolean(flow.scan.result?.maintenance.inUse))}
           </p>
           <button
             type="button"

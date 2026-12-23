@@ -832,7 +832,7 @@ describe('onboarding scan preview', () => {
     expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
     expect(sample.totals.userThreads).toBe(15);
     // What went wrong with the plans is said on the tidying step, not among the threads.
-    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER] });
+    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER.none] });
     expect(sample.notes).toEqual([]);
   });
 
@@ -1166,10 +1166,10 @@ describe('the plans tidying can run on', () => {
   it('never calls a plan out of room when nobody has its numbers', () => {
     const candidates = build(null, []);
     expect(candidates.filter((c) => c.quota.healthy).map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty']);
-    expect(candidates[0].quota).toMatchObject({ headroomPct: null, exhausted: false, note: 'Pair T3 to see room' });
+    expect(candidates[0].quota).toMatchObject({ headroomPct: null, exhausted: false, note: 'Connect T3 to see room' });
     expect(build([], [])[0].quota.note).toBe('No usage reading yet');
     // A paired T3 that is only offline is never asked to be paired.
-    const offline = buildMaintenanceCandidates({ providers, t3: null, paired: true, subscriptions: [], canRun });
+    const offline = buildMaintenanceCandidates({ providers, t3: null, connected: true, subscriptions: [], canRun });
     expect(offline[0].quota.note).toBe('No usage reading yet');
   });
 

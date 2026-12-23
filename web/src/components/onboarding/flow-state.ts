@@ -118,7 +118,7 @@ export function tidyingOffer(scan: ScanState): TidyingOffer {
  */
 export type TidyingAnswer =
   | { kind: 'agree'; key: string; plan: MaintenanceModelCandidate; consent: MaintenanceConsent }
-  /** The plans cannot be read now, and the person already agreed to one of them. */
+  /** The person agreed to a plan before, and what can be read now neither shows it nor speaks against it. */
   | { kind: 'keep'; key: string }
   | { kind: 'later'; key: string }
   | null;
@@ -126,11 +126,15 @@ export type TidyingAnswer =
 export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
   const offer = tidyingOffer(state.scan);
   if (offer.kind === 'reading') return null;
+  const agreed = agreedPlan(state.prefs);
   if (offer.kind === 'plans') {
     const on = planOnScreen(offer.plans, state.pick);
-    return on && { kind: 'agree', key: JSON.stringify(on.consent), ...on };
+    if (on) return { kind: 'agree', key: JSON.stringify(on.consent), ...on };
+    // A list with a note did not come from T3 just now, so it may lack the plan agreed to before.
+    const lacksAgreed = agreed !== null && offer.plans.notes.length > 0 && !planOnScreen(offer.plans, agreed);
+    return lacksAgreed && (!state.pick || samePlan(state.pick, agreed)) ? { kind: 'keep', key: 'keep' } : null;
   }
-  return offer.kind === 'unread' && agreedPlan(state.prefs) ? { kind: 'keep', key: 'keep' } : { kind: 'later', key: 'later' };
+  return offer.kind === 'unread' && agreed ? { kind: 'keep', key: 'keep' } : { kind: 'later', key: 'later' };
 }
 
 /**

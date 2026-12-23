@@ -39,7 +39,7 @@ A plan that is out of room, signed out, turned off or failing SHALL be listed wi
 - **THEN** the card says that tidying uses another of their plans until they sign in to it
 
 ### Requirement: No Plan Is Not A Dead End
-When T3 has no plan that can run tidying, the step SHALL say so and where to add one. When T3 is not connected or does not answer, the step SHALL say that instead, and never that there is no plan. In each case it SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press.
+When T3 has no plan that can run tidying, the step SHALL say so and where to add one. When T3 is not connected or does not answer, the step SHALL say that instead, and never that there is no plan. In each case it SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press. A list that T3 did not just send itself SHALL say above its cards that it may be out of date, and why, and SHALL NOT count against a plan agreed to before that is missing from it: "Continue" keeps that plan. Where tidying already runs on a plan, the step SHALL say that it stays, not that Dusk will ask for one.
 
 #### Scenario: No plan in T3
 - **WHEN** T3 has no Claude or Codex provider and the person presses "Pick a plan later"
@@ -52,6 +52,22 @@ When T3 has no plan that can run tidying, the step SHALL say so and where to add
 #### Scenario: Plan agreed to, list not readable
 - **WHEN** the person agreed to a plan, comes back to the step, and T3 does not answer
 - **THEN** the step says the plans could not be read and that the plan picked before stays, and "Continue" moves on with it
+
+#### Scenario: Turned off in Connections
+- **WHEN** the T3 on this computer is turned off in Connections, or no longer takes Dusk's access
+- **THEN** the step says it is not connected, not that it did not answer
+
+#### Scenario: Agreed plan missing from an older list
+- **WHEN** the person agreed to T3's own Codex plan and comes back to the step while T3 is offline and its files name only another plan
+- **THEN** the other plan's card is shown under a line that says the list may be out of date, and "Continue" keeps Codex
+
+#### Scenario: Check again without an answer
+- **WHEN** the person presses "Check again" and T3 does not answer
+- **THEN** the cards read before stay, under a line that says T3 did not answer and the list may be out of date
+
+#### Scenario: Setup again while a plan is in use
+- **WHEN** tidying runs on a plan, the person goes through setup again, and the plans cannot be read
+- **THEN** the step says that tidying stays on the plan it uses now
 
 #### Scenario: Signed in meanwhile
 - **WHEN** the person signs in to a plan in T3 and presses "Check again" within a minute
@@ -69,7 +85,7 @@ A setup in progress that an earlier build saved past the import step SHALL resum
 - **THEN** the inbox opens, not setup
 
 ### Requirement: Two Windows Keep One Plan
-A plan and the agreement to it SHALL be saved and merged as one. When another window's plan was saved first and this window agreed to a different one, the saved plan SHALL stay, and this window SHALL open the tidying step with that plan picked and say that it was picked in another window. When the other window went on without a plan, this window SHALL open the tidying step with its own plan still picked and say so. While setup finishes, such a change SHALL stop it before anything is recorded.
+A plan and the agreement to it SHALL be saved and merged as one. When another window's plan was saved first and this window agreed to a different one, the saved plan SHALL stay, and this window SHALL open the tidying step with that plan picked and say that it was picked in another window, also when its own list does not have that plan yet. When the other window went on without a plan, this window SHALL open the tidying step with its own plan still picked and say so. While setup finishes, such a change SHALL stop it before anything is recorded.
 
 #### Scenario: Two windows, two plans
 - **WHEN** one window agreed to plan A and saved it, and a second window opened before that agrees to plan B
@@ -78,6 +94,10 @@ A plan and the agreement to it SHALL be saved and merged as one. When another wi
 #### Scenario: Another plan arrives while setup finishes
 - **WHEN** the person agreed to plan A here and finishes setup, and a save on its way meets plan B from another window
 - **THEN** setup is not finished, no plan of either window is put to use, and the tidying step opens and names plan B
+
+#### Scenario: Plan this window has not read yet
+- **WHEN** another window agreed to a plan that was added in T3 after this window read its list
+- **THEN** this window's tidying step says that another plan was picked in another window and that "Check again" shows it
 
 #### Scenario: The other window had no plan
 - **WHEN** this window agreed to plan A and another window pressed "Pick a plan later"

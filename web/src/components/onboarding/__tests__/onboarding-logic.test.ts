@@ -298,6 +298,24 @@ describe('the tidying step', () => {
     expect(tidyingAnswer({ scan: noPlans(), pick: codexPick, prefs: agreeing(codexPick) })).toEqual({ kind: 'later', key: 'later' });
   });
 
+  it('keeps an agreed plan that a list T3 did not just send does not have, unless another card is picked', () => {
+    const listed = (notes: string[]) => ready({ maintenance: { candidates: [candidates[1]], inUse: null, profile: 'env-A', notes } });
+    const older = listed(['T3 did not answer, so this list may be out of date.']);
+    const prefs = agreeing(codexPick);
+    const keep = { kind: 'keep', key: 'keep' };
+    expect(tidyingAnswer({ scan: older, pick: codexPick, prefs })).toEqual(keep);
+    // A replay picks no card, and the plan in use still stands.
+    expect(tidyingAnswer({ scan: older, pick: null, prefs })).toEqual(keep);
+    const past = { ...initialFlowState(prefs, 4, true), furthest: 6, scan: older };
+    expect(canOpen(past, 5)).toBe(true);
+    // The card that is there answers for itself, once picked.
+    expect(tidyingAnswer({ scan: older, pick: claudePick, prefs })).toMatchObject({ kind: 'agree', consent: { plan: claudePick } });
+    expect(tidyingAnswer({ scan: older, pick: null, prefs: agreeing(claudePick) })).toBeNull();
+    // T3's own list does speak against it, and so does having agreed to nothing.
+    expect(tidyingAnswer({ scan: listed([]), pick: codexPick, prefs })).toBeNull();
+    expect(tidyingAnswer({ scan: older, pick: null, prefs: defaultOnboardingPreferences() })).toBeNull();
+  });
+
   it('shows a plan as picked on opening only in a setup picked up in the middle that agreed to it', () => {
     const agreed = agreeing(codexPick);
     expect(initialFlowState(agreed, 4, true)).toMatchObject({ pick: codexPick, later: false });

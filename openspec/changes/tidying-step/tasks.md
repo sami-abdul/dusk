@@ -9,6 +9,7 @@
 - [x] 1.7 The plans T3 has by itself are listed from T3's own answer, in setup too, and tidying can run on them
 - [x] 1.8 No plan, T3 not connected and T3 not answering are told apart, and an agreed plan outlives the last two
 - [x] 1.9 Another window's plan, or its going on without one, never replaces the plan agreed to here unseen, also while setup finishes
+- [x] 1.10 A list T3 did not send itself says so, keeps the agreed plan and never moves a run off a plan T3 has by itself; T3 turned off, its settings file unreadable, a plan already in use and another window's unknown plan are each said as they are
 
 ## 2. Settings
 

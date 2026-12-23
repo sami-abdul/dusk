@@ -102,6 +102,7 @@ import { ruleMatchesCard } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
+  t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
 import { isValidPushEndpoint } from './services/push.js';
@@ -1711,7 +1712,8 @@ export async function createApp(opts?: {
       return { providers, live: source === 'live' };
     },
     t3Limits: () => environments.localProviderLimits(),
-    t3Paired: () => environments.localPaired(),
+    t3Connected: () => environments.localConnected(),
+    settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
