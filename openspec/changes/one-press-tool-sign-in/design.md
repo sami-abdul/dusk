@@ -12,7 +12,7 @@ Yes, all four. Read on 23 December 2026 from each company's own pages, public me
 | What gives the items | `ListIssues`, or `list_issues` on older sessions | `searchJiraIssuesUsingJql` | `workitem` with `action: list` | `list_todos` |
 | Access asked for | `read`. The session cannot reach anything that writes | `search:jira:agent-interface`, `read:me`, `read:account`, `offline_access` | `read` | `mcp`, the only kind it offers. Dusk also sends GitLab's own read-only header |
 | Where it may send the person back | This computer. Other `https` addresses are not documented, so Dusk asks and falls back | This computer only, unless an organisation admin adds an address | This computer only | Any `https` address |
-| Disconnect at the service | Yes | Yes. The app can stay on the person's list of apps | It offers no way, so Dusk deletes its copy and says where to remove the app | Yes |
+| Disconnect at the service | Yes | Yes. The app can stay on the person's list of apps | It offers no way, and no page that lists sign-ins. Dusk deletes its copy, which is the only one | Yes |
 | Who cannot use it | | People whose admin turned it off | People who host Plane themselves | People who host GitLab themselves, or who are in no group that allows it |
 
 Pages:
@@ -51,7 +51,7 @@ Slack offers no registration address, so it keeps its key.
 - **Quiet renewal.** One renewal at a time, ahead of the end. The new session is stored before it is used. A failed connection changes nothing and is tried again. Only a refusal by the service ends the session, and that files the sign-in alert Dusk already has.
 - **One account per service.** A sign-in replaces a pasted key and a key replaces a sign-in, whose session is then ended. The items keep their IDs, so the cards and rows stay the same ones.
 - **Once a minute.** Dusk syncs every 30 seconds with a window open. A signed-in service is asked at most once a minute, and waits as long as it asks for when it is busy.
-- **Disconnect deletes first and then ends the session at the service** with the copy in memory. A service that hangs or a restart in between can then not leave a live session on the disk. The person is told when the service has no way to end it or did not answer.
+- **Disconnect deletes first and then ends the session at the service** with the copy in memory, both of its tokens at the same time. A service that hangs or a restart in between can then not leave a live session on the disk. The person is told when the service has no way to end it or did not answer.
 - **Text is text.** Titles and names are stripped of control characters and cut to a length. A link is kept only when it is `https` on the service's own domain. Dusk calls a fixed list of reading tools and follows nothing a tool says.
 
 Rejected:
@@ -65,3 +65,6 @@ Rejected:
 - Linear answers in one of two styles, depending on the session. Dusk asks in the newer one first and falls back.
 - These doors are made for assistants, and a company can change them. A read that no longer makes sense is a failed read: the cards stay, Health says so, and the key still works.
 - GitLab gives this kind of access no narrower form. The panel says that Dusk only reads.
+- Workstreams uses the same read as Trackers, so with a sign-in it shows open issues only. Finished ones, and the colours a team gave its states in Linear, need the key.
+- Linear and Plane are read up to 1,000 open issues of the person, plus the 100 open issues of everyone that changed last. With more than 1,000 the read fails and Health says so. Jira gives up to 300 issues on each of at most 10 sites and GitLab 300 to-dos, both the first ones, and then no card closes for being missing.
+- A workspace that claims Linear issues by initiative, or Plane issues by module, cannot be sorted from a sign-in's answer. Trackers then says so in Health and files nothing for that tool. The key can do it.

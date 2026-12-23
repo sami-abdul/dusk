@@ -111,7 +111,7 @@ Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL stor
 - **THEN** the alert closes and the same cards go on
 
 ### Requirement: Disconnect Ends the Session at the Service
-Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and SHALL end it at the service when the service offers a way. When it offers none, or does not answer, Dusk SHALL say that it deleted its copy and where the person can remove the app.
+Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and SHALL end it at the service when the service offers a way. When the service does not answer, Dusk SHALL say that it deleted its copy and where the person can remove the app there. When the service offers no way, Dusk SHALL say that it deleted the only copy.
 
 #### Scenario: Service with a way to end it
 - **WHEN** the person disconnects Linear
@@ -119,7 +119,11 @@ Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and S
 
 #### Scenario: Service without one
 - **WHEN** the person disconnects Plane
-- **THEN** Dusk's copy is gone and the person reads where to remove the app in Plane
+- **THEN** Dusk's copy is gone, and the person reads that it was the only one
+
+#### Scenario: Service that does not answer
+- **WHEN** the person disconnects Linear and Linear does not answer
+- **THEN** Dusk's copy is gone, and the person reads where to remove the app at Linear
 
 #### Scenario: Disconnect during a sign-in
 - **WHEN** the person disconnects while a sign-in for the same tool is being finished
