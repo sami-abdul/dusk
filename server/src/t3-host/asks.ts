@@ -153,6 +153,9 @@ export const stands = (ask: Pick<StoredAsk, 'status' | 'resolutionNote'>) => ask
 /** A failed-run ask's own placeholder for a run, as opposed to the agent's FAILED report on it. */
 export const isPlaceholder = (ask: Pick<StoredAsk, 'askId'>) => ask.askId.startsWith('failed:');
 
+/** Whether an ask says that something failed: T3 called the run failed, or the agent did in its report. */
+export const tellsOfFailure = (ask: Pick<StoredAsk, 'kind' | 'content'>) => ask.kind === 'failed' || ask.content.cardKind === 'failed_run';
+
 /**
  * The message a closure's same-moment answer was weighed against: the ask itself, or for a run's
  * placeholder, the run's report.
@@ -518,14 +521,21 @@ export class EnvironmentAskStore {
   }
 }
 
+/** A rule that shows asks which the version before it did not, by the name its first start is kept under. */
+const NEW_RULES = {
+  /** The version before lost asks whose threads T3 still listed, and never showed others. */
+  asks: 'machine_asks_quiet_before',
+  /** The version before left out a report that says FAILED unless T3 called its run failed too. */
+  reports: 'machine_reports_quiet_before',
+};
+
 /**
- * Until when an ask is an old one, in milliseconds: the first start with this rule, noted once. The
- * version before lost asks whose threads T3 still listed, and never showed others. So an ask written
- * before that start raises no alert when it opens again or is first seen. A new inbox has no old asks,
- * so this runs before `EnvironmentAskStore` adds its table.
+ * Until when an ask is an old one, in milliseconds: the first start with a rule that shows it, noted
+ * once. An ask written before that start raises no alert when it opens again or is first seen. A new
+ * inbox has no old asks, so this runs before `EnvironmentAskStore` adds its table.
  */
-export function oldAsksUntil(store: Pick<Store, 'db' | 'getMeta' | 'setMeta'>): number {
-  const key = 'machine_asks_quiet_before';
+export function oldAsksUntil(store: Pick<Store, 'db' | 'getMeta' | 'setMeta'>, rule: keyof typeof NEW_RULES = 'asks'): number {
+  const key = NEW_RULES[rule];
   let until = store.getMeta(key);
   if (until === null) {
     const held = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_asks'").get();
@@ -688,9 +698,12 @@ export function noteHuman(evidence: ThreadEvidence, at: string | null | undefine
   evidence.humanAt = Math.max(evidence.humanAt, time(at));
 }
 
-/** Whether a closing block asks a person for something. One that says NEEDS YOU and then that nothing is needed does not. */
+/**
+ * Whether a closing block asks a person for something, by the history reader's rule. A report that says
+ * FAILED always does. One that says NEEDS YOU and then that nothing is needed does not.
+ */
 const asksForSomething = (closing: MessageMark['closing']) =>
-  closing?.state === 'NEEDS YOU' && !(closing.hadExplicitAskLine && !closing.items.length);
+  closing?.state === 'FAILED' || (closing?.state === 'NEEDS YOU' && !(closing.hadExplicitAskLine && !closing.items.length));
 
 /** The closing-block ask the thread waits on: the latest finished closing block, if it asks for something and nobody answered. */
 export function openClosingAsk(evidence: ThreadEvidence): MessageMark | null {

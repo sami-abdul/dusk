@@ -6,8 +6,8 @@ import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf, noteHuman,
-  noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, stands, time,
-  LEFT_LIST, NOT_PENDING,
+  noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, stands, tellsOfFailure,
+  time, LEFT_LIST, NOT_PENDING,
   type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -236,6 +236,14 @@ function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'req
     activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut };
 }
 
+/**
+ * Whether a report that says FAILED is left to its run. An agent can write one on a run that T3 says ended
+ * well, and then it asks like any other closing block. While the run goes on, T3 may still call it failed,
+ * and once it does, the report is that failure's.
+ */
+const leftToRun = (row: ShellThread, report: MessageMark, run: RunRef) =>
+  row.status === 'failed' || (active.has(row.status) && onRun(report, run));
+
 /** The asks a thread waits on now, from what T3 has sent. */
 function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   const { row } = state;
@@ -255,11 +263,13 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   /** How far the agent went on after a message, and when it wrote it. */
   const wrote = (mark: MessageMark) => ({ writtenAt: mark.writtenAt,
     buriedTurns: state.evidence.marks.slice(state.evidence.marks.indexOf(mark) + 1).filter((m) => m.agent && !m.streaming).length });
-  if (closing?.closing) {
+  const run = latestRun(state);
+  const saysFailed = closing?.closing?.state === 'FAILED';
+  if (closing?.closing && !(saysFailed && leftToRun(row, closing, run))) {
     const summary = closing.closing.items[0]?.ask ?? 'Reply requested';
-    const run = latestRun(state);
     asks.push(make('closing', closing.id, closing.updatedAt, {
-      cardKind: 'decision', summary, body: closing.text || summary, items: closing.closing.items, priority: 'high', ...wrote(closing),
+      cardKind: saysFailed ? 'failed_run' : 'decision', summary, body: closing.text || summary, items: closing.closing.items,
+      priority: 'high', ...wrote(closing),
       // The run ended with this ask and failed. One card says both.
       ...(row.status === 'failed' && onRun(closing, run) ? { runFailed: true, runId: run.id, runStartedAt: run.startedAt } : {}),
     }));
@@ -270,7 +280,6 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     // A report is on the run when both name it, or else when it was written since the run started,
     // which T3's run list says when the thread list gives only the run's ID. Until then, a report
     // that names no run is on none, and the run has its placeholder.
-    const run = latestRun(state);
     const report = last?.closing?.state === 'FAILED' && onRun(last, run) ? last : null;
     // A report that names its run keeps that run, even when the thread list names none.
     const own = report?.runId
@@ -343,7 +352,7 @@ export class EnvironmentAggregator {
   }
 
   /** Until when an ask is an old one, which `oldAsksUntil` reads: it never alerts when it is first seen or opens again. */
-  set oldUntil(until: number) { this.cards.oldUntil = until; }
+  set oldUntil(until: LinkedCards['oldUntil']) { this.cards.oldUntil = until; }
 
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
@@ -462,6 +471,8 @@ export class EnvironmentAggregator {
       const newest = this.asks.newestReport(environmentId, threadId);
       const latest = latestRun(state);
       const found = liveAsks(host.adapter, state).flatMap((ask): AskInput[] => {
+        // T3 called this report's run failed and no longer does, so the failure it told of is over.
+        if (ask.kind === 'closing' && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
         if (!isPlaceholder(ask)) {
           // A read that no longer holds that newest report, and still holds an older one or one of
@@ -538,7 +549,7 @@ export class EnvironmentAggregator {
         this.asks.record(ask, reopen, first(ask.askId));
       }
       const current = new Set(live.map((ask) => ask.id));
-      const failing = live.filter((ask) => ask.kind === 'failed' || ask.content.runFailed);
+      const failing = live.filter((ask) => tellsOfFailure(ask) || ask.content.runFailed);
       const answer = [...answers.values()][0] ?? null;
       for (const ask of stored) {
         if (current.has(ask.id)) continue;
@@ -548,9 +559,9 @@ export class EnvironmentAggregator {
           }
           continue;
         }
-        // Another failed-run ask on the thread is newer news: a later failure, or the agent's own
-        // report on this one, which this device's reader files under the report's message.
-        if (ask.kind === 'failed' && failing.length) this.asks.resolve(ask.id, 'superseded_in_t3');
+        // Another ask on the thread that tells of a failure is newer news: a later one, or the agent's
+        // own report on this one, which this device's reader files under the report's message.
+        if (tellsOfFailure(ask) && failing.length) this.asks.resolve(ask.id, 'superseded_in_t3');
         // A person answered the thread's latest failure, so the run's placeholder, or an older
         // report, waits on nobody either, whatever time the thread list gave it.
         else if (ask.kind === 'failed' && answer) this.asks.resolve(ask.id, 'answered_in_t3', answer);

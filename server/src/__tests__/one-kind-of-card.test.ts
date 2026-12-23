@@ -420,6 +420,113 @@ describe('One turn is one card', () => {
   });
 });
 
+describe('A report that says FAILED on a run that ended well', () => {
+  const TITLE = 'Publish the help pages';
+  const pages = () => waiting('pages', TITLE, FAILED('Give the agent access to the help site'));
+
+  it('has the card the history reader files for it, alerts once and takes an answer', async () => {
+    const history = ownHistory();
+    history.hold(...pages());
+    const own = await dusk(null, database(), { ...history.config, ...contexts('Publish') });
+    await own.sync.syncNow();
+    const t3 = await anotherMachine();
+    t3.hold(...pages());
+    const d = await dusk(t3, database(), contexts('Publish'));
+    await have(d, TITLE);
+    const [here, there] = [(await own.board())[TITLE], (await d.board())[TITLE]];
+    expect(here).toMatchObject({ kind: 'failed_run', status: 'open' });
+    expect(shown(there)).toEqual(shown(here));
+    await vi.waitFor(() => expect(d.alerts).toEqual([there.id]));
+    expect(await d.answer('pages', 'You have access now.')).toEqual([200, undefined]);
+    expect((await d.board())[TITLE]).toMatchObject({ status: 'done', resolutionNote: 'answered_in_dusk' });
+  });
+
+  it.each([
+    ['completed', { kind: 'failed_run', askMessageId: 'pages-ask' }],
+    ['failed', { kind: 'failed_run', askMessageId: 'pages-ask' }],
+  ])('waits for the end of its run, and has one card and one alert when that is %s', async (status, card) => {
+    const t3 = await anotherMachine();
+    const [row, [start, report]] = pages();
+    t3.hold({ ...row, status: 'running', activeRunId: 'run:pages:1', latestRunCompletedAt: null }, [start]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['pages']), { timeout: 5000 });
+    t3.live('pages', 'message.updated', report);
+    await later();
+    // T3 may still call the run failed, and then the report is that failure's.
+    expect(stored(d)).toEqual([]);
+    t3.live('pages', 'run.updated', { id: 'run:pages:1', status, startedAt: at(0), completedAt: at(1) });
+    t3.hold({ ...row, status }, [start, report]);
+    t3.send(t3.updated(t3.rows.get('pages')!));
+    await have(d, TITLE);
+    await later();
+    expect(stored(d)).toMatchObject([card]);
+    await vi.waitFor(() => expect(d.alerts).toEqual(['@studio/pages/pages-ask']));
+    expect(d.asks()).toEqual({ 'pages/pages-ask': 'open' });
+  });
+
+  it('stays while the agent goes on without closing lines, and gives way to a newer run that fails', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages] = pages();
+    t3.hold(row, messages);
+    const d = await dusk(t3);
+    await have(d, TITLE);
+    const { id } = (await d.board())[TITLE];
+    const second = { latestRunId: 'run:pages:2', latestRunStartedAt: at(3), latestRunCompletedAt: at(4), updatedAt: at(4) };
+    t3.hold({ ...row, ...second }, [...messages, said('pages-more', 'assistant', 'I tidied the folder meanwhile.', 4)]);
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.board())[TITLE].buriedTurns).toBe(1), { timeout: 5000 });
+    expect((await d.board())[TITLE]).toMatchObject({ id, status: 'open' });
+    const third = { latestRunId: 'run:pages:3', latestRunStartedAt: at(5), latestRunCompletedAt: at(6), updatedAt: at(6) };
+    t3.hold({ ...row, ...third, status: 'failed' }, messages);
+    t3.drop();
+    await vi.waitFor(() => expect(d.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' }), { timeout: 5000 });
+    expect(d.store.listCards('open')).toMatchObject([{ kind: 'failed_run', askMessageId: null }]);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  });
+
+  it('is no new ask when T3 called its run failed and a later run went well, also after a restart', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages] = pages();
+    t3.hold({ ...row, status: 'failed' }, messages);
+    const d = await dusk(t3);
+    await have(d, TITLE);
+    const { id } = (await d.board())[TITLE];
+    t3.hold({ ...row, latestRunId: 'run:pages:2', latestRunStartedAt: at(3), latestRunCompletedAt: at(4), updatedAt: at(4) }, messages);
+    t3.drop();
+    const over = { id, status: 'done', resolutionNote: 'run_recovered' };
+    await vi.waitFor(async () => expect((await d.board())[TITLE]).toMatchObject(over), { timeout: 5000 });
+    await d.close();
+    const next = await dusk(t3, d.dbPath);
+    await next.shows(TITLE);
+    await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(2));
+    await later();
+    expect((await next.board())[TITLE]).toMatchObject(over);
+    expect([...d.alerts, ...next.alerts]).toEqual([id]);
+  });
+
+  it('is shown after an update from a version that left it out, and only a newer one alerts', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(...waiting('header', 'Website header'));
+    const d = await dusk(t3);
+    await have(d, 'Website header');
+    // The version before knew the ask and noted no start with this rule.
+    d.store.db.exec("DELETE FROM kv_meta WHERE key = 'machine_reports_quiet_before'");
+    await d.close();
+    t3.hold(...pages());
+    const next = await dusk(t3, d.dbPath);
+    await have(next, TITLE, 'Website header');
+    const [row, [start, report]] = pages();
+    const now = new Date().toISOString();
+    t3.hold({ ...row, id: 'form', title: 'Order form', latestRunCompletedAt: now, updatedAt: now },
+      [start, { ...report, id: 'form-ask', createdAt: now, updatedAt: now }]);
+    t3.send(t3.updated(t3.rows.get('form')!));
+    await have(next, 'Order form');
+    await vi.waitFor(() => expect(next.alerts).toEqual(['@studio/form/form-ask']));
+    await later();
+    expect(next.alerts).toHaveLength(1);
+  });
+});
+
 describe('Cards of a machine that goes and comes back', () => {
   /** Two asks: one waits, one is snoozed until tomorrow, and one more was marked done. */
   const three = async (t3: Machine) => {
@@ -536,6 +643,22 @@ describe('This computer, while its history reader stops and comes back', () => {
       expect(alerts(d)).toHaveLength(5);
     });
   }
+
+  it('keeps one card, with one alert, for a report that says FAILED on a run that ended well', async () => {
+    const { t3, history } = await studio(waiting('pages', 'Publish the help pages', FAILED('Give the agent access to the help site')));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    const { id } = (await d.board())['Publish the help pages'];
+    for (const turn of ['breaks', 'works', 'breaks'] as const) {
+      history[turn]();
+      await check(d);
+      expect((await d.board())['Publish the help pages']).toMatchObject({ id, status: 'open', kind: 'failed_run' });
+      expect(stored(d)).toHaveLength(1);
+    }
+    await vi.waitFor(() => expect(alerts(d)).toEqual([id]));
+  });
 
   it('takes answers over the link once the reader has failed for a while, also on a hidden card that is opened again', async () => {
     Object.assign(READER_BOUNDS, { handOverMs: 300 });

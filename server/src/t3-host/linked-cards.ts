@@ -6,7 +6,7 @@ import type { Store } from '../db.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
+import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
 
@@ -47,8 +47,8 @@ export interface Filed {
  * card. Both name the thread by T3's own ID, so an ask stays one card in both directions.
  */
 export class LinkedCards {
-  /** Until when an ask is an old one, which never alerts, in milliseconds. */
-  oldUntil = -Infinity;
+  /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own. */
+  oldUntil = { asks: -Infinity, reports: -Infinity };
   /** What decides the context and the thread name of a card besides its ask: this computer's T3 ID and the contexts. */
   private places = '';
   /** Since when the history reader fails, in milliseconds, or null while it reads. */
@@ -191,7 +191,8 @@ export class LinkedCards {
     this.asks.filed(ask.id, filed.card.id);
     // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
     // every ask, is no news, nor is a card that was worded anew.
-    const old = time(ask.askAt) <= this.oldUntil || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
+    const until = ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
+    const old = time(ask.askAt) <= until || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
     if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
     result.changed ||= filed.changed || Boolean(back);
     if (filed.isNew && filed.card.status === 'open' && !old) result.opened.push(filed.card);
