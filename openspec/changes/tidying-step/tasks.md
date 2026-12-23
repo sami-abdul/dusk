@@ -14,8 +14,8 @@
 
 ## 2. Settings
 
-- [ ] 2.1 `GET /api/automation/plans`: the plans in the order tidying tries them, with the T3 profile they were read under
-- [ ] 2.2 Automation & Rules uses the same sentence, cards, disclosure and button
+- [x] 2.1 `GET /api/automation/plans`: the plans in the order tidying tries them, with the T3 profile they were read under
+- [x] 2.2 Automation & Rules uses the same sentence, cards, disclosure and button
 
 ## 3. Machines on the import step
 

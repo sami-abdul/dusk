@@ -20,16 +20,39 @@ Settings SHALL show and change when Dusk may alert the person: which kinds of ca
 - **WHEN** a person turns alerts for failed runs on after two runs failed while they were off
 - **THEN** those two send no alert and the next failed run does
 
-### Requirement: Quiet Hours Keep Their Minutes
-Quiet hours SHALL start and end at the minute the person saved, on the clock of the zone they were saved in, also after that clock changes for summer time. Equal start and end times SHALL mean no quiet hours, and Settings SHALL say so.
+### Requirement: Quiet Hours Follow The Clock Of Whoever Set Them
+Quiet hours SHALL be kept with the time zone, by name, of the browser they were changed in, and every change of them in Settings SHALL save it. They SHALL start and end at the minute the person saved, on the clock of that zone, also after that clock changes for summer time. Hours that no person has set SHALL follow the server's own zone. Hours in a settings file, and hours an earlier version saved without a zone, SHALL keep the Pakistan times they had. Equal start and end times SHALL mean no quiet hours, and Settings SHALL say so.
 
 #### Scenario: Half past
 - **WHEN** quiet hours are 22:30 until 07:15
 - **THEN** a card alerts at 22:29 and at 07:15, and not at 22:30 or 07:14
 
+#### Scenario: A person far from the server
+- **WHEN** a person in New York or in Kolkata sets quiet hours of 22:00 until 07:00 in their browser, on a server that runs elsewhere
+- **THEN** alerts stay silent from 22:00 until 07:00 on that person's own clock
+
+#### Scenario: The night the clocks change
+- **WHEN** the clock in New York goes forward or back during the night
+- **THEN** the quiet hours still end at 07:00 on that clock
+
 #### Scenario: Another zone
 - **WHEN** a person in London opens Settings and the quiet hours were saved in Berlin
-- **THEN** Settings says the times are Berlin times
+- **THEN** Settings says the times are Berlin times, and one press makes them London times
+
+### Requirement: Every Ask Alerts
+An ask SHALL alert because a person has to answer it, whatever words are in it and whatever kind of card it became, on this computer and on a linked one. The kinds the person turned off, quiet hours and the rule for cards of low priority SHALL still count. A card that only lists an issue or a pull request SHALL NOT alert. An ask that an earlier version left out and that already waited at the first start of this version SHALL NOT alert.
+
+#### Scenario: Approval for a deploy
+- **WHEN** an agent waits with "Approve the staging deploy", on this computer or on a linked one
+- **THEN** the person's browsers get one alert
+
+#### Scenario: Only listed
+- **WHEN** a pull request or an issue from a connected tool appears in the inbox
+- **THEN** no alert is sent for it
+
+#### Scenario: Waiting since before the update
+- **WHEN** three asks about pull requests wait while this version starts for the first time
+- **THEN** none of them alerts, and the next one does
 
 ### Requirement: Alerts Are Turned On And Off Per Browser
 Settings SHALL show whether this browser gets alerts, from the browser's own permission and from what the server knows, and one switch SHALL turn them on or off here only. When this browser cannot get alerts, Settings SHALL say why and what to do.
@@ -48,7 +71,11 @@ Settings SHALL show whether this browser gets alerts, from the browser's own per
 
 #### Scenario: Signed up with an earlier Dusk
 - **WHEN** the browser still holds a sign-up made with another Dusk's key at this address
-- **THEN** turning alerts on replaces it and alerts arrive
+- **THEN** Settings says that alerts stopped coming to this browser, and turning them on replaces the sign-up and alerts arrive
+
+#### Scenario: The server did not say
+- **WHEN** the server gives no answer to whether this browser gets alerts
+- **THEN** Settings says that it could not check, with a button to check again
 
 ### Requirement: An Alert That Is Refused Is Reported
 Alerts SHALL name a contact address on a real domain, because Apple refuses others. When a push service refuses a test, Settings SHALL say that it did not get through and which service gave which reason. A refusal of a real alert SHALL be written to the server's log once per reason.

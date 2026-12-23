@@ -1,19 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  Compass,
-  Cpu,
-  KeyRound,
-  Loader2,
-  Search,
-  Sparkles,
-  Terminal,
-  X,
-} from 'lucide-react';
+import { Check, ChevronDown, Cpu, Loader2, Search, X } from 'lucide-react';
 import type {
   ModelEffortSelection,
   ProviderCatalogEntry,
@@ -32,15 +20,8 @@ import {
 } from '@/lib/subscriptions';
 import type { SubscriptionStatus } from '@/lib/types';
 import { cn } from '@/lib/utils';
-
-const ACCENT_PALETTE = [
-  '#3F5F9A',
-  '#1F7A8C',
-  '#6B5BB5',
-  '#2E8540',
-  '#D97706',
-  '#B62F3C',
-] as const;
+import { PlanLogo } from '../logos/Logo';
+import { planLogo } from '../logos/marks';
 
 const EFFORT_LABEL_MAP: Record<string, string> = {
   low: 'Low',
@@ -90,25 +71,6 @@ const DEFAULT_OPTIONS_BY_FAMILY: Record<string, ProviderModelOption> = {
     ],
   },
 };
-
-/** Derives a crisp 2-letter uppercase short badge from a provider label or id. */
-export function deriveShortCode(label: string, fallback = 'AI'): string {
-  const cleaned = label.replace(/[^A-Za-z0-9\s_-]/g, ' ').trim();
-  const words = cleaned
-    .split(/[\s_-]+/)
-    .map((w) => w.trim())
-    .filter(Boolean);
-  if (words.length >= 2) {
-    return `${words[0][0]}${words[1][0]}`.toUpperCase();
-  }
-  if (words.length === 1 && words[0].length >= 2) {
-    return words[0].slice(0, 2).toUpperCase();
-  }
-  if (words.length === 1 && words[0].length === 1) {
-    return `${words[0]}1`.toUpperCase();
-  }
-  return fallback.slice(0, 2).toUpperCase();
-}
 
 /** Human-readable effort label from raw option value. */
 export function normalizeEffortLabel(value: string): string {
@@ -343,12 +305,6 @@ export function filterCatalogModels(
   });
 }
 
-function stableAccentColor(seed: string, index: number): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  return ACCENT_PALETTE[(hash + index) % ACCENT_PALETTE.length];
-}
-
 function mapSubscriptionState(state: SubscriptionStatus['state']): ProviderCatalogStatus {
   if (state === 'can_serve') return 'ok';
   if (state === 'limited') return 'limited';
@@ -364,7 +320,7 @@ export function buildFallbackProviderCatalog(
   subscriptions: SubscriptionStatus[],
   opts: { activeProviderId?: string | null; activeModel?: string | null } = {}
 ): ProviderCatalogEntry[] {
-  const entries: ProviderCatalogEntry[] = subscriptions.map((sub, idx) => {
+  const entries: ProviderCatalogEntry[] = subscriptions.map((sub) => {
     const family = inferProviderFamily(sub.provider || sub.providerId);
     const presets = MODEL_PRESETS_BY_PROVIDER[family] ?? [];
     const modelIds =
@@ -379,8 +335,6 @@ export function buildFallbackProviderCatalog(
       providerId: sub.providerId,
       label: sub.name,
       provider: sub.provider || family,
-      shortCode: deriveShortCode(sub.name, family),
-      accentColor: stableAccentColor(sub.providerId, idx),
       status: mapSubscriptionState(sub.state),
       defaultModel: DEFAULT_MODEL_BY_PROVIDER[family] ?? modelIds[0] ?? null,
       fiveHourPct: sub.fiveHourPct,
@@ -414,9 +368,8 @@ export function buildFallbackProviderCatalog(
     entries.unshift({
       providerId: opts.activeProviderId,
       label: opts.activeProviderId,
-      provider: family,
-      shortCode: deriveShortCode(opts.activeProviderId, family),
-      accentColor: stableAccentColor(opts.activeProviderId, 0),
+      // The id names a plan of another family too, such as `cursor`.
+      provider: family === 'other' ? opts.activeProviderId : family,
       status: 'unknown',
       defaultModel: modelIds[0] ?? null,
       models: modelIds.map((id) => ({
@@ -430,26 +383,33 @@ export function buildFallbackProviderCatalog(
   return entries;
 }
 
-function ProviderGlyph({ provider, className }: { provider: string; className?: string }) {
-  const family = inferProviderFamily(provider);
-  if (family === 'claude') return <Sparkles className={className} aria-hidden />;
-  if (family === 'codex') return <Terminal className={className} aria-hidden />;
-  if (family === 'antigravity') return <Compass className={className} aria-hidden />;
-  return <Cpu className={className} aria-hidden />;
+/** What the list says under a plan that cannot serve now. A plan that can, or that nobody checked, says nothing. */
+const CANNOT_SERVE: Partial<Record<ProviderCatalogStatus, string>> = { limited: 'Out of room', signed_out: 'Signed out' };
+
+/**
+ * What tells a plan from the others of its company where there is little room: "Work" of "Claude Work"
+ * beside "Claude Home". The logo says the rest. Words that another plan has too do not stand alone.
+ */
+export function shortPlanName(name: string, others: string[]): string {
+  const plans = others.map((other) => other.toLowerCase());
+  // An id such as "claude-slot-2" has no spaces to cut at.
+  const words = name.match(/^[\w-]+$/.test(name) ? /[^_-]+[_-]*/g : /\S+\s*/g) ?? [];
+  const cuts = words.slice(1).map((_, i) => [words.slice(0, i + 1), words.slice(i + 1)].map((part) => part.join(''))).reverse();
+  const count = (text: string, brackets: RegExp) => text.match(brackets)?.length ?? 0;
+  const endings = cuts.filter(([start, end]) => {
+    const shared = start.toLowerCase().replace(/[\s_-]+$/, '');
+    return /^[\p{L}\p{N}([]/u.test(end) && count(end, /[([]/g) === count(end, /[)\]]/g)
+      && plans.some((plan) => plan.startsWith(shared) && !/^[\p{L}\p{N}]/u.test(plan.slice(shared.length)))
+      && !plans.some((plan) => plan.includes(end.toLowerCase()));
+  }).map(([, end]) => end);
+  return endings.find((end) => end.length > 2) ?? endings[0] ?? name;
 }
 
-const STATUS_DOT: Record<
-  ProviderCatalogStatus,
-  { className: string; label: string }
-> = {
-  ok: { className: 'bg-[var(--ok)]', label: 'Available' },
-  limited: { className: 'bg-[var(--u-high)]', label: 'Usage limit reached' },
-  signed_out: { className: 'bg-[var(--u-urgent-strong)]', label: 'Signed out' },
-  unknown: { className: 'bg-[var(--u-low)]', label: 'Status unchecked' },
-};
+/** In a full row this chip gives way before the lane beside it, so neither slides under the send button. */
+const PILL_BOX = 'inline-block min-w-11 max-w-[230px] shrink-[9999] @min-[36rem]/composer:max-w-[320px]';
 
 const PILL_TRIGGER =
-  'inline-flex h-7 max-w-[230px] min-w-11 shrink items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
 const FIELD_TRIGGER =
   'flex h-9 w-full items-center justify-between gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-3 text-[12.5px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
@@ -493,11 +453,10 @@ export interface ModelEffortPickerProps {
 }
 
 /**
- * T3-Parity 3-Column Provider / Model / Effort Picker:
- * - Left rail: provider/subscription squircle buttons with glyph, 2-letter color-coded short badge,
- *   and status dot (green ok, amber limited, red signed_out).
- * - Middle pane: "Search models..." filter + selectable models with active checkmark.
- * - Right pane: Thinking Level / Effort list driven dynamically from `selectedModel.options[0]`.
+ * Picks a plan, one of its models and a thinking level, in three columns:
+ * - Left: every plan with its logo and its name, and what keeps it from serving when something does.
+ * - Middle: "Search models..." filter + selectable models with active checkmark.
+ * - Right: Thinking Level / Effort list driven dynamically from `selectedModel.options[0]`.
  *
  * Stacks cleanly on narrow mobile viewports with zero horizontal overflow.
  */
@@ -521,7 +480,7 @@ export function ModelEffortPicker({
   saving = false,
   disabled = false,
   className,
-  ariaLabel = 'Select provider, model, and thinking level',
+  ariaLabel = 'Pick a plan, a model and a thinking level',
 }: ModelEffortPickerProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const isControlled = openProp !== undefined;
@@ -598,7 +557,7 @@ export function ModelEffortPicker({
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const margin = 8;
-    const width = Math.max(240, Math.min(580, vw - margin * 2));
+    const width = Math.max(240, Math.min(640, vw - margin * 2));
     const maxHeight = Math.max(220, Math.min(420, vh - margin * 2));
     const measuredH = popoverRef.current?.offsetHeight || Math.min(340, maxHeight);
     const height = Math.min(measuredH, maxHeight);
@@ -747,11 +706,16 @@ export function ModelEffortPicker({
     if (closeOnSelect && mode === 'popover') setOpen(false);
   };
 
-  const committedShort = committedEntry
-    ? committedEntry.shortCode || deriveShortCode(committedEntry.label, committedEntry.provider)
-    : null;
-  const committedAccent = committedEntry?.accentColor ?? '#3F5F9A';
-  const committedModelParts = splitModelId(model);
+  const modelName = committedEntry?.models.find((m) => m.id === model)?.label || model;
+  const modelParts = splitModelId(modelName);
+  // "Claude · Opus 5.5": the vendor is left out where the plan's name already says it.
+  const vendorSaid = Boolean(committedEntry?.label.toLowerCase().includes(modelParts.prefix.slice(0, -1).toLowerCase()));
+  // Two accounts at one company: the logo alone does not say which of them is in use.
+  const sameLogo = committedEntry
+    ? entries.filter((entry) => entry !== committedEntry && planLogo(entry.provider) === planLogo(committedEntry.provider))
+    : [];
+  const sharesLogo = sameLogo.length > 0;
+  const shortName = committedEntry && shortPlanName(committedEntry.label, sameLogo.map((entry) => entry.label));
   const effortBadgeLabel = effort ? normalizeEffortLabel(effort) : null;
 
   const panelBody = (
@@ -767,21 +731,20 @@ export function ModelEffortPicker({
           : 'w-full'
       )}
     >
-      {/* Column 1: Left Provider / Subscription Rail */}
+      {/* Column 1: the plans. On a phone they stand side by side above the models. */}
       <div
         role="tablist"
-        aria-label="Providers and subscriptions"
+        aria-label="Plans"
         data-picker-providers
-        className="flex shrink-0 flex-row gap-1.5 overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-subtle)] p-2 sm:w-[72px] sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0 sm:max-h-[300px]"
+        className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-subtle)] p-1.5 sm:max-h-[300px] sm:w-[188px] sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0"
       >
         {entries.length === 0 ? (
-          <span className="px-1.5 py-2 text-[11px] text-[var(--ink-tertiary)]">None</span>
+          <span className="px-1.5 py-2 text-[11px] text-[var(--ink-tertiary)]">No plans</span>
         ) : (
           entries.map((entry) => {
             const active = activeEntry?.providerId === entry.providerId && !projectDefaultSelected;
             const committed = providerId === entry.providerId && !projectDefaultSelected;
-            const code = entry.shortCode || deriveShortCode(entry.label, entry.provider);
-            const dot = STATUS_DOT[entry.status] ?? STATUS_DOT.unknown;
+            const cannotServe = CANNOT_SERVE[entry.status];
             return (
               <button
                 key={entry.providerId}
@@ -789,47 +752,25 @@ export function ModelEffortPicker({
                 role="tab"
                 aria-selected={active}
                 data-picker-provider={entry.providerId}
-                title={`${entry.label} (${entry.provider}) · ${dot.label}`}
+                title={cannotServe ? `${entry.label}: ${cannotServe}` : entry.label}
                 disabled={disabled}
                 onClick={() => handleSelectProvider(entry)}
                 className={cn(
-                  'relative flex h-12 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] sm:w-full',
+                  'flex min-h-11 w-[156px] shrink-0 items-center gap-2 rounded-xl border px-2 py-1 text-left outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] sm:w-full',
                   active
                     ? 'border-[var(--brand)]/55 bg-[var(--selected)] text-[var(--ink)]'
                     : 'border-transparent bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
                 )}
               >
-                <span
-                  aria-hidden
-                  className="inline-flex size-5 items-center justify-center rounded-lg"
-                  style={{
-                    backgroundColor: `color-mix(in oklab, ${entry.accentColor} 16%, transparent)`,
-                    color: entry.accentColor,
-                  }}
-                >
-                  <ProviderGlyph provider={entry.provider} className="size-3.5" />
-                </span>
-                <span
-                  className="rounded px-1 font-mono text-[9.5px] leading-[13px] font-semibold tracking-wider uppercase"
-                  style={{
-                    backgroundColor: `color-mix(in oklab, ${entry.accentColor} 14%, transparent)`,
-                    color: 'var(--ink)',
-                  }}
-                >
-                  {code}
-                </span>
-                <span
-                  aria-label={dot.label}
-                  className={cn(
-                    'absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-[var(--surface-subtle)]',
-                    dot.className
+                <PlanLogo driver={entry.provider} name={entry.label} size={18} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12px] leading-[16px]">{entry.label}</span>
+                  {cannotServe && (
+                    <span className="block truncate text-[11px] leading-[15px] text-[var(--u-high-ink)]">{cannotServe}</span>
                   )}
-                />
+                </span>
                 {committed && (
-                  <span
-                    aria-hidden
-                    className="absolute bottom-1 left-1 size-1.5 rounded-full bg-[var(--brand)]"
-                  />
+                  <Check className="size-3.5 shrink-0 text-[var(--brand-ink)]" strokeWidth={2.4} aria-hidden />
                 )}
               </button>
             );
@@ -845,21 +786,14 @@ export function ModelEffortPicker({
         <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-3 py-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <span
-              className="truncate text-[12px] text-[var(--ink)]"
+              className="truncate text-[12px] leading-[16px] text-[var(--ink)]"
               style={{ fontVariationSettings: '"wght" 600' }}
             >
               {activeEntry?.label ?? 'Models'}
             </span>
-            {activeEntry?.status === 'limited' && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-high-ink)]">
-                <AlertTriangle className="size-2.5" aria-hidden />
-                Limited
-              </span>
-            )}
-            {activeEntry?.status === 'signed_out' && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--u-urgent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-urgent-ink)]">
-                <KeyRound className="size-2.5" aria-hidden />
-                Signed out
+            {activeEntry && CANNOT_SERVE[activeEntry.status] && (
+              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-high-ink)]">
+                {CANNOT_SERVE[activeEntry.status]}
               </span>
             )}
           </div>
@@ -942,8 +876,8 @@ export function ModelEffortPicker({
                   )}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-mono text-[12px] leading-[16px]">
-                      {m.label && m.label !== m.id ? m.label : m.id}
+                    <div className={cn('truncate text-[12px] leading-[16px]', (!m.label || m.label === m.id) && 'font-mono')}>
+                      {m.label || m.id}
                     </div>
                     {m.description && (
                       <div className="truncate text-[11px] leading-[15px] text-[var(--ink-tertiary)]">
@@ -1031,10 +965,14 @@ export function ModelEffortPicker({
 
   const triggerLabel = projectDefaultSelected
     ? 'Project default'
-    : model || committedEntry?.label || 'Choose model';
+    : modelName || committedEntry?.label || 'Choose model';
+  const picked = (projectDefaultSelected ? [triggerLabel] : [model && committedEntry?.label, triggerLabel, effortBadgeLabel])
+    .filter(Boolean)
+    .join(' · ');
+  const pill = triggerVariant === 'pill';
 
   return (
-    <div ref={rootRef} className={cn('relative inline-block max-w-full', triggerVariant === 'field' && 'block w-full', className)}>
+    <div ref={rootRef} className={cn('relative', pill ? PILL_BOX : 'block w-full max-w-full', className)}>
       <button
         ref={triggerRef}
         type="button"
@@ -1042,48 +980,50 @@ export function ModelEffortPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        title={`Model: ${triggerLabel}${effortBadgeLabel ? `, ${effortBadgeLabel}` : ''}`}
+        title={picked}
+        aria-label={picked}
         data-model-pill
         onClick={() => setOpen(!open)}
         className={cn(
-          triggerVariant === 'field' ? FIELD_TRIGGER : PILL_TRIGGER,
+          pill ? PILL_TRIGGER : FIELD_TRIGGER,
           open && 'border-[var(--brand)]/55 text-[var(--ink)]'
         )}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {saving ? (
             <Loader2 size={12} className="shrink-0 motion-safe:animate-spin text-[var(--brand-ink)]" aria-hidden />
-          ) : committedShort && !projectDefaultSelected ? (
-            <span
-              aria-hidden="true"
-              className="inline-flex h-4 shrink-0 items-center rounded px-1 font-mono text-[9.5px] leading-none font-semibold uppercase"
-              style={{
-                backgroundColor: `color-mix(in oklab, ${committedAccent} 16%, transparent)`,
-                color: 'var(--ink)',
-              }}
-            >
-              {committedShort}
-            </span>
+          ) : committedEntry && !projectDefaultSelected ? (
+            <PlanLogo driver={committedEntry.provider} name={committedEntry.label} size={14} />
           ) : (
             <Cpu size={12} className="shrink-0" aria-hidden />
           )}
 
-          <span className="min-w-0 truncate">
-            {projectDefaultSelected ? (
-              'Project default'
-            ) : triggerVariant === 'pill' ? (
-              <>
-                {committedModelParts.prefix && (
-                  <span className="@max-[26rem]/composer:hidden">{committedModelParts.prefix}</span>
+          {projectDefaultSelected ? (
+            <span className="min-w-0 truncate">Project default</span>
+          ) : (
+            <span className="flex min-w-0">
+              {committedEntry && (
+                // A long name gives way here before the model does. In a narrow reply box the logo stands for it.
+                <span data-pill-plan className={cn('flex min-w-7 shrink-[9999]', pill && !sharesLogo && '@max-[36rem]/composer:hidden')}>
+                  {pill && shortName !== committedEntry.label ? (
+                    <>
+                      <span className="truncate @max-[36rem]/composer:hidden">{committedEntry.label}</span>
+                      <span className="truncate @min-[36rem]/composer:hidden">{shortName}</span>
+                    </>
+                  ) : (
+                    <span className="truncate">{committedEntry.label}</span>
+                  )}
+                  <span className="shrink-0 whitespace-pre"> · </span>
+                </span>
+              )}
+              <span className="min-w-0 truncate">
+                {modelParts.prefix && !(vendorSaid && (sharesLogo || !pill)) && (
+                  <span className={cn(pill && '@max-[26rem]/composer:hidden', vendorSaid && '@min-[36rem]/composer:hidden')}>{modelParts.prefix}</span>
                 )}
-                {committedModelParts.name || 'Model'}
-              </>
-            ) : (
-              <span className="font-mono text-[12px]">
-                {committedEntry ? `${committedEntry.label} · ${model || 'Select model'}` : triggerLabel}
+                {modelParts.name || (pill ? 'Model' : 'Pick a model')}
               </span>
-            )}
-          </span>
+            </span>
+          )}
 
           {effortBadgeLabel && !projectDefaultSelected && (
             <span className="hidden shrink-0 rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--ink-tertiary)] sm:inline-flex">
@@ -1093,7 +1033,11 @@ export function ModelEffortPicker({
         </span>
         <ChevronDown
           size={11}
-          className={cn('shrink-0 opacity-70 transition-transform duration-150', open && 'rotate-180')}
+          className={cn(
+            'shrink-0 opacity-70 transition-transform duration-150',
+            open && 'rotate-180',
+            pill && sharesLogo && '@max-[26rem]/composer:hidden'
+          )}
           aria-hidden
         />
       </button>
@@ -1119,7 +1063,7 @@ export function ModelEffortPicker({
                         maxWidth: popoverStyle.maxWidth,
                         maxHeight: popoverStyle.maxHeight,
                       }
-                    : { position: 'fixed', top: 8, left: 8, width: 'min(580px, calc(100vw - 16px))', maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100vh - 16px)' }
+                    : { position: 'fixed', top: 8, left: 8, width: 'min(640px, calc(100vw - 16px))', maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100vh - 16px)' }
                 }
                 className="z-[var(--z-popover,80)] overflow-auto rounded-2xl"
               >

@@ -1,4 +1,4 @@
-import { agreedPlan, LIST_NOT_READ_AGAIN, planOnScreen } from '../tidying/plans';
+import { agreedPlan, planOffer, planOnScreen, type PlanOffer } from '../tidying/plans';
 import { idleScan, type ScanState } from './import-plan';
 import {
   mergePreferences,
@@ -13,7 +13,6 @@ import {
   type OnboardingStateDto,
   type OnboardingStatePatch,
   type ScanPreviewResult,
-  type TidyingPlans,
 } from './onboarding-types';
 
 /** The screen that asks which plan runs tidying. */
@@ -96,22 +95,12 @@ export function takeNewer(state: FlowState, patch: OnboardingPreferencesPatch): 
 }
 
 /** What the tidying step has to offer: plans to pick from, or why there are none. */
-export type TidyingOffer =
-  | { kind: 'reading' }
-  | { kind: 'plans'; plans: TidyingPlans }
-  /** T3 answered, and has no plan that can run tidying. */
-  | { kind: 'none' }
-  /** The plans could not be read. `why` is the server's own word on it, when it gave one. */
-  | { kind: 'unread'; why: string | null };
+export type TidyingOffer = PlanOffer | { kind: 'reading' };
 
 export function tidyingOffer(scan: ScanState): TidyingOffer {
   if (scan.status !== 'ready' && scan.status !== 'error') return { kind: 'reading' };
-  // A read that failed takes no card away, and a scan that only gave up waiting for a machine's threads
-  // has the plans it read. That an earlier read found none says nothing once a later one failed.
-  const plans = scan.result?.maintenance;
-  if (plans?.candidates.length) return { kind: 'plans', plans: scan.stale ? { ...plans, notes: [LIST_NOT_READ_AGAIN] } : plans };
-  if (!plans || scan.stale) return { kind: 'unread', why: null };
-  return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none' };
+  // A scan that only gave up waiting for a machine's threads has the plans it read.
+  return planOffer(scan.result?.maintenance ?? null, scan.stale);
 }
 
 /**

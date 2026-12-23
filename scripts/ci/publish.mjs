@@ -5,14 +5,15 @@
  *
  *   STATUS_NAME=dusk/tests NEEDS='types build server' node scripts/ci/publish.mjs <results folder> <answer file>
  *
- * NEEDS names every part that has to be there. Ends with 1 when the answer is a failure.
+ * NEEDS names every part that has to be there. MACHINES names the machines when several run the same
+ * parts, and then every one of them needs all parts. Ends with 1 when the answer is a failure.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { decide } from './answer.mjs';
+import { decide, onEach } from './answer.mjs';
 
 const [folder, answerFile] = process.argv.slice(2);
-const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_SHA, GITHUB_STEP_SUMMARY, GITHUB_TOKEN, NEEDS = '', STATUS_NAME } = process.env;
+const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_SHA, GITHUB_STEP_SUMMARY, GITHUB_TOKEN, MACHINES = '', NEEDS = '', STATUS_NAME } = process.env;
 
 const files = fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.json')) : [];
 /** A file cut short by a time limit is no result, so its part counts as not finished. */
@@ -26,7 +27,7 @@ const results = files.flatMap((name) => {
 const answer = {
   commit: GITHUB_SHA,
   run: Number(GITHUB_RUN_ID),
-  ...decide(results, NEEDS.split(' ').filter(Boolean)),
+  ...decide(results, onEach(MACHINES.split(' ').filter(Boolean), NEEDS.split(' ').filter(Boolean))),
   parts: results.map(({ part, ok, seconds }) => ({ part, ok, seconds })),
 };
 fs.writeFileSync(answerFile, `${JSON.stringify(answer, null, 2)}\n`);
