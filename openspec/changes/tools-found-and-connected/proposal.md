@@ -14,7 +14,8 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 - Disconnect is in the row, quiet, and asks once.
 - Outlook and Zoho Mail are no longer one tool. A tool nobody can connect on this install is not listed. Connections, rules and cards stored under the old id keep working.
 - Every tool and plan has its real logo everywhere it is drawn, with the source and terms of each in one file. A test fails when a listed tool falls back to letters.
-- Settings, Connectors shows the same scan, rows, states and logos. A connected tool also says which workspace shows its items. What nothing reads is gone from the page: T3's servers, Add Remote and Import.
+- Settings, Connectors shows the same scan, rows, states and logos. A connected tool also says which workspace shows its items. What nothing reads is gone from the page: T3's servers, Add Remote and Import. Messages that are already here move with that workspace.
+- **BREAKING** A tool no longer connects with a made-up account when this install has no client ID for it. The sign-in is refused, and such an account from an older version is removed when Dusk starts.
 - A suggestion in the inbox opens that page at the tool it names, and names only tools that can be connected on this computer.
 
 ## Capabilities

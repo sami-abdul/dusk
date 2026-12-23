@@ -26,6 +26,8 @@
 
 ## 4. Settings
 
-- [ ] 4.1 The same rows, states and logos in Settings, Connectors
-- [ ] 4.2 Only true and plain words on that page
-- [ ] 4.3 Browser checks as in 1.8
+- [x] 4.1 The same rows, states and logos in Settings, Connectors
+- [x] 4.2 Only true and plain words on that page
+- [x] 4.3 One workspace for each account, which takes along the messages that are here, and "Check again" after a failed check or read
+- [x] 4.4 No made-up account: a sign-in without a client ID is refused, and one from an older version is removed at the start
+- [ ] 4.5 Browser checks as in 1.8

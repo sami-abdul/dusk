@@ -8,30 +8,22 @@ A connector SHALL start only after the operator selects it and agrees to the acc
 
 #### Scenario: Opening the connectors screen
 - **WHEN** the operator opens the connectors screen for the first time
-- **THEN** it lists connectors T3 already offers and connectors that can be linked, each with the access it asks for, and no file is opened to build that list
+- **THEN** it lists the tools that can be connected on this computer, and no file of another app is opened to build that list
 
 #### Scenario: Operator declines
 - **WHEN** the operator closes the access prompt without agreeing
 - **THEN** nothing is connected, stored or fetched for that connector
 
-### Requirement: Three Ways to Connect
-Dusk SHALL offer connections in this order. First, MCP servers that the paired T3 already holds, reused with one confirmation and no second sign-in. Second, accounts linked through the provider's own OAuth page with PKCE: S256 challenges, an exact redirect address, a sign-in state that expires and works once, and no scope beyond the catalog's list. Third, remote MCP servers the operator adds by address or imports from one settings file. Credentials SHALL stay on the server, encrypted at rest in a file only the service user can read, and SHALL NOT appear in API responses, live events or logs.
-
-#### Scenario: Connector already set up in T3
-- **WHEN** T3 reports a working MCP server for a service
-- **THEN** the operator can reuse it with one confirmation and no second sign-in
+### Requirement: Sign-In on the Provider's Page
+An account linked through the provider's own OAuth page SHALL be linked with PKCE: S256 challenges, an exact redirect address, a sign-in state that expires and works once, and no scope beyond the catalog's list. Credentials SHALL stay on the server, encrypted at rest in a file only the service user can read, and SHALL NOT appear in API responses, live events or logs.
 
 #### Scenario: OAuth callback replayed
 - **WHEN** an OAuth callback arrives with a state that was already used or has expired
 - **THEN** it is refused and no token is stored
 
 #### Scenario: Host without an OAuth client ID
-- **WHEN** the operator links an account on a host that has no client ID for that connector
-- **THEN** a local demo stand-in is linked that contacts no provider, and Connectors labels it as not linked for as long as it exists
-
-#### Scenario: T3 cannot be reached
-- **WHEN** the paired T3's interface does not answer
-- **THEN** the list of reusable servers is empty, and the rest of the connectors screen keeps working
+- **WHEN** a sign-in is started on a host that has no client ID for that connector
+- **THEN** it is refused with the name of the missing setting, nothing is stored, and an account linked before stays linked
 
 ### Requirement: Safe Remote MCP Addresses
 A remote MCP server SHALL be reachable only over HTTPS at a public address. Private network addresses, cloud metadata endpoints and addresses that carry credentials SHALL be refused. A localhost address SHALL be accepted only when the operator allows it for development.
@@ -149,7 +141,7 @@ When a linked account's token expires or is refused, Settings, Connectors SHALL 
 - **THEN** its sign-in card closes on the next sync
 
 ### Requirement: Linked Accounts Feed Needs You
-On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira account and SHALL show each item that waits on the operator as one Needs You card: review requests and assigned work on GitHub, pending to-dos on GitLab, and assigned issues that are due soon or high priority in Jira. Linear and Plane SHALL be read by the tracker collectors, which SHALL prefer a key in Dusk's settings files over a linked account. A GitHub account connected through the GitHub CLI SHALL be read through the CLI, so Dusk never holds its token. A card SHALL close when its item is gone from the service or the account is disconnected, and SHALL stay as it was when a read fails. A local demo connection SHALL NOT be read.
+On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira account and SHALL show each item that waits on the operator as one Needs You card: review requests and assigned work on GitHub, pending to-dos on GitLab, and assigned issues that are due soon or high priority in Jira. Linear and Plane SHALL be read by the tracker collectors, which SHALL prefer a key in Dusk's settings files over a linked account. A GitHub account connected through the GitHub CLI SHALL be read through the CLI, so Dusk never holds its token. A card SHALL close when its item is gone from the service or the account is disconnected, and SHALL stay as it was when a read fails.
 
 #### Scenario: Review requested on GitHub
 - **WHEN** a linked GitHub account has a pull request waiting on the operator's review
@@ -227,7 +219,7 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 - **THEN** its cards stay as they were and Health shows the account as degraded
 
 ### Requirement: Suggestions in Context
-When an open card mentions a service whose connector is not connected, not reused from T3 and not already reporting health, the card SHALL show a small suggestion to connect it. The suggestion SHALL open Settings, Connectors. Dismissing it SHALL be stored on the server, so that connector is not suggested again.
+When an open card mentions a service whose connector is not connected and not already reporting health, the card SHALL show a small suggestion to connect it. The suggestion SHALL open Settings, Connectors. Dismissing it SHALL be stored on the server, so that connector is not suggested again.
 
 #### Scenario: Card mentions an unconnected service
 - **WHEN** the operator opens a card whose text mentions Gmail and Gmail is not connected

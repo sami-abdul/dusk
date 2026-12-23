@@ -168,7 +168,7 @@ Connecting a tool SHALL start a read of it at once. Until a read that began afte
 - **THEN** the row still says that Dusk is reading
 
 ### Requirement: Tools in Settings
-Settings, Connectors SHALL show the list of the tools step: the same scan, rows, states, logos and words. A connected tool whose items go to a workspace the person can choose SHALL say which workspace shows them, and SHALL let the person pick one. A tool whose issues go to a workspace by their team or project, such as Linear and Plane, SHALL offer no such choice. When the last check of an account failed, its row SHALL say so and offer to check it again. The page SHALL offer nothing that Dusk does not use. What an older version stored that nothing reads SHALL be listed only so that the person can remove it. A suggestion in the inbox SHALL name only a tool that can be connected on this computer, and SHALL open the page at that tool.
+Settings, Connectors SHALL show the list of the tools step: the same scan, rows, states, logos and words. A connected tool whose items go to a workspace the person can choose SHALL say which workspace shows them, and SHALL let the person pick one. A tool whose issues go to a workspace by their team or project, such as Linear and Plane, SHALL offer no such choice. What an account already brought SHALL move with the choice. When the last check or read of an account failed, its row SHALL say so and offer to check it again. The page SHALL offer nothing that Dusk does not use. What an older version stored that nothing reads SHALL be listed only so that the person can remove it. A suggestion in the inbox SHALL name only a tool that can be connected on this computer, and SHALL open the page at that tool.
 
 #### Scenario: Opened from a suggestion
 - **WHEN** a card mentions Jira, Jira is not connected, and the person presses the suggestion
@@ -186,17 +186,37 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 - **WHEN** the person picks a workspace and Dusk does not store it
 - **THEN** the row says so and shows the workspace that still counts
 
+#### Scenario: Several choices in a row
+- **WHEN** the person picks one workspace and then another before the first one is stored
+- **THEN** the row shows the last one, and the last one is what counts
+
 #### Scenario: Another workspace for what is already there
 - **WHEN** GitHub brought two review requests to one workspace and the person picks another one for it
 - **THEN** both cards move there with one read of GitHub that starts at once, not with the next timed one
+
+#### Scenario: Another workspace for messages
+- **WHEN** Slack brought messages to one workspace and the person picks another one for it
+- **THEN** every message and card of that account moves there at once, also those a new read does not bring, and what was answered or settled stays so
 
 #### Scenario: Several workspaces chosen on an older version
 - **WHEN** an account goes to two workspaces and one hidden one
 - **THEN** the row names the two, counts the hidden one without naming it, and keeps them until the person picks another
 
+#### Scenario: A workspace that is gone
+- **WHEN** an account goes to a workspace that was removed since, and one workspace is left
+- **THEN** its row says that the workspace is gone and lets the person pick the one that is left
+
 #### Scenario: Last check failed
 - **WHEN** Slack did not answer the last check and the person presses "Check again"
 - **THEN** the row says so no more when Slack answers, or says that it still does not answer
+
+#### Scenario: Last read failed
+- **WHEN** GitHub could not be read and the person presses "Check again"
+- **THEN** Dusk asks GitHub, and reads it again at once when it answers
+
+#### Scenario: A read that works after a failed check
+- **WHEN** the last check of an account failed and a later read of it works
+- **THEN** the row says no more that the check failed
 
 #### Scenario: An account Dusk does not read
 - **WHEN** an older version stored a Gmail account
@@ -205,6 +225,17 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 #### Scenario: Servers added on an older version
 - **WHEN** the person added or imported a server on an older version
 - **THEN** the page names it, says that Dusk does not read it, and removes it on a press
+
+### Requirement: No Connection Without an Account
+A tool SHALL show as connected only with an account, a key or a sign-in that Dusk can read with. When this install has no OAuth client ID for a tool, a sign-in to it SHALL be refused with the name of the setting that is missing. The refusal SHALL store nothing, and an account connected before SHALL stay connected. An account that an older version made up for such a tool SHALL be removed when Dusk starts, and the tool SHALL show as not connected.
+
+#### Scenario: Sign-in without a client ID
+- **WHEN** a sign-in to Slack starts on an install without its client ID, and Slack is connected with a key
+- **THEN** the answer names the missing setting, Slack stays connected with that key, and its cards stay
+
+#### Scenario: An account an older version made up
+- **WHEN** Dusk starts and an older version stored a made-up account for Slack and one for Linear, whose key is in `linear.env`
+- **THEN** both accounts are gone, Slack shows as not connected, Linear shows as connected with that file, and the cards and chosen workspaces are as they were
 
 ### Requirement: Real Logo for Every Tool and Plan
 Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve.
