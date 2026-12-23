@@ -185,60 +185,6 @@ describe('typed text survives a newer ask', () => {
     await page.close();
   });
 
-  it('takes a queued reply out of the composer once its delivery is confirmed', async () => {
-    installSessionStorage();
-    const page = await loadPage();
-    await page.show(cardB());
-    await act(page, () => page.seen.reply!.recordUnconfirmedFromQueue(queued, Date.parse('2026-12-20T02:05:00.000Z')));
-    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
-    await act(page, () => page.seen.reply!.recordDeliveredFromQueue(queued));
-    expect(page.seen.reply!.note).toBe('');
-    await page.close();
-  });
-
-  it('does not bring back a reply sent while its card was closed', async () => {
-    installSessionStorage();
-    const page = await loadPage();
-    let land!: (value: unknown) => void;
-    vi.spyOn(page.api, 'replyCard').mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
-    await page.show(cardA());
-    await act(page, () => page.seen.reply!.setNote('First reply.'));
-    let sent!: Promise<boolean>;
-    await act(page, () => {
-      sent = page.seen.reply!.submit();
-    });
-    await page.show(other());
-    await act(page, async () => {
-      land({ snapshot: { cards: [] }, keptOpen: false });
-      await sent;
-    });
-    await page.show(cardB());
-    expect(page.seen.reply!.note).toBe('');
-    await page.close();
-  });
-
-  it('clears a sent reply from a copy of the card opened while it was in flight', async () => {
-    installSessionStorage();
-    const page = await loadPage();
-    let land!: (value: unknown) => void;
-    vi.spyOn(page.api, 'replyCard').mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
-    await page.show(cardA());
-    await act(page, () => page.seen.reply!.setNote('First reply.'));
-    let sent!: Promise<boolean>;
-    await act(page, () => {
-      sent = page.seen.reply!.submit();
-    });
-    await page.show(other());
-    await page.show(cardB());
-    expect(page.seen.reply!.note).toBe('First reply.');
-    await act(page, async () => {
-      land({ snapshot: { cards: [] }, keptOpen: false });
-      await sent;
-    });
-    expect(page.seen.reply!.note).toBe('');
-    await page.close();
-  });
-
   it('clears a reply that went through after the ask moved, and keeps what was typed after it', async () => {
     installSessionStorage();
     const page = await loadPage();
@@ -258,6 +204,54 @@ describe('typed text survives a newer ask', () => {
     });
     expect(page.seen.reply!.note).toBe('');
     await page.close();
+  });
+
+  it('keeps text that starts the same once edited, when the first reply is confirmed after the ask moved', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    let land!: (value: unknown) => void;
+    vi.spyOn(page.api, 'replyCard').mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('Yes'));
+    let sent!: Promise<boolean>;
+    await act(page, () => {
+      sent = page.seen.reply!.submit();
+    });
+    await page.show(cardB());
+    await act(page, () => page.seen.reply!.setNote('Yes '));
+    await act(page, async () => {
+      land({ snapshot: { cards: [] }, keptOpen: false });
+      await sent;
+    });
+    expect(page.seen.reply!.note).toBe('Yes ');
+    await page.close();
+  });
+
+  it('leaves another open copy and the stored draft alone when one copy sends', async () => {
+    const entries = installSessionStorage();
+    const first = await loadPage();
+    let land!: (value: unknown) => void;
+    vi.spyOn(first.api, 'replyCard').mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+    await first.show(cardA());
+    await act(first, () => first.seen.reply!.setNote('Yes'));
+    const second = await loadPage();
+    await second.show(cardA());
+    expect(second.seen.reply!.note).toBe('Yes');
+    let sent!: Promise<boolean>;
+    await act(first, () => {
+      sent = first.seen.reply!.submit();
+    });
+    await first.show(cardB());
+    await act(first, () => first.seen.reply!.setNote('No, red after all.'));
+    await act(first, async () => {
+      land({ snapshot: { cards: [] }, keptOpen: false });
+      await sent;
+    });
+    expect(first.seen.reply!.note).toBe('No, red after all.');
+    expect(second.seen.reply!.note).toBe('Yes');
+    expect(JSON.parse(entries.get('ci.draft.card-1')!).note).toBe('No, red after all.');
+    await first.close();
+    await second.close();
   });
 
   it('checks kept text against the question shown with the newer ask', async () => {

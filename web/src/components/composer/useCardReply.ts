@@ -5,9 +5,7 @@ import {
   decisionContextCard,
   draftStorageKey,
   hasMultipleDecisionAsksInPlay,
-  emptyDraft,
   isDraftEmpty,
-  parseStoredDraft,
   previewReply,
   reconcileDecisionDraftAfterConflict,
   remainingAfter,
@@ -22,7 +20,6 @@ import {
   fileKey,
   getNativeUserInputQuestionsHash,
   getStagedCardAttachments,
-  readCardDraft,
   remainingReminders,
   setStagedCardAttachments,
   subscribeStagedCards,
@@ -405,9 +402,6 @@ export function clearAllSentHistory(): void {
   }
 }
 
-/** Listeners told when a reply's send is confirmed, so an open copy of its card can drop that text. */
-const sentNoteListeners = new Set<(cardId: string, sent: string) => void>();
-
 /** A record for another ask is dropped and handed to `onDropped`. */
 function readUnconfirmed(
   cardId: string,
@@ -434,20 +428,6 @@ function readUnconfirmed(
     return parsed;
   } catch {
     return null;
-  }
-}
-
-/** Takes a sent reply's text out of the card's stored draft, if the draft still holds exactly that. */
-function clearSentNoteFromStoredDraft(cardId: string, sent: string): void {
-  try {
-    const raw = readCardDraft(draftStorageKey(cardId));
-    const stored = raw ? (JSON.parse(raw) as { askMessageId?: string | null }) : null;
-    const draft = parseStoredDraft(raw, stored?.askMessageId ?? null);
-    if (!sent.trim() || draft.note.trim() !== sent.trim()) return;
-    const next = { ...emptyDraft(draft.askMessageId), rows: draft.rows, reopened: draft.reopened };
-    writeCardDraft(draftStorageKey(cardId), isDraftEmpty(next) ? null : JSON.stringify(next));
-  } catch {
-    // ignore storage restrictions
   }
 }
 
@@ -549,6 +529,8 @@ export function useCardReply({
   const inFlight = useRef(false);
   const noteRef = useRef<string>(decision.draft.note);
   noteRef.current = decision.draft.note;
+  const askChangedRef = useRef(decision.draft.askChanged);
+  askChangedRef.current = decision.draft.askChanged;
   const knownMessageIdsRef = useRef<string[]>(knownMessageIds);
   knownMessageIdsRef.current = knownMessageIds;
   const timelineReadyRef = useRef<boolean>(timelineReady);
@@ -708,13 +690,6 @@ export function useCardReply({
     const base = questionOnly && record.expectedQuestionsHash ? { baseQuestionsHash: record.expectedQuestionsHash } : {};
     decision.setNote(live ? noteRef.current : record.note, { askChanged: 'reply', ...base });
   };
-  useEffect(() => {
-    const onSent = (cardId: string, sent: string) => {
-      if (cardId === card.id && sent.trim() && noteRef.current.trim() === sent.trim()) decision.setNote('');
-    };
-    sentNoteListeners.add(onSent);
-    return () => void sentNoteListeners.delete(onSent);
-  });
   const unconfirmedRef = useRef<UnconfirmedSend | null>(unconfirmed);
   unconfirmedRef.current = unconfirmed;
   const boundAskRef = useRef<{
@@ -881,8 +856,6 @@ export function useCardReply({
           pending.clientRequestId === payload.clientRequestId) {
         writeUnconfirmed(card.id, null);
       }
-      for (const fn of sentNoteListeners) fn(card.id, payload.text);
-      clearSentNoteFromStoredDraft(card.id, payload.text);
     },
     [card.id, historyScopeKey]
   );
@@ -1026,15 +999,15 @@ export function useCardReply({
           }
         }
         rememberSentForScope(historyScopeKey, payload.note);
-        const askMoved =
-          boundAskRef.current.cardId !== card.id || boundAskRef.current.askMessageId !== expectedAskMessageId;
-        if (askMoved || !mounted.current) {
-          // Text is kept across a newer ask, so take this sent text out of any open copy of the
-          // card and out of its stored draft.
-          for (const fn of sentNoteListeners) fn(card.id, payload.note);
-          clearSentNoteFromStoredDraft(card.id, payload.note);
+        if (boundAskRef.current.cardId !== card.id || boundAskRef.current.askMessageId !== expectedAskMessageId) {
+          // The text was kept across the newer ask. Take it out only while it is exactly this sent
+          // text and still carries the mark; any edit drops the mark, so typed text never matches.
+          if (mounted.current && boundAskRef.current.cardId === card.id &&
+              noteRef.current === payload.note && askChangedRef.current) {
+            decision.setNote('');
+          }
+          return true;
         }
-        if (askMoved) return true;
         writeUnconfirmed(card.id, null);
         if (mounted.current) {
           setHistory(getScopedSentHistory(historyScopeKey));
