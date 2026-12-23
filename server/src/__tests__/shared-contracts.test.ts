@@ -91,7 +91,7 @@ function fillStore() {
 it('answers with nothing the shared schemas do not describe', async () => {
   fillStore();
   const snapshot = (await running.app.inject({ method: 'GET', url: '/api/snapshot' })).json();
-  for (const list of ['cards', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit']) {
+  for (const list of ['cards', 'workstreams', 'projects', 'comms', 'people', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit']) {
     expect(snapshot[list].length, list).toBeGreaterThan(0);
   }
   // Parsing drops a field the schema does not know, so equality proves that no field is missing from it.
