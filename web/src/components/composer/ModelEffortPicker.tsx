@@ -386,8 +386,11 @@ export function buildFallbackProviderCatalog(
 /** What the list says under a plan that cannot serve now. A plan that can, or that nobody checked, says nothing. */
 const CANNOT_SERVE: Partial<Record<ProviderCatalogStatus, string>> = { limited: 'Out of room', signed_out: 'Signed out' };
 
+/** In a full row this chip gives way before the lane beside it, so neither slides under the send button. */
+const PILL_BOX = 'inline-block min-w-11 max-w-[230px] shrink-[9999] @min-[36rem]/composer:max-w-[320px]';
+
 const PILL_TRIGGER =
-  'inline-flex h-7 max-w-[230px] min-w-11 shrink @min-[36rem]/composer:max-w-[320px] items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
 const FIELD_TRIGGER =
   'flex h-9 w-full items-center justify-between gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-3 text-[12.5px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
@@ -947,7 +950,7 @@ export function ModelEffortPicker({
   const pill = triggerVariant === 'pill';
 
   return (
-    <div ref={rootRef} className={cn('relative inline-block max-w-full', triggerVariant === 'field' && 'block w-full', className)}>
+    <div ref={rootRef} className={cn('relative', pill ? PILL_BOX : 'block w-full max-w-full', className)}>
       <button
         ref={triggerRef}
         type="button"
@@ -979,7 +982,7 @@ export function ModelEffortPicker({
             <span className="flex min-w-0">
               {committedEntry && (
                 // A long name gives way here before the model does. In a narrow reply box the logo stands for it.
-                <span data-pill-plan className={cn('flex min-w-0 shrink-[20]', pill && !sharesLogo && '@max-[36rem]/composer:hidden')}>
+                <span data-pill-plan className={cn('flex min-w-7 shrink-[9999]', pill && !sharesLogo && '@max-[36rem]/composer:hidden')}>
                   <span className="truncate">{committedEntry.label}</span>
                   <span className="shrink-0 whitespace-pre"> · </span>
                 </span>

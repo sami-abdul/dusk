@@ -1801,6 +1801,9 @@ const mutations = [
 ];
 
 describe('durable client request IDs', () => {
+  /** A card's reply or decision that went out answers the same request the same way. Every other send refuses it. */
+  const sentBefore = ({ url }: { url: string }) => (url.startsWith('/api/cards/') ? 200 : 409);
+
   async function fixture({ missingReader = false } = {}) {
     if (!missingReader && !fs.existsSync(file('history.cjs'))) stubEmptyHistory();
     const dbPath = file('requests.sqlite');
@@ -1881,6 +1884,7 @@ describe('durable client request IDs', () => {
             ? 'Could not verify whether a native T3 prompt is waiting because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.'
             : 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
           dispatchFailedBeforeDelivery: true,
+          ...(status === 'locked' && /\/(reply|decide)$/.test(action.url) && { repeat: true }),
         });
       }
       expect(reserve).not.toHaveBeenCalled();
@@ -2079,7 +2083,7 @@ describe('durable client request IDs', () => {
     launch.mockRestore();
     fixtureCli("console.error('connect ECONNREFUSED'); process.exitCode = 1;");
     const failed = await submit(mutation);
-    expect(failed.statusCode).toBe(502);
+    expect(failed.statusCode).toBe(mutation.url.startsWith('/api/cards/') ? 503 : 502);
     expect(failed.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
     expect(keys()).toEqual([]);
     expect(server!.store.getRecentDispatchedReplies().size).toBe(0);
@@ -2087,7 +2091,8 @@ describe('durable client request IDs', () => {
     fixtureCli("console.log(JSON.stringify({ threadId: 'started-thread', messageId: 'sent-once' }));");
     expect((await submit(mutation)).statusCode).toBe(200);
     expect(keys()).toEqual([mutation.key + ':one']);
-    expect((await submit(mutation)).statusCode).toBe(409);
+    fixtureCli('process.exitCode = 1;');
+    expect((await submit(mutation)).statusCode).toBe(sentBefore(mutation));
   });
 
   it.each([
@@ -2191,7 +2196,7 @@ describe('durable client request IDs', () => {
     if (action.body.decisions) {
       expect(extractValidAnsweredDecisions(server!.store.getCardById('card-one')!)[0].text).toBe('Green');
     }
-    expect((await submit(retryOf(action))).statusCode).toBe(409);
+    expect((await submit(retryOf(action))).statusCode).toBe(200);
     expect(send).toHaveBeenCalledOnce();
   });
 
@@ -2367,7 +2372,7 @@ describe('durable client request IDs', () => {
     const retried = await submit(retryOf(action));
     expect(retried.statusCode).toBe(200);
     expect(retried.json().messageId).toBe('retry');
-    expect((await submit(retryOf(action))).statusCode).toBe(409);
+    expect((await submit(retryOf(action))).json()).toMatchObject({ ok: true, messageId: 'retry' });
     expect(send).toHaveBeenCalledTimes(2);
     expect(await timeline()).toMatchObject([{ id: 'before' }, { id: 'foreign', dispatchedCardId: 'sibling' }]);
   });
@@ -2433,12 +2438,13 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('does not let confirmNotDelivered replay a successful reply or reuse it for a draft confirmation', async () => {
+  it('does not send a successful reply again for confirmNotDelivered, or let a draft confirmation reuse its ID', async () => {
     const { send, submit } = await fixture();
     const reply = mutations[1];
     expect((await submit(reply)).statusCode).toBe(200);
     const retry = { ...reply.body, confirmNotDelivered: true };
-    expect((await submit({ ...reply, body: retry })).statusCode).toBe(409);
+    expect((await submit({ ...reply, body: retry })).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
     const confirmation = { ...reply, body: { message: 'Confirmed sent.', confirmSent: true } };
     send.mockResolvedValueOnce({ ok: false, timedOut: true, stdout: '', stderr: 'Timeout' });
     expect((await submit(confirmation, 'different')).statusCode).toBe(504);
@@ -2470,7 +2476,7 @@ describe('durable client request IDs', () => {
     expect((await submit(retry)).statusCode).toBe(200);
     expect(reservation(key)).toBe('confirmed');
     await restart();
-    expect((await submit(retry)).statusCode).toBe(409);
+    expect((await submit(retry)).statusCode).toBe(sentBefore(mutation));
     expect(attempt).toHaveBeenCalledOnce();
   });
 
@@ -2519,7 +2525,7 @@ describe('durable client request IDs', () => {
     expect(result.statusCode).toBe(200);
     expect(result.json().messageId).toBe(delivered ? 'late' : null);
     expect(reservation('reply:card-one:one')).toBe('confirmed');
-    expect((await submit(retry)).statusCode).toBe(409);
+    expect((await submit(retry)).statusCode).toBe(200);
     expect(send).toHaveBeenCalledTimes(delivered ? 0 : 1);
   }, 15_000);
 
@@ -2581,8 +2587,8 @@ describe('durable client request IDs', () => {
     });
     expect((await submit(retry)).statusCode).toBe(200);
     await restart();
-    expect((await submit(retry)).statusCode).toBe(409);
-    expect((await submit(mutation)).statusCode).toBe(409);
+    expect((await submit(retry)).statusCode).toBe(sentBefore(mutation));
+    expect((await submit(mutation)).statusCode).toBe(sentBefore(mutation));
     expect(attempt).toHaveBeenCalledTimes(3);
   });
 
@@ -2628,7 +2634,7 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it.each(mutations)('commits $key before dispatch and refuses a replay after restart', async (mutation) => {
+  it.each(mutations)('commits $key before dispatch and sends nothing for a replay after restart', async (mutation) => {
     const { send, launch, submit, restart, keys } = await fixture();
     const dispatchOnce = async () => {
       expect(keys()).toContain(mutation.key + ':one');
@@ -2638,7 +2644,7 @@ describe('durable client request IDs', () => {
     send.mockImplementationOnce(dispatchOnce);
     expect((await submit(mutation)).statusCode).toBe(200);
     await restart();
-    expect((await submit(mutation)).statusCode).toBe(409);
+    expect((await submit(mutation)).statusCode).toBe(sentBefore(mutation));
     if (mutation.key.startsWith('comms:')) {
       expect((await submit({ ...mutation, url: '/api/comms/draft-one/confirm' })).statusCode).toBe(409);
     }
