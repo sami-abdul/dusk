@@ -1,5 +1,5 @@
 import { pr11Api } from './pr11-api';
-import type { DecisionSelection, HealthResponse } from '@dusk/shared';
+import type { DecisionSelection, HealthResponse, ReplyFailure } from '@dusk/shared';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
@@ -20,6 +20,8 @@ export class ApiError extends Error {
    * Nothing was sent. Repeating the request with `sendAnyway: laterActivity.messageId` sends it.
    */
   laterActivity?: DraftLaterActivity;
+  /** What the server says of a reply or a decision that did not go through. Missing when the answer was not its own. */
+  outcome?: Omit<ReplyFailure, 'error'>;
   constructor(
     message: string,
     readonly status: number,
@@ -243,6 +245,13 @@ export function assertStartThreadResult<
   return data as T & { ok: true; threadId: string };
 }
 
+/** What to tell a person whose reply failed. Without an answer it may be through, and the same request is taken once. */
+export function replyFailure(error: unknown): ReplyFailure {
+  return error instanceof ApiError && error.outcome
+    ? { error: error.message, ...error.outcome }
+    : { error: 'The connection broke before an answer came.', repeat: true, mayHaveArrived: true };
+}
+
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -265,6 +274,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let retryable = true;
     let messageId: string | undefined;
     let laterActivity: DraftLaterActivity | undefined;
+    let outcome: ApiError['outcome'];
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
@@ -275,7 +285,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           messageId?: string;
           code?: string;
           laterActivity?: unknown;
-        };
+        } & Partial<ReplyFailure>;
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
           isServerJsonError = res.status !== 504;
@@ -283,6 +293,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
+          outcome = { repeat: err.repeat === true, mayHaveArrived: err.mayHaveArrived === true };
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
           }
@@ -293,6 +304,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     }
     const error = new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
     if (laterActivity) error.laterActivity = laterActivity;
+    error.outcome = outcome;
     throw error;
   }
   try {
@@ -495,6 +507,7 @@ export const api = {
       expectedStatus?: CardStatus;
       expectedUpdatedAt?: string | null;
       expectedAskMessageId?: string | null;
+      expectedResolutionNote?: string | null;
       rememberRule?: {
         matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
         matchValue: string;

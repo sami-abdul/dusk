@@ -5,15 +5,15 @@ import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workst
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf, noteHuman,
-  noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, stands, time,
-  LEFT_LIST, NOT_PENDING,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
+  notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
+  sameMomentBefore, stands, time, withoutAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
-import { linkedSource } from './linked-source.js';
-import type { Provider, Run, ShellThread, StreamEvent } from './types.js';
+import { linkedSource, type LinkedSource } from './linked-source.js';
+import type { Projection, Provider, Run, ShellThread, StreamEvent } from './types.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -143,7 +143,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
 /**
  * Applies one event. Returns the threads whose asks need another look, whether the event was a full
  * read from T3 at least as new as everything already known about the thread, and for a read, its
- * messages in T3's own order, before any were dropped to the size limit.
+ * messages oldest first in T3's own order, before any were dropped to the size limit.
  */
 function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean; window?: MessageMark[] } {
   const touched = (ids: string[]) => ({ ids, fresh: false });
@@ -198,9 +198,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs);
     noteWindow(state.evidence, projection.messages);
-    const latest = projection.messages.at(-1);
+    const { messages } = inOrder(projection.messages);
+    const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
-    return { ids: [event.threadId], fresh: !late && projection.messages.length > 0, window: projection.messages.map(markOf) };
+    return { ids: [event.threadId], fresh: !late && messages.length > 0, window: messages.map(markOf) };
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
@@ -421,18 +422,22 @@ export class EnvironmentAggregator {
    * with. `listed` names every thread of a full thread list: a stored ask whose thread is missing from
    * it left T3. Such an ask is weighed again like an open one once its thread is back. `fresh` marks a
    * full read from T3 that is newer than everything known about the thread; only such a read may open
-   * again an ask that an older inference closed, or one that it shows nothing about. `window` is a
+   * again an ask that an older inference closed, or one that it shows nothing about. `read` is a
    * full read's messages in T3's own order, every one it sent, fresh or not.
    */
   private settle(host: Host, ids: readonly string[], listed: ReadonlySet<string> | null, fresh = false,
-    window: readonly MessageMark[] | null = null) {
+    read: readonly MessageMark[] | null = null) {
     const environmentId = host.adapter.host.id;
     for (const threadId of new Set(ids)) {
-      const state = host.threads.get(threadId);
-      if (!state) {
+      const held = host.threads.get(threadId);
+      if (!held) {
         for (const ask of this.asks.open(environmentId, threadId)) this.asks.resolve(ask.id, LEFT_LIST);
         continue;
       }
+      // What a person sent from this inbox without answering, such as a question back, closes nothing.
+      const asides = this.asides(environmentId, threadId);
+      const state = asides.length ? { ...held, evidence: withoutAsides(held.evidence, asides) } : held;
+      const window = read && notAnswers(read, asides);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
@@ -476,7 +481,9 @@ export class EnvironmentAggregator {
           if (!older) return [ask];
           // Such a report sent on its own is not kept either: held after the newest one, it would pass
           // for the thread's latest word at the next read that lists neither, and take the newest one's place.
-          if (!window) state.evidence.marks = state.evidence.marks.filter((m) => m.id !== ask.askId);
+          if (!window) {
+            for (const { evidence } of new Set([held, state])) evidence.marks = evidence.marks.filter((m) => m.id !== ask.askId);
+          }
           return stands(newest) ? [newest] : [];
         }
         // A thread list without message bodies names a failed run by the run alone. The agent's own
@@ -582,19 +589,31 @@ export class EnvironmentAggregator {
     clearTimeout(this.later);
   }
 
+  /** Our own messages on a thread that left their ask open, the newest first. */
+  private asides(environmentId: string, threadId: string): string[] {
+    return this.store.repliesLeavingAskOpen(environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId));
+  }
+
+  /** Why the ask of a linked card takes no answer any more, as this inbox knows it, or null while it waits for one. */
+  closedAsk(source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>): string | null {
+    const ask = this.asks.get(shownAsk(source));
+    return ask?.status === 'open' ? null : ask?.resolutionNote ?? 'superseded_in_t3';
+  }
+
   /**
-   * The open ask a reply may answer: on this thread, not a T3 request, and shown by a card that is on
-   * the list or snoozed. The reply names the ask it was typed for, so a card that shows a newer ask by
-   * now takes no answer to the one before it.
+   * The same, by what T3 says of the thread just now, for an answer that sets out now. The run's own report may
+   * take the place of a failed run's ask while the answer is on its way, which is for that run all the same. So
+   * only an answer that came in meanwhile closes the ask here, and the read decides the rest.
    */
-  replyTarget(environmentId: string, threadId: string, cardId: string): StoredAsk | null {
-    const host = this.hosts.get(environmentId);
-    const ask = this.asks.get(cardId);
-    if (!host?.adapter.host.enabled || !ask || ask.status !== 'open' || ask.kind === 'request') return null;
-    if (ask.environmentId !== environmentId || ask.nativeThreadId !== threadId) return null;
-    const state = host.threads.get(threadId);
-    if (!state || snoozed(state, () => ask.snoozedUntil) || !this.cards.cardOf(ask)) return null;
-    return ask;
+  closedBy(source: LinkedSource): (live: Projection) => string | null {
+    const { environmentId, threadId } = source;
+    const ask = this.asks.get(shownAsk(source));
+    return ({ messages, runs }) => {
+      const now = ask && this.asks.get(ask.id);
+      if (!now || now.closure?.answered) return now?.resolutionNote ?? 'superseded_in_t3';
+      if (ask.kind === 'failed' && runMovedOn(runs, failedRunOf(ask))) return RECOVERED;
+      return closedIn(ask, messages, runs, this.lookup(environmentId, threadId)?.evidence, this.asides(environmentId, threadId));
+    };
   }
 
   /**

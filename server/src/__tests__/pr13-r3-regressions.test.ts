@@ -17,7 +17,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
-import { closedBy, EnvironmentAskStore, markOf, MAX_MARKS, stillOpenIn } from '../t3-host/asks.js';
+import { closedBy, EnvironmentAskStore, markOf, MAX_MARKS, closedIn } from '../t3-host/asks.js';
 import type { Message, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 
@@ -94,7 +94,7 @@ describe('Paired-machine asks after Codex R3', () => {
     aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages: [q1, answer, q2], runtimeRequests: [], runs: [] } });
     expect(open()).toEqual(['q2']);
     expect(aggregate.feed().cards.map((c) => c.id)).toEqual([cardId('q2')]);
-    expect(stillOpenIn(asks.get(cardId('q2'))!, [q1, answer, q2])).toBe(true);
+    expect(closedIn(asks.get(cardId('q2'))!, [q1, answer, q2])).toBeNull();
     // A person's message after q2 does answer it.
     aggregate.update(ENV, { type: 'message.updated', threadId: THREAD, message: said('answer-q2', 'user', 'Medium.', 6) });
     expect(open()).toEqual([]);
@@ -189,13 +189,13 @@ describe('Paired-machine asks after Codex R3', () => {
     const ask = said('ask-id', 'assistant', needs('Pick a colour'), 1);
     const steps = progress(MAX_MARKS + 5, 2);
     const stored = { kind: 'closing' as const, askId: 'ask-id', askAt: ask.updatedAt };
-    expect(stillOpenIn(stored, [ask, ...steps])).toBe(true);
+    expect(closedIn(stored, [ask, ...steps])).toBeNull();
     // An answer or a newer closing block anywhere after it still stops the reply.
-    expect(stillOpenIn(stored, [ask, ...steps, said('answer', 'user', 'Blue.', 40)])).toBe(false);
-    expect(stillOpenIn(stored, [ask, said('answer', 'user', 'Blue.', 1.5), ...steps])).toBe(false);
-    expect(stillOpenIn(stored, [ask, ...steps, said('q2', 'assistant', needs('Pick a size'), 40)])).toBe(false);
+    expect(closedIn(stored, [ask, ...steps, said('answer', 'user', 'Blue.', 40)])).not.toBeNull();
+    expect(closedIn(stored, [ask, said('answer', 'user', 'Blue.', 1.5), ...steps])).not.toBeNull();
+    expect(closedIn(stored, [ask, ...steps, said('q2', 'assistant', needs('Pick a size'), 40)])).not.toBeNull();
     // A read that holds only the latest messages still shows nothing about the ask.
-    expect(stillOpenIn(stored, steps)).toBe(false);
+    expect(closedIn(stored, steps)).not.toBeNull();
   });
 
   it('leaves an ask this device already holds out of the raw feed\'s thread status, count and summaries', () => {

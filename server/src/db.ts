@@ -453,6 +453,8 @@ export class Store {
         ask_message_id TEXT,
         client_request_id TEXT,
         resolve_on_echo INTEGER NOT NULL DEFAULT 0,
+        -- The thread still waits on its ask after this message, such as after a question back.
+        leaves_open INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         -- For a note about a draft: the draft, for a change request a hash of what was asked, and when
         -- the operator heard that it went out. Its reply_id names this record.
@@ -589,8 +591,10 @@ export class Store {
       }
     }
 
-    if (!drCols.some((c) => c.name === 'resolve_on_echo')) {
-      this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN resolve_on_echo INTEGER NOT NULL DEFAULT 0');
+    for (const column of ['resolve_on_echo', 'leaves_open']) {
+      if (!drCols.some((c) => c.name === column)) {
+        this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+      }
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_dispatched_replies_draft ON dispatched_replies(draft_id) WHERE draft_id IS NOT NULL');
 
@@ -957,6 +961,22 @@ export class Store {
 
   isDraftHeld(draftId: unknown): boolean {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
+  }
+
+  /**
+   * Notes, before a reply goes out, whether its ask still waits after it. To T3 every reply is a person's
+   * message, so a paired link would otherwise take a question back for the answer.
+   */
+  leavesAskOpen(id: string, open: boolean): void {
+    this.db.prepare('UPDATE dispatched_replies SET leaves_open = ? WHERE id = ?').run(open ? 1 : 0, id);
+  }
+
+  /** The IDs of the replies on a thread that left their ask open, newest first. */
+  repliesLeavingAskOpen(threadId: string): string[] {
+    return (this.db.prepare(
+      `SELECT message_id AS id FROM dispatched_replies WHERE thread_id = ? AND leaves_open = 1 AND message_id IS NOT NULL
+       ORDER BY created_at DESC, rowid DESC`
+    ).all(threadId) as { id: string }[]).map((row) => row.id);
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */

@@ -6,7 +6,8 @@ import type { Store } from '../db.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
+import { isPlaceholder, onOneRun, sameFailure, time, LEFT_LIST, NOT_PENDING, OUT_OF_SIGHT, RECOVERED, type EnvironmentAskStore,
+  type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
 
@@ -28,6 +29,20 @@ export const scoped = (environmentId: string, threadId: string) => '@' + environ
 /** The ask a linked card shows, by the ID it has in the ask store. */
 export const shownAsk = (source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>) =>
   scoped(source.environmentId, source.threadId) + '/' + source.askId;
+
+/** What a person reads when their answer comes too late, by the note the ask or its card closed with. */
+export function whyClosed(note: string | null, machine: string): string {
+  switch (note) {
+    case 'answered_in_t3': return 'This was already answered in T3.';
+    case 'answered_in_dusk': return 'This was already answered.';
+    case LEFT_LIST: return 'This thread was archived, settled or deleted in T3.';
+    case NOT_PENDING: return 'T3 no longer waits for this.';
+    case RECOVERED: return 'The agent has gone on since this run failed.';
+    case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
+    case MACHINE_REMOVED: return `${machine} was taken out of Connections.`;
+    default: return 'The agent has moved on from this question.';
+  }
+}
 
 export interface Filed {
   /** The cards of new asks, which may alert. */
@@ -132,13 +147,6 @@ export class LinkedCards {
       this.asks.forget(environmentId);
     });
     this.store.reconcileWorkstreamsFromOpenCards();
-  }
-
-  /** The card that shows an open ask and that a person may answer, or null when another reader or nobody shows it. */
-  cardOf(ask: StoredAsk): InboxCard | null {
-    const card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
-    if (!card || (card.status !== 'open' && card.status !== 'snoozed')) return null;
-    return linkedSource(card)?.askId === ask.askId ? card : null;
   }
 
   /** Files an open ask. Returns how long it still waits for the history reader, in milliseconds. */

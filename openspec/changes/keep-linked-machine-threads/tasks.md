@@ -22,7 +22,7 @@
 - [x] 4.2 The end of a snooze is stored, so a restart with the machine offline keeps those cards hidden
 - [x] 4.3 A thread whose row cannot be read keeps its updates, and a row without a readable ID closes nothing
 - [x] 4.4 The tries of a read also end when the inbox cannot take the read
-- [x] 4.5 An ask that T3 no longer sends takes no answer, since only a list that can be behind says who wrote
+- [x] 4.5 An ask that T3 no longer sends takes no answer, since only a list that can be behind says who wrote. Changed since by `inbox-reply-followups`, 2.7
 - [x] 4.6 A failed run alerts once, and the alert's link opens the card the run has now
 
 ## 5. Check

@@ -74,7 +74,7 @@ export interface RowDraft {
 export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | null;
 
 export interface DecisionDraft {
-  /** The ask this draft was written against. Answers for an older ask are thrown away; the note is kept. */
+  /** The ask this draft was written against. Choices for an older ask are thrown away; everything typed is kept, as the note. */
   askMessageId: string | null;
   rows: Record<string, RowDraft>;
   /** Answered rows the operator opened again to change. */
@@ -111,14 +111,14 @@ export function withNote(
   return next;
 }
 
-/** Whether an answer in the person's own words is being written for an item. */
-const isWritten = (row: RowDraft) => row.choice === 'override' && row.text.trim() !== '';
+/** Whether an answer in the person's own words is being written for an item, and no other choice took its place. */
+const isWritten = (row: RowDraft) => (row.choice === 'override' || row.choice === null) && row.text.trim() !== '';
 
 /**
  * Everything typed for a card as one text, for a page with a single box: the answers written for its
  * items, each with the item's number when there are several, and then the note.
  */
-export function typedText(draft: DecisionDraft, items: InboxCard['items']): string {
+export function typedText(draft: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string {
   const answers = Object.entries(draft.rows).filter(([, row]) => isWritten(row))
     .map(([index, { text }]) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${text}` : text));
   return [...answers, draft.note].filter(Boolean).join('\n');
@@ -886,19 +886,16 @@ export function sendSummary(answers: number, hasNote: boolean, files: number): s
   return parts.length === 0 ? 'Send' : `Send ${parts.join(' + ')}`;
 }
 
+/** A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. */
+export const storedDraft = (draft: DecisionDraft, items: InboxCard['items']): string =>
+  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }) });
+
 /** A stored draft, read back defensively: storage can hold anything. */
 export function parseStoredDraft(raw: string | null, askMessageId: string | null): DecisionDraft {
   if (!raw) return emptyDraft(askMessageId);
   try {
-    const parsed = JSON.parse(raw) as Partial<DecisionDraft> | null;
+    const parsed = JSON.parse(raw) as (Partial<DecisionDraft> & { numbers?: unknown }) | null;
     if (!parsed || typeof parsed !== 'object') return emptyDraft(askMessageId);
-    // A draft written against an older ask answers questions that are no longer on the card, so
-    // its answers go. Its text stays, marked, so nothing the person typed is lost.
-    if ((parsed.askMessageId ?? null) !== askMessageId) {
-      const kept = typeof parsed.note === 'string' ? parsed.note : '';
-      const mark: AskChangedMark = parsed.askChanged === 'reply' ? 'reply' : 'text';
-      return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged: mark } : emptyDraft(askMessageId);
-    }
     const rows: Record<string, RowDraft> = {};
     const valid: DecisionChoice[] = ['default', 'approve', 'override', 'hold', 'done'];
     for (const [key, value] of Object.entries(parsed.rows ?? {})) {
@@ -921,6 +918,16 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       if (baseContext !== undefined) rowDraft.baseContext = baseContext;
       rows[key] = rowDraft;
     }
+    const note = typeof parsed.note === 'string' ? parsed.note : '';
+    // A draft written against an older ask answers questions that are no longer on the card, so its choices
+    // go. Everything typed stays as the note, marked, each answer with the number of its question.
+    if ((parsed.askMessageId ?? null) !== askMessageId) {
+      const questions = (Array.isArray(parsed.numbers) ? parsed.numbers : [])
+        .map((number) => (Number.isInteger(number) ? { itemNumber: number } : {}));
+      const kept = typedText({ rows, note }, questions);
+      const mark: AskChangedMark = parsed.askChanged === 'reply' ? 'reply' : 'text';
+      return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged: mark } : emptyDraft(askMessageId);
+    }
     const reopened = Array.isArray(parsed.reopened)
       ? parsed.reopened.filter((n): n is number => Number.isInteger(n) && n >= 0)
       : [];
@@ -934,11 +941,9 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       askMessageId,
       rows,
       reopened,
-      note: typeof parsed.note === 'string' ? parsed.note : '',
+      note,
       ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
-      ...((parsed.askChanged === 'text' || parsed.askChanged === 'reply') && typeof parsed.note === 'string' && parsed.note.trim()
-        ? { askChanged: parsed.askChanged }
-        : {}),
+      ...((parsed.askChanged === 'text' || parsed.askChanged === 'reply') && note.trim() ? { askChanged: parsed.askChanged } : {}),
     };
   } catch {
     return emptyDraft(askMessageId);

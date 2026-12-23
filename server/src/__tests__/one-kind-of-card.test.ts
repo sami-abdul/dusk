@@ -159,7 +159,7 @@ describe('A card of a paired machine', () => {
     t3.drop();
     await vi.waitFor(async () => expect(await d.cards()).toEqual([]), { timeout: 5000 });
     expect(await d.board()).toMatchObject({
-      'Answered here': { status: 'done', resolutionNote: 'answered_in_dusk', environmentName: 'Studio' },
+      'Answered here': { status: 'done', resolutionNote: 'Take the photo.', environmentName: 'Studio' },
       'Answered there': { status: 'done', resolutionNote: 'answered_in_t3', environmentName: 'Studio' },
       'Went on': { status: 'done', resolutionNote: 'superseded_in_t3', environmentName: 'Studio' },
     });
@@ -196,15 +196,19 @@ describe('A card of a paired machine', () => {
     const d = await dusk(t3);
     await have(d, 'Header');
     const { id } = (await d.board()).Header;
-    await press(d, { id } as InboxCard, 'hidden');
+    await press(d, { id } as InboxCard, 'hidden', { note: 'hidden_by_operator' });
+    // What the page sends with Undo: how its own press left the card, and no ask.
+    const undo = { expectedStatus: 'hidden', expectedResolutionNote: 'hidden_by_operator' };
     t3.hold({ ...row, updatedAt: at(5) }, [
       ...messages, said('header-go', 'user', 'Go on.', 4), said('header-again', 'assistant', NEEDS('Choose the header'), 5)]);
     t3.drop();
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'header/header-again': 'open' }), { timeout: 5000 });
     expect((await d.board()).Header).toMatchObject({ id, status: 'hidden' });
-    await press(d, { id } as InboxCard, 'open');
+    expect((await press(d, { id } as InboxCard, 'open', undo)).status).toBe(200);
     await d.environments.checkLocal();
     expect((await d.board()).Header).toMatchObject({ id, status: 'open', askMessageId: 'header-again' });
+    // A second press, or an Undo of a card that came back by itself, finds it open.
+    expect((await press(d, { id } as InboxCard, 'open', undo)).status).toBe(200);
     expect(await d.answer('header', 'Take the photo.')).toEqual([200, undefined]);
     expect(stored(d)).toHaveLength(1);
     expect(d.alerts).toEqual([id]);
@@ -241,21 +245,6 @@ describe('A card of a paired machine', () => {
     await vi.waitFor(() => expect(t3.state.reads.concat(t3.state.subscribed)).toContain('nothing'));
     await d.shows('Nothing needed');
     expect(Object.keys(await d.board())).toEqual(['Something needed']);
-  });
-
-  it('is not answered through the routes of this computer\'s own T3', async () => {
-    const t3 = await anotherMachine();
-    t3.hold(...waiting('header', 'Website header'));
-    const d = await dusk(t3);
-    await have(d, 'Website header');
-    const { id } = (await d.board())['Website header'];
-    for (const [route, body] of [['reply', { message: 'Take the photo.' }], ['decide', { decisions: [{ index: 0, choice: 'approve' }] }],
-      ['take-default', {}]] as const) {
-      const refused = await d.call('POST', `/cards/${encodeURIComponent(id)}/${route}`, { clientRequestId: crypto.randomUUID(), ...body });
-      expect([route, refused.status]).toEqual([route, 409]);
-    }
-    expect(t3.state.answers).toEqual([]);
-    expect((await d.board())['Website header'].status).toBe('open');
   });
 
   it('stays while the history reader of this computer reads its own threads, even one with the same ID', async () => {
@@ -556,8 +545,8 @@ describe('This computer, while its history reader stops and comes back', () => {
     await press(d, before.Hidden, 'open');
     await check(d);
     for (const [id, title] of [['open', 'Open'], ['hidden', 'Hidden']]) {
-      expect(await d.answer(id, 'Take the photo.', 'studio')).toEqual([200, undefined]);
-      expect((await d.board())[title]).toMatchObject({ id: before[title].id, status: 'done', resolutionNote: 'answered_in_dusk' });
+      expect(await d.answer(id, 'Take the photo.')).toEqual([200, undefined]);
+      expect((await d.board())[title]).toMatchObject({ id: before[title].id, status: 'done', resolutionNote: 'Take the photo.' });
     }
     expect(t3.state.answers).toEqual(['open: Take the photo.', 'hidden: Take the photo.']);
     expect(stored(d)).toHaveLength(2);

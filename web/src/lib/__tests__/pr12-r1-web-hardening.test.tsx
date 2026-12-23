@@ -1467,11 +1467,8 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     });
 
     const undoGuard = buildUndoCardStatusGuard(card1, 'done', doneRes.snapshot);
-    expect(undoGuard).toEqual({
-      expectedStatus: 'done',
-      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
-      expectedAskMessageId: 'ask-guard-1',
-    });
+    // It names no ask, since the agent may ask again before the person presses Undo.
+    expect(undoGuard).toEqual({ expectedStatus: 'done', expectedResolutionNote: null });
 
     // Simulate another tab snoozing card1 before Undo -> server responds 409 Conflict
     fetchMock.mockResolvedValueOnce(
@@ -1484,12 +1481,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
       status: 409,
       message: 'Card was modified in another tab.',
     });
-    expect(requestAt(1).body).toMatchObject({
-      status: 'open',
-      expectedStatus: 'done',
-      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
-      expectedAskMessageId: 'ask-guard-1',
-    });
+    expect(requestAt(1).body).toEqual({ status: 'open', expectedStatus: 'done', expectedResolutionNote: null });
 
     // 2. Batch status passes expectedCardStates map matching Lane 1 contract
     const expectedCardStates = buildExpectedCardStates(['c-guard-1', 'c-guard-2'], snap.cards);
