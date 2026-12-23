@@ -118,6 +118,8 @@ export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?:
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
+  /** Since when the machine counts as signed out, as far as this run of the server saw. Null while it does not. */
+  refusedSince: number | null = null;
   private client?: RpcClient;
   private selected?: Route;
   private stopped = false;
@@ -125,8 +127,6 @@ export class T3HostAdapter {
   /** When the connection was last there. A machine this inbox just took up counts from now. */
   private lastConnectedAt = Date.now();
   private lost = false;
-  /** Since when the machine counts as signed out, as far as this run of the server saw. Null while it does not. */
-  refusedSince: number | null = null;
   private lastSyncedAt: string | null = null;
   private hints: Target[] = [];
   /** Whether the server advertises peer links. Asking one that does not closes the socket. */
