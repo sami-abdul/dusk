@@ -223,6 +223,11 @@ export interface EnvironmentSource {
   threadId?: string;
   /** The assistant message, runtime request or failed run the card answers. */
   askId?: string;
+  /**
+   * For a failed run, T3's ID of that run. Until the agent's own report on it arrives, its card has the
+   * ID `<thread>/failed:<run>`, and the run's one alert may link to that.
+   */
+  runId?: string;
   /** The thread waits on a T3 request the operator answers in T3. */
   request?: boolean;
   /** The environment rejected its session and needs pairing again. */

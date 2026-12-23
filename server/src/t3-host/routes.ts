@@ -10,11 +10,12 @@ import { listT3Links } from '../adapters/t3-links.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
-import { EnvironmentAskStore } from './asks.js';
+import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
 import { readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
@@ -91,8 +92,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
+  const oldUntil = oldAsksUntil(deps.store);
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks);
+  aggregate.oldUntil = oldUntil;
   const sending = new Set<string>();
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
@@ -101,6 +104,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentPushCards = () => aggregate.pushable();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  // Only this copy's own key: the same ask filed by this device's reader alerts by its own rules.
+  aggregate.onQuiet = (card) => deps.store.markPushSent(pushKey(card), card.id);
   aggregate.onShown = (id) => publish(id);
 
   let flush: NodeJS.Timeout | undefined;
@@ -128,7 +133,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // Without a stream event, something about the machine itself changed, such as what it links to.
       if (!event && host.id === config.t3EnvironmentId) shareLinks();
       publish(host.id, event);
-    });
+    }, () => aggregate.threads(host.id));
     hosts.set(host.id, adapter);
     aggregate.attach(adapter);
     return adapter;
