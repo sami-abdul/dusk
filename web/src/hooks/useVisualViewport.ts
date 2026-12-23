@@ -10,7 +10,10 @@ const canRead = () => typeof window !== 'undefined' && typeof window.addEventLis
 
 const read = (): VisibleArea => {
   const area = window.visualViewport;
-  return { height: Math.round(area?.height ?? window.innerHeight), top: Math.round(area?.offsetTop ?? 0) };
+  if (!area) return { height: window.innerHeight, top: 0 };
+  // Zoomed in with two fingers, less of the page is seen, but its room is the same. It stays where it is.
+  const zoom = area.scale > 1.01 ? area.scale : 1;
+  return { height: Math.round(area.height * zoom), top: zoom === 1 ? Math.round(area.offsetTop) : 0 };
 };
 
 /**

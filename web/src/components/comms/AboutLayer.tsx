@@ -1,29 +1,32 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { AnimatePresence, motion, useDragControls, type PanInfo } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { PhoneSheet } from '@/components/PhoneSheet';
 import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { spring } from '@/lib/springs';
-import { cn } from '@/lib/utils';
-
-/** How far or how fast a finger pulls the sheet down before it closes. */
-const PULL_PX = 96;
-const PULL_SPEED = 480;
 
 export interface AboutLayerProps {
   open: boolean;
-  /** On a phone the panel comes up from below. Elsewhere it slides in from the right. */
-  sheet: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
 }
 
-/** The right column over the page, where there is no room beside the conversation. */
-export function AboutLayer({ open, sheet, title, onClose, children }: AboutLayerProps) {
+/** The right column over the page, where there is no room beside the conversation. On a phone it comes up from below. */
+export function AboutLayer({ sheet, from, ...layer }: AboutLayerProps & { sheet: boolean; from: RefObject<HTMLElement | null> }) {
+  if (!sheet) return <Drawer {...layer} />;
+  return (
+    <PhoneSheet {...layer} from={from}>
+      {/* The lines of the panel bring their own edge, so their words start under the title */}
+      <div data-about-layer="sheet" className="-mx-2">{layer.children}</div>
+    </PhoneSheet>
+  );
+}
+
+function Drawer({ open, title, onClose, children }: AboutLayerProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const drag = useDragControls();
   // Rendered from the first time it opens, so the way out is animated too
   const [used, setUsed] = useState(false);
   useEffect(() => {
@@ -42,24 +45,18 @@ export function AboutLayer({ open, sheet, title, onClose, children }: AboutLayer
   }, [open, onClose]);
 
   if (!used) return null;
-  const away = sheet ? { y: '100%' } : { x: '100%' };
-  const here = sheet ? { y: 0 } : { x: 0 };
-  const onDragEnd = (_: unknown, info: PanInfo) => {
-    if (info.offset.y > PULL_PX || info.velocity.y > PULL_SPEED) onClose();
-  };
-
   return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
           key="about-layer"
-          data-about-layer={sheet ? 'sheet' : 'drawer'}
+          data-about-layer="drawer"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: spring.moderate.exit }}
           transition={spring.fast}
           onClick={onClose}
-          className={cn('fixed inset-0 z-50 flex bg-black/25', sheet ? 'flex-col justify-end' : 'justify-end')}
+          className="fixed inset-0 z-50 flex justify-end bg-black/25"
         >
           <motion.div
             ref={panelRef}
@@ -67,51 +64,20 @@ export function AboutLayer({ open, sheet, title, onClose, children }: AboutLayer
             aria-modal="true"
             aria-label={title}
             tabIndex={-1}
-            initial={away}
-            animate={here}
-            exit={{ ...away, transition: spring.moderate.exit }}
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%', transition: spring.moderate.exit }}
             transition={spring.moderate}
             onClick={(event) => event.stopPropagation()}
-            {...(sheet
-              ? {
-                  drag: 'y' as const,
-                  dragControls: drag,
-                  dragListener: false,
-                  dragConstraints: { top: 0, bottom: 0 },
-                  dragElastic: { top: 0, bottom: 1 },
-                  dragMomentum: false,
-                  onDragEnd,
-                }
-              : {})}
-            className={cn(
-              'flex flex-col bg-[var(--surface)] text-[var(--ink)] outline-none',
-              sheet
-                ? 'max-h-[85dvh] w-full rounded-t-[22px] shadow-[0_-8px_32px_rgb(17_25_48/0.16)]'
-                : 'h-full w-[380px] max-w-[calc(100vw-48px)] border-l border-[var(--hairline-strong)] shadow-[-8px_0_32px_rgb(17_25_48/0.12)]'
-            )}
+            className="flex h-full w-[380px] max-w-[calc(100vw-48px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink)] shadow-[-8px_0_32px_rgb(17_25_48/0.12)] outline-none"
           >
-            <div
-              data-about-handle={sheet || undefined}
-              onPointerDown={sheet ? (event) => drag.start(event) : undefined}
-              className={cn('shrink-0', sheet && 'cursor-grab touch-none active:cursor-grabbing')}
-            >
-              {sheet && <span aria-hidden className="mx-auto mt-2 block h-1 w-9 rounded-full bg-[var(--hairline-strong)]" />}
-              <div className={cn('flex items-center justify-between gap-2', sheet ? 'py-1.5 pr-2 pl-5' : 'h-[52px] pr-3 pl-5')}>
-                <h2 className="min-w-0 truncate text-[16px] leading-[22px]" style={{ fontVariationSettings: '"wght" 620' }}>
-                  {title}
-                </h2>
-                <Button
-                  type="button"
-                  size={sheet ? 'icon' : 'icon-compact'}
-                  variant="ghost"
-                  aria-label="Close"
-                  data-close-about
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={onClose}
-                >
-                  <X />
-                </Button>
-              </div>
+            <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 pr-3 pl-5">
+              <h2 className="min-w-0 truncate text-[16px] leading-[22px]" style={{ fontVariationSettings: '"wght" 620' }}>
+                {title}
+              </h2>
+              <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" onClick={onClose}>
+                <X />
+              </Button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(20px,env(safe-area-inset-bottom))]">{children}</div>
           </motion.div>

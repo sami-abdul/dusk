@@ -31,6 +31,7 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
+import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
@@ -47,6 +48,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useOffline } from '@/hooks/useServerReach';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
@@ -312,7 +314,11 @@ export function App() {
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
-  const [selectedWorkspace, setWorkspaceFilter] = useState('all');
+  // A link opens its card in whichever workspace it is. A reload comes back to the last one.
+  const [selectedWorkspace, setWorkspaceFilter] = useState(() =>
+    new URLSearchParams(window.location.search).has('card') ? 'all' : (recallList().workspace ?? 'all')
+  );
+  useEffect(() => rememberList({ workspace: selectedWorkspace }), [selectedWorkspace]);
   // Derive the effective filter before children render so they never see a transient empty queue.
   const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
@@ -329,6 +335,13 @@ export function App() {
     const id = new URLSearchParams(window.location.search).get('card');
     return id ? { cardId: id, nonce: 1 } : null;
   });
+  // A link's `?card=` stays until the Inbox has opened that card, so a reload during a slow start still
+  // leads to it. After that it would override the card that is open at a later reload.
+  useEffect(() => {
+    if (jumpRequest) return;
+    const href = withoutParams(window.location.href, ['card']);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  }, [jumpRequest]);
   const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
   const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
     null
@@ -336,7 +349,7 @@ export function App() {
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   const offline = useOffline(sseDisconnected);
-  // On a phone an open conversation lies over the top bar and the tab bar
+  // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
@@ -907,6 +920,7 @@ export function App() {
   const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
+  const phone = usePhoneLayout();
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -992,11 +1006,16 @@ export function App() {
     <FluidProvider>
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Toasts stay clear of the card's action group in the top right corner and of the reply
-            field: bottom left on a desktop, over the title bar on a phone. Hidden while locked. */}
+            field: bottom left on a desktop, over the title bar on a phone, and under the head of a
+            card that covers the phone. Hidden while locked. */}
         {!authRequired && (
           <CardGlassToaster
-            side={isDesktop ? 'bottom' : 'top'}
-            align={isDesktop ? 'start' : 'center'}
+            side={phone ? 'top' : 'bottom'}
+            align={phone ? 'center' : 'start'}
+            offset={barsCovered ? 68 : undefined}
+            // A turned device moves them from the top to the bottom. Without this the browser's own
+            // rule for a popover would hold them at the top.
+            className={phone ? undefined : 'top-auto!'}
             onJumpToCard={handleJumpToCard}
           />
         )}
@@ -1009,7 +1028,7 @@ export function App() {
         >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
-          <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
+          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
             <div className="flex h-8 items-center px-1.5">{brand}</div>
 
             {!authRequired && (
@@ -1132,6 +1151,7 @@ export function App() {
                   exit={{ height: 0, opacity: 0 }}
                   transition={spring.fast}
                   data-health-strip
+                  inert={barsCovered || undefined}
                   className="shrink-0 overflow-hidden border-b border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)]"
                 >
                   <div className="flex items-center justify-between gap-3 px-4 py-1.5 text-[12.5px] text-[var(--u-urgent-ink)]">
@@ -1268,6 +1288,7 @@ export function App() {
                 connectorNudges={connectorNudges}
                 onOpenComms={handleJumpToComms}
                 onOpenConnectors={openConnectors}
+                onCover={setBarsCovered}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">

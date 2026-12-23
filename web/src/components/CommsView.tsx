@@ -338,6 +338,11 @@ export function CommsView({
     [clearLost]
   );
   const closeAbout = useCallback(() => setAboutOpen(false), []);
+  const aboutButton = useMemo(() => ({
+    get current() {
+      return detailRef.current?.querySelector<HTMLElement>('[data-open-about]') ?? null;
+    },
+  }), []);
   const aboutLayerOpen = aboutOpen && layout !== 'wide' && view !== null && !lost && (twoColumns || detailShown);
   useBackLayer(0, !twoColumns && Boolean(onLeave), () => onLeave?.());
   useBackLayer(1, detailShown, closeDetail);
@@ -553,7 +558,7 @@ export function CommsView({
         )
       )}
       {layout !== 'wide' && view && (
-        <AboutLayer open={aboutLayerOpen} sheet={phone} title={`About ${shortName(view.person)}`} onClose={closeAbout}>
+        <AboutLayer open={aboutLayerOpen} sheet={phone} from={aboutButton} title={`About ${shortName(view.person)}`} onClose={closeAbout}>
           {panel}
         </AboutLayer>
       )}

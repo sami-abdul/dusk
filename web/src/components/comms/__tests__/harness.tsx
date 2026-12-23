@@ -27,7 +27,7 @@ export function installBrowser({ wide = true }: { wide?: boolean } = {}) {
     localStorage,
     sessionStorage,
     HTMLIFrameElement: class {},
-    matchMedia: (query: string) => ({ matches: wide && query.includes('min-width'), addEventListener() {}, removeEventListener() {} }),
+    matchMedia: (query: string) => ({ matches: query.includes(wide ? 'min-width' : 'max-width'), addEventListener() {}, removeEventListener() {} }),
     addEventListener: events.addEventListener.bind(events),
     removeEventListener: events.removeEventListener.bind(events),
     dispatchEvent: events.dispatchEvent.bind(events),
