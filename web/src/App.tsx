@@ -31,6 +31,7 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
+import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
@@ -312,7 +313,11 @@ export function App() {
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
-  const [selectedWorkspace, setWorkspaceFilter] = useState('all');
+  // A link opens its card in whichever workspace it is. A reload comes back to the last one.
+  const [selectedWorkspace, setWorkspaceFilter] = useState(() =>
+    new URLSearchParams(window.location.search).has('card') ? 'all' : (recallList().workspace ?? 'all')
+  );
+  useEffect(() => rememberList({ workspace: selectedWorkspace }), [selectedWorkspace]);
   // Derive the effective filter before children render so they never see a transient empty queue.
   const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
@@ -329,6 +334,13 @@ export function App() {
     const id = new URLSearchParams(window.location.search).get('card');
     return id ? { cardId: id, nonce: 1 } : null;
   });
+  // A link's `?card=` stays until the Inbox has opened that card, so a reload during a slow start still
+  // leads to it. After that it would override the card that is open at a later reload.
+  useEffect(() => {
+    if (jumpRequest) return;
+    const href = withoutParams(window.location.href, ['card']);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  }, [jumpRequest]);
   const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
   const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
     null

@@ -1,18 +1,21 @@
-import type { HealthCheck, ToolIntake, TrackerItem } from '@dusk/shared/types';
+import type { ToolIntake, TrackerItem } from '@dusk/shared/types';
 import { BRAND } from '@dusk/shared/brand';
 import { isTrackerAuthError } from '../collectors/health.js';
-import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
-import { connectorName, linkedCheckId, linkedItemFingerprint } from './cards.js';
+import type { FiledAccount } from './account-reads.js';
+import { connectorName, linkedItemFingerprint } from './cards.js';
 import { MAX_ITEMS_PER_ACCOUNT } from './feed.js';
 
 /**
  * What a connected tool brought in, for its row in setup and Settings. It is counted from what the
- * inbox holds, and only once a sync pass that began after the connect has stored all it read. Until
+ * inbox holds, and only once a read that began after the connect has stored all it brought. Until
  * then the row says that Dusk is reading, so no row shows a count that is about to change.
  */
 
 /** `refused`: the tracker turned down the key in Dusk's settings file, which files no sign-in alert of its own. */
 export type ToolRead = ToolIntake | 'refused' | null;
+
+/** What the last read of one account came to. */
+type StoredRead = Pick<FiledAccount, 'id' | 'generation' | 'health' | 'read'>;
 
 export interface ToolReadsDeps {
   /** Moves on with every connect and Disconnect of a tool. */
@@ -49,45 +52,24 @@ const LINKED: Readonly<Record<string, { kinds: Kinds; on: string }>> = {
 const isTracker = (id: string): id is 'linear' | 'plane' => id === 'linear' || id === 'plane';
 
 export class ToolReads {
-  private started: ReadonlyMap<string, number> | null = null;
-  private stored: {
-    generations: ReadonlyMap<string, number>;
-    health: ReadonlyMap<string, HealthCheck>;
-    cutShort: ReadonlySet<string>;
-  } | null = null;
+  private readonly reads = new Map<string, StoredRead>();
 
   constructor(private readonly deps: ToolReadsDeps) {}
 
-  /** A full sync pass begins to read accounts. Passes never overlap. */
-  passStarted(): void {
-    this.started = new Map(CONNECTOR_CATALOG.map(({ id }) => [id, this.deps.generation(id)]));
-  }
-
-  /**
-   * That pass has stored its cards and tracker items. One that failed never gets here. `cutShort`
-   * names the trackers whose read left some items out and stored the others.
-   */
-  passStored(health: readonly HealthCheck[], cutShort: readonly string[] = []): void {
-    if (!this.started) return;
-    this.stored = {
-      generations: this.started,
-      health: new Map(health.map((row) => [row.id, row])),
-      cutShort: new Set(cutShort),
-    };
+  /** A read of this account has stored its cards or tracker items, or that it failed. */
+  stored(read: StoredRead): void {
+    this.reads.set(read.id, read);
   }
 
   /** What came in from a connected tool. Null for a tool Dusk reads nothing from. */
   of(id: string): ToolRead {
     if (!LINKED[id] && !isTracker(id)) return null;
-    if (this.stored?.generations.get(id) !== this.deps.generation(id)) {
-      return { state: 'reading', line: 'Reading what waits on you…' };
-    }
-    const row = this.stored.health.get(isTracker(id) ? `connector:${id}` : linkedCheckId(id));
-    if (row?.state === 'ok' || this.stored.cutShort.has(id)) {
-      return { state: 'read', line: isTracker(id) ? this.assigned(id) : this.waiting(id) };
-    }
+    const last = this.reads.get(id);
+    if (last?.generation !== this.deps.generation(id)) return { state: 'reading', line: 'Reading what waits on you…' };
+    if (last.read) return { state: 'read', line: isTracker(id) ? this.assigned(id) : this.waiting(id) };
     // One project that refuses says nothing about the key when the others were read.
-    if (isTracker(id) && row && !/\bpartial\b/i.test(row.summary) && isTrackerAuthError(row.summary)) return 'refused';
+    const summary = last.health?.summary ?? '';
+    if (isTracker(id) && !/\bpartial\b/i.test(summary) && isTrackerAuthError(summary)) return 'refused';
     return { state: 'failed', line: `${BRAND.name} could not read ${connectorName(id)} just now. It tries again by itself.` };
   }
 

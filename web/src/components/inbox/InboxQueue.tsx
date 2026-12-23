@@ -1,6 +1,6 @@
 import { MachineBadge } from '@/components/environments/EnvironmentCard';
-import { useRef } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
+import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
 import {
   getCardOutboxItems,
@@ -14,7 +14,8 @@ import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
-import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
+import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
@@ -28,10 +29,12 @@ import {
   type OpenCardSection,
 } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
+import { listScrolls, revealQueueRow } from './queue-place';
 
 export type QueueStatusTab = 'open' | 'later' | 'closed';
 const TAB_ORDER: QueueStatusTab[] = ['open', 'later', 'closed'];
 const TAB_LABELS: Record<QueueStatusTab, string> = { open: 'Open', later: 'Later', closed: 'Closed' };
+type RegisterItem = UseFluidHoverReturn['registerItem'];
 
 function hasPersistedUnconfirmedSend(card: Pick<InboxCard, 'id' | 'askMessageId'>): boolean {
   if (typeof window === 'undefined' || !window.sessionStorage) return false;
@@ -47,6 +50,7 @@ function hasPersistedUnconfirmedSend(card: Pick<InboxCard, 'id' | 'askMessageId'
 }
 
 function QueueRow({
+  ref,
   card,
   index,
   nowMs,
@@ -58,6 +62,8 @@ function QueueRow({
   registerItem,
   onSelect,
 }: {
+  /** From `AnimatePresence`, which lifts the row out of the list with it when the card leaves. */
+  ref?: Ref<HTMLButtonElement>;
   card: InboxCard;
   index: number;
   nowMs: number;
@@ -67,11 +73,21 @@ function QueueRow({
   /** Shown when the queue mixes workspaces. */
   workspaceLabel: string | null;
   outboxBadge: CardOutboxBadge | null;
-  registerItem: (index: number, el: HTMLElement | null) => void;
+  registerItem: RegisterItem;
   onSelect: () => void;
 }) {
-  const ref = useRef<HTMLButtonElement>(null);
-  useRegisterFluidHoverItem(registerItem, index, ref);
+  const rowRef = useRef<HTMLButtonElement>(null);
+  const setRow = useCallback(
+    (el: HTMLButtonElement | null) => {
+      rowRef.current = el;
+      if (typeof ref === 'function') ref(el);
+      else if (ref) ref.current = el;
+    },
+    [ref]
+  );
+  // A leaving row gives its index to the row that takes its place.
+  const present = useIsPresent();
+  useRegisterFluidHoverItem(registerItem, present ? index : undefined, rowRef);
   const level = getUrgencyLevel(card, nowMs);
   const urgency = getUrgencyStyle(level);
   const open = card.status === 'open';
@@ -94,21 +110,24 @@ function QueueRow({
 
   return (
     <motion.button
-      ref={ref}
+      ref={setRow}
       layout="position"
       initial={{ opacity: 0, y: -4 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, x: 24, transition: spring.fast.exit }}
+      exit={{ opacity: 0, transition: spring.fast.exit }}
       transition={spring.moderate}
       type="button"
       onClick={onSelect}
+      tabIndex={present ? undefined : -1}
       aria-pressed={selectMode ? checked : undefined}
       aria-current={!selectMode && selected ? 'true' : undefined}
       data-queue-row
       data-card-id={card.id}
       data-urgency={open ? level : undefined}
       className={cn(
-        'relative flex w-full gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]',
+        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]',
+        // The first row of a group brings the group's heading into view with it.
+        '[[data-queue-section]+&]:scroll-mt-10',
         (selected || checked) && 'z-10'
       )}
     >
@@ -161,9 +180,10 @@ function QueueRow({
             {formatElapsedShort(card.askCreatedAt, nowMs)}
           </span>
         </span>
+        {/* One weight for every row: a bolder open row would wrap and push the list down. */}
         <span
-          className="line-clamp-2 text-[13.5px] leading-[19px] text-[var(--ink)] transition-[font-variation-settings] duration-100"
-          style={{ fontVariationSettings: selected ? '"wght" 580' : '"wght" 440' }}
+          className="line-clamp-2 text-[13.5px] leading-[19px] text-[var(--ink)]"
+          style={{ fontVariationSettings: '"wght" 440' }}
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
@@ -225,11 +245,167 @@ function QueueRow({
   );
 }
 
+const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
+
+/**
+ * The cards of one tab in one workspace, narrowed down by a filter. Another list is another
+ * `QueueList`, so it is there at once instead of moving its rows out of the last one.
+ */
+function QueueList({
+  placeKey,
+  statusTab,
+  cards,
+  sections,
+  activeCardId,
+  hidden,
+  selectMode,
+  row,
+}: {
+  /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
+  placeKey: string | null;
+  statusTab: QueueStatusTab;
+  cards: InboxCard[];
+  sections: OpenCardSection[] | null;
+  activeCardId: string | null;
+  /** On a tablet the open card stands in place of the list. */
+  hidden: boolean;
+  selectMode: boolean;
+  row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
+}) {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const hover = useFluidHover(listRef, { axis: 'y' });
+  const shownRef = useRef(false);
+  const openRowInViewRef = useRef(false);
+  /** Another card opened while cards were being ticked, so its row still has to be shown. */
+  const revealOwedRef = useRef(false);
+
+  const openRow = () =>
+    Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-queue-row]') ?? []).find(
+      (el) => el.getAttribute('data-card-id') === activeCardId
+    );
+  /**
+   * How far the open row stands above (below zero) or below the part of the list on the screen, and
+   * 0 when it is in view. Measured where it comes to rest, not where it is while it glides.
+   */
+  const openRowOff = () => {
+    const row = openRow();
+    if (!row || !listRef.current || !scrollerRef.current) return null;
+    const view = scrollerRef.current.getBoundingClientRect();
+    const top = listRef.current.getBoundingClientRect().top + row.offsetTop;
+    return top < view.top ? top - view.top : Math.max(0, top + row.offsetHeight - view.bottom);
+  };
+
+  const keepPlace = () => {
+    const scroller = scrollerRef.current;
+    // Behind an open card on a tablet the list has no size, and no position to keep.
+    if (!scroller?.clientHeight) return;
+    openRowInViewRef.current = openRowOff() === 0;
+    if (placeKey) listScrolls.set(placeKey, { top: scroller.scrollTop, openId: activeCardId });
+  };
+
+  // The list stands where the person left it, and moves only to show the row of another open card,
+  // or of the open card when a new priority gives it another place. While cards are being ticked it
+  // stays still: a jump, or the focus on another row, would tick the wrong one. The row shows after that.
+  const openPriority = cards.find((card) => card.id === activeCardId)?.priority;
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    // Behind an open card on a tablet nothing can scroll. This runs again once the list shows.
+    if (!scroller?.clientHeight) return;
+    const left = placeKey ? listScrolls.get(placeKey) : undefined;
+    if (!shownRef.current && left) scroller.scrollTop = left.top;
+    const anotherCard = shownRef.current || (placeKey !== null && left?.openId !== activeCardId);
+    if (activeCardId && anotherCard) {
+      revealOwedRef.current = selectMode;
+      if (!selectMode) revealQueueRow(activeCardId, scroller);
+    }
+    shownRef.current = true;
+    keepPlace();
+  }, [activeCardId, openPriority, hidden]);
+
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (selectMode || !revealOwedRef.current || !activeCardId || !scroller?.clientHeight) return;
+    revealOwedRef.current = false;
+    revealQueueRow(activeCardId, scroller);
+    keepPlace();
+  }, [selectMode]);
+
+  // Cards and headings that come in above, such as after Undo, push the open row down. When it was in
+  // view it stays in view. When the person had scrolled away from it, the list stays where it is.
+  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
+  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller?.clientHeight) return;
+    const off = openRowOff();
+    if (openRowInViewRef.current && !selectMode && off) scroller.scrollTop += off + Math.sign(off) * 8;
+    keepPlace();
+  }, [order]);
+
+  let rowIndex = 0;
+  const panel = TAB_ORDER.indexOf(statusTab);
+
+  return (
+    <div
+      ref={scrollerRef}
+      id={`queue-status-panel-${panel}`}
+      role="tabpanel"
+      aria-labelledby={`queue-status-tab-${panel}`}
+      onScroll={keepPlace}
+      className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
+    >
+      {cards.length === 0 ? (
+        <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
+          No {statusTab} cards in this view.
+        </p>
+      ) : (
+        <div
+          ref={listRef}
+          {...hover.handlers}
+          className={cn('relative flex flex-col gap-0.5', sections && '-mt-2')}
+        >
+          <FluidHoverHighlight hover={hover} className="rounded-xl" />
+          {/* Headings and rows are one list, so whatever leaves gives up its place at once and all
+              that stood below moves up together. */}
+          <AnimatePresence mode="popLayout" initial={false}>
+            {sections
+              ? sections.flatMap((section) => [
+                  <motion.div
+                    key={`section-${section.id}`}
+                    data-queue-section={section.id}
+                    layout="position"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0, transition: spring.fast.exit }}
+                    transition={spring.moderate}
+                    className="px-2.5 pt-3 pb-1"
+                  >
+                    <SectionLabel
+                      as="div"
+                      tone={SECTION_TONE[section.id] ?? 'muted'}
+                      count={section.cards.length}
+                    >
+                      {section.label}
+                    </SectionLabel>
+                  </motion.div>,
+                  ...section.cards.map((card) => row(card, rowIndex++, hover.registerItem)),
+                ])
+              : cards.map((card, index) => row(card, index, hover.registerItem))}
+          </AnimatePresence>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface InboxQueueProps {
   /** On a tablet the queue gives way to the open card. */
   hiddenOnMobile: boolean;
   /** On a phone the open card lies over the queue, which stays where it is. */
   covered?: boolean;
+  /** Names the list on the screen by its tab and workspace. */
+  placeKey: string;
   statusTab: QueueStatusTab;
   onStatusTab: (tab: QueueStatusTab) => void;
   query: string;
@@ -253,12 +429,11 @@ export interface InboxQueueProps {
   onOpenCard: (id: string) => void;
 }
 
-const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
-
 /** The left pane: what needs the operator, most pressing first. */
 export function InboxQueue({
   hiddenOnMobile,
   covered = false,
+  placeKey,
   statusTab,
   onStatusTab,
   query,
@@ -280,12 +455,14 @@ export function InboxQueue({
   onBatch,
   onOpenCard,
 }: InboxQueueProps) {
-  const listRef = useRef<HTMLDivElement>(null);
-  const hover = useFluidHover(listRef, { axis: 'y' });
   const outboxBadges = useCardOutboxBadges();
+  const touch = useTouchPrimary();
   const noneSelected = batchBusy || selectedCount === 0;
+  const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
+  const filtered = filter !== '|';
+  const listKey = `${placeKey}|${filter}`;
 
-  const row = (card: InboxCard, index: number) => (
+  const row = (card: InboxCard, index: number, registerItem: RegisterItem) => (
     <QueueRow
       key={card.id}
       card={card}
@@ -296,12 +473,10 @@ export function InboxQueue({
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
       outboxBadge={outboxBadges.get(card.id) ?? null}
-      registerItem={hover.registerItem}
+      registerItem={registerItem}
       onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
     />
   );
-
-  let rowIndex = 0;
 
   return (
     <aside
@@ -318,7 +493,7 @@ export function InboxQueue({
           <h1 className="text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
             Needs you
           </h1>
-          {cards.length > 0 && (
+          {(selectMode || cards.length > 0) && (
             <Button
               type="button"
               size="compact"
@@ -354,6 +529,13 @@ export function InboxQueue({
               type="text"
               value={query}
               onChange={(event) => onQuery(event.target.value)}
+              onKeyDown={(event) => {
+                // Typing leaves the open card alone. Enter goes to the first hit. On a phone, where a card
+                // would cover the list, it puts the keyboard away instead.
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                if (touch) event.currentTarget.blur();
+                else if (query.trim() && !selectMode && cards.length > 0) onOpenCard(cards[0].id);
+              }}
               placeholder="Filter queue"
               aria-label="Filter queue"
               className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pr-7 pl-8 text-[12.5px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)]"
@@ -484,45 +666,18 @@ export function InboxQueue({
         </div>
       </div>
 
-      <div
-        id={`queue-status-panel-${TAB_ORDER.indexOf(statusTab)}`}
-        role="tabpanel"
-        aria-labelledby={`queue-status-tab-${TAB_ORDER.indexOf(statusTab)}`}
-        className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
-      >
-        {cards.length === 0 ? (
-          <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
-            No {statusTab} cards in this view.
-          </p>
-        ) : (
-          <div ref={listRef} {...hover.handlers} className="relative flex flex-col gap-2.5">
-            <FluidHoverHighlight hover={hover} className="rounded-xl" />
-            {sections ? (
-              sections.map((section) => (
-                <div key={section.id} data-queue-section={section.id} className="space-y-0.5">
-                  <SectionLabel
-                    as="div"
-                    tone={SECTION_TONE[section.id] ?? 'muted'}
-                    count={section.cards.length}
-                    className="px-2.5 pt-1 pb-1"
-                  >
-                    {section.label}
-                  </SectionLabel>
-                  <AnimatePresence mode="popLayout" initial={false}>
-                    {section.cards.map((card) => row(card, rowIndex++))}
-                  </AnimatePresence>
-                </div>
-              ))
-            ) : (
-              <div className="space-y-0.5">
-                <AnimatePresence mode="popLayout" initial={false}>
-                  {cards.map((card, index) => row(card, index))}
-                </AnimatePresence>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      <LayoutGroup key={listKey} id={listKey}>
+        <QueueList
+          placeKey={filtered ? null : placeKey}
+          statusTab={statusTab}
+          cards={cards}
+          sections={sections}
+          activeCardId={activeCardId}
+          hidden={hiddenOnMobile}
+          selectMode={selectMode}
+          row={row}
+        />
+      </LayoutGroup>
       {TAB_ORDER.map((tab, idx) =>
         tab === statusTab ? null : (
           <div
