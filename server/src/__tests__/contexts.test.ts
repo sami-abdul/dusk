@@ -4,7 +4,6 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
-import { personToday } from '../person-time.js';
 import { PushService } from '../services/push.js';
 import type {
   CommsItem, ContextVisibilityState, DashboardSnapshot, HealthCheck, InboxCard, TimelineUpdatedEvent, TrackerItem,
