@@ -15,7 +15,7 @@ import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
-import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
+import { openT3 } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'A newcomer installs, sets up, updates, goes back and leaves';
@@ -98,11 +98,8 @@ export default async function run(report, { repo, out, home, temp }) {
   let threads = {};
   const t3Open = 'T3 for Mac is open, with threads that ask for something';
   await report.point(t3Open, async () => {
-    const { version, app } = await installT3App(temp);
-    t3 = new T3OnMac({ app, home, temp });
-    check((await t3.start()) !== null, `T3's server does not answer after two minutes.`);
-    t3.command = path.join(home, '.t3', 'bin', 't3');
-    for (let i = 0; i < 100 && !fs.existsSync(t3.command); i++) await sleep(200);
+    let version;
+    ({ t3, version } = await openT3({ home, temp }));
     await t3.addAgent('/usr/local/bin/node');
     threads = await t3.content('one-ask', 'done', 'approval', 'failed-run');
     return `${version}, with ${Object.keys(threads).join(', ')}`;

@@ -84,3 +84,16 @@ export class T3OnMac extends T3Server {
     return left.length;
   }
 }
+
+/** The app, put in place and opened for the first time, with the `t3` command it writes then. */
+export async function openT3({ home, temp }) {
+  const { version, app } = await installT3App(temp);
+  const t3 = new T3OnMac({ app, home, temp });
+  // An earlier part on this machine may have used it.
+  await t3.stop();
+  fs.rmSync(path.join(home, '.t3'), { recursive: true, force: true });
+  check((await t3.start()) !== null, "T3's server does not answer after two minutes.");
+  t3.command = path.join(home, '.t3', 'bin', 't3');
+  for (let i = 0; i < 100 && !fs.existsSync(t3.command); i++) await sleep(200);
+  return { t3, version };
+}

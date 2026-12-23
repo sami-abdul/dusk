@@ -2,16 +2,19 @@
  * Dictation on a Mac, set up as the README says. This Mac speaks a sentence into a file. Chrome takes it
  * as the microphone and dictates it on the page, and the server gets it once more as Safari records it.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { APP } from '../../lib/product.mjs';
 import { api, BASE } from '../lib/app.mjs';
-import { installBrowsers, openPage } from '../lib/browsers.mjs';
+import { installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
 import { agree, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
+import { openT3 } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'Dictation';
@@ -45,7 +48,6 @@ export default async function run(report, { repo, out, home, temp }) {
     await openTerminal('terminal');
     const answer = await agree(terminal, 'sh scripts/install.sh');
     check(answer.status === 0, said(answer));
-    await api('/api/onboarding/complete', { method: 'POST', body: { skipped: true } });
   });
 
   // Homebrew has no ready uv for an Intel Mac and would build it for an hour. Its maker has one.
@@ -83,38 +85,52 @@ export default async function run(report, { repo, out, home, temp }) {
     return ['wav', 'mp4'].map((kind) => `${kind}: ${Math.round(fs.statSync(sound(kind)).size / 1024)} KB`).join(', ');
   });
 
-  await report.point('Dictate it in Chrome, on the page that starts a thread', async () => {
-    const browser = await installBrowsers(temp).chrome.launch({
+  let t3;
+  let browser;
+  let page;
+  let faults;
+  const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
+  // A thread is started in a project, and Dusk has the projects from T3.
+  const connected = 'Chrome with that sentence as its microphone, and T3 for Mac connected in setup';
+  await report.point(connected, async () => {
+    let version;
+    ({ t3, version } = await openT3({ home, temp }));
+    await t3.addAgent('/usr/local/bin/node');
+    await t3.content('one-ask');
+    browser = await installBrowsers(temp).chrome.launch({
       args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${sound('wav')}%noloop`],
     });
-    try {
-      const { page, faults } = await openPage(browser);
-      const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
-      await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(1500);
-      await page.keyboard.press('Meta+k');
-      await page.getByText('Start a new thread').first().click({ timeout: 10_000 });
-      const field = page.locator('#nw-message');
-      const lines = [];
-      // The first one loads the model.
-      for (const time of ['first', 'second']) {
-        await field.fill('');
-        await page.getByRole('button', { name: 'Dictate' }).click({ timeout: 10_000 });
-        await page.waitForTimeout(6000);
-        await shot(`${time}-recording`);
-        await page.getByRole('button', { name: 'Stop recording' }).click({ timeout: 10_000 });
-        const from = Date.now();
-        await page.waitForFunction(() => document.querySelector('#nw-message').value || /failed|No speech/i.test(document.body.innerText), null, { timeout: 200_000 }).catch(() => {});
-        await shot(`${time}-text`);
-        const text = await field.inputValue();
-        check(text, `Nothing came after ${((Date.now() - from) / 1000).toFixed(0)} s. The page met: ${faults.join(', ') || 'no fault'}`);
-        lines.push(`the ${time} time: ${heard(text, from)}`);
-      }
-      return lines.join('\n');
-    } finally {
-      await browser.close();
+    ({ page, faults } = await openPage(browser));
+    await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+    await walkSetup(page, { shot });
+    return `T3 ${version}`;
+  }, { needs: [installed, spoken] });
+
+  await report.point('Dictate it on the page that starts a thread', async () => {
+    await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(1500);
+    await page.keyboard.press('Meta+k');
+    await page.getByText('Start a new thread').first().click({ timeout: 10_000 });
+    const field = page.locator('#nw-message');
+    await field.waitFor({ timeout: 10_000 }).catch(() => {});
+    await shot('new-thread');
+    const lines = [];
+    // The first one loads the model.
+    for (const time of ['first', 'second']) {
+      await field.fill('', { timeout: 5000 });
+      await page.getByRole('button', { name: 'Dictate' }).click({ timeout: 10_000 });
+      await page.waitForTimeout(6000);
+      await shot(`${time}-recording`);
+      await page.getByRole('button', { name: 'Stop recording' }).click({ timeout: 10_000 });
+      const from = Date.now();
+      await page.waitForFunction(() => document.querySelector('#nw-message').value || /failed|No speech/i.test(document.body.innerText), null, { timeout: 200_000 }).catch(() => {});
+      await shot(`${time}-text`);
+      const text = await field.inputValue();
+      check(text, `Nothing came after ${((Date.now() - from) / 1000).toFixed(0)} s. The page met: ${faults.join(', ') || 'no fault'}`);
+      lines.push(`the ${time} time: ${heard(text, from)}`);
     }
-  }, { needs: [ready, spoken] });
+    return lines.join('\n');
+  }, { needs: [ready, connected] });
 
   await report.point('The same sentence as Safari records it', async () => {
     const form = new FormData();
@@ -126,6 +142,49 @@ export default async function run(report, { repo, out, home, temp }) {
     return heard(answer.text, from);
   }, { needs: [ready, spoken] });
 
+  await report.point('A long recording, a damaged one, and one that names an address', async () => {
+    const asked = [];
+    const site = http.createServer((request, response) => {
+      asked.push(request.url);
+      response.end();
+    });
+    await new Promise((done) => site.listen(0, '127.0.0.1', done));
+    const file = (name, bytes) => {
+      fs.writeFileSync(path.join(temp, name), bytes);
+      return path.join(temp, name);
+    };
+    // The header of a WAV file with one channel, and 130 seconds of silence at 8 kHz.
+    const silence = 130 * 16_000;
+    const head = Buffer.from(`RIFF....WAVEfmt ${'.'.repeat(20)}data....`, 'latin1');
+    [[4, 36 + silence], [16, 16], [24, 8000], [28, 16_000], [40, silence]].forEach(([at, value]) => head.writeUInt32LE(value, at));
+    [[20, 1], [22, 1], [32, 2], [34, 16]].forEach(([at, value]) => head.writeUInt16LE(value, at));
+    const hurt = fs.readFileSync(sound('mp4'));
+    hurt.fill(0xff, hurt.length / 2, hurt.length / 2 + 100);
+    const address = `http://127.0.0.1:${site.address().port}/a.ts`;
+    const files = [
+      file('long.wav', Buffer.concat([head, Buffer.alloc(silence)])),
+      file('hurt.mp4', hurt),
+      file('list.webm', `#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\n${address}\n#EXT-X-ENDLIST\n`),
+    ];
+    const read = `import json, sys
+from transcribe import load_audio
+def seconds(file):
+    try: return round(len(load_audio(file)) / 16000, 1)
+    except Exception as fault: return type(fault).__name__
+print(json.dumps([seconds(file) for file in sys.argv[1:]]))`;
+    try {
+      const answer = await promisify(execFile)(path.join(folder, 'voice', '.venv', 'bin', 'python'), ['-c', read, ...files], { cwd: path.join(folder, 'voice'), timeout: 60_000 });
+      const [long, damaged, list] = JSON.parse(answer.stdout);
+      const story = `of 130 s it takes ${long} s, of the damaged one ${damaged} s, the list ends with ${list}, and ${asked.length} requests reached the address`;
+      check(long === 120 && damaged > 2 && list === 'InvalidDataError' && asked.length === 0, story);
+      return story;
+    } finally {
+      site.close();
+    }
+  }, { needs: [prepared, spoken] });
+
+  await browser?.close();
+  await t3?.stop();
   await terminal?.close();
   await takeAway(home);
 }

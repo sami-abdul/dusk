@@ -14,7 +14,7 @@ import { claudeService } from '../lib/claude-service.mjs';
 import { said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
-import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
+import { openT3 } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 import { ANSWERED, OPEN, whatsappFolder, writeChats } from '../lib/whatsapp-file.mjs';
 
@@ -72,13 +72,8 @@ export default async function run(report, { repo, out, home, temp }) {
 
   const listed = 'T3 for Mac lists it as a plan';
   await report.point(listed, async () => {
-    const { version, app } = await installT3App(temp);
-    t3 = new T3OnMac({ app, home, temp });
-    await t3.stop();
-    fs.rmSync(path.join(home, '.t3'), { recursive: true, force: true });
-    check((await t3.start()) !== null, `T3's server does not answer after two minutes.`);
-    t3.command = path.join(home, '.t3', 'bin', 't3');
-    for (let i = 0; i < 100 && !fs.existsSync(t3.command); i++) await sleep(200);
+    let version;
+    ({ t3, version } = await openT3({ home, temp }));
     const client = await t3.connect();
     let plan;
     for (let i = 0; i < 60 && plan?.auth?.status !== 'authenticated'; i++) {

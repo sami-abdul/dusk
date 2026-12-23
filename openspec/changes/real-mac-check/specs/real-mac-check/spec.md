@@ -35,3 +35,32 @@ One command SHALL start the check for a branch, wait for it and print each faile
 #### Scenario: Check a branch again
 - **WHEN** a person runs the command with a branch name
 - **THEN** it prints the outcome of a new run, with the failed points by name and where the pictures and logs are
+
+### Requirement: A Newcomer's Whole Path
+With T3 for Mac open, the check SHALL install Dusk from an archive in a folder without git, set it up, update it, go back, move it, start over, remove it and install it again, each with the command the README gives. It SHALL do the same update from a git checkout and from an archive that are older than the update command. After each step it SHALL compare the pairing, the cards, the settings and an answer that was sent with those before.
+
+#### Scenario: A new version does not start
+- **WHEN** the check updates to an archive whose server ends at once
+- **THEN** the point passes only when Dusk went back by itself, and the pairing, the cards and the settings are as before
+
+#### Scenario: The README names another command
+- **WHEN** the README changes the command for one of these steps
+- **THEN** the check runs the new one, and names the step as failed when the README has no command for it
+
+### Requirement: Real Programs, Made-Up Accounts
+The check SHALL use the programs a person has: T3 for Mac, WhatsApp, Tailscale, the GitHub CLI, Claude Code and Codex, each from its maker. It SHALL sign in to none of them. Where an account is needed it SHALL use a made-up entry, and a stand-in on the same Mac that records what was asked and with which sign-in. A code to scan SHALL be covered in every picture.
+
+#### Scenario: Tidying with a normal Claude Code sign-in
+- **WHEN** Claude Code's entry in the Keychain is made up and a question in WhatsApp was answered by somebody else
+- **THEN** the check shows which sign-in the stand-in got, what it got to read, and that Dusk cleared the question
+
+#### Scenario: WhatsApp shows its code
+- **WHEN** WhatsApp for Mac reaches the code to scan
+- **THEN** the point passes, and the picture shows a grey field in its place
+
+### Requirement: What A Mac At GitHub Cannot Show Is Written Down
+The guide of the check SHALL list what only a person with a Mac can try, and why.
+
+#### Scenario: A permission that is never asked for
+- **WHEN** GitHub's Macs guard no app's files, because they run without System Integrity Protection
+- **THEN** the guide names the permission for WhatsApp's file as one for a person, and no point claims to have shown it
