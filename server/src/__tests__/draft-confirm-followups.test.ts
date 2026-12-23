@@ -471,7 +471,7 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
       expect([sends(), inT3()].map((l) => l.length)).toEqual([1, 1]);
     });
 
-    it('is in T3 once after Dusk was killed between the send and the answer', async () => {
+    it('is in T3 once after the server was killed between the send and the answer', async () => {
       say('m-wa', 'assistant', DANA);
       const [draft] = await start(file('inbox.sqlite'));
       connect().next = 'cut';
@@ -499,6 +499,36 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
     expect(inT3()).toEqual([expect.stringContaining('not the newest one')]);
     expect((await change({ sendAnyway: messageId, confirmNotDelivered: true })).statusCode).toBe(200);
     expect(t3.commands).toHaveLength(1);
+  });
+
+  it('finds a second try that landed with other words than the first', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    sendMode('never');
+    expect((await confirm(draft.id)).statusCode).toBe(502);
+    say('m-wa2', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, a newer text for Friday.'));
+    const again = { confirmNotDelivered: true };
+    const { messageId } = (await confirm(draft.id, again)).json().laterActivity;
+    sendMode('lost');
+    expect((await confirm(draft.id, { ...again, sendAnyway: messageId })).statusCode).toBe(502);
+    expect(inT3()).toEqual([expect.stringContaining('not the newest one')]);
+    sendMode('ok');
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+    expect(inT3()).toHaveLength(1);
+  });
+
+  it('leaves nothing behind when the record of a note cannot be made, so the next press sends it', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    for (const [send, id] of [[confirm, draftBy('WhatsApp').id], [NOTES[1][1], draftBy('Email').id]] as const) {
+      vi.spyOn(server.store, 'recordDispatchedReply').mockImplementationOnce(() => { throw new Error('disk full'); });
+      const failed = await send(id, { clientRequestId: 'try-1' });
+      expect(failed.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+      expect(sends()).toHaveLength(inT3().length);
+      expect((await send(id, { clientRequestId: 'try-1' })).statusCode).toBe(200);
+    }
+    expect(inT3()).toHaveLength(2);
   });
 
   it('goes through the command at once when the connection sent nothing, and not when T3 said no', async () => {
@@ -718,6 +748,18 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect(undo.statusCode).toBe(200);
     expect([state(wa), state(em)]).toEqual(['pending_review', 'approved']);
   });
+
+  it('leaves an archived draft archived when only the snooze of its open card is undone', async () => {
+    say('m-em', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the full plan for Friday.',
+      '1. Send the Email draft to Dana Reyes 2. Pick the menu for the evening'));
+    const [draft] = await start();
+    expect((await act(draft.id, { action: 'archive' })).statusCode).toBe(200);
+    const snoozed = await post('/api/cards/batch-status', {
+      ids: [cardOf(draft.id).id], status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    expect((await post('/api/cards/batch-restore', { entries: snoozed.json().previousStates })).statusCode).toBe(200);
+    expect([state(draft.id), cardOf(draft.id).status]).toEqual(['archived', 'open']);
+  });
 });
 
 describe('a DONE that answers a note', { timeout: 60_000 }, () => {
@@ -733,6 +775,25 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     await sync();
     expect([state(wa), state(em), cardOf(em).status]).toEqual(['approved', 'pending_review', 'open']);
     expect((await confirm(em)).json().laterActivity.reason).toBe('done');
+  });
+
+  it('leaves it too when the note went over the connection after a try through the command, and its answer got lost', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    const t3 = connect();
+    t3.there = false;
+    sendMode('never');
+    expect((await confirm(wa)).statusCode).toBe(502);
+    Object.assign(t3, { there: true, next: 'answer lost' });
+    expect((await confirm(wa, { confirmNotDelivered: true })).statusCode).toBe(504);
+    expect(inT3()).toHaveLength(1);
+    // The note is this server's own, not something the operator wrote after the other draft.
+    expect((await check(em)).state).toBe('clear');
+    say('m-done', 'assistant', DONE, { at: new Date(Date.now() + 1000).toISOString() });
+    await sync();
+    expect([state(em), cardOf(em).status]).toEqual(['pending_review', 'open']);
   });
 
   it('leaves it too when a sync that began before the note reads the DONE', async () => {

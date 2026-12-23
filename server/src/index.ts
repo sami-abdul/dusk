@@ -893,7 +893,8 @@ export async function createApp(opts?: {
     const ids = replyIds('note', record);
     // The record keeps the ID only while no try without it may still arrive.
     const named = open && !open.messageId ? null : ids.messageId;
-    const keep = (messageId: string | null) => store.repeatDispatchedReply(record, ids.messageId, messageId);
+    const keep = (messageId: string | null, hash?: string) =>
+      store.repeatDispatchedReply(record, ids.messageId, messageId, hash);
     const notSent = (stderr: string, repeat = false) =>
       outcomeOf({ ok: false, stdout: '', stderr, failedBeforeDelivery: true, repeat }, open);
     const notYet = (why: string) => notSent(`${why} right now${open
@@ -914,9 +915,10 @@ export async function createApp(opts?: {
       }
       const known = await lookAgain();
       if (known) return known;
-      keep(null);
+      // The command gives no ID, so the next look needs the words of this try, which can differ from the first.
+      keep(null, hashReplyText(words));
       const res = outcomeOf(await environments.localReply(threadId, words), open);
-      if (res.sentNothing) keep(named);
+      if (res.sentNothing) keep(named, open?.messageHash);
       return res;
     } catch (err) {
       // Only the record can fail, and never after its message went out.
@@ -927,14 +929,22 @@ export async function createApp(opts?: {
 
   /**
    * Posts a note about a draft from Comms. Its record comes first, so a later try can look for this one
-   * in T3 whatever happens in between. Throws when the record cannot be made, and has posted nothing then.
+   * in T3 whatever happens in between. When the record cannot be made, nothing is posted.
    */
   async function postDraftNote(
     threadId: string, words: string, note: DraftNote, open: NoteTry | null, clientRequestId?: string
   ) {
-    const record = open?.id ?? store.recordDispatchedReply(
-      threadId, null, hashReplyText(words), new Date().toISOString(), null, null, clientRequestId ?? null, null, note
-    );
+    let record: string;
+    try {
+      record = open?.id ?? store.recordDispatchedReply(
+        threadId, null, hashReplyText(words), new Date().toISOString(), null, null, clientRequestId ?? null, null, note
+      );
+    } catch (err) {
+      console.warn('[comms] could not make the record of a note:', err);
+      return outcomeOf({
+        ok: false, stdout: '', stderr: 'Local storage is unavailable or read-only. Nothing was sent to T3.', failedBeforeDelivery: true,
+      });
+    }
     const res = await postNote(threadId, words, record, open);
     if (res.ok) keepNote({ id: record, messageId: res.messageId });
     else if (res.preDelivery) {
@@ -3287,6 +3297,11 @@ export async function createApp(opts?: {
   app.post('/api/cards/batch-restore', async (req, reply) => {
     const body = batchCardRestoreRequestSchema.parse(req.body);
 
+    const closedCards = () => new Set(body.entries.map((e) => e.id).filter((id) => {
+      const card = store.getCardById(id);
+      return card !== null && isClosed(card.status);
+    }));
+    const closedBefore = closedCards();
     const { restoredCount, skippedCount } = store.restoreCardStates(
       body.entries.map((e) => ({
         id: e.id,
@@ -3299,7 +3314,9 @@ export async function createApp(opts?: {
         expectedResolutionNote: e.expectedResolutionNote,
       }))
     );
-    store.moveDraftsWithCards(body.entries.filter((e) => store.getCardById(e.id)?.status === e.status).map((e) => e.id));
+    // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
+    const closedNow = closedCards();
+    store.moveDraftsWithCards(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
 
     if (restoredCount === 0 && skippedCount === 0) {
       return reply.code(404).send({ error: 'No matching cards found to restore' });

@@ -4407,7 +4407,9 @@ export function matchDispatchedReplies(
 ): Map<number, DispatchedReplyRecord> {
   const matched = new Map<number, DispatchedReplyRecord>();
   if (!dispatched?.length) return matched;
-  const byId = new Map(dispatched.filter((r) => r.messageId).map((r) => [r.messageId, r]));
+  // A second try over the connection keeps only the ID this app gave it while the first, through the `t3`
+  // command, may still arrive.
+  const byId = new Map(dispatched.map((r) => [r.messageId ?? r.replyId, r] as const).filter(([id]) => id));
   const earliest = windowFull ? Date.parse(messages[0]?.created_at ?? '') : NaN;
   const remaining = dispatched.filter((r) =>
     !r.messageId && !(earliest > r.createdAtMs + 2 * 60_000)
@@ -4418,6 +4420,7 @@ export function matchDispatchedReplies(
     if (exact) {
       matched.set(i, exact);
       byId.delete(m.message_id);
+      if (remaining.includes(exact)) remaining.splice(remaining.indexOf(exact), 1);
       continue;
     }
     if (!remaining.length || m.created_by !== 'agent') continue;

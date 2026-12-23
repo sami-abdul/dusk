@@ -880,9 +880,13 @@ export class Store {
     return id;
   }
 
-  /** Another try of a reply is about to go out. `messageId` says which way, as it does on the first. */
-  repeatDispatchedReply(id: string, replyId: string, messageId: string | null): void {
-    this.db.prepare('UPDATE dispatched_replies SET reply_id = ?, message_id = ? WHERE id = ?').run(replyId, messageId, id);
+  /**
+   * Another try of a reply is about to go out. `messageId` says which way, as it does on the first.
+   * `messageHash` is for a try with other words than the one before it.
+   */
+  repeatDispatchedReply(id: string, replyId: string, messageId: string | null, messageHash: string | null = null): void {
+    this.db.prepare('UPDATE dispatched_replies SET reply_id = ?, message_id = ?, message_hash = COALESCE(?, message_hash) WHERE id = ?')
+      .run(replyId, messageId, messageHash, id);
   }
 
   /** The notes sent or tried about a draft, newest first. */
@@ -932,7 +936,8 @@ export class Store {
   ownT3MessageIds(threadId: string): string[] {
     const rows = this.db.prepare(
       `SELECT message_id, created_at FROM own_t3_messages WHERE thread_id = ?
-       UNION SELECT message_id, created_at FROM dispatched_replies WHERE thread_id = ? AND message_id IS NOT NULL
+       UNION SELECT COALESCE(message_id, reply_id), created_at FROM dispatched_replies
+         WHERE thread_id = ? AND COALESCE(message_id, reply_id) IS NOT NULL
        ORDER BY created_at DESC`
     ).all(threadId, threadId) as { message_id: string }[];
     return [...new Set(rows.map((r) => r.message_id))];
