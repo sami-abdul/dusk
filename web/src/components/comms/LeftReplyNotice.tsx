@@ -1,10 +1,10 @@
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { Button } from '@/components/ui/button';
 import type { LeftReply } from '@/lib/comms-begun-replies';
 import { unlockReply } from '@/lib/comms-reply-lock';
 import { writeReply } from '@/lib/comms-typed';
 import { cn } from '@/lib/utils';
 import type { OpenView } from './useOpenConversation';
+import { Button } from './controls';
 
 const WHY: Record<LeftReplyNoticeProps['status'], string> = {
   answerable: 'You began this reply to an earlier message. Nobody waits for that one any more.',
@@ -58,8 +58,8 @@ export function LeftReplyNotice({ left, status, onDropped }: LeftReplyNoticeProp
         <p className="mt-1 max-h-24 overflow-auto text-[13px] leading-[19px] break-words whitespace-pre-wrap text-[var(--ink)]">{text}</p>
       </div>
       <div className="flex items-center gap-1.5">
-        <Button type="button" size="compact" variant="secondary" data-copy-left onClick={() => void copy()}>Copy it</Button>
-        <Button type="button" size="compact" variant="ghost" data-drop-left onClick={drop}>Drop it</Button>
+        <Button type="button" variant="secondary" data-copy-left onClick={() => void copy()}>Copy it</Button>
+        <Button type="button" variant="ghost" data-drop-left onClick={drop}>Drop it</Button>
       </div>
     </div>
   );

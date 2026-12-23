@@ -1,15 +1,14 @@
 import { useMemo, type ReactNode } from 'react';
 import { Archive, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, ExternalLink, PanelRight, type LucideIcon, type LucideProps } from 'lucide-react';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
-import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
-import { MenuItem } from '@/components/ui/menu-item';
-import { Tabs, TabsItem } from '@/components/ui/tabs';
+import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
+import { Tabs } from '@/components/ui/tabs';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
 import { shortAge, shortName, type Standing } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 import { channelIcon } from './channels';
+import { Button, Menu, MenuItem, TabsItem, useTabSize } from './controls';
 import type { CommsLayout } from './useCommsLayout';
 
 /** The channel's mark with a dot when someone waits there. */
@@ -57,11 +56,11 @@ export interface ConversationHeaderProps {
 }
 
 /** One press archives. With a draft in the conversation it asks what goes. */
-function ArchiveButton({ archive, icon }: { archive: ArchiveAction; icon: 'icon' | 'icon-compact' }) {
+function ArchiveButton({ archive }: { archive: ArchiveAction }) {
   const button = (
     <Button
       type="button"
-      size={icon}
+      size="icon-compact"
       variant="ghost"
       aria-label="Archive this conversation"
       data-archive
@@ -74,13 +73,13 @@ function ArchiveButton({ archive, icon }: { archive: ArchiveAction; icon: 'icon'
   );
   if (!archive.onDrafts) return <Tooltip content="Archive this conversation">{button}</Tooltip>;
   return (
-    <DropdownMenu size="compact">
+    <Menu>
       <DropdownTrigger render={button} />
       <DropdownContent align="end" className="w-60" collisionPadding={12}>
         <MenuItem index={0} label="Archive with its draft" onSelect={archive.onAll} />
         <MenuItem index={1} label="Put only the draft away" onSelect={archive.onDrafts} />
       </DropdownContent>
-    </DropdownMenu>
+    </Menu>
   );
 }
 
@@ -94,23 +93,24 @@ export function ConversationHeader({
   person, workspaceLabel, facts, layout, place, total, canStep, onStep, onBack, onAbout, aboutOpen, threadLink, archive,
 }: ConversationHeaderProps) {
   const phone = layout === 'phone';
-  const icon = phone ? 'icon' : 'icon-compact';
   const href = safeT3Link(threadLink);
   const line = [workspaceLabel, person.kind === 'group' ? 'Group' : null, facts].filter(Boolean).join(' · ');
   const back = onBack && (
-    <Button type="button" size={icon} variant="ghost" aria-label="Back to the list" data-comms-back className={phone ? undefined : 'mt-px -ml-1.5'} onClick={onBack}>
+    <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to the list" data-comms-back className={phone ? undefined : 'mt-px -ml-1.5'} onClick={onBack}>
       <ArrowLeft />
     </Button>
   );
+  // Four buttons share the row with the name
+  const narrow = phone ? 'w-10' : undefined;
   const steps = (
     <>
       <Tooltip content="Previous person" shortcut="K">
-        <Button type="button" size={icon} variant="ghost" aria-label="Previous person" data-step="prev" disabled={!canStep.prev} onClick={() => onStep(-1)}>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Previous person" data-step="prev" className={narrow} disabled={!canStep.prev} onClick={() => onStep(-1)}>
           <ChevronUp />
         </Button>
       </Tooltip>
       <Tooltip content="Next person" shortcut="J">
-        <Button type="button" size={icon} variant="ghost" aria-label="Next person" data-step="next" disabled={!canStep.next} onClick={() => onStep(1)}>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Next person" data-step="next" className={narrow} disabled={!canStep.next} onClick={() => onStep(1)}>
           <ChevronDown />
         </Button>
       </Tooltip>
@@ -143,7 +143,7 @@ export function ConversationHeader({
         </button>
         <TooltipGroup>
           {steps}
-          {archive && <ArchiveButton archive={archive} icon={icon} />}
+          {archive && <ArchiveButton archive={archive} />}
         </TooltipGroup>
       </header>
     );
@@ -170,12 +170,12 @@ export function ConversationHeader({
           {steps}
           {href && (
             <Tooltip content="Open the thread in T3">
-              <Button asChild size={icon} variant="ghost" aria-label="Open the thread in T3">
+              <Button asChild size="icon-compact" variant="ghost" aria-label="Open the thread in T3">
                 <a href={href} target="_blank" rel="noopener noreferrer"><ExternalLink /></a>
               </Button>
             </Tooltip>
           )}
-          {archive && <ArchiveButton archive={archive} icon={icon} />}
+          {archive && <ArchiveButton archive={archive} />}
         </TooltipGroup>
         {onAbout && (
           <Button type="button" size="compact" variant="ghost" leadingIcon={PanelRight} aria-haspopup="dialog" aria-expanded={aboutOpen} data-open-about onClick={onAbout}>
@@ -204,6 +204,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
   }, [threads]);
   const at = channels.findIndex(({ list }) => list.some(({ key }) => key === open.key));
   const siblings = [...(channels[at]?.list ?? [])].sort(newestFirst);
+  const tabSize = useTabSize();
   if (channels.length < 2 && siblings.length < 2) return null;
 
   const nameOf = (thread: CommsThread) => thread.subject ?? (thread.entries.length === 0 ? 'New conversation' : 'No subject');
@@ -211,7 +212,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
     <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide overflow-x-auto px-3 pb-1' : 'px-4 pb-1 sm:px-5')}>
       {channels.length > 1 && (
         <Tabs
-          size="compact"
+          size={tabSize}
           aria-label="Channels"
           idPrefix="comms-channel"
           selectedIndex={Math.max(0, at)}
@@ -234,10 +235,10 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
         </Tabs>
       )}
       {siblings.length > 1 && (
-        <DropdownMenu size="compact">
+        <Menu>
           <DropdownTrigger
             render={
-              <Button type="button" size="compact" variant="ghost" trailingIcon={ChevronDown} data-thread-menu={siblings.length} className="min-w-0 shrink">
+              <Button type="button" variant="ghost" trailingIcon={ChevronDown} data-thread-menu={siblings.length} className="min-w-0 shrink">
                 <span className="max-w-[260px] truncate">{nameOf(open)}</span>
               </Button>
             }
@@ -254,7 +255,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
               />
             ))}
           </DropdownContent>
-        </DropdownMenu>
+        </Menu>
       )}
     </div>
   );

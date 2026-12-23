@@ -1,12 +1,12 @@
 import { whatsappReplyTarget } from '@dusk/shared/whatsapp';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { markReplyOpened, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import type { CommsItem } from '@/lib/types';
 import { openWhatsAppReply } from '@/lib/whatsapp-reply';
 import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
+import { Button } from './controls';
 import { useFieldMax } from './useFieldMax';
 
 const flat = (text: string) => text.trim().replace(/\s+/g, ' ');
@@ -91,7 +91,6 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
       right={
         <Button
           type="button"
-          size="compact"
           variant={opened ? 'secondary' : 'primary'}
           trailingIcon={ExternalLink}
           data-open-whatsapp

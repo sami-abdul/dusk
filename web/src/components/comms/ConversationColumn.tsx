@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { SteadyBox } from '@/components/SteadyBox';
-import { Button } from '@/components/ui/button';
 import {
   answeredFromHereAt,
   ownMessageIds,
@@ -16,6 +15,7 @@ import { onChannel, shortName, standingOf } from '@/lib/comms-words';
 import type { CommsMessage, DashboardSnapshot } from '@/lib/types';
 import { channelIcon } from './channels';
 import { Composer } from './Composer';
+import { Button, useFingers } from './controls';
 import { ChannelTabs, ConversationHeader, StatusLine, type ArchiveAction } from './ConversationHeader';
 import { ConversationHistory, type MessageTarget } from './ConversationHistory';
 import type { CommsLayout } from './useCommsLayout';
@@ -84,12 +84,14 @@ export function ConversationColumn({
   const answeredAt = useMemo(() => answeredFromHereAt(thread, replies), [thread, replies]);
   const standing = standingOf(person, thread, nowMs, { status, answeredAt });
   const elsewhere = standing.turn === 'you' ? undefined : threads.find((other) => other.key !== thread.key && other.next === 'you');
+  // The button is taller than the line it stands beside
+  const aside = useFingers() ? '-my-2.5 -mr-2' : undefined;
   const action = elsewhere ? (
-    <Button type="button" size="compact" variant="ghost" trailingIcon={ArrowRight} data-waits-elsewhere onClick={() => onOpenThread(elsewhere)}>
+    <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-waits-elsewhere className={aside} onClick={() => onOpenThread(elsewhere)}>
       {`${name} waits ${onChannel(elsewhere.channel)}`}
     </Button>
   ) : next && (place < 0 || status !== 'open') ? (
-    <Button type="button" size="compact" variant="ghost" trailingIcon={ArrowRight} data-open-next onClick={() => onOpenPerson(next)}>
+    <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-open-next className={aside} onClick={() => onOpenPerson(next)}>
       {`Next: ${shortName(next)}`}
     </Button>
   ) : null;

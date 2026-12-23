@@ -82,6 +82,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - The composer says in one line what will happen and as whom. Every way to a person ends in the slider, or in WhatsApp's own send button.
 - An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
 - The conversation and the panel each add one entry to the browser's history on a phone, so the back gesture closes the top layer and never leaves the app.
+- Buttons are 28px high beside a mouse. Where a finger works the screen, on a phone and on a tablet, every target is at least 44px high. `web/src/components/comms/controls.tsx` holds both sizes.
 
 ## Motion
 

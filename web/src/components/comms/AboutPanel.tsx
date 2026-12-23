@@ -2,12 +2,12 @@ import type { CommsAbout, CommsCall, CommsOpenPoint } from '@dusk/shared';
 import { useRef, type ReactNode } from 'react';
 import { ArrowUpRight, CircleDot, GitPullRequest, MessagesSquare, PencilLine, Phone, RefreshCw, type LucideIcon } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
-import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
 import type { CommsPerson } from '@/lib/comms-people';
 import { capital, factWords, fullMoment, momentWords, plainLine, plannedWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
+import { Button, useFingers } from './controls';
 
 const WORK_ICON: Record<CommsAbout['work'][number]['kind'], LucideIcon> = {
   thread: MessagesSquare,
@@ -61,6 +61,7 @@ function Row({ index, register, icon: Icon, text, meta, metaTitle, onPress, href
   href?: string | null;
   clamp?: boolean;
 } & { [key: `data-${string}`]: string | undefined }) {
+  const className = cn(ROW, useFingers() && 'min-h-11');
   const ref = useRef<HTMLElement | null>(null);
   useRegisterFluidHoverItem(onPress || href ? register : NOTHING, index, ref);
   const body = (
@@ -74,10 +75,10 @@ function Row({ index, register, icon: Icon, text, meta, metaTitle, onPress, href
     </span>
   );
   if (href) {
-    return <a ref={(el) => { ref.current = el; }} href={href} target="_blank" rel="noopener noreferrer" className={ROW} {...data}>{body}</a>;
+    return <a ref={(el) => { ref.current = el; }} href={href} target="_blank" rel="noopener noreferrer" className={className} {...data}>{body}</a>;
   }
   if (onPress) {
-    return <button ref={(el) => { ref.current = el; }} type="button" onClick={onPress} className={ROW} {...data}>{body}</button>;
+    return <button ref={(el) => { ref.current = el; }} type="button" onClick={onPress} className={className} {...data}>{body}</button>;
   }
   return <div className={ROW} {...data}>{body}</div>;
 }
@@ -85,6 +86,7 @@ const NOTHING: Register = () => {};
 
 /** Everything about one person in one place: where things stand, what is open on both sides, what belongs to them. */
 export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare = false }: AboutPanelProps) {
+  const fingers = useFingers();
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const name = shortName(person);
@@ -147,7 +149,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
             // An address or a link is one word: it stays on one line, cut with dots. Copying it gives all of it.
             const oneWord = !/\s/.test(text);
             return (
-              <div key={`${fact.label}:${fact.value}`} className="flex items-baseline justify-between gap-4">
+              <div key={`${fact.label}:${fact.value}`} className={cn('relative flex justify-between gap-4', href && fingers ? 'h-11 items-center' : 'items-baseline')}>
                 <dt className="shrink-0 text-[12.5px] leading-[19px] text-[var(--ink-tertiary)]">{fact.label}</dt>
                 <dd
                   data-tone={fact.tone}
@@ -159,7 +161,11 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
                   )}
                 >
                   {href ? (
-                    <a href={href} target={/^https?:/.test(href) ? '_blank' : undefined} rel="noopener noreferrer" className="rounded underline decoration-[var(--hairline-strong)] underline-offset-2 outline-none hover:decoration-current focus-visible:outline-2 focus-visible:outline-[var(--brand)]">{text}</a>
+                    <a href={href} target={/^https?:/.test(href) ? '_blank' : undefined} rel="noopener noreferrer" className={cn(
+                      'rounded underline decoration-[var(--hairline-strong)] underline-offset-2 outline-none hover:decoration-current focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
+                      // A finger hits the whole line
+                      fingers && "after:absolute after:inset-0 after:content-['']"
+                    )}>{text}</a>
                   ) : text}
                 </dd>
               </div>
@@ -222,7 +228,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
       {state === 'failed' && (
         <div data-about-failed className="mt-4 flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-subtle)] px-3 py-2 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
           <span>More about {name} could not be read.</span>
-          <Button type="button" size="compact" variant="ghost" leadingIcon={RefreshCw} onClick={onRetry}>Try again</Button>
+          <Button type="button" variant="ghost" leadingIcon={RefreshCw} onClick={onRetry}>Try again</Button>
         </div>
       )}
     </div>

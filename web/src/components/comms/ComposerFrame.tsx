@@ -47,14 +47,17 @@ export function ComposerFrame({ chip, to, menu, children, hint, then, left, righ
         {then}
       </div>
       {(left || right) && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <div className="flex flex-wrap items-center gap-1.5">{left}</div>
-          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{right}</div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 max-sm:flex-col max-sm:items-stretch">
+          {left && <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:flex-1">{left}</div>}
+          {right && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 max-sm:ml-0 max-sm:[&>button]:flex-1">{right}</div>}
         </div>
       )}
     </div>
   );
 }
+
+/** The slider fills its parent and has no width of its own. On a phone it is as wide as the composer. */
+export const SLIDER_BOX = 'w-[200px] max-w-full shrink-0 max-sm:w-full';
 
 /** The class of every text field in the composer. 16px on touch screens, so a phone does not zoom in. */
 export const COMPOSER_FIELD =

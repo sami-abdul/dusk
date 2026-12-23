@@ -1,10 +1,10 @@
 import { BRAND } from '@dusk/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import type { LostConversation, LostReason, PeopleTab } from '@/lib/comms-people';
 import { connectorsApi } from '@/lib/connectors-api';
 import { whatsappApi } from '@/lib/whatsapp-api';
+import { Button } from './controls';
 
 const PLATE = {
   ok: 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
@@ -80,7 +80,7 @@ export function Nobody({
 }: NobodyProps) {
   const hasAccount = useHasAccount(!anyone);
   const connect = onOpenConnectors && (
-    <Button type="button" variant="primary" leadingIcon={Plug} data-connect-account onClick={onOpenConnectors}>
+    <Button type="button" size="default" variant="primary" leadingIcon={Plug} data-connect-account onClick={onOpenConnectors}>
       Connect an account
     </Button>
   );
@@ -111,7 +111,7 @@ export function Nobody({
           ? 'Your account is connected. People show up here once they write to you, or you to them.'
           : 'People show up here once an account is connected and they write to you.'}
       >
-        {onSync && <Button type="button" variant="secondary" leadingIcon={RefreshCw} loading={syncing} disabled={syncing} onClick={onSync}>Check now</Button>}
+        {onSync && <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={syncing} disabled={syncing} onClick={onSync}>Check now</Button>}
         {!connected && connect}
       </State>
     );
@@ -126,13 +126,13 @@ export function Nobody({
         title={workspaceLabel ? `Nobody wrote in ${workspaceLabel} yet` : 'No open conversations'}
         line={workspaceLabel ? 'There are conversations in your other workspaces.' : 'Every conversation is archived. Each comes back with the next message.'}
       >
-        {workspaceLabel && onEveryWorkspace && <Button type="button" variant="secondary" onClick={onEveryWorkspace}>Show all workspaces</Button>}
+        {workspaceLabel && onEveryWorkspace && <Button type="button" size="default" variant="secondary" onClick={onEveryWorkspace}>Show all workspaces</Button>}
       </State>
     );
   }
 
   const everyone = (
-    <Button type="button" variant="secondary" data-show-everyone onClick={() => onTab('all')}>
+    <Button type="button" size="default" variant="secondary" data-show-everyone onClick={() => onTab('all')}>
       {`See everyone (${counts.all})`}
     </Button>
   );
@@ -149,7 +149,7 @@ export function Nobody({
             : 'When an agent writes a message for someone, you check it here before you send it.'
         }
       >
-        {inNeedsYou > 0 && onOpenNeedsYou && <Button type="button" variant="secondary" onClick={onOpenNeedsYou}>Open Needs you</Button>}
+        {inNeedsYou > 0 && onOpenNeedsYou && <Button type="button" size="default" variant="secondary" onClick={onOpenNeedsYou}>Open Needs you</Button>}
         {everyone}
       </State>
     );
@@ -163,7 +163,7 @@ export function Nobody({
       line="Whoever writes and has no answer yet shows up here."
     >
       {counts.drafts > 0 && (
-        <Button type="button" variant="primary" data-show-drafts onClick={() => onTab('drafts')}>
+        <Button type="button" size="default" variant="primary" data-show-drafts onClick={() => onTab('drafts')}>
           {counts.drafts === 1 ? 'Check 1 draft' : `Check ${counts.drafts} drafts`}
         </Button>
       )}
@@ -192,9 +192,9 @@ export function NoRows({ query, filter, tab, onClearQuery, onClearFilter, onTab 
     <div data-comms-empty={searched ? 'search' : filter ? 'filter' : tab} className="flex flex-col items-center gap-3 px-4 py-10 text-center">
       <p className="text-[13px] leading-[19px] text-pretty break-words text-[var(--ink-secondary)] [overflow-wrap:anywhere]">{line}</p>
       <div className="flex flex-wrap justify-center gap-1.5">
-        {searched && <Button type="button" size="compact" variant="secondary" onClick={onClearQuery}>Clear search</Button>}
-        {filter && <Button type="button" size="compact" variant="secondary" onClick={onClearFilter}>All channels</Button>}
-        {tab !== 'all' && <Button type="button" size="compact" variant={searched || filter ? 'ghost' : 'secondary'} onClick={() => onTab('all')}>{searched ? 'Search everyone' : 'See everyone'}</Button>}
+        {searched && <Button type="button" variant="secondary" onClick={onClearQuery}>Clear search</Button>}
+        {filter && <Button type="button" variant="secondary" onClick={onClearFilter}>All channels</Button>}
+        {tab !== 'all' && <Button type="button" variant={searched || filter ? 'ghost' : 'secondary'} onClick={() => onTab('all')}>{searched ? 'Search everyone' : 'See everyone'}</Button>}
       </div>
     </div>
   );
@@ -229,9 +229,9 @@ export function LostConversationPane({ lost, name, onOpenPerson, onEveryone, onT
       title={title}
       line={name ? `${line} ${name} has other conversations here.` : line}
     >
-      {unread && <Button type="button" variant="primary" leadingIcon={RefreshCw} onClick={onTryAgain}>Try again</Button>}
-      {name && <Button type="button" variant="primary" data-open-person onClick={onOpenPerson}>{`Open ${name}`}</Button>}
-      <Button type="button" variant="secondary" data-show-everyone onClick={onEveryone}>Show everyone</Button>
+      {unread && <Button type="button" size="default" variant="primary" leadingIcon={RefreshCw} onClick={onTryAgain}>Try again</Button>}
+      {name && <Button type="button" size="default" variant="primary" data-open-person onClick={onOpenPerson}>{`Open ${name}`}</Button>}
+      <Button type="button" size="default" variant="secondary" data-show-everyone onClick={onEveryone}>Show everyone</Button>
     </State>
   );
 }

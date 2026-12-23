@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
-import { MenuItem } from '@/components/ui/menu-item';
+import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { leftReply } from '@/lib/comms-begun-replies';
 import { readReplyLock } from '@/lib/comms-reply-lock';
 import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
@@ -10,6 +8,7 @@ import { readDraftText, readReply } from '@/lib/comms-typed';
 import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame } from './ComposerFrame';
+import { Button, Menu, MenuItem, useFingers } from './controls';
 import { DraftComposer } from './DraftComposer';
 import { LeftReplyNotice } from './LeftReplyNotice';
 import { ReplyComposer } from './ReplyComposer';
@@ -95,6 +94,7 @@ export function Composer({
   const [, setDropped] = useState(0);
   const left = leftReply(thread, choices);
 
+  const fingers = useFingers();
   const name = shortName(person);
   const accountOf = useCallback(
     (itemId: string) => person.conversations.find((conversation) => conversation.itemId === itemId)?.account ?? null,
@@ -111,21 +111,21 @@ export function Composer({
   };
   const shortLabel = choice?.kind === 'draft' && drafts.length > 1 ? `Draft ${drafts.indexOf(choice) + 1} of ${drafts.length}` : 'Other ways';
   const menu: ReactNode = choices.length > 1 && choice ? (
-    <DropdownMenu size="compact">
+    <Menu>
       <DropdownTrigger
         render={
-          <Button type="button" size="compact" variant="ghost" trailingIcon={ChevronDown} data-composer-choices={choices.length} className="-my-1 -mr-1.5 shrink-0">
+          <Button type="button" variant="ghost" trailingIcon={ChevronDown} data-composer-choices={choices.length} className={fingers ? '-my-2.5 -mr-2 shrink-0' : '-my-1 -mr-1.5 shrink-0'}>
             {shortLabel}
           </Button>
         }
       />
-      <DropdownContent align="end" className="w-72 max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
+      <DropdownContent align="end" className="w-[400px] max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
         <DropdownLabel>Ways to answer</DropdownLabel>
         {choices.map((entry, i) => (
           <MenuItem key={choiceKey(entry)} index={i} label={labelOf(entry)} checked={entry === choice} onSelect={() => setHeld({ chosen: choiceKey(entry), picked: true })} />
         ))}
       </DropdownContent>
-    </DropdownMenu>
+    </Menu>
   ) : null;
 
   const then = <ThenNext next={next} on={thenNext} onChange={onThenNext} />;
