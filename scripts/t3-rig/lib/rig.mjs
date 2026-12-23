@@ -1,0 +1,695 @@
+// Two real, linked T3 servers in containers, with a Dusk next to the first. See README.md.
+import { execFile, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { T3Client } from './t3.mjs';
+
+const exec = promisify(execFile);
+const HERE = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+export const STATE = process.env.T3_RIG_HOME ?? path.join(os.homedir(), '.cache', 't3-rig');
+export const MACHINES = ['laptop', 'studio'];
+export const ROUTES = ['lan', 'tailscale', 'connect'];
+const LABELS = { laptop: 'Laptop', studio: 'Studio' };
+const HOME = '/home/dana';
+const T3_PORT = 3773;
+const TAILNET = 'example-rig.ts.net';
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export class RigError extends Error {}
+
+export async function docker(args, options = {}) {
+  try {
+    const { stdout } = await exec('docker', args, { maxBuffer: 64 * 1024 * 1024, ...options });
+    return stdout.trim();
+  } catch (error) {
+    throw new RigError(`docker ${args.slice(0, 3).join(' ')} failed: ${(error.stderr || error.message).trim().slice(-1500)}`);
+  }
+}
+
+/** Runs `task` while no other rig command on this host is in the same part. */
+async function locked(name, task) {
+  fs.mkdirSync(STATE, { recursive: true });
+  const dir = path.join(STATE, `.${name}.lock`);
+  for (let tries = 0; ; tries++) {
+    try {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'pid'), String(process.pid));
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let pid = 0;
+      try {
+        pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'));
+        process.kill(pid, 0);
+      } catch (gone) {
+        // The command that held the lock has ended without giving it back.
+        if (pid && gone.code === 'ESRCH') { fs.rmSync(dir, { recursive: true, force: true }); continue; }
+      }
+      if (tries > 6000) throw new RigError(`Another rig command has held ${dir} for ten minutes.`);
+      await sleep(100);
+    }
+  }
+  try {
+    return await task();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const freePort = (port) => new Promise((resolve) => {
+  const server = net.createServer().once('error', () => resolve(false)).once('listening', () => server.close(() => resolve(true)));
+  server.listen(port, '127.0.0.1');
+});
+
+/* ---------- T3's program ---------- */
+
+/** The folders and files named in the setting, as `{ version, file }`, newest version first. */
+export function programs(setting = process.env.T3_RIG_PROGRAM) {
+  const found = new Map();
+  for (const entry of (setting ?? '').split(path.delimiter).filter(Boolean)) {
+    const files = fs.existsSync(entry) && fs.statSync(entry).isDirectory()
+      ? [path.join(entry, 't3'), ...fs.readdirSync(entry).map((name) => path.join(entry, name, 't3'))]
+      : [entry];
+    for (const file of files) {
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+      const parent = path.basename(path.dirname(path.resolve(file)));
+      const version = /^\d+\.\d+\.\d+/.test(parent) ? parent : `file-${createHash('sha256').update(path.resolve(file)).digest('hex').slice(0, 8)}`;
+      if (!found.has(version)) found.set(version, { version, file: path.resolve(file) });
+    }
+  }
+  const key = (v) => v.split(/[.-]/).map((part) => (/^\d+$/.test(part) ? part.padStart(12, '0') : part)).join('.');
+  return [...found.values()].sort((a, b) => key(b.version).localeCompare(key(a.version)));
+}
+
+/** The program a person asked for: a path, or the start of a version such as `0.1.17`. */
+export function program(wanted, setting = process.env.T3_RIG_PROGRAM) {
+  if (wanted && wanted.includes('/')) {
+    const [one] = programs(wanted);
+    if (!one) throw new RigError(`No T3 program at ${wanted}.`);
+    return one;
+  }
+  const known = programs(setting);
+  if (!known.length) {
+    throw new RigError('No T3 program. Set T3_RIG_PROGRAM to T3\'s program file for Linux, or to a folder of versions such as ~/.t3/runtime/versions.');
+  }
+  const match = wanted ? known.find((one) => one.version === wanted) ?? known.find((one) => one.version.startsWith(wanted)) : known[0];
+  if (!match) throw new RigError(`No T3 ${wanted}. This host has ${known.map((one) => one.version).join(' and ')}.`);
+  return match;
+}
+
+/* ---------- One rig ---------- */
+
+export class Rig {
+  constructor(name) {
+    if (!/^[a-z0-9][a-z0-9-]{0,24}$/.test(name ?? '')) {
+      throw new RigError('Name your rig with --rig <name> or T3_RIG=<name>: small letters, digits and dashes.');
+    }
+    this.name = name;
+    this.dir = path.join(STATE, 'rigs', name);
+    this.file = path.join(this.dir, 'rig.json');
+    this.clients = new Map();
+  }
+
+  static names() {
+    try {
+      return fs.readdirSync(path.join(STATE, 'rigs')).filter((name) => fs.existsSync(path.join(STATE, 'rigs', name, 'rig.json')));
+    } catch {
+      return [];
+    }
+  }
+
+  get info() {
+    try {
+      return this.cached ??= JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    } catch {
+      throw new RigError(`There is no rig named ${this.name}. Start one with: up --rig ${this.name}`);
+    }
+  }
+
+  save(changes) {
+    this.cached = { ...(fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {}), ...changes };
+    fs.mkdirSync(this.dir, { recursive: true });
+    fs.writeFileSync(`${this.file}.new`, JSON.stringify(this.cached, null, 2));
+    fs.renameSync(`${this.file}.new`, this.file);
+  }
+
+  container(machine) { return `t3rig-${this.name}-${machine}`; }
+  network(which) { return `t3rig-${this.name}-${which}`; }
+  home(machine) { return path.join(this.dir, machine, 'home'); }
+  agentDir(machine) { return path.join(this.dir, machine, 'agent'); }
+
+  /** Where a machine is reached, by route. Each rig has networks of its own, picked by its number. */
+  address(machine, route) {
+    const { slot } = this.info;
+    const last = machine === 'laptop' ? 11 : 12;
+    if (route === 'lan') return { ip: `10.213.${slot}.${last}`, host: `10.213.${slot}.${last}`, url: `http://10.213.${slot}.${last}:${T3_PORT}` };
+    if (route === 'tailscale') return { ip: `100.97.${slot}.${last}`, host: `${machine}.${TAILNET}`, url: `https://${machine}.${TAILNET}` };
+    // A public address, as T3 Connect's are. It exists only on this rig's own closed network.
+    const id = createHash('sha256').update(`${this.name}/${machine}`).digest('hex').slice(0, 32);
+    return { ip: `29.213.${slot}.${last}`, host: `prod-${id}.t3coderelay.com`, url: `https://prod-${id}.t3coderelay.com` };
+  }
+
+  door(machine) { return `198.18.${this.info.slot}.${machine === 'laptop' ? 11 : 139}`; }
+  subnet(which) {
+    const { slot } = this.info;
+    return {
+      lan: `10.213.${slot}.0/24`, tailscale: `100.97.${slot}.0/24`, connect: `29.213.${slot}.0/24`,
+      'door-laptop': `198.18.${slot}.0/25`, 'door-studio': `198.18.${slot}.128/25`,
+    }[which];
+  }
+
+  /** The host's own address of a machine's T3, for tools and tests. */
+  t3Url(machine) { return `http://127.0.0.1:${this.info.ports[machine]}`; }
+  get duskUrl() { return `http://127.0.0.1:${this.info.ports.dusk}`; }
+
+  /* ---------- Start ---------- */
+
+  async up({ laptopT3, studioT3, dusk, reader = true, insecureLan = false, say = () => undefined } = {}) {
+    const wanted = { laptop: program(laptopT3), studio: program(studioT3) };
+    const image = await ensureImage(say);
+    await locked('slots', async () => {
+      if (fs.existsSync(this.file)) return;
+      const taken = new Set(Rig.names().map((name) => new Rig(name).info.slot));
+      const subnets = await docker(['network', 'ls', '-q']).then((ids) => (ids
+        ? docker(['network', 'inspect', ...ids.split('\n'), '--format', '{{range .IPAM.Config}}{{.Subnet}} {{end}}']) : ''));
+      for (let slot = 1; slot < 250; slot++) {
+        if (taken.has(slot) || subnets.includes(`10.213.${slot}.`) || subnets.includes(`198.18.${slot}.`)) continue;
+        const ports = { dusk: 28000 + slot * 10, laptop: 28001 + slot * 10, studio: 28002 + slot * 10 };
+        if (!(await Promise.all(Object.values(ports).map(freePort))).every(Boolean)) continue;
+        this.save({ name: this.name, slot, ports, createdAt: new Date().toISOString() });
+        return;
+      }
+      throw new RigError('This host has no room for another rig. Stop one with: down --rig <name>');
+    });
+    this.save({
+      image, t3: { laptop: wanted.laptop, studio: wanted.studio }, reader: reader ? historyReader() : null, insecureLan,
+      cut: { laptop: [], studio: [] }, stopped: false,
+    });
+
+    say(`Rig ${this.name}: T3 ${wanted.laptop.version} on Laptop, ${wanted.studio.version} on Studio`);
+    await this.#certificates();
+    for (const which of [...ROUTES, 'door-laptop', 'door-studio']) await this.#network(which);
+    for (const machine of MACHINES) this.#prepareHome(machine);
+    if (dusk) await this.installDusk(dusk, say);
+    for (const machine of MACHINES) await this.#createMachine(machine);
+    await this.#createDoor();
+    await Promise.all(MACHINES.map((machine) => this.startT3(machine)));
+    for (const machine of MACHINES) await this.#name(machine);
+    await this.link(say);
+    if (dusk) await this.startDusk();
+  }
+
+  async #network(which) {
+    const name = this.network(which);
+    if (await docker(['network', 'ls', '-q', '--filter', `name=^${name}$`])) return;
+    await docker(['network', 'create', '--internal', '--label', `dusk.t3rig=${this.name}`, '--subnet', this.subnet(which), name]);
+  }
+
+  #prepareHome(machine) {
+    const home = this.home(machine);
+    const { version } = this.info.t3[machine];
+    const versions = path.join(home, '.t3', 'runtime', 'versions', version);
+    for (const dir of [versions, path.join(home, '.t3', 'userdata'), path.join(home, '.local', 'bin'), path.join(home, 'dusk', 'data'), this.agentDir(machine)]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const link = path.join(versions, 'node_modules');
+    if (!fs.lstatSync(link, { throwIfNoEntry: false })) fs.symlinkSync('/opt/t3-packages/node_modules', link);
+    // The command as T3's installer writes it on Linux.
+    const launcher = path.join(home, '.local', 'bin', 't3');
+    fs.writeFileSync(launcher, `#!/bin/sh\nexec '${HOME}/.t3/runtime/versions/${version}/t3' "$@"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, '.t3', 'runtime', 'launchers'), `${HOME}/.local/bin/t3\n`);
+    const settings = path.join(home, '.t3', 'userdata', 'settings.json');
+    if (!fs.existsSync(settings)) {
+      fs.writeFileSync(settings, JSON.stringify({
+        providerInstances: {
+          agent: {
+            driver: 'acpRegistry', displayName: 'Rig agent', enabled: true,
+            config: { enabled: true, source: 'local', commandPath: '/usr/local/bin/node', commandArgs: ['/rig/agent.mjs'] },
+          },
+        },
+      }, null, 2));
+    }
+    if (machine === 'laptop') {
+      const config = path.join(home, '.config', 'command-inbox', 'workspaces.json');
+      const reader = `${HOME}/.local/bin/t3-history`;
+      fs.rmSync(path.join(home, '.local', 'bin', 't3-history'), { force: true });
+      if (this.info.reader) {
+        fs.writeFileSync(path.join(home, '.local', 'bin', 't3-history'),
+          `#!/bin/sh\nPYTHONPATH=/opt/t3-history exec /usr/bin/python3 -m wattson_rulebook.t3history "$@"\n`, { mode: 0o755 });
+      }
+      // Dusk's own settings file names the reader. The rest of the file is the person's to change.
+      const current = fs.existsSync(config) ? JSON.parse(fs.readFileSync(config, 'utf8')) : {};
+      if (this.info.reader) current.t3HistoryBin = reader;
+      else if (current.t3HistoryBin === reader) delete current.t3HistoryBin;
+      if (Object.keys(current).length) {
+        fs.mkdirSync(path.dirname(config), { recursive: true });
+        fs.writeFileSync(config, JSON.stringify(current, null, 2), { mode: 0o600 });
+      } else fs.rmSync(config, { force: true });
+    }
+  }
+
+  /** An authority of the rig's own, and one certificate for each machine's https names. */
+  async #certificates() {
+    const dir = path.join(this.dir, 'tls');
+    if (fs.existsSync(path.join(dir, 'studio', 'cert.pem'))) return;
+    for (const machine of MACHINES) {
+      fs.mkdirSync(path.join(dir, machine), { recursive: true });
+      const names = [this.address(machine, 'tailscale').host, this.address(machine, 'connect').host, `${machine}.local`, machine];
+      fs.writeFileSync(path.join(dir, `${machine}.cnf`), `subjectAltName=${names.map((name) => `DNS:${name}`).join(',')}\n`);
+    }
+    await docker(['run', '--rm', ...userArgs(await rootless()), '--network', 'none', '-v', `${dir}:/tls`, this.info.image, 'sh', '-ec', `
+      cd /tls
+      openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=T3 rig authority" -keyout ca-key.pem -out ca.pem 2>/dev/null
+      for m in ${MACHINES.join(' ')}; do
+        openssl req -newkey rsa:2048 -nodes -subj "/CN=$m" -keyout $m/key.pem -out $m.csr 2>/dev/null
+        openssl x509 -req -in $m.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 3650 -extfile $m.cnf -out $m/cert.pem 2>/dev/null
+        cp ca.pem $m/ca.pem
+      done`]);
+  }
+
+  async #createMachine(machine) {
+    const name = this.container(machine);
+    await docker(['rm', '-f', name]).catch(() => undefined);
+    const { t3, reader, ports } = this.info;
+    const hosts = MACHINES.flatMap((m) => [
+      ...['tailscale', 'connect'].map((route) => `${this.address(m, route).host}:${this.address(m, route).ip}`),
+      `${m}.local:${this.address(m, 'lan').ip}`,
+    ]);
+    const mounts = [
+      `${this.home(machine)}:${HOME}`,
+      `${t3[machine].file}:${HOME}/.t3/runtime/versions/${t3[machine].version}/t3:ro`,
+      `${path.join(HERE, 'machine')}:/rig:ro`,
+      `${path.join(this.dir, 'tls', machine)}:/rig-tls:ro`,
+      `${this.agentDir(machine)}:/rig-agent`,
+      ...(machine === 'laptop' && reader ? reader.map((file) => `${file}:/opt/t3-history/wattson_rulebook/${path.basename(file)}:ro`) : []),
+    ];
+    const other = machine === 'laptop' ? 'studio' : 'laptop';
+    const front = { t3Port: T3_PORT, doorAddress: this.door(machine), duskPort: machine === 'laptop' ? ports.dusk : null };
+    await docker([
+      'create', '--init', '--name', name, '--hostname', machine, '--label', `dusk.t3rig=${this.name}`,
+      ...userArgs(await rootless()),
+      '--network', this.network(`door-${machine}`), '--ip', this.door(machine),
+      // No name outside the rig resolves, so nothing here can call an outside service.
+      '--dns', '127.0.0.1',
+      ...hosts.flatMap((entry) => ['--add-host', entry]),
+      ...mounts.flatMap((mount) => ['-v', mount]),
+      ...Object.entries({
+        HOME, USER: 'dana', LANG: 'C.UTF-8', PATH: `${HOME}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+        T3CODE_TELEMETRY_ENABLED: 'false', RIG_FRONT: JSON.stringify(front),
+        RIG_TAILNET: JSON.stringify({
+          self: { name: machine, dns: this.address(machine, 'tailscale').host, ip: this.address(machine, 'tailscale').ip },
+          peers: [{ name: other, dns: this.address(other, 'tailscale').host, ip: this.address(other, 'tailscale').ip }],
+        }),
+      }).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
+      this.info.image, 'node', '/rig/front.mjs',
+    ]);
+    for (const route of ROUTES) await docker(['network', 'connect', '--ip', this.address(machine, route).ip, this.network(route), name]);
+    await docker(['start', name]);
+    // The rig's authority joins the system's own, where T3, git and curl look.
+    await docker(['exec', '-u', '0', name, 'sh', '-ec',
+      'cp /rig-tls/ca.pem /usr/local/share/ca-certificates/rig.crt; update-ca-certificates >/dev/null 2>&1; ln -sf /rig/tailscale.mjs /usr/local/bin/tailscale']);
+  }
+
+  async #createDoor() {
+    const name = this.container('door');
+    await docker(['rm', '-f', name]).catch(() => undefined);
+    const { ports } = this.info;
+    const passes = [
+      { listen: 1, host: this.door('laptop'), port: ports.dusk },
+      { listen: 2, host: this.door('laptop'), port: T3_PORT },
+      { listen: 3, host: this.door('studio'), port: T3_PORT },
+    ].map((pass) => ({ ...pass, listen: 9000 + pass.listen }));
+    await docker([
+      'create', '--init', '--name', name, '--label', `dusk.t3rig=${this.name}`,
+      '-p', `127.0.0.1:${ports.dusk}:9001`, '-p', `127.0.0.1:${ports.laptop}:9002`, '-p', `127.0.0.1:${ports.studio}:9003`,
+      '-v', `${path.join(HERE, 'machine', 'door.mjs')}:/rig/door.mjs:ro`, '-e', `RIG_DOOR=${JSON.stringify(passes)}`,
+      this.info.image, 'node', '/rig/door.mjs',
+    ]);
+    for (const machine of MACHINES) await docker(['network', 'connect', this.network(`door-${machine}`), name]);
+    await docker(['start', name]);
+  }
+
+  /* ---------- Programs on a machine ---------- */
+
+  exec(machine, args, options) {
+    return docker(['exec', '-w', HOME, this.container(machine), ...args], options);
+  }
+
+  /** Runs a machine's own `t3` command. */
+  t3(machine, args) {
+    return this.exec(machine, ['t3', ...args]);
+  }
+
+  async #start(machine, program, command, env = {}) {
+    const logs = `${HOME}/${program}.log`;
+    await docker(['exec', '-d', '-w', HOME, ...Object.entries(env).flatMap(([key, value]) => ['-e', `${key}=${value}`]), this.container(machine),
+      'sh', '-c', `echo $$ > /tmp/${program}.pid; exec ${command} >> ${logs} 2>&1`]);
+  }
+
+  async #stop(machine, program) {
+    await this.exec(machine, ['sh', '-c', `
+      p=$(cat /tmp/${program}.pid 2>/dev/null) || exit 0
+      kill -TERM "$p" 2>/dev/null || { rm -f /tmp/${program}.pid; exit 0; }
+      for i in $(seq 1 150); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+      kill -KILL "$p" 2>/dev/null; rm -f /tmp/${program}.pid; exit 0`]);
+  }
+
+  async running(machine, program) {
+    return (await this.exec(machine, ['sh', '-c', `p=$(cat /tmp/${program}.pid 2>/dev/null) && kill -0 "$p" 2>/dev/null && echo yes || echo no`]).catch(() => 'no')) === 'yes';
+  }
+
+  async startT3(machine) {
+    if (!(await this.running(machine, 't3'))) await this.#start(machine, 't3', `t3 serve --host 0.0.0.0 --port ${T3_PORT} ${HOME}`);
+    await this.#answers(`${this.t3Url(machine)}/.well-known/t3/environment`, 90, `T3 on ${LABELS[machine]}`, machine, 't3');
+    this.clients.get(machine)?.then((client) => client.close(), () => undefined);
+    this.clients.delete(machine);
+  }
+
+  stopT3(machine) { return this.#stop(machine, 't3'); }
+
+  async #answers(url, seconds, what, machine, program) {
+    const until = Date.now() + seconds * 1000;
+    while (Date.now() < until) {
+      try {
+        const answer = await fetch(url, { signal: AbortSignal.timeout(3000) });
+        if (answer.ok) return answer.json().catch(() => null);
+      } catch {
+        // Not yet.
+      }
+      if (!(await this.running(machine, program))) break;
+      await sleep(250);
+    }
+    const log = await this.exec(machine, ['tail', '-n', '25', `${HOME}/${program}.log`]).catch(() => '');
+    throw new RigError(`${what} does not answer. The end of its log:\n${log}`);
+  }
+
+  async #name(machine) {
+    if ((await this.identity(machine)).label === LABELS[machine]) return;
+    await this.t3(machine, ['environment', 'name', LABELS[machine]]);
+  }
+
+  async identity(machine) {
+    return (await fetch(`${this.t3Url(machine)}/.well-known/t3/environment`, { signal: AbortSignal.timeout(5000) })).json();
+  }
+
+  /** The rig's own session with a machine's T3, made with T3's command. It is not Dusk's. */
+  client(machine) {
+    let client = this.clients.get(machine);
+    if (!client) {
+      client = (async () => {
+        const token = await this.t3(machine, ['auth', 'session', 'issue', '--token-only', '--ttl', '30d', '--label', 'Rig']);
+        return new T3Client(this.t3Url(machine), token).connect();
+      })();
+      this.clients.set(machine, client);
+    }
+    return client;
+  }
+
+  close() {
+    for (const client of this.clients.values()) client.then((one) => one.close(), () => undefined);
+    this.clients.clear();
+  }
+
+  /** Links Laptop to Studio with a code from Studio, the way a person links two machines in T3. */
+  async link(say = () => undefined) {
+    const list = JSON.parse(await this.t3('laptop', ['environment', 'list', '--json']));
+    const links = Array.isArray(list) ? list : list.environments ?? list.links ?? [];
+    const { environmentId } = await this.identity('studio');
+    if (links.some((link) => link.environmentId === environmentId)) return;
+    const { credential } = JSON.parse(await this.t3('studio', ['auth', 'pairing', 'create', '--ttl', '5m', '--label', 'Laptop', '--json']));
+    // T3 refuses a plain http address here, so the link carries the two https ones.
+    const urls = ['tailscale', 'connect'].map((route) => this.address('studio', route).url);
+    say(await this.t3('laptop', ['environment', 'link', urls[0], ...urls.slice(1).flatMap((url) => ['--url', url]), '--pairing-code', credential, '--access', 'full-access']));
+  }
+
+  /* ---------- Dusk ---------- */
+
+  async installDusk(source, say = () => undefined) {
+    const { folder, label } = await duskBuild(source, say);
+    const target = path.join(this.home('laptop'), 'dusk');
+    fs.mkdirSync(target, { recursive: true });
+    for (const name of fs.readdirSync(target)) if (name !== 'data') fs.rmSync(path.join(target, name), { recursive: true, force: true });
+    const copy = (from, to, hard) => exec('cp', ['-a', ...(hard ? ['-l'] : []), from, to]).catch((error) => {
+      if (!hard) throw error;
+      fs.rmSync(to, { recursive: true, force: true });
+      return exec('cp', ['-a', from, to]);
+    });
+    fs.copyFileSync(path.join(folder, 'package.json'), path.join(target, 'package.json'));
+    await copy(path.join(folder, 'node_modules'), path.join(target, 'node_modules'), true);
+    for (const part of ['server', 'web', ...fs.readdirSync(path.join(folder, 'packages')).map((name) => `packages/${name}`)]) {
+      fs.mkdirSync(path.join(target, part), { recursive: true });
+      for (const piece of ['package.json', 'dist', 'node_modules']) {
+        const from = path.join(folder, part, piece);
+        if (fs.existsSync(from)) await copy(from, path.join(target, part, piece), piece === 'node_modules');
+      }
+    }
+    this.save({ dusk: label });
+  }
+
+  async startDusk() {
+    if (await this.running('laptop', 'dusk')) return;
+    await this.#start('laptop', 'dusk', 'sh -c "cd dusk && exec node server/dist/start.js"', {
+      COMMAND_INBOX_PORT: String(this.info.ports.dusk), NODE_EXTRA_CA_CERTS: '/rig-tls/ca.pem',
+      ...(this.info.insecureLan ? { COMMAND_INBOX_ALLOW_INSECURE_LAN: '1' } : {}),
+    });
+    await this.#answers(`${this.duskUrl}/api/health`, 60, 'Dusk', 'laptop', 'dusk');
+  }
+
+  stopDusk() { return this.#stop('laptop', 'dusk'); }
+
+  /** One request to Dusk's own interface, as its page makes them. */
+  async dusk(route, { method = 'GET', body, ms = 60_000 } = {}) {
+    const answer = await fetch(`${this.duskUrl}${route}`, {
+      method, signal: AbortSignal.timeout(ms),
+      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+    const text = await answer.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+    if (!answer.ok) throw Object.assign(new RigError(`Dusk answered ${answer.status} to ${method} ${route}: ${text.slice(0, 400)}`), { status: answer.status, data });
+    return data;
+  }
+
+  /** Waits until Dusk shows a machine as online. */
+  async duskOnline(machine, seconds = 60) {
+    const { environmentId } = await this.identity(machine);
+    const until = Date.now() + seconds * 1000;
+    while (Date.now() < until) {
+      const { environments } = await this.dusk('/api/environments');
+      if (environments.find((one) => one.id === environmentId)?.status === 'online') return environmentId;
+      await sleep(250);
+    }
+    throw new RigError(`Dusk did not show ${LABELS[machine]} as online within ${seconds} seconds.`);
+  }
+
+  /** Finishes Dusk's setup the way its page does: setup ends, this machine pairs, then Studio. */
+  async ready() {
+    const { state } = await this.dusk('/api/onboarding/state');
+    if (state.status !== 'completed') await this.dusk('/api/onboarding/complete', { method: 'POST', body: { expectedVersion: state.version } });
+    await this.duskOnline('laptop');
+    const { environmentId } = await this.identity('studio');
+    const { environments } = await this.dusk('/api/environments');
+    if (!environments.some((one) => one.id === environmentId)) {
+      await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+    }
+    await this.duskOnline('studio');
+  }
+
+  /* ---------- Faults ---------- */
+
+  /** Takes one address of a machine away, as when Tailscale is turned off. The others stay. */
+  async cut(machine, route) {
+    const { cut } = this.info;
+    if (cut[machine].includes(route)) return;
+    await docker(['network', 'disconnect', this.network(route), this.container(machine)]);
+    this.save({ cut: { ...cut, [machine]: [...cut[machine], route] } });
+  }
+
+  async restore(machine, route) {
+    const { cut } = this.info;
+    if (!cut[machine].includes(route)) return;
+    await docker(['network', 'connect', '--ip', this.address(machine, route).ip, this.network(route), this.container(machine)]);
+    this.save({ cut: { ...cut, [machine]: cut[machine].filter((one) => one !== route) } });
+  }
+
+  async down({ keep = false } = {}) {
+    this.close();
+    for (const name of [...MACHINES, 'door']) await docker(['rm', '-f', this.container(name)]).catch(() => undefined);
+    for (const which of [...ROUTES, 'door-laptop', 'door-studio']) await docker(['network', 'rm', this.network(which)]).catch(() => undefined);
+    if (keep) this.save({ stopped: true });
+    else fs.rmSync(this.dir, { recursive: true, force: true });
+    this.cached = undefined;
+  }
+
+  /* ---------- Threads ---------- */
+
+  /** Writes what the agent will do on this thread's next turn, or on the turn that starts with `prompt`. */
+  script(machine, threadId, steps, prompt) {
+    const dir = path.join(this.agentDir(machine), ...(threadId ? ['threads', encodeURIComponent(threadId)] : ['prompts']));
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${Date.now()}-${randomUUID()}`);
+    fs.writeFileSync(file, JSON.stringify({ prompt, steps }));
+    fs.renameSync(file, `${file}.json`);
+  }
+
+  /** Adds a git repository on the machine as a project, once. Returns its ID. */
+  async project(machine, title) {
+    const client = await this.client(machine);
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const root = `${HOME}/code/${slug}`;
+    const find = async () => (await client.threads()).projects.find((one) => one.workspaceRoot === root);
+    const known = await find();
+    if (known) return known.id;
+    await this.exec(machine, ['sh', '-ec', `
+      mkdir -p ${root}; cd ${root}; [ -d .git ] || {
+        git init -q -b main .; git config user.name Dana; git config user.email dana@example.test
+        echo "# ${title}" > README.md; git add README.md; git commit -q -m "Start ${title}"
+        git remote add origin git@github.com:example-northwind/${slug}.git; }`]);
+    await this.t3(machine, ['project', 'add', root, '--title', title]);
+    for (let i = 0; i < 40; i++) {
+      const added = await find();
+      if (added) return added.id;
+      await sleep(100);
+    }
+    throw new RigError(`T3 did not add the project ${title}.`);
+  }
+
+  /**
+   * Starts a thread with a first message and lets the agent play `steps`. A person's thread is made
+   * the way T3's own page makes one. An agent's comes from T3's command, as T3 takes every thread
+   * made through its page's interface for a person's.
+   */
+  async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', approvals = false, wait = true }) {
+    const client = await this.client(machine);
+    const projectId = await this.project(machine, project);
+    if (by !== 'user') {
+      if (steps) this.script(machine, null, steps, text);
+      const started = JSON.parse(await this.t3(machine, ['thread', 'start', projectId, text, '--title', title, '--provider', 'agent', '--model', 'default', '--json']));
+      if (wait) await this.settled(machine, started.threadId);
+      return started.threadId;
+    }
+    const threadId = randomUUID();
+    await client.command({
+      type: 'thread.create', threadId, projectId, title, createdBy: 'user', creationSource: 'web',
+      modelSelection: { instanceId: 'agent', model: 'default' }, runtimeMode: approvals ? 'approval-required' : 'full-access',
+      interactionMode: 'default', branch: null, worktreePath: null,
+    });
+    if (steps) this.script(machine, threadId, steps);
+    await this.message(machine, threadId, text, { wait });
+    return threadId;
+  }
+
+  /** Sends a message to a thread, from a person or from another agent, and waits for the answer. */
+  async message(machine, threadId, text, { by = 'user', steps, wait = true } = {}) {
+    const client = await this.client(machine);
+    if (steps) this.script(machine, threadId, steps);
+    const before = wait ? (await client.thread(threadId)).runs.length : 0;
+    if (by === 'user') {
+      await client.command({
+        type: 'message.dispatch', threadId, messageId: randomUUID(), text, attachments: [], createdBy: 'user', creationSource: 'web',
+        dispatchMode: { type: 'start_immediately' },
+      });
+    } else await this.t3(machine, ['thread', 'send', threadId, text]);
+    if (wait) await this.settled(machine, threadId, before);
+  }
+
+  /** Waits until the turn after the first `before` turns has ended, or waits on a person. */
+  async settled(machine, threadId, before = 0, seconds = 60) {
+    const client = await this.client(machine);
+    const until = Date.now() + seconds * 1000;
+    while (Date.now() < until) {
+      const now = await client.thread(threadId);
+      const last = now.runs.at(-1);
+      if (now.runs.length > before && (now.runtimeRequests.some((one) => one.status === 'pending') ||
+        !['queued', 'preparing', 'starting', 'running', 'waiting'].includes(last.status))) return now;
+      await sleep(150);
+    }
+    throw new RigError(`The turn in ${threadId} on ${LABELS[machine]} did not end within ${seconds} seconds.`);
+  }
+
+  /** Posts a message from the agent of an existing thread. Another agent's message starts the turn. */
+  async say(machine, threadId, text, { by = 'agent', prompt = 'Where does this stand?' } = {}) {
+    await this.message(machine, threadId, prompt, { by, steps: [{ say: text }] });
+  }
+
+  async find(machine, wanted) {
+    const { threads, archivedThreads = [] } = await (await this.client(machine)).threads();
+    const all = [...threads, ...archivedThreads];
+    const hits = all.filter((one) => one.id === wanted || one.title.toLowerCase() === wanted.toLowerCase());
+    const near = hits.length ? hits : all.filter((one) => one.id.startsWith(wanted) || one.title.toLowerCase().includes(wanted.toLowerCase()));
+    if (near.length !== 1) throw new RigError(near.length ? `"${wanted}" fits ${near.length} threads on ${LABELS[machine]}. Use the full title or the ID.` : `No thread "${wanted}" on ${LABELS[machine]}.`);
+    return near[0];
+  }
+}
+
+/* ---------- Pieces from the host ---------- */
+
+let rootlessDocker;
+/** In rootless Docker the container's root is the person who runs it, so files stay theirs. */
+const rootless = async () => (rootlessDocker ??= (await docker(['info', '--format', '{{.SecurityOptions}}'])).includes('rootless'));
+const userArgs = (isRootless) => (isRootless ? [] : ['--user', `${process.getuid()}:${process.getgid()}`]);
+
+/** The image, named by what goes into it, built the first time it is needed. */
+async function ensureImage(say) {
+  const hash = createHash('sha256');
+  for (const file of ['Dockerfile', 'machine/node-pty/index.js', 'machine/node-pty/package.json']) hash.update(fs.readFileSync(path.join(HERE, file)));
+  const base = process.env.T3_RIG_BASE ?? '';
+  const tag = `dusk-t3-rig:${hash.update(base).digest('hex').slice(0, 12)}`;
+  return locked('image', async () => {
+    if (await docker(['images', '-q', tag])) return tag;
+    say('Building the image. This happens once and needs the internet for a few minutes.');
+    await docker(['build', '-t', tag, ...(base ? ['--build-arg', `BASE=${base}`] : []), HERE], { timeout: 60 * 60_000 });
+    return tag;
+  });
+}
+
+/** The files of the kit's history reader, or null on a host that has none. */
+export function historyReader(folder = process.env.T3_RIG_HISTORY ?? path.join(os.homedir(), '.config', 'wattson-t3', 'global', 'hooks')) {
+  const files = ['__init__.py', 't3history.py', 't3state.py'].map((name) => path.join(folder, 'wattson_rulebook', name));
+  return files.every((file) => fs.existsSync(file)) ? files : null;
+}
+
+const run = (command, args, cwd) => new Promise((resolve, reject) => {
+  const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (chunk) => { out += chunk; });
+  child.stderr.on('data', (chunk) => { out += chunk; });
+  child.on('error', reject);
+  child.on('close', (code) => (code === 0 ? resolve(out) : reject(new RigError(`${command} ${args.join(' ')} failed:\n${out.slice(-3000)}`))));
+});
+
+/** A built Dusk: a folder a person built, or a commit built once and kept. */
+export async function duskBuild(source, say = () => undefined) {
+  if (fs.existsSync(source) && fs.statSync(source).isDirectory()) {
+    const folder = path.resolve(source);
+    if (!fs.existsSync(path.join(folder, 'server', 'dist', 'start.js')) || !fs.existsSync(path.join(folder, 'web', 'dist', 'index.html'))) {
+      throw new RigError(`${folder} is not built. Run pnpm install and pnpm build there first, or name a commit.`);
+    }
+    const commit = await exec('git', ['-C', folder, 'describe', '--always', '--dirty', '--abbrev=9']).then((r) => r.stdout.trim(), () => 'no commit');
+    return { folder, label: `folder at ${commit}` };
+  }
+  const repo = process.env.T3_RIG_REPO ?? process.cwd();
+  const commit = await exec('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${source}^{commit}`]).then((r) => r.stdout.trim(), () => null);
+  if (!commit) throw new RigError(`${source} is neither a folder nor a commit of the repository in ${repo}.`);
+  const folder = path.join(STATE, 'builds', commit);
+  await locked(`build-${commit.slice(0, 12)}`, async () => {
+    if (fs.existsSync(path.join(folder, '.built'))) return;
+    say(`Building Dusk at ${commit.slice(0, 9)}. This happens once for each commit.`);
+    fs.rmSync(folder, { recursive: true, force: true });
+    fs.mkdirSync(folder, { recursive: true });
+    await run('sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', repo, commit, folder]);
+    await run('pnpm', ['install', '--frozen-lockfile', '--prefer-offline'], folder);
+    await run('pnpm', ['build'], folder);
+    fs.writeFileSync(path.join(folder, '.built'), commit);
+  });
+  return { folder, label: `commit ${commit.slice(0, 9)}` };
+}

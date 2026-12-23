@@ -1,0 +1,53 @@
+// What stands in front of a machine's programs, inside its container.
+//
+// T3 is reached over https on two kinds of address: Tailscale Serve and T3 Connect. Both end the
+// TLS connection themselves and pass the request on to T3 over the loopback, so this does the same,
+// with a certificate from the rig's own authority. It also lets the rig's door reach Dusk, which
+// listens on the loopback alone, as on a normal install.
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+
+const { t3Port, doorAddress, duskPort } = JSON.parse(process.env.RIG_FRONT);
+
+function pass(req, res) {
+  const upstream = http.request({
+    host: '127.0.0.1', port: t3Port, method: req.method, path: req.url,
+    headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host ?? '', 'x-forwarded-for': req.socket.remoteAddress ?? '' },
+  }, (answer) => {
+    res.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
+    answer.pipe(res);
+  });
+  // T3 is stopped or starting: the proxies in front of a real T3 answer 502 then.
+  upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+  req.pipe(upstream);
+}
+
+const front = https.createServer({ key: fs.readFileSync('/rig-tls/key.pem'), cert: fs.readFileSync('/rig-tls/cert.pem') }, pass);
+front.on('upgrade', (req, socket, head) => {
+  const upstream = net.connect(t3Port, '127.0.0.1', () => {
+    const headers = [];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) headers.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    upstream.write(`${req.method} ${req.url} HTTP/1.1\r\n${headers.join('\r\n')}\r\nX-Forwarded-Proto: https\r\n\r\n`);
+    if (head.length) upstream.write(head);
+    socket.pipe(upstream).pipe(socket);
+  });
+  const end = () => { socket.destroy(); upstream.destroy(); };
+  upstream.on('error', end);
+  socket.on('error', end);
+  upstream.on('close', end);
+  socket.on('close', end);
+});
+front.on('clientError', (_error, socket) => socket.destroy());
+front.listen(443, '0.0.0.0');
+
+if (duskPort) {
+  net.createServer((socket) => {
+    const upstream = net.connect(duskPort, '127.0.0.1');
+    socket.pipe(upstream).pipe(socket);
+    const end = () => { socket.destroy(); upstream.destroy(); };
+    socket.on('error', end).on('close', end);
+    upstream.on('error', end).on('close', end);
+  }).listen(duskPort, doorAddress);
+}
