@@ -296,9 +296,12 @@ export const SETTINGS_AUTOMATION_TAB = 'Automation & Rules';
 /** What tidying does and what to pick, in the same words in setup and in Settings. */
 export const TIDYING_ASK = `${BRAND.name} clears asks that no longer need you. Pick the plan that runs this.`;
 
-/** What tidying sends, in the same words wherever a plan is picked or offered. */
+/**
+ * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
+ * anything else needs new words here first.
+ */
 export const TIDYING_DISCLOSURE =
-  "Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run.";
+  "Tidying sends open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day, to the plan you pick, and to another of your plans when that one can't run.";
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {
