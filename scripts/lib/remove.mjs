@@ -10,11 +10,13 @@ import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseService
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, inWords, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
-import { alone, currentVersion, folderOf, places } from './versions.mjs';
+import { alone, folderOf, places } from './versions.mjs';
 
 const HOME = os.homedir();
 /** What the server keeps in `data`. */
 const KEPT = /^(command-inbox\.sqlite.*|vapid\.json|running\.json.*|connectors|uploads|tmp)$/;
+/** What the commands read, this one too. */
+const isNeeded = (name) => name.startsWith('scripts/') || ['package.json', 'packages/shared/src/brand.ts'].includes(name);
 /** What a build, dictation and macOS put next to the code. */
 const MADE = /^(node_modules|dist|\.venv|__pycache__|\.DS_Store|.*\.tsbuildinfo)$/;
 
@@ -27,7 +29,8 @@ async function codeOf(p) {
   if (isCheckout(p.root)) {
     return { came: await followedFiles(p.root).catch(likely), changed: [], stays: await onlyHere(p.root) };
   }
-  const version = currentVersion(p);
+  // The link says it also after a removal that was stopped halfway.
+  const version = fs.existsSync(p.current) && fs.readlinkSync(p.current);
   const was = await changedInArchive(p.root, version && folderOf(p, version));
   if (!was) return { came: likely(), changed: [], stays: 'nothing says which of the files came with it' };
   return { ...was, changed: was.changed.filter((name) => fs.existsSync(path.join(p.root, name))), stays: null };
@@ -86,6 +89,9 @@ async function remove(p, given) {
   // Going back to an older version was cut off, and its inbox waits under this name.
   if (!fs.existsSync(p.data) && fs.existsSync(`${p.data}.restoring`)) fs.renameSync(`${p.data}.restoring`, p.data);
   const code = await step('Looking at what is here', () => codeOf(p));
+  const folders = new Set([p.data, p.backups, ...code.came.map((name) => path.dirname(path.join(p.root, name)))]);
+  const closed = [...folders].filter((folder) => fs.existsSync(folder)).map(rightsProblem).find(Boolean);
+  if (closed) throw new Stop(closed);
   const shared = otherCopy(p.root);
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
@@ -123,16 +129,20 @@ async function remove(p, given) {
       if (!shared) settingsFolders().forEach(removeEmpty);
       for (const name of namesIn(p.data).filter((one) => KEPT.test(one))) fs.rmSync(path.join(p.data, name), { recursive: true, force: true });
       for (const name of namesIn(p.backups).filter(isCopy)) fs.rmSync(path.join(p.backups, name), { recursive: true, force: true });
-      for (const name of [p.versions, `${p.data}.restoring`, `${p.data}.restoring.part`]) fs.rmSync(name, { recursive: true, force: true });
       for (const folder of [p.data, p.backups]) removeEmpty(folder);
       removeBuilds(p.root, code.came);
+      // When something stops this halfway, the person runs it again. So what says which files came with it
+      // goes after them, and what the command itself reads goes last.
+      if (!code.stays) removeFiles(p.root, code.came.filter((name) => !isNeeded(name)));
+      for (const name of [p.versions, `${p.data}.restoring`, `${p.data}.restoring.part`]) fs.rmSync(name, { recursive: true, force: true });
       if (code.stays) return;
-      // This command goes last, so it can be run again when something stops it.
-      removeFiles(p.root, code.came.filter((name) => !name.startsWith('scripts/')));
       fs.rmSync(path.join(p.root, '.git'), { recursive: true, force: true });
       removeFiles(p.root, code.came);
       removeEmpty(p.root);
     });
+  }).catch((err) => {
+    throw err instanceof Stop ? err : new Stop(`This went wrong, so ${APP} is not removed whole:\n${tail(err.output ?? err.message)}\n` +
+      `${copy && fs.existsSync(copy) ? `What is yours is in ${copy}\n` : ''}Run it again when that is mended.`);
   });
 
   say('', `${APP} is removed.`);
@@ -159,7 +169,5 @@ await main(async () => {
   const p = places(ROOT);
   const problem = systemProblem() ?? userProblem() ?? rightsProblem(p.root);
   if (problem) throw new Stop(problem);
-  await alone(p, () => remove(p, given).catch((err) => {
-    throw err instanceof Stop ? err : new Stop(`This went wrong, so ${APP} is not removed whole:\n${tail(err.output ?? err.message)}\nRun it again when that is mended.`);
-  }));
+  await alone(p, () => remove(p, given));
 });

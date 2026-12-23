@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { settingsFolders } from './settings.mjs';
 import { run } from './shell.mjs';
-import { inPlace, readJson } from './versions.mjs';
+import { fill, inPlace, readJson } from './versions.mjs';
 
 const KEPT = 3;
 
@@ -51,12 +51,14 @@ export async function keepCopy(p, name, into = p.backups) {
   const making = `${folder}.part`;
   fs.mkdirSync(into, { recursive: true, mode: 0o700 });
   fs.mkdirSync(making, { mode: 0o700 });
-  fs.mkdirSync(path.join(making, 'data'), { mode: 0o700 });
-  if (fs.existsSync(p.data)) await copyInside(p.data, path.join(making, 'data'));
-  fs.rmSync(path.join(making, 'data', 'running.json'), { force: true });
-  for (const from of settings()) await run('cp', ['-RPp', from, path.join(making, `settings-${path.basename(from)}`)]);
-  sign(p, making);
-  await toDisk();
+  await fill([making], async () => {
+    fs.mkdirSync(path.join(making, 'data'), { mode: 0o700 });
+    if (fs.existsSync(p.data)) await copyInside(p.data, path.join(making, 'data'));
+    fs.rmSync(path.join(making, 'data', 'running.json'), { force: true });
+    for (const from of settings()) await run('cp', ['-RPp', from, path.join(making, `settings-${path.basename(from)}`)]);
+    sign(p, making);
+    await toDisk();
+  });
   fs.renameSync(making, folder);
   return folder;
 }
@@ -70,8 +72,10 @@ export async function putBack(p, copy, reason) {
   const waiting = `${p.data}.restoring`;
   for (const old of [`${waiting}.part`, waiting]) fs.rmSync(old, { recursive: true, force: true });
   fs.mkdirSync(`${waiting}.part`, { mode: 0o700 });
-  if (copy) await copyInside(path.resolve(p.backups, copy, 'data'), `${waiting}.part`);
-  await toDisk();
+  await fill([`${waiting}.part`], async () => {
+    if (copy) await copyInside(path.resolve(p.backups, copy, 'data'), `${waiting}.part`);
+    await toDisk();
+  });
   fs.renameSync(`${waiting}.part`, waiting);
   const newer = path.join(p.backups, nameCopy(p, reason));
   fs.mkdirSync(newer, { recursive: true, mode: 0o700 });

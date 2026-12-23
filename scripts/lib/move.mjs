@@ -4,10 +4,10 @@ import path from 'node:path';
 import { sizeOf } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
-import { closedFolder, howItRuns, keepRunning, lastWords, quit, refuseServiceByHand, servicesOf, waitUntilItAnswers } from './running.mjs';
+import { canStart, closedFolder, howItRuns, keepRunning, lastWords, quit, refuseServiceByHand, servicesOf, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
-import { alone, inPlace, places, refuseHalfAnUpdate } from './versions.mjs';
+import { alone, fill, inPlace, places, refuseHalfAnUpdate } from './versions.mjs';
 
 /** What the command ends with when the copy does not run in its old place either. */
 const DOWN = 3;
@@ -45,14 +45,11 @@ async function bring(from, to) {
   } catch (err) {
     if (err.code !== 'EXDEV') throw err;
   }
-  try {
+  await fill([to], async () => {
     await run('cp', ['-RPp', from, to]);
     await run('sync', []);
-    return true;
-  } catch (err) {
-    fs.rmSync(to, { recursive: true, force: true });
-    throw err;
-  }
+  });
+  return true;
 }
 
 /** Moves it and starts it from there. When it does not answer, everything goes back to the old place. */
@@ -78,8 +75,9 @@ async function takeAway(p, to, runner, service) {
       isThere = false;
       return service && begin(p);
     }).catch(() => null);
-    const down = service && !at ? `\n${APP} does not run now. To start it, run in that folder: sh scripts/install.sh` : '';
-    throw new Stop(`\nThat did not work. ${APP} is in ${isThere ? to : `${p.root}, as before`}. The last lines were:\n${words}${down}`, down ? DOWN : 1);
+    const isDown = service ? !at : runner && !canStart(runner);
+    const down = isDown ? `\n${APP} does not run now. To start it, run in that folder: sh scripts/${service ? 'install' : 'start'}.sh` : '';
+    throw new Stop(`\nThat did not work. ${APP} is in ${isThere ? to : `${p.root}, as before`}. The last lines were:\n${words}${down}`, isDown ? DOWN : 1);
   }
 }
 
@@ -109,12 +107,15 @@ async function move(p, named, given) {
   const { at, isCopy } = await toTheEnd(() => takeAway(p, to, runner, service));
   fs.rmSync(places(to).lock, { force: true });
   say('', `${APP} is in ${to} now${at ? ` and runs at ${at.url}` : ''}.`);
+  // The other work folders of a checkout know only its old place.
+  if (fs.existsSync(path.join(to, '.git', 'worktrees'))) {
+    await run('git', ['-C', to, 'worktree', 'repair'])
+      .catch((err) => say(`Its other work folders do not know the new place yet, because git said:\n${tail(err.output ?? err.message, 3)}`));
+  }
   try {
-    // The other work folders of a checkout know only its old place.
-    if (fs.existsSync(path.join(to, '.git', 'worktrees'))) await run('git', ['-C', to, 'worktree', 'repair']);
     if (isCopy) fs.rmSync(p.root, { recursive: true, force: true });
   } catch (err) {
-    say(`One thing is left for you to look at: ${tail(err.output ?? err.message, 3).trim()}`);
+    say(`The old folder could not be deleted whole, and may still hold your inbox. Delete it yourself: ${p.root}\n${tail(err.message)}`);
   }
   say('To go on in this terminal, run:', `  cd "${to}"${at ? '' : ' && sh scripts/start.sh'}`);
 }

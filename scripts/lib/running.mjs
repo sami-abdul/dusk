@@ -50,6 +50,16 @@ function workingFolder(text) {
   return folder && fs.existsSync(folder) ? fs.realpathSync(folder) : null;
 }
 
+/**
+ * The folders that a login service may start a copy from: the one it works in, and what its command has
+ * before the program. A folder can have spaces in its name, so each place where one may begin counts.
+ */
+function foldersOf(text) {
+  const named = [...text.matchAll(/([^"<>\n]*?)\/(?:server\/dist\/|scripts\/start)/g)]
+    .flatMap(([, before]) => [...before.matchAll(/(?<![^\s='])\//g)].map(({ index }) => before.slice(index)));
+  return [workingFolder(text), ...named.filter((folder) => fs.existsSync(folder)).map((folder) => fs.realpathSync(folder))];
+}
+
 /** Every login service of this person, with the text of its file. */
 function allServices() {
   const folder = serviceFolder();
@@ -70,14 +80,13 @@ function allServices() {
  * made, and the others were made by hand. A backup of the inbox only names the folder.
  */
 export function servicesOf(root) {
-  const starts = ({ text }) => [`${root}/server/dist/`, `${root}/scripts/start`].some((program) => text.includes(program)) || workingFolder(text) === root;
-  return allServices().filter(starts).map(({ name, file, text }) => ({ kind: MAC ? 'launchd' : 'systemd', name, file, ours: text.includes(MARK) }));
+  return allServices().filter(({ text }) => foldersOf(text).includes(root)).map(({ name, file, text }) => ({ kind: MAC ? 'launchd' : 'systemd', name, file, ours: text.includes(MARK) }));
 }
 
 /** Another folder that a login service starts a copy from, whatever that service is called, or null. */
 export function otherCopy(root) {
   const isCopy = (folder) => folder && folder !== root && fs.existsSync(path.join(folder, 'packages', 'shared', 'src', 'brand.ts'));
-  return allServices().flatMap(({ text }) => [workingFolder(text), /(\/[^"<>\n]*?)\/server\/dist\/(?:start|index)\.js/.exec(text)?.[1]]).find(isCopy) ?? null;
+  return allServices().flatMap(({ text }) => foldersOf(text)).find(isCopy) ?? null;
 }
 
 /** Ends a command that takes the folder away from a login service which someone made by hand. */

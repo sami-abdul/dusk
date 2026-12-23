@@ -37,6 +37,16 @@ export function writeWhole(file, text, mode = 0o644) {
   fs.renameSync(`${file}.new`, file);
 }
 
+/** Fills new folders, whole or not at all: when the work fails, they are deleted again. */
+export async function fill(folders, work) {
+  try {
+    await work();
+  } catch (err) {
+    for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true });
+    throw err;
+  }
+}
+
 export function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));

@@ -100,7 +100,7 @@ export function options(known, help, most = 0) {
     if (kind === undefined && arg.startsWith('-')) throw new Stop(`There is no option ${arg}.\n\n${help}`, 2);
     if (kind === undefined && given.rest.length === most) throw new Stop(`This is one word too many: ${arg}\n\n${help}`, 2);
     if (kind === undefined) given.rest.push(arg);
-    else if (kind === 'value' && !args.length) throw new Stop(`${arg} needs a value.\n\n${help}`, 2);
+    else if (kind === 'value' && !args[0]) throw new Stop(`${arg} needs a value.\n\n${help}`, 2);
     else given[arg.slice(2)] = kind === 'value' ? args.shift() : true;
   }
   return given;

@@ -12,7 +12,7 @@ import { address, savePort } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
-import { alone, buildOf, currentVersion, folderOf, places, pointTo, readState, refuseHalfAnUpdate, removeOthers, writeState } from './versions.mjs';
+import { alone, buildOf, currentVersion, folderOf, inPlace, places, pointTo, readState, refuseHalfAnUpdate, removeOthers, writeState } from './versions.mjs';
 
 function folderProblem() {
   const inside = closedFolder(ROOT);
@@ -47,8 +47,9 @@ const endsAtLogout = () => !MAC && !fs.existsSync(path.join('/var/lib/systemd/li
 
 async function install(p, given) {
   const running = await howItRuns(p);
-  // A login service whose program ends after each start is what this is there to mend.
-  if (running && (running.kind === 'terminal' || await answers(running.url ?? urlOf(address())))) {
+  // A login service whose program ends after each start is what this is there to mend. The address in the
+  // settings can be that of another copy, so there only the build that is in place here counts.
+  if (running && (running.kind === 'terminal' || await (running.url ? answers(running.url) : answers(urlOf(address()), inPlace(p)?.id)))) {
     return say(`${APP} is already installed here and runs${running.url ? ` at ${running.url}` : ''}.`,
       'Bring it to the newest version with: sh scripts/update.sh',
       ...(running.kind === 'terminal' && (await canServe()) ? ['To start it at every login, stop it with Ctrl+C in its terminal and run this again.'] : []));
@@ -79,11 +80,11 @@ async function install(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
 
   const folder = await makeVersion(p, next);
-  if (running) await stop(p, running);
-  const { url, problem, t3 } = await tryVersion(p, folder, { port }).catch(async (err) => {
-    if (running) await start(p, running).catch(() => {});
-    throw err;
-  });
+  const tryIt = () => tryVersion(p, folder, { port });
+  const { url, problem, t3 } = !running ? await tryIt() : await toTheEnd(() => stop(p, running).then(tryIt).catch(async (err) => {
+    await start(p, running).catch(() => {});
+    throw err instanceof Stop ? err : new Stop(`${APP} could not be stopped, and nothing was changed. The last lines were:\n${tail(err.output ?? err.message)}`);
+  }));
   const at = await toTheEnd(async () => {
     if (port) savePort(where.port);
     const before = currentVersion(p);

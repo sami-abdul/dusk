@@ -2,8 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe } from './code.mjs';
-import { holdsInbox, putBack, usedBy } from './copies.mjs';
-import { placeProblem } from './make.mjs';
+import { holdsInbox, putBack, sizeOf, usedBy } from './copies.mjs';
+import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
 import { canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { settingsIn, takeSettings } from './settings.mjs';
@@ -64,6 +64,9 @@ async function startOver(p, given) {
     throw new Stop(`That inbox was last used by ${APP} ${describe(used)}, which is newer than the version here${now.time ? `, ${describe(now)}` : ''}. ` +
       'Nothing was changed. Bring this one up to date first: sh scripts/update.sh');
   }
+  // The inbox from before only gets another name, so an empty one needs no room.
+  const full = copy && roomProblem(p.root, sizeOf(path.join(copy, 'data')));
+  if (full) throw new Stop(full);
   const runner = await howItRuns(p);
   say(copy ? `This gives ${APP} in ${p.root} the inbox of\n  ${copy}` : `This gives ${APP} in ${p.root} an empty inbox.`, '',
     `The inbox it has now goes to backups/ and stays there.${runner ? ` ${APP} stops for a few seconds.` : ''}`,
@@ -80,7 +83,7 @@ async function startOver(p, given) {
 await main(async () => {
   const given = options({ '--yes': 'flag', '--with': 'value' }, helpOf('start-over.sh'));
   const p = places(ROOT);
-  const problem = systemProblem() ?? userProblem() ?? placeProblem(p, true);
+  const problem = systemProblem() ?? userProblem() ?? rightsProblem(p.root);
   if (problem) throw new Stop(problem);
   await alone(p, async () => {
     // Notes to a terminal from a command that was cut off would count as said now.

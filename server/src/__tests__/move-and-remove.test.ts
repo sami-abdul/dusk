@@ -35,6 +35,7 @@ describe('Starting over', () => {
     expect(asked).toMatchObject({ code: 2, out: expect.stringContaining('Nothing was changed. Run it again with --yes to go on.') });
     // A word that is no option could be the name of a copy, and must not empty the inbox.
     expect((await product.run(folder, 'start-over', 'my-copy', '--yes')).code).toBe(2);
+    expect((await product.run(folder, 'start-over', '--with', '', '--yes')).code).toBe(2);
     expect(product.used(folder)).toEqual([1]);
 
     const emptied = await product.works(folder, 'start-over', '--yes');
@@ -88,8 +89,13 @@ describe('Starting over', () => {
     // The way back when the copy a person names does not start either.
     fs.cpSync(path.join(folder, 'data'), path.join(product.home, 'broken/data'), { recursive: true });
 
+    // An inbox that this disk could not hold twice.
+    fs.truncateSync(inbox, 1e13);
     expect(await product.works(folder, 'start-over', '--yes')).toContain('Small has an empty inbox now. Open');
     expect(product.used(folder)).toEqual([1]);
+    const large = copies(folder)[0]!;
+    expect(await product.run(folder, 'start-over', '--with', large, '--yes')).toMatchObject({ code: 1, out: expect.stringMatching(/^The disk is almost full: .* Make room, then run this again\.\n$/) });
+    fs.rmSync(path.join(folder, 'backups', large), { recursive: true });
     const failed = await product.run(folder, 'start-over', '--with', '../broken', '--yes');
     expect(failed).toMatchObject({ code: 1, out: expect.stringMatching(/That did not work, and your inbox is as it was\.[^]*file is not a database/) });
     expect(failed.out).not.toContain('does not run now');
@@ -187,11 +193,17 @@ describe('Moving', () => {
     await product.works(folder, 'install', '--yes');
     const terminal = product.open(folder, 'start');
     await terminal.says('version 1 is up');
+    const failed = await product.run(folder, 'move', `../${'long'.repeat(100)}`, '--yes');
+    expect(failed).toMatchObject({ code: 3, out: expect.stringMatching(/That did not work\. Small is in .*, as before\.[^]*Small does not run now\. To start it, run in that folder: sh scripts\/start\.sh\n$/) });
+    expect(await terminal.ended).toBe(0);
+
+    const again = product.open(folder, 'start');
+    await again.says('version 1 is up');
     const to = path.join(product.home, 'new place');
     expect(await product.works(folder, 'move', to, '--yes')).toContain(`  cd "${to}" && sh scripts/start.sh\n`);
-    expect(await terminal.ended).toBe(0);
+    expect(await again.ended).toBe(0);
     await product.open(to, 'start').says('version 1 is up');
-    expect(product.used(to)).toEqual([1, 1]);
+    expect(product.used(to)).toEqual([1, 1, 1]);
   });
 });
 
@@ -209,6 +221,7 @@ describe('Removing', () => {
       fs.writeFileSync(path.join(folder, name), 'mine');
     }
     const settings = read(product.home, SETTINGS);
+    fs.writeFileSync(path.join(product.home, '.config/command-inbox/linear.env'), 'LINEAR_API_KEY=made-up\n');
     const older = copies(folder);
 
     expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining('Nothing was changed. Run it again with --yes to go on.') });
@@ -222,11 +235,17 @@ describe('Removing', () => {
 
     fs.rmSync(folder, { recursive: true });
     const again = product.get('archive');
-    await product.works(again, 'install', '--yes', '--port', String(product.port));
+    await product.works(again, 'install', '--yes', '--no-service', '--port', String(product.port));
     fs.rmSync(path.join(product.home, SETTINGS));
+    // Half of the settings would keep the other half from ever coming back.
+    fs.chmodSync(path.join(product.home, copy, 'settings-command-inbox/workspaces.json'), 0);
+    expect((await product.run(again, 'start-over', '--with', path.join(product.home, copy), '--yes')).out).toMatch(/your inbox is as it was\.[^]*workspaces\.json/);
+    expect(files(path.join(product.home, '.config')).filter((name) => /command-inbox\//.test(name))).toEqual([]);
+    fs.chmodSync(path.join(product.home, copy, 'settings-command-inbox/workspaces.json'), 0o600);
     expect(await product.works(again, 'start-over', '--with', path.join(product.home, copy), '--yes')).toContain('Your settings from that copy are back in');
-    expect(product.used(again)).toEqual([1, 1, 1]);
     expect(read(product.home, SETTINGS)).toBe(settings);
+    await product.open(again, 'start').says('version 1 is up');
+    expect(product.used(again)).toEqual([1, 1, 1]);
   });
 
   it('takes a checkout away whole, unless something in it is nowhere else', async (t) => {
@@ -295,11 +314,35 @@ describe('Removing', () => {
           `Remove that service first, then run this again. Its file is\n  ${byHand}\n`,
       });
     }
-    fs.rmSync(byHand);
+    const other = product.get('git');
+    fs.writeFileSync(byHand, `[Service]\nExecStart=/usr/bin/node ${other}/server/dist/start.js\n`);
     const terminal = product.open(folder, 'start');
     await terminal.says('version 1 is up');
-    await product.works(folder, 'remove', '--yes', '--keep-nothing');
+    expect(await product.works(folder, 'remove', '--yes', '--keep-nothing')).toContain(`Your settings stay, because Small in ${other} uses them.`);
     expect(await terminal.ended).toBe(0);
+    expect(fs.existsSync(folder)).toBe(false);
+    expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
+  });
+
+  it('changes nothing when it may not delete a folder, and goes on where something stopped it', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    const web = path.join(folder, 'web/src');
+    fs.chmodSync(web, 0o555);
+    expect(await product.run(folder, 'remove', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`You cannot write to ${web}.`) });
+    expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
+    fs.chmodSync(web, 0o755);
+
+    const cp = path.join(product.dir, 'bin/cp');
+    fs.writeFileSync(cp, `#!/bin/sh\nchmod 555 "${web}"\nexec /bin/cp "$@"\n`, { mode: 0o755 });
+    const stopped = await product.run(folder, 'remove', '--yes');
+    expect(stopped).toMatchObject({ code: 1, out: expect.stringMatching(/Small is not removed whole:\n.*web\/src[^]*\nWhat is yours is in .*\/small-copy-\S+\nRun it again when that is mended\.\n$/) });
+    fs.rmSync(cp);
+    fs.chmodSync(web, 0o755);
+    // Without the internet too.
+    Object.assign(product.terminal, { HTTP_PROXY: 'http://127.0.0.1:1', http_proxy: 'http://127.0.0.1:1' });
+    expect(await product.works(folder, 'remove', '--yes')).toContain('Small is removed.');
     expect(fs.existsSync(folder)).toBe(false);
   });
 });

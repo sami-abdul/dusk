@@ -58,6 +58,14 @@ describe('Installing', () => {
     expect(await product.run(second, 'install', '--yes')).toEqual({
       code: 1, out: `Small is already installed in ${folder}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${folder}"\n`,
     });
+    // Something of the same name that answers at the address of the settings is not this copy.
+    const service = (action: string) => execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', action, 'command-inbox.service'], { env: product.env });
+    service('stop');
+    const other = http.createServer((request, response) => void response.end(request.url === '/api/health' ? '{"ok":true,"build":"another"}' : '<script src="/a.js"></script>'));
+    t.onTestFinished(() => void other.close());
+    await new Promise<void>((resolve) => other.listen(product.port, '127.0.0.1', resolve));
+    service('start');
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`Another program already uses port ${product.port}.`) });
   });
 
   it('says after the build what is in the way of the first start', async (t) => {
@@ -86,7 +94,12 @@ describe('Installing', () => {
     const folder = product.get('archive');
     await product.works(folder, 'install', '--yes');
     process.kill(product.running(folder)!.pid, 'SIGSTOP');
-    expect(await product.works(folder, 'install', '--yes')).toContain(`Small runs at http://127.0.0.1:${product.port} and starts by itself`);
+    // From where the service is stopped for the trial, Ctrl+C waits for the end.
+    const install = product.open(folder, 'install', '--yes');
+    await install.says('it fetches for the next time.');
+    install.child.kill('SIGINT');
+    expect(await install.ended).toBe(0);
+    expect(install.out()).toMatch(/One moment\. This has to finish first\.[^]*Small runs at \S+ and starts by itself/);
     expect(product.used(folder)).toEqual([1, 1]);
   });
 
