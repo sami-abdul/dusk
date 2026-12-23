@@ -34,12 +34,22 @@ export interface GhSignIn {
   /** False when the `gh` command is not installed. */
   installed: boolean;
   login: string | null;
-  /** True when nobody can tell now: `gh` did not answer in time, or GitHub could not be reached. */
+  /** True when nobody can tell now: `gh` did not answer in time, or GitHub could not check the sign-in. */
   unknown?: boolean;
   /** True when it uses a token whose account only GitHub can name, such as one from the environment. */
   unnamed?: boolean;
-  /** True when GitHub no longer takes the sign-in that `gh` has. */
-  refused?: boolean;
+  /**
+   * Set when GitHub no longer takes the sign-in that `gh` has: the account its settings go on naming
+   * for it, and whether it is a token from the environment, which no new sign-in in `gh` replaces.
+   */
+  refused?: { login: string | null; fromOutside: boolean };
+}
+
+/** Why the GitHub CLI's sign-in cannot be used. */
+export function ghTrouble({ installed, refused }: GhSignIn): string {
+  if (!installed) return 'The GitHub CLI is not on this computer.';
+  if (!refused) return 'The GitHub CLI is not signed in.';
+  return `GitHub no longer accepts the ${refused.fromOutside ? 'token in GH_TOKEN or GITHUB_TOKEN, which the GitHub CLI uses' : 'sign-in of the GitHub CLI'}.`;
 }
 
 /** `gh` takes a token from the environment before the account it is signed in to. */
@@ -75,7 +85,15 @@ export async function ghSignIn(run: GhRunner = runGh, env: NodeJS.ProcessEnv = p
   if (!result) return { installed: false, login: null };
   const login = result.stdout.trim();
   if (result.code === 0 && LOGIN.test(login)) return { installed: true, login };
-  if (/HTTP 401/.test(result.stderr)) return { installed: true, login: null, refused: true, ...(tokenFromOutside(env) && { unnamed: true }) };
   if (result.code === NOBODY_SIGNED_IN) return { installed: true, login: null };
+  if (/HTTP 401/.test(result.stderr)) {
+    const named = await ghAccount(run, env);
+    if (/bad credentials/i.test(result.stderr)) {
+      return { installed: true, login: null, refused: { login: named.login, fromOutside: tokenFromOutside(env) } };
+    }
+    // `gh` sent no token. With no account named here it is signed in to another host only. With one,
+    // it could not read the token it has, as with a locked keychain.
+    if (!named.login && !named.unnamed) return named;
+  }
   return { installed: true, login: null, unknown: true };
 }
