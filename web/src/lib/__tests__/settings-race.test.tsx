@@ -27,7 +27,7 @@ const snapshot: DashboardSnapshot = {
   voiceStatus: { available: false, model: '' },
 };
 const providerCatalog: ProviderCatalogEntry[] = [{
-  providerId: 'slot', provider: 'other', label: 'Slot', status: 'ok', accentColor: '#aaaaaa', models: [],
+  providerId: 'slot', provider: 'other', label: 'Slot', status: 'ok', models: [],
 }];
 const initial: AutomationSettingsState = {
   enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local',
