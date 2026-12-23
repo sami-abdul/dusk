@@ -157,7 +157,7 @@ export class OnboardingScanner {
     this.planner =
       deps.planner ??
       new MaintenancePlanner({
-        getCatalog: deps.getCatalog,
+        getCatalog: async () => ({ providers: await deps.getCatalog(), live: true }),
         t3Limits: deps.t3Limits,
         listSubscriptions: () => deps.store.listSubscriptions(),
         canRun:

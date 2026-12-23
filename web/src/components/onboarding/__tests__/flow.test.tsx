@@ -363,6 +363,36 @@ describe('the setup flow', () => {
     expect(sent('POST /api/onboarding/complete')[1]).toMatchObject({ preferences: agreedTo(claudePick), expectedVersion: 5 });
   });
 
+  it('a finish that waits for a save stops when that save meets another window\'s plan, and asks here first', async () => {
+    vi.useFakeTimers();
+    const theirs = { ...agreedState(6, claudePick), version: 7 };
+    const save = hold();
+    let patches = 0;
+    route({
+      'PATCH /api/onboarding/state': () => (++patches === 1 ? save.response : reply({ ok: true, state: { ...theirs, version: 8 + patches } })),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult() }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountRun(agreedState(6));
+    await settle();
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await act(async () => save.release(reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)));
+    await settle();
+    // The person agreed to Codex here and pressed Finish. Claude is not put to use behind their back.
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+    expect(done).toEqual([]);
+    expect(step(flow)).toBe(4);
+    expect(flow.markup()).toContain('You picked Claude in another window.');
+    // The step answers, and setup finishes with that plan and the choice made here.
+    await call(tidying(flow).onContinue);
+    const finished = await finishFrom5(flow);
+    expect(finished.preferences).toMatchObject({ ...agreedTo(claudePick), alerts: { urgentFailures: false } });
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
   /** A page whose tidying foot sits at `top`, in a window `height` tall. */
   function page(height: number) {
     const at = { top: 883 };
@@ -515,6 +545,22 @@ describe('the setup flow', () => {
     expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
     expect(view.button.focus).not.toHaveBeenCalled();
     expect(step(flow)).toBe(4);
+  });
+
+  it('Enter on the picked card, where a click leaves the focus, agrees like the button once the plan was seen', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toTidying(flow);
+    await call(tidying(flow).onPick, codexPick);
+    await wait(300);
+    expect(await enter('picked')).toEqual({ prevented: true });
+    expect(step(flow)).toBe(4);
+    await wait(PLAN_SEEN_MS);
+    expect(await enter('picked')).toEqual({ prevented: true });
+    expect(step(flow)).toBe(5);
+    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo());
   });
 
   it('coming back to the step starts the wait again, so a quick second Enter from the import does not agree', async () => {

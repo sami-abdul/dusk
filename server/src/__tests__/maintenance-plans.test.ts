@@ -48,7 +48,7 @@ function limits(id: string, usedPercent: number | null, extra: Partial<T3Provide
 function setup(t3: () => T3ProviderLimits[] | null) {
   const store = new Store(':memory:');
   const planner = new MaintenancePlanner({
-    getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')],
+    getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
     t3Limits: async () => t3(),
     listSubscriptions: () => [],
     canRun: () => true,
@@ -127,7 +127,7 @@ describe('tidying plan at run time', () => {
     const planner = new MaintenancePlanner({
       getCatalog: async () => {
         await gate;
-        return [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')];
+        return { live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] };
       },
       t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
       listSubscriptions: () => [],
@@ -167,7 +167,7 @@ describe('the list of plans setup and Settings show', () => {
     let signedIn = false;
     const catalogReads: boolean[] = [];
     const planner = new MaintenancePlanner({
-      getCatalog: async (fresh) => { catalogReads.push(fresh); return [entry('claude-main', 'claudeAgent', 'small-haiku')]; },
+      getCatalog: async (fresh) => { catalogReads.push(fresh); return { live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }; },
       t3Limits: async () => [limits('claude-main', 30, signedIn ? {} : { auth: 'unauthenticated' })],
       listSubscriptions: () => [], canRun: () => true, now: () => now,
     });
@@ -186,7 +186,7 @@ describe('the list of plans setup and Settings show', () => {
     let answers = true;
     let now = 0;
     const planner = new MaintenancePlanner({
-      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku')],
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => answers ? [limits('claude-main', 30)] : null,
       listSubscriptions: () => [], canRun: () => true, now: () => now,
     });

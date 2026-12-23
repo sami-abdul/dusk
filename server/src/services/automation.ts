@@ -246,6 +246,12 @@ export class AutomationService {
     for (const controller of this.active.values()) controller.abort();
   }
 
+  /** The plan tidying runs on, or null while no pick of the person's holds for the T3 profile on disk. */
+  planInUse(): MaintenanceModelConfig | null {
+    const { provider, model, effort } = this.settings;
+    return provider && model ? { providerInstanceId: provider, model, effort } : null;
+  }
+
   /**
    * Applies a settings change. A change to the plan, its provider, model or effort, names
    * `opts.profile`, the T3 profile the plan was listed under, and is applied only while that is the
@@ -253,12 +259,6 @@ export class AutomationService {
    * under another, and a refused change leaves the saved pick as it was. The picks of other profiles
    * are never touched.
    */
-  /** The plan tidying runs on, or null while no pick of the person's holds for the T3 profile on disk. */
-  planInUse(): MaintenanceModelConfig | null {
-    const { provider, model, effort } = this.settings;
-    return provider && model ? { providerInstanceId: provider, model, effort } : null;
-  }
-
   update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string } = {}) {
     const { tasks: enabled, provider, model, effort, ...options } = patch;
     let plan: Plan | null = null;
@@ -556,6 +556,7 @@ export class AutomationService {
 function planProblem(c: MaintenanceModelCandidate): string {
   if (c.quota.note === 'Signed out in T3') return 'is signed out in T3';
   if (c.quota.note === 'Turned off in T3') return 'is turned off in T3';
+  if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
   if (c.quota.exhausted) return 'is out of room';
   return 'cannot serve right now';

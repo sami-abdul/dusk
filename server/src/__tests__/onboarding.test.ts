@@ -31,7 +31,7 @@ import {
   OnboardingStore,
 } from '../onboarding/store.js';
 import { defaultOnboardingPreferences, onboardingStatePatchSchema, upgradeStoredMaintenance, type WorkspaceCluster } from '../onboarding/types.js';
-import { rankPlans } from '../services/maintenance-plans.js';
+import { rankPlans, T3_NO_ANSWER } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
@@ -832,9 +832,8 @@ describe('onboarding scan preview', () => {
     expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
     expect(sample.totals.userThreads).toBe(15);
     // What went wrong with the plans is said on the tidying step, not among the threads.
-    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: ['T3 did not send its list of plans. Press Check again in a moment.'] });
-    expect(sample.notes.join(' ')).toMatch(/sample/);
-    expect(sample.notes.join(' ')).not.toMatch(/plan/);
+    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER] });
+    expect(sample.notes).toEqual([]);
   });
 
   it('previews the paired machines\' live threads when t3-history cannot answer', async () => {

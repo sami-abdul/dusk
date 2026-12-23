@@ -6,9 +6,9 @@
 - [x] 1.4 The step: nothing picked in advance, the button off until a plan is picked, then named after it; loading, failing and no-plan states with "Pick a plan later"
 - [x] 1.5 Flow: Enter, held Enter, Back, the step dashes, reload, a second window and a replay with six steps
 - [x] 1.6 The import step says what to do there, and nothing about tidying
-- [ ] 1.7 The plans T3 has by itself are listed from T3's own answer, in setup too, and tidying can run on them
-- [ ] 1.8 No plan, T3 not connected and T3 not answering are told apart, and an agreed plan outlives the last two
-- [ ] 1.9 Another window's plan, or its going on without one, never replaces the plan agreed to here unseen, also while setup finishes
+- [x] 1.7 The plans T3 has by itself are listed from T3's own answer, in setup too, and tidying can run on them
+- [x] 1.8 No plan, T3 not connected and T3 not answering are told apart, and an agreed plan outlives the last two
+- [x] 1.9 Another window's plan, or its going on without one, never replaces the plan agreed to here unseen, also while setup finishes
 
 ## 2. Settings
 

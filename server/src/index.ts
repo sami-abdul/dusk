@@ -1698,10 +1698,12 @@ export async function createApp(opts?: {
   // One planner for setup's list and the runs, so the plan setup recommends is the one a run would try first.
   const maintenancePlanner = new MaintenancePlanner({
     profile: () => t3ProfileOnDisk(config),
-    getCatalog: async (fresh) => {
-      const { providers, changed } = await catalogService.getCatalog(store, { forceRefresh: fresh });
+    getCatalog: async (fresh, t3) => {
+      // T3's own answer over the paired connection names every plan, the ones it has by itself too.
+      if (t3?.length) return { providers: catalogService.fromT3(store, t3), live: true };
+      const { providers, changed, source } = await catalogService.getCatalog(store, { forceRefresh: fresh });
       if (changed) broadcastCatalog(providers);
-      return providers;
+      return { providers, live: source === 'live' };
     },
     t3Limits: () => environments.localProviderLimits(),
     t3Paired: () => environments.localPaired(),

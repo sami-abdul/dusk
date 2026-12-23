@@ -109,6 +109,14 @@ async function doublePress() {
   await pressEnter();
 }
 
+/** A click with the mouse, `clicks` times in a row, on the middle of what `selector` finds. */
+async function mouse(selector, clicks = 1) {
+  const at = JSON.parse(await js(`JSON.stringify((({ left, top, width, height }) => ({ x: left + width / 2, y: top + height / 2 }))(document.querySelector('${selector}').getBoundingClientRect()))`));
+  for (let clickCount = 1; clickCount <= clicks; clickCount++) {
+    for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { ...at, type, button: 'left', clickCount });
+  }
+}
+
 /** Opens a replay of setup on the screen that holds `selector`, listing `n` plans, at `vp`. */
 async function open(n, vp, selector) {
   if (script) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
@@ -189,12 +197,7 @@ try {
   for (const [name, act] of [
     ['Enter held on the import screen', holdEnter],
     ['two quick presses on the import screen', doublePress],
-    ['a double-click on Import', async () => {
-      const at = JSON.parse(await js(`JSON.stringify((({ left, top, width, height }) => ({ x: left + width / 2, y: top + height / 2 }))(document.querySelector('[data-onb-continue]').getBoundingClientRect()))`));
-      for (const clickCount of [1, 2]) {
-        for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { ...at, type, button: 'left', clickCount });
-      }
-    }],
+    ['a double-click on Import', () => mouse('[data-onb-continue]', 2)],
   ]) {
     await open(2, WIDE, '[data-onb-import]');
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-cluster]'))`, 'the scan arrived', 20000);
@@ -227,6 +230,21 @@ try {
     await pressEnter();
     await sleep(700);
     assert.equal((await state()).step, 5, `${label}: a normal press a second later agrees`);
+    checks += 2;
+    console.log(`ok  ${label}`);
+  }
+
+  // A click leaves the focus on the card. Enter there is the step's own once the pick has been seen.
+  {
+    const label = 'Enter after a click on a card';
+    await arrive(2, WIDE, label);
+    await mouse('[data-plan][aria-checked="false"]');
+    const focused = () => js(`document.activeElement?.matches('[data-plan][aria-checked="true"]') === true`);
+    assert.ok(await focused(), `${label}: the picked card has the focus`);
+    await sleep(1000);
+    await pressEnter();
+    await sleep(700);
+    assert.equal((await state()).step, 5, `${label} agrees to it`);
     checks += 2;
     console.log(`ok  ${label}`);
   }

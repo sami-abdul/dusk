@@ -72,6 +72,9 @@ export const CONNECTING_RESCAN_FOR_MS = 60_000;
 /** What the import screen says when that time is up. */
 export const CONNECTING_GAVE_UP = 'T3 is paired, and its threads have not arrived yet. Scan again in a moment.';
 
+/** What the last screen says when another window saved setup while this one finished it. */
+const CHANGED_ELSEWHERE = 'Setup was changed in another window. Check your choices here, then finish again.';
+
 /** What every screen after the connect screen says while this device is not paired. */
 export const UNPAIRED_NOTE =
   'This device is not paired, so replies cannot reach its T3. You can pair it later in Settings, Connections.';
@@ -79,6 +82,11 @@ export const UNPAIRED_NOTE =
 /** Whether T3 has run on this device, so pairing can work. An older server only says whether it found T3. */
 function t3Ready(environment: OnboardingStateDto['environment']): boolean {
   return (environment.t3 ?? (environment.localT3Detected ? 'ready' : 'not_installed')) === 'ready';
+}
+
+/** A card that is picked already has nothing left to do on Enter, so there the key is the step's own. */
+function onPickedCard(target: EventTarget | null): boolean {
+  return Boolean((target as Partial<Element> | null)?.closest?.('[data-plan][aria-checked="true"]'));
 }
 
 export interface OnboardingFlowProps {
@@ -490,13 +498,16 @@ export function OnboardingFlow({
     cancelSave();
     finishing.current = true;
     dispatch({ type: 'finish-start' });
+    const from = flowRef.current.step;
     try {
       // Built as it leaves, behind any draft save still on its way, so a conflict that save met has
-      // already merged the other window's choices into what is committed.
-      const res = await onboardingApi.complete(
-        () => withVersion({ preferences: preferencesPatch(withTimeZone(flowRef.current.prefs, timeZone)) }),
-        track
-      );
+      // already merged the other window's choices into what is committed. When that took this window
+      // back to the tidying step, the plan the person agreed to here no longer counts: they are asked
+      // first, and nothing is finished.
+      const res = await onboardingApi.complete(() => {
+        if (flowRef.current.step !== from) throw new Error(CHANGED_ELSEWHERE);
+        return withVersion({ preferences: preferencesPatch(withTimeZone(flowRef.current.prefs, timeZone)) });
+      }, track);
       done.current = true;
       onDoneRef.current({ outcome: 'completed', state: res.state, applied: res.applied, applyError: res.applyError });
     } catch (err) {
@@ -509,9 +520,7 @@ export function OnboardingFlow({
         base.current = err.state;
         version.current = err.state.version;
       }
-      const message = conflict
-        ? 'Setup was changed in another window. Check your choices here, then finish again.'
-        : errorMessage(err, 'Setup was not saved. Try again.');
+      const message = conflict ? CHANGED_ELSEWHERE : errorMessage(err, 'Setup was not saved. Try again.');
       if (mounted.current) dispatch({ type: 'finish-failed', error: message });
       applyNewer(newer);
     }
@@ -529,7 +538,8 @@ export function OnboardingFlow({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const step = flowRef.current.step;
-      const { typing, onControl } = describeTarget(event.target);
+      const { typing, ...target } = describeTarget(event.target);
+      const onControl = target.onControl && !onPickedCard(event.target);
       const modifier = event.metaKey || event.ctrlKey || event.altKey;
       if (step === 1) {
         const sample = demoRef.current;
@@ -566,10 +576,12 @@ export function OnboardingFlow({
       if (flowRef.current.step !== TIDYING_STEP || done.current || finishing.current) return;
       const key = tidyingAnswer(flowRef.current)?.key ?? null;
       if (key === null) return;
-      // Only a press that would give the answer is held back: one on the step's own button, or on no
-      // control at all. Enter on a card, in a list, with a modifier or mid-composition is left alone.
+      // Only a press that would give the answer is held back: one on the step's own button, on the
+      // picked card, or on no control at all. Enter on another card, which picks it, in a list, with a
+      // modifier or mid-composition is left alone.
       const onButton = Boolean((event.target as Partial<Element> | null)?.closest?.('[data-onb-continue]'));
-      const { typing, onControl } = describeTarget(event.target);
+      const { typing, ...target } = describeTarget(event.target);
+      const onControl = target.onControl && !onPickedCard(event.target);
       const modifier = event.metaKey || event.ctrlKey || event.altKey;
       if (!onButton && (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next')) return;
       const foot = tidyingFootInView();

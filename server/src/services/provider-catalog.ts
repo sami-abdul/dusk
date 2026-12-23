@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { readEnvironmentId, t3ProfileProblem } from '../config.js';
+import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { T3McpClient } from './t3-mcp.js';
 
@@ -31,6 +32,8 @@ export interface ProviderCatalogEntry {
   models: ProviderModelSpec[];
   /** The T3 profile this entry was read under, which a pick from it must name back. */
   profile?: string;
+  /** T3 has this one by itself and cannot find its program, so nobody uses it here. */
+  unused?: true;
 }
 
 export interface ProviderHome {
@@ -198,16 +201,22 @@ function dataDir(config: Config): string | null {
   return typeof raw === 'string' ? absolutePath(raw) : null;
 }
 
+// `{}` when there is no such file, and null when it is there and cannot be read.
 // Never log the parse error. It can contain a fragment of the settings file.
-function readJson(directory: string, filename: string): Json {
+function readJsonFile(directory: string, filename: string): Json | null {
   try {
     const file = path.join(directory, filename);
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return {};
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return {};
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return null;
     return record(JSON.parse(fs.readFileSync(file, 'utf8')));
   } catch {
-    return {};
+    return null;
   }
+}
+
+function readJson(directory: string, filename: string): Json {
+  return readJsonFile(directory, filename) ?? {};
 }
 
 function instances(settings: Json): [string, Json][] {
@@ -310,6 +319,8 @@ interface ParsedLiveProvider {
   driver: string;
   displayName: string;
   disabled: boolean;
+  /** T3 looked for its program and did not find it. */
+  missing: boolean;
   retired: Set<string>;
   models: ProviderModelSpec[];
 }
@@ -330,6 +341,9 @@ export function parseOrchestratorCapabilities(
     const disabled =
       item.enabled === false ||
       constraints.some((c) => /\bdisabled\b/i.test(c));
+    // Before T3 has looked, it says the same and nothing more. A finding brings its reason with it.
+    const missing = item.installed === false ||
+      (constraints.length > 1 && constraints.some((c) => /\bexecutable is not installed\b/i.test(c)));
     const { entries, current } = manifestModels(manifest, driver);
     const liveModels = list(item.models);
     const retired = retiredModelIds([...entries, ...current, ...liveModels]);
@@ -357,6 +371,7 @@ export function parseOrchestratorCapabilities(
       driver,
       displayName: label(item.displayName, id),
       disabled,
+      missing,
       retired,
       models,
     });
@@ -442,6 +457,7 @@ function mergeCatalogEntries(
             ? state
             : 'unknown',
       models,
+      ...(live?.missing && !settingsMap.has(providerInstanceId) ? { unused: true as const } : {}),
     });
   }
   return out;
@@ -463,6 +479,9 @@ export class ProviderCatalogService {
   private liveFetchedAtMs = 0;
   /** The T3 profile the live answer was read under: another profile's answer is never reused. */
   private liveProfile: string | null = null;
+  /** Counts the reads of T3, and names the one whose answer is kept: an older one never replaces it. */
+  private asked = 0;
+  private liveAsked = 0;
   private inFlightProfile: string | null = null;
   private lastCatalogHash: string | null = null;
   private inFlight: Promise<unknown | null> | null = null;
@@ -500,8 +519,10 @@ export class ProviderCatalogService {
     if (!forceRefresh && this.livePayload !== null && this.liveProfile === profile && now - this.liveFetchedAtMs < this.ttlMs) {
       return this.livePayload;
     }
-    if (this.inFlight && this.inFlightProfile === profile) return this.inFlight;
+    // "Check again" wants T3 as it is now, so it never joins a read that started before it.
+    if (this.inFlight && this.inFlightProfile === profile && !forceRefresh) return this.inFlight;
     this.inFlightProfile = profile;
+    const asked = ++this.asked;
 
     const request: Promise<unknown | null> = this.mcpClient
       .callTool<unknown>('orchestrator_capabilities', {}, { timeoutMs: 7_000 })
@@ -511,9 +532,11 @@ export class ProviderCatalogService {
           // An answer that lands after the folder moved to another profile is not kept, so it never
           // replaces the newer profile's own answer.
           if (parsed.size > 0 && this.profileNow() === profile) {
+            if (asked < this.liveAsked) return this.livePayload;
             this.livePayload = res.data;
             this.liveFetchedAtMs = Date.now();
             this.liveProfile = profile;
+            this.liveAsked = asked;
             return this.livePayload;
           }
         }
@@ -559,6 +582,30 @@ export class ProviderCatalogService {
     };
   }
 
+  /**
+   * The providers as T3 lists them over its paired connection. That list has the plans T3 has without
+   * any settings too, and it may be read during a first setup, when `getCatalog` reads only files. T3
+   * names no models for a plan that is signed out: its card still needs one, so the files give it.
+   */
+  fromT3(store: StatusReader, t3: readonly T3ProviderLimits[]): ProviderCatalogEntry[] {
+    const directory = dataDir(this.config);
+    const settings = directory ? readJson(directory, 'settings.json') : {};
+    const manifest = directory ? unwrapModelManifest(readJson(directory, 'model-manifest.json')) : {};
+    const named = new Map(instances(settings));
+    const live = parseOrchestratorCapabilities({
+      providers: t3.map((p) => ({
+        providerInstanceId: p.instanceId, driver: p.driver, displayName: p.displayName, models: p.models,
+        installed: p.installed,
+        // A plan the person set up stays listed when it is off in T3, with that as its reason.
+        enabled: named.has(p.instanceId) ? undefined : p.enabled,
+      })),
+    }, manifest);
+    return mergeCatalogEntries(settings, manifest, store, live).map((entry) => entry.models.length ? entry : {
+      ...entry,
+      models: modelsFor(settings, manifest, entry.providerInstanceId, entry.driver, named.get(entry.providerInstanceId) ?? {}),
+    });
+  }
+
   getCachedCatalog(store: StatusReader): ProviderCatalogEntry[] {
     return this.buildFromCache(store, this.livePayloadForProfile());
   }
@@ -600,6 +647,25 @@ function within(candidate: string, root: string): boolean {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+/** The plans T3 has without any settings, each named after its driver, with the program's own folder. */
+const T3_OWN_PLANS = new Set(['codex', 'claudeAgent']);
+
+/**
+ * One provider as T3's settings name it, or as T3 has it by itself when they do not. Null when neither
+ * holds, or when that cannot be told: the settings are there and cannot be read, or still name the
+ * provider in a way this does not read, such as the layout T3 rewrites when it starts.
+ */
+function t3Instance(directory: string, id: string): Json | null {
+  const settings = readJsonFile(directory, 'settings.json');
+  if (!settings) return null;
+  const matches = instances(settings).filter(([name]) => name === id);
+  if (matches.length) return matches.length === 1 ? matches[0][1] : null;
+  const unclear = Array.isArray(settings.providerInstances) ||
+    [settings.providerInstances, settings.providers].some((named) => Object.hasOwn(record(named), id));
+  // Only a folder T3 has started in says anything about T3.
+  return T3_OWN_PLANS.has(id) && !unclear && readEnvironmentId(directory) !== 'local' ? { driver: id } : null;
+}
+
 /**
  * Server-only. Resolve one enabled instance. A missing or unsafe profile must not select a fallback account,
  * and nothing resolves while the T3 data folder is another profile than the one this inbox is bound to, so
@@ -609,10 +675,8 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   if (t3ProfileProblem(config)) return null;
   const directory = dataDir(config);
   if (!directory || !identifier(providerInstanceId)) return null;
-  const matches = instances(readJson(directory, 'settings.json')).filter(([id]) => id === providerInstanceId);
-  if (matches.length !== 1) return null;
-  const instance = matches[0][1];
-  if (instance.enabled !== undefined && instance.enabled !== true) return null;
+  const instance = t3Instance(directory, providerInstanceId);
+  if (!instance || (instance.enabled !== undefined && instance.enabled !== true)) return null;
   const driver = instance.driver as string;
   const options = record(instance.config);
   const typed = (value: unknown) => (typeof value === 'string' ? value.trim() : value);

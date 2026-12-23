@@ -46,9 +46,10 @@ export function TidyingStep({
   const answer = tidyingAnswer(flow);
   const reading = offer.kind === 'reading';
   const missing = offer.kind === 'none' || offer.kind === 'unread';
-  const elsewhere = offer.kind === 'plans' && flow.elsewhere
-    ? offer.plans.candidates.find((plan) => plan.providerInstanceId === flow.elsewhere) ?? null
+  const theirs = offer.kind === 'plans' && flow.elsewhere?.plan
+    ? offer.plans.candidates.find((plan) => plan.providerInstanceId === flow.elsewhere?.plan) ?? null
     : null;
+  const skippedElsewhere = flow.elsewhere?.plan === null;
   const label = buttonLabel(answer, reading);
 
   return (
@@ -85,12 +86,18 @@ export function TidyingStep({
 
           {offer.kind === 'plans' && (
             <div className="py-2">
-              {elsewhere && (
+              {theirs && (
                 <p className="onb-tidy-note" role="status" data-onb-picked-elsewhere>
-                  You picked {elsewhere.displayName} in another window.{' '}
-                  {answer?.kind === 'agree' && answer.plan !== elsewhere
+                  You picked {theirs.displayName} in another window.{' '}
+                  {answer?.kind === 'agree' && answer.plan !== theirs
                     ? `Press the button below to use ${answer.plan.displayName} instead.`
                     : 'Keep it with the button below, or pick another plan.'}
+                </p>
+              )}
+              {skippedElsewhere && (
+                <p className="onb-tidy-note" role="status" data-onb-picked-elsewhere>
+                  You went on without a plan in another window.{' '}
+                  {answer?.kind === 'agree' ? `Press the button below to use ${answer.plan.displayName}.` : 'Pick one here to use it.'}
                 </p>
               )}
               <PlanCards plans={offer.plans} pick={flow.pick} onPick={onPick} labelledBy={ASK_ID} />

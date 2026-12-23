@@ -30,8 +30,11 @@ export interface FlowState {
   pick: MaintenanceModelConfig | null;
   /** The person went on without a plan, because there was none to pick. */
   later: boolean;
-  /** The plan another window agreed to, which the tidying step names until this window agrees to one. */
-  elsewhere: string | null;
+  /**
+   * What another window decided about the plan: the ID of the one it agreed to, or null for going on
+   * without one. The tidying step says so until this window gives its own answer.
+   */
+  elsewhere: { plan: string | null } | null;
   scan: ScanState;
   finishing: boolean;
   finishError: string | null;
@@ -76,17 +79,18 @@ export function initialFlowState(prefs: OnboardingPreferences, step = 1, resumed
 /**
  * Brings in what another window saved. A plan it agreed to stays the recorded one, and shows as picked
  * here unless this window has another card picked and not agreed to yet. A window that had agreed to a
- * different plan goes back to the tidying step, so the person sees which one counts.
+ * plan of its own goes back to the tidying step, so the person sees what counts now. When the other
+ * window went on without a plan, this one's stays picked there, and one press records it again.
  */
 export function takeNewer(state: FlowState, patch: OnboardingPreferencesPatch): FlowState {
   const ours = agreedPlan(state.prefs);
   const prefs = mergePreferences(state.prefs, patch);
   const theirs = agreedPlan(prefs);
   if (samePlan(ours, theirs) || (!ours && !theirs)) return { ...state, prefs };
-  const pick = state.pick === null || samePlan(state.pick, ours) ? theirs : state.pick;
-  const back = ours !== null && theirs !== null && state.step > TIDYING_STEP;
+  const pick = theirs && (state.pick === null || samePlan(state.pick, ours)) ? theirs : state.pick;
+  const back = ours !== null && state.step > TIDYING_STEP;
   return {
-    ...state, prefs, pick, elsewhere: theirs?.providerInstanceId ?? null,
+    ...state, prefs, pick, elsewhere: { plan: theirs?.providerInstanceId ?? null },
     ...(back ? { step: TIDYING_STEP, direction: -1 as const } : {}),
   };
 }

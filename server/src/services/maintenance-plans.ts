@@ -76,14 +76,16 @@ function quotaFor(
   // T3's own word on the provider wins. Without T3, the kit's sign-in state stands in.
   const signedOut = t3 ? t3.auth === 'unauthenticated' : sub?.state === 'signed_out' || entry.status === 'signed_out';
   const turnedOff = t3?.enabled === false || t3?.status === 'disabled';
-  const failing = t3?.status === 'error';
+  const failing = t3?.status === 'error' || t3?.installed === false;
   const healthy = !signedOut && !turnedOff && !failing && !exhausted;
 
   let note: string | null = null;
   if (signedOut) note = 'Signed out in T3';
   else if (turnedOff) note = 'Turned off in T3';
+  else if (t3?.installed === false) note = 'T3 cannot find its program';
   else if (failing) note = 'T3 reports an error';
-  else if (headroomPct === null) {
+  // Out of room says more than a reading that is missing.
+  else if (headroomPct === null && !exhausted) {
     if (t3?.limits?.needsUsageAccess) note = 'T3 needs usage access';
     else if (t3?.limits?.unavailable === 'probeFailed') note = 'T3 could not check usage';
     else if (t3?.limits?.unavailable === 'unsupported') note = 'T3 has no usage for it';
@@ -96,10 +98,13 @@ function quotaFor(
 const effortOption = (model: ProviderCatalogEntry['models'][number]) =>
   model.options.find((o) => /effort|reasoning|thinking|thought/i.test(`${o.id} ${o.label}`)) ?? null;
 
-/** A model with the thinking levels it takes. The lightest one T3 lists is the default. */
+/**
+ * A model with the thinking levels it takes. The lightest one T3 lists is the default. "Ultrathink" is
+ * a word T3 writes into the prompt, not a level Claude Code takes, so a run could not start with it.
+ */
 function tidyingModel(model: ProviderCatalogEntry['models'][number]): TidyingModel {
   const option = effortOption(model);
-  const values = option?.values ?? [];
+  const values = (option?.values ?? []).filter((v) => v.value !== 'ultrathink');
   return {
     id: model.id,
     label: model.label,
@@ -118,7 +123,7 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
   const t3 = new Map((inputs.t3 ?? []).map((p) => [p.instanceId, p]));
   const out: MaintenanceModelCandidate[] = [];
   for (const entry of inputs.providers) {
-    if (!entry.enabled || !entry.models.length) continue;
+    if (!entry.enabled || entry.unused || !entry.models.length) continue;
     if (!MAINTENANCE_DRIVERS.has(entry.driver) || !inputs.canRun(entry.providerInstanceId, entry.driver)) continue;
     const lightest = pickModel(entry.models)!;
     const model = tidyingModel(lightest);
@@ -167,9 +172,23 @@ export function candidateChoice(candidate: MaintenanceModelCandidate): Maintenan
   return { providerInstanceId: candidate.providerInstanceId, model: candidate.recommendedModel, effort: candidate.recommendedEffort };
 }
 
+/** The providers to choose from, and whether T3 itself named them. */
+export interface PlanCatalog {
+  providers: ProviderCatalogEntry[];
+  /** False when only T3's files were read, so an empty list does not mean that T3 has no plan. */
+  live: boolean;
+}
+
+/** Why the list is empty while T3 may well have plans. */
+export const T3_NOT_CONNECTED = 'The T3 on this computer is not connected, so its plans are not listed. Connect it, then press Check again.';
+export const T3_NO_ANSWER = 'T3 did not send its list of plans. Press Check again in a moment.';
+
 export interface PlannerDeps {
-  /** `fresh` asks T3 for its model list again instead of the last answer. */
-  getCatalog: (fresh: boolean) => Promise<ProviderCatalogEntry[]>;
+  /**
+   * `t3` is this device's T3 as it answered over its paired connection, or null. Without it, `fresh`
+   * asks T3 for its list again instead of the last answer.
+   */
+  getCatalog: (fresh: boolean, t3: readonly T3ProviderLimits[] | null) => Promise<PlanCatalog>;
   /** This device's T3 providers with health and quota, or null when T3 is not connected over RPC. */
   t3Limits?: () => Promise<readonly T3ProviderLimits[] | null>;
   /** Whether this device's T3 is paired, so a plan without numbers never asks to pair one that is only offline. */
@@ -211,19 +230,20 @@ export class MaintenancePlanner {
   }
 
   /**
-   * Every plan, with notes for anything that could not be read. `options.fresh` asks T3 again instead
-   * of reusing an answer up to a minute old, as after signing in to a plan there. Never throws.
+   * Every plan, with a note when there is none and T3 did not say so itself. `options.fresh` asks T3
+   * again instead of reusing an answer up to a minute old, as after signing in to a plan there. Never
+   * throws.
    */
   async candidates(options: { fresh?: boolean } = {}): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[] }> {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], notes: [refused] };
     const fresh = options.fresh === true;
-    const notes: string[] = [];
-    let providers: ProviderCatalogEntry[] = [];
+    const t3 = await this.t3(fresh);
+    let catalog: PlanCatalog = { providers: [], live: false };
     try {
-      providers = await this.deps.getCatalog(fresh);
+      catalog = await this.deps.getCatalog(fresh, t3);
     } catch {
-      notes.push('T3 did not send its list of plans. Press Check again in a moment.');
+      // The same as no answer: the note below says so.
     }
     let subscriptions: SubscriptionStatus[] = [];
     try {
@@ -231,7 +251,6 @@ export class MaintenancePlanner {
     } catch {
       // The kit's readings are a fallback. Without them, plans T3 reports no usage for show no room.
     }
-    const t3 = await this.t3(fresh);
     const canRun = (id: string, driver: string) => {
       try {
         return this.deps.canRun(id, driver);
@@ -239,7 +258,10 @@ export class MaintenancePlanner {
         return false;
       }
     };
-    return { candidates: buildMaintenanceCandidates({ providers, t3, paired: this.deps.t3Paired?.(), subscriptions, canRun }), notes };
+    const paired = this.deps.t3Paired?.();
+    const candidates = buildMaintenanceCandidates({ providers: catalog.providers, t3, paired, subscriptions, canRun });
+    if (candidates.length || catalog.live) return { candidates, notes: [] };
+    return { candidates, notes: [paired === false ? T3_NOT_CONNECTED : T3_NO_ANSWER] };
   }
 }
 

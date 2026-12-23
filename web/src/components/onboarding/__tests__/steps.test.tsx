@@ -347,12 +347,15 @@ describe('screen 4: the plan for tidying', () => {
   });
 
   it('says when another window picked a plan, and what the button does about it', async () => {
-    const same = await mountTidying({ pick: claudePick, elsewhere: 'claude-side' });
+    const same = await mountTidying({ pick: claudePick, elsewhere: { plan: 'claude-side' } });
     expect(same.screen.markup()).toContain('You picked Claude in another window. Keep it with the button below, or pick another plan.');
-    const other = await mountTidying({ pick: codexPick, elsewhere: 'claude-side' });
+    const other = await mountTidying({ pick: codexPick, elsewhere: { plan: 'claude-side' } });
     expect(other.screen.markup()).toContain('You picked Claude in another window. Press the button below to use Codex instead.');
+    const without = await mountTidying({ pick: codexPick, elsewhere: { plan: null } });
+    expect(without.screen.markup()).toContain('You went on without a plan in another window. Press the button below to use Codex.');
+    expect((await mountTidying({ elsewhere: { plan: null } })).screen.markup()).toContain('You went on without a plan in another window. Pick one here to use it.');
     // A plan the list no longer has is not named.
-    expect(hasAttr((await mountTidying({ elsewhere: 'gone' })).screen.view(), 'data-onb-picked-elsewhere')).toBe(false);
+    expect(hasAttr((await mountTidying({ elsewhere: { plan: 'gone' } })).screen.view(), 'data-onb-picked-elsewhere')).toBe(false);
   });
 
   it('shows no key cap on a touch screen or while the button is off', async () => {

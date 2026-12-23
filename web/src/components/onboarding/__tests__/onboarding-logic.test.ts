@@ -323,7 +323,7 @@ describe('the tidying step', () => {
     expect(canOpen(at({ ...agreed, pick: claudePick }), 5)).toBe(false);
     expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), 5)).toBe(false);
     // Another window's plan stands until this window's button is pressed.
-    expect(canOpen(at({ ...agreed, elsewhere: 'codex-main' }), 5)).toBe(false);
+    expect(canOpen(at({ ...agreed, elsewhere: { plan: 'codex-main' } }), 5)).toBe(false);
     // From before the step too, while the list is read again.
     expect(canOpen(at({ ...agreed, step: 2, scan: { ...idleScan, status: 'loading' } }), 6)).toBe(true);
     // With no plan to pick, only after going on without one.
@@ -339,21 +339,32 @@ describe('a plan another window agreed to', () => {
   const theirs = { maintenanceModel: claudePick, maintenanceConsent: { plan: claudePick, profile: 'env-A' } };
 
   it('shows as picked where this window has agreed to none, and leaves the person on their screen', () => {
-    expect(takeNewer(at(3), theirs)).toMatchObject({ step: 3, pick: claudePick, elsewhere: 'claude-side', prefs: theirs });
+    expect(takeNewer(at(3), theirs)).toMatchObject({ step: 3, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
     // This window went on without a plan. Theirs counts now, so it need not go back.
     expect(takeNewer(at(5, { later: true }), theirs)).toMatchObject({ step: 5, pick: claudePick, prefs: theirs });
   });
 
   it('leaves a card this window has picked and not agreed to yet', () => {
-    expect(takeNewer(at(4, { pick: codexPick }), theirs)).toMatchObject({ step: 4, pick: codexPick, elsewhere: 'claude-side' });
+    expect(takeNewer(at(4, { pick: codexPick }), theirs)).toMatchObject({ step: 4, pick: codexPick, elsewhere: { plan: 'claude-side' } });
   });
 
   it('takes a window that agreed to a different plan back to the step, so the person sees which one counts', () => {
     const ours = { prefs: agreeing(codexPick), pick: codexPick };
-    expect(takeNewer(at(6, ours), theirs)).toMatchObject({ step: 4, direction: -1, pick: claudePick, elsewhere: 'claude-side', prefs: theirs });
+    expect(takeNewer(at(6, ours), theirs)).toMatchObject({ step: 4, direction: -1, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
     // The same plan on both sides changes nothing.
     const same = takeNewer(at(6, ours), { maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } });
     expect(same).toMatchObject({ step: 6, pick: codexPick, elsewhere: null });
+  });
+
+  it('or its going on without one, takes a window that agreed to a plan back too, with its own card still picked', () => {
+    const none = { maintenanceModel: null, maintenanceConsent: null };
+    const back = takeNewer(at(6, { prefs: agreeing(codexPick), pick: codexPick }), none);
+    expect(back).toMatchObject({ step: 4, direction: -1, pick: codexPick, elsewhere: { plan: null }, prefs: none });
+    // One press of the button records it again, and until then no later screen opens.
+    expect(tidyingAnswer(back)).toMatchObject({ kind: 'agree', consent: { plan: codexPick } });
+    expect(canOpen({ ...back, furthest: 6 }, 5)).toBe(false);
+    // Neither window has a plan: there is nothing to go back for.
+    expect(takeNewer(at(6, { later: true }), none)).toMatchObject({ step: 6, elsewhere: null });
   });
 
   it('is forgotten once this window answers', () => {
