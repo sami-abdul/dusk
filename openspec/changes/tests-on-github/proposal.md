@@ -20,4 +20,4 @@ The repository has no checks on GitHub. Every full test run happens on one share
 ## Impact
 
 - New files under `.github/workflows/` and `scripts/ci/`, tests for those scripts, and a short section in the README.
-- No change to Dusk itself. Nothing runs in a private repository or for a fork's pull request.
+- Dusk itself changes in two SQL statements that Node 24.0 to 24.6 refuse, which the daily check found. Nothing runs in a private repository or for a fork's pull request.

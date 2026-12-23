@@ -7,7 +7,7 @@
  * ends by itself. Then it ends everything the program started and deletes the folder.
  *
  * Descriptor 3 leads to the script. Nothing is sent on it. The system closes the script's side when the
- * script is gone, also after a kill, which no script can answer.
+ * script is gone, and every program it handed that side to, also after a kill, which no script can answer.
  */
 
 import { spawn } from 'node:child_process';

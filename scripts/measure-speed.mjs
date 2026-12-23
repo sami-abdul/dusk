@@ -70,10 +70,11 @@ function residentBytes(pid) {
 }
 
 /** Starts the server under test and waits until it listens. */
-async function startServer(settingsFile, home) {
+async function startServer(settingsFile, home, line) {
   const child = spawn(process.execPath, [path.join(import.meta.dirname, 'lib', 'large-inbox-server.mjs'), settingsFile], {
     env: { HOME: home, PATH: path.join(home, 'bin'), COMMAND_INBOX_CONFIG: path.join(home, 'none.json'), TZ: 'UTC' },
-    stdio: ['ignore', 'pipe', 'pipe', 'ipc'], cwd: home,
+    // After a kill of this script it still writes to its folder for a moment, so it holds the line too.
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc', line], cwd: home,
   });
   const log = fs.createWriteStream(path.join(home, 'server.log'), { flags: 'a' });
   child.stdout.pipe(log);
@@ -143,7 +144,7 @@ function listen(baseUrl, { stall = false } = {}) {
 }
 
 async function main() {
-  const { dir, remove } = tempFolder('inbox-speed-');
+  const { dir, line, remove } = tempFolder('inbox-speed-');
   const cleanups = [];
   // Ctrl+C and a stop from outside end what was started too, and keep the numbers so far.
   let signal = null;
@@ -151,7 +152,7 @@ async function main() {
     for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => { signal = name; resolve(); });
   });
   try {
-    await Promise.race([run(dir, cleanups, () => signal), stopped]);
+    await Promise.race([run(dir, line, cleanups, () => signal), stopped]);
   } finally {
     for (const clean of cleanups.reverse()) await clean().catch((err) => console.error('Could not clean up:', err));
     await remove();
@@ -161,7 +162,7 @@ async function main() {
   if (signal) process.exit(options.serve ? 0 : 1);
 }
 
-async function run(dir, cleanups, stopped) {
+async function run(dir, line, cleanups, stopped) {
   const now = Date.now();
   const inbox = makeThreads(now);
   const home = path.join(dir, 'home');
@@ -207,7 +208,7 @@ async function run(dir, cleanups, stopped) {
     },
   }));
 
-  const server = await startServer(settingsFile, home);
+  const server = await startServer(settingsFile, home, line);
   cleanups.push(() => server.stop());
   note('start to listening, ms', round(server.startMs, 0));
   const get = async (url) => {

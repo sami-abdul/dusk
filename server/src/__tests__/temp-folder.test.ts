@@ -46,10 +46,11 @@ function below(pid: number) {
   return of(pid);
 }
 
-/** The folders go first, then the process that deleted them ends. */
+/** The folders go first, then the process that deleted them ends, and no folder comes back. */
 async function nothingIsLeft(temp: string) {
   await vi.waitFor(() => expect(fs.readdirSync(temp)).toEqual([]), { timeout: 4000, interval: 20 });
   await vi.waitFor(() => expect(processesOf(temp)).toEqual([]), { timeout: 4000, interval: 20 });
+  expect(fs.readdirSync(temp)).toEqual([]);
 }
 
 const ends: Record<string, (script: ChildProcess) => unknown> = {
@@ -70,6 +71,7 @@ describe('a script that opened a browser', () => {
   beforeAll(async () => {
     scripts = Object.fromEntries(Object.keys(ends).map((name) => [name, start(name)]));
     scripts.other = start('other', ['folder']);
+    scripts.server = start('server', ['folder', 'server']);
     scripts.breaks = start('breaks', ['break']);
     scripts.closes = start('closes', ['folder', 'close']);
     scripts.noBrowser = start('noBrowser', [], { CHROME_BREAKS: '1' });
@@ -98,6 +100,11 @@ describe('a script that opened a browser', () => {
     expect(fs.readdirSync(temp).map((name) => name.slice(0, -6)).sort()).toEqual(['ci-e2e-', 'ci-e2e-chrome-', 'com.google.Chrome.']);
     script.kill('SIGKILL');
     await nothingIsLeft(temp);
+  });
+
+  it('leaves nothing when its server is busy at that moment and still writes to the folder', async () => {
+    scripts.server.script.kill('SIGKILL');
+    await nothingIsLeft(scripts.server.temp);
   });
 
   it('has nothing left when close() returns, and ends by itself', async () => {

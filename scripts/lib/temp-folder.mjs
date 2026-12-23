@@ -12,7 +12,8 @@ import path from 'node:path';
  * Makes a temp folder and starts the program in `command(dir)`, if there is one: its path, then its arguments.
  *
  * `errors` is the program's error output and closes when the program has ended. `remove()` ends the
- * program, deletes the folder and returns when both are gone.
+ * program, deletes the folder and returns when both are gone. When the script starts another program that
+ * writes there, it hands it `line` as a descriptor. After a kill the folder then stays until that one ended.
  */
 export function tempFolder(prefix, command = () => []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -30,6 +31,7 @@ export function tempFolder(prefix, command = () => []) {
   const gone = new Promise((resolve) => line.on('error', () => {}).once('close', resolve).resume());
   return {
     dir,
+    line,
     errors: shell.stderr,
     remove() {
       line.ref();
