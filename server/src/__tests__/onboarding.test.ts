@@ -10,9 +10,8 @@ import { createApp } from '../index.js';
 import {
   maintenanceToAutomationPatch,
   OnboardingAwarePushService,
-  quietHoursToPkt,
-  timeZoneOffsetMinutes,
 } from '../onboarding/apply.js';
+import { quietHoursToPkt, timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
 import { encodeQr, qrRows, type QrMatrix } from '../onboarding/qr.js';
 import { buildPairPayload, installLinksFromEnv, toStateDto } from '../onboarding/routes.js';
 import {
@@ -476,67 +475,16 @@ describe('onboarding store: mobile pairing codes', () => {
 });
 
 describe('committed preferences in the running inbox', () => {
-  it('maps quiet hours in the operator zone to whole PKT hours, growing the window when rounding', () => {
+  it('names today\'s quiet hours in Pakistan time for a page of an earlier version', () => {
     const at = new Date('2026-01-15T12:00:00.000Z');
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22, end: 8 });
-    // On a server kept in UTC, the same hours without a zone are five hours later in PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '23:00', end: '06:00', timezone: null }, at, 'UTC')).toEqual({ start: 4, end: 11 });
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at)).toEqual({
-      start: 22,
-      end: 8,
-    });
-    expect(quietHoursToPkt({ enabled: true, start: '17:00', end: '03:00', timezone: 'UTC' }, at)).toEqual({ start: 22, end: 8 });
-    // New York is UTC-5 in January: 22:00 there is 08:00 PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'America/New_York' }, at)).toEqual({
-      start: 8,
-      end: 18,
-    });
-    // India is PKT+0:30: 22:00 IST is 21:30 PKT, rounded down; 08:00 IST is 07:30 PKT, rounded up.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Kolkata' }, at)).toEqual({
-      start: 21,
-      end: 8,
-    });
-    expect(quietHoursToPkt({ enabled: false, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
-    expect(quietHoursToPkt({ enabled: true, start: '09:00', end: '09:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
-    // A window just short of a day rounds to the whole day, never to equal hours the gate reads as never quiet.
-    const always = { start: 0, end: 24 };
-    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at, 'Asia/Karachi')).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '00:00', end: '23:30', timezone: null }, at, 'Asia/Karachi')).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '21:30', timezone: 'Asia/Kolkata' }, at)).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 23, end: 0 });
+    const quiet = (timezone: string, start = '22:00', end = '08:00', enabled = true) => quietHoursToPkt({ enabled, start, end, timezone }, at);
+    expect(quiet('Asia/Karachi', '22:30', '07:15')).toEqual({ start: 22.5, end: 7.25 });
+    // New York is UTC-5 in January: 22:00 there is 08:00 PKT. India is PKT+0:30.
+    expect(quiet('America/New_York')).toEqual({ start: 8, end: 18 });
+    expect(quiet('Asia/Kolkata')).toEqual({ start: 21.5, end: 7.5 });
+    expect(quiet('UTC', '22:00', '08:00', false)).toEqual({ start: 0, end: 0 });
+    expect(quiet('UTC', '09:00', '09:00')).toEqual({ start: 0, end: 0 });
     expect(timeZoneOffsetMinutes('America/New_York', new Date('2026-07-01T12:00:00.123Z'))).toBe(-240);
-  });
-
-  it('reads quiet hours saved without a zone in the server zone, and survives an unknown zone name', () => {
-    const at = new Date('2026-01-15T12:00:00.000Z');
-    // A server in UTC: 22:00 to 08:00 there is 03:00 to 13:00 PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'UTC')).toEqual({
-      start: 3,
-      end: 13,
-    });
-    // A server in New York: 22:00 to 08:00 there is 08:00 to 18:00 PKT.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'America/New_York')).toEqual({
-      start: 8,
-      end: 18,
-    });
-    // A saved zone wins over the server zone.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at, 'UTC')).toEqual({
-      start: 22,
-      end: 8,
-    });
-    // A zone this runtime does not know falls back to the server zone instead of throwing.
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Not/AZone' }, at, 'UTC')).toEqual({
-      start: 3,
-      end: 13,
-    });
-    // With no zone anywhere, the process clock's own offset applies.
-    const local = -at.getTimezoneOffset();
-    const inPkt = (minutes: number) => (((minutes - local + 300) % 1440) + 1440) % 1440;
-    const start = Math.floor(inPkt(22 * 60) / 60);
-    const end = Math.ceil(inPkt(8 * 60) / 60) % 24;
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, null)).toEqual(
-      start === end ? { start: 0, end: 24 } : { start, end }
-    );
   });
 
   it('maps the maintenance choice to automation settings, and no choice leaves them alone', () => {
@@ -555,28 +503,23 @@ describe('committed preferences in the running inbox', () => {
     expect(alertAllows(muted, 'outbound_draft')).toBe(false);
     expect(alertAllows(muted, 'failed_run')).toBe(false);
     expect(alertAllows(muted, 'connector_alert')).toBe(false);
-    expect(alertAllows(muted, 'pr_review')).toBe(true);
+    expect(alertAllows(muted, 'pr_review')).toBe(false);
 
     const store = new Store(':memory:');
-    const config = testConfig({ quietHoursPkt: { start: 22, end: 7 } });
+    const config = testConfig({ quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null } });
     let committed: ReturnType<typeof defaultOnboardingPreferences> | null = null;
     const push = new OnboardingAwarePushService(store, config, null, { still: () => true, recheck: async () => {} }, { committedPreferences: () => committed });
     const base = vi.spyOn(PushService.prototype, 'notifyForCard').mockResolvedValue(true);
     const card = { kind: 'decision' } as InboxCard;
 
     expect(await push.notifyForCard(card, NOW)).toBe(true);
-    expect(config.quietHoursPkt).toEqual({ start: 22, end: 7 });
 
     committed = { ...prefs, alerts: muted };
     expect(await push.notifyForCard(card, NOW)).toBe(false);
     expect(base).toHaveBeenCalledTimes(1);
 
-    const quiet = { enabled: true, start: '23:00', end: '06:00', timezone: null };
-    committed = { ...prefs, quietHours: quiet };
+    committed = prefs;
     expect(await push.notifyForCard(card, NOW)).toBe(true);
-    // Saved without a zone, the hours read in the server's own zone, whichever zone the tests run in.
-    const serverZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    expect(config.quietHoursPkt).toEqual(quietHoursToPkt({ ...quiet, timezone: serverZone }, NOW));
     store.close();
   });
 });
@@ -1548,7 +1491,7 @@ describe('onboarding API', () => {
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         tailscaleUrl: 'https://box.example.ts.net',
-        quietHoursPkt: { start: 22, end: 7 },
+        quietHours: { enabled: true, start: '22:00', end: '07:00', timezone: 'Asia/Karachi' },
       },
     });
 
@@ -1624,13 +1567,14 @@ describe('onboarding API', () => {
     expect(done.json()).toMatchObject({ applied: true, applyError: null, state: { status: 'completed', shouldAutoStart: false } });
     const automation = (await inject('GET', '/api/automation/settings')).json().settings;
     expect(automation).toMatchObject({ provider: 'slot', model: 'small-model', effort: 'low' });
-    expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
-    expect((await inject('GET', '/api/snapshot')).json().pushStatus.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    const inForce = async () => (await inject('GET', '/api/snapshot')).json().pushStatus;
+    const saved = { enabled: true, start: '23:00', end: '06:00', timezone: 'Asia/Karachi' };
+    expect(await inForce()).toMatchObject({ settings: { quietHours: saved }, quietHoursPkt: { start: 23, end: 6 } });
 
     const replay = (await inject('POST', '/api/onboarding/reset')).json().state;
     expect(replay).toMatchObject({ status: 'not_started', shouldAutoStart: true, currentStep: 1 });
     expect(replay.committedPreferences.maintenanceModel.model).toBe('small-model');
-    expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    expect(await inForce()).toMatchObject({ settings: { quietHours: saved } });
 
     const finished = await inject('POST', '/api/onboarding/complete', {
       preferences: {
@@ -1651,7 +1595,7 @@ describe('onboarding API', () => {
     });
     expect(res.json().state).toMatchObject({ status: 'skipped', committedPreferences: null });
     expect((await inject('GET', '/api/automation/settings')).json().settings.provider).toBe(before.provider);
-    expect(server.config.quietHoursPkt).toEqual({ start: 22, end: 7 });
+    expect((await inject('GET', '/api/snapshot')).json().pushStatus.settings.quietHours).toMatchObject({ enabled: true, start: '22:00', end: '07:00' });
   });
 
   it('previews the import read-only, with a sample when T3 is absent', async () => {
