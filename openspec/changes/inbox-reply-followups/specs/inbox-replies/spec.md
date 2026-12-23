@@ -30,12 +30,20 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **WHEN** T3 takes longer to answer than Dusk waits
 - **THEN** the message says that T3 has not answered yet, is sent again on its own, and arrives once
 
+#### Scenario: The ask moves while T3 is slow
+- **WHEN** a try got no answer, T3 does not show the message, and the ask moves before it can go out again
+- **THEN** the message stops, and says that it may have arrived and to check the thread
+
 #### Scenario: The same words typed in T3
 - **WHEN** a person types in T3 the words of a message that Dusk sent without an answer
 - **THEN** Dusk does not mark the typed message as its own
 
+#### Scenario: The connection drops for a moment
+- **WHEN** the connection to T3 drops while a reply is under way and T3 answers again
+- **THEN** the reply is looked for and sent again over that connection only, and T3 has it once
+
 #### Scenario: Sent through the `t3` command without an answer
-- **WHEN** this device is not paired with itself and the `t3` command gives no answer
+- **WHEN** this device has no connection to its own T3 for more than a minute and the `t3` command gives no answer
 - **THEN** the message says that it may have arrived and to check the thread, and is sent again only when the person says so
 
 ### Requirement: A Reply Belongs To The Ask It Was Sent For
