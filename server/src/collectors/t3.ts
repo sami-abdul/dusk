@@ -3015,18 +3015,20 @@ export type DraftCheck =
 const LATER_CANDIDATES = 100;
 /**
  * What the reader of closing blocks drops around a line: all that `trim()` removes in JavaScript, the
- * stars of bold text and the marks of a code fence. SQLite's own trim takes spaces only.
+ * stars of bold text and what is left of the marks of a code fence. SQLite's own trim takes spaces only.
  */
 const LINE_PADDING = [
   9, 11, 12, 13, 32, 42, 96, 126, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
   0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
 ];
 /**
- * A message with DONE alone on a line, as in every closing block that says it. A sentence that only
- * mentions the word is left out, so a hundred of those cannot fill the list.
+ * A message with DONE alone on a line, as in every closing block that says it. The reader leaves code
+ * blocks out, so a fence ends a line too. A sentence that only mentions the word is left out, so a
+ * hundred of those cannot fill the list.
  */
 const DONE_LINE_SQL = `char(10) || ${LINE_PADDING.reduce(
-  (text, code) => `replace(${text}, char(${code}), '')`, `json_extract(m.payload_json, '$.text')`
+  (text, code) => `replace(${text}, char(${code}), '')`,
+  `replace(replace(json_extract(m.payload_json, '$.text'), '\`\`\`', char(10)), '~~~', char(10))`
 )} || char(10) GLOB '*' || char(10) || 'DONE' || char(10) || '*'`;
 const EXCERPT_CHARS = 160;
 

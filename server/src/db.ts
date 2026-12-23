@@ -1185,7 +1185,7 @@ export class Store {
       // Preserve resolution_note for BOTH done and hidden cards (e.g. 'suppressed_by_rule')
       const nextResolutionNote =
         nextStatus === 'done' || nextStatus === 'hidden'
-          ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored?.note ?? input.resolutionNote
+          ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
       const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
       const nextSnoozedUntil =

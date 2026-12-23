@@ -784,9 +784,11 @@ describe('the third review of the draft question', { timeout: 60_000 }, () => {
     seedMessage('m-done-spaced', 'th-run', 'assistant', 'Sent it myself.\n\n\ufeff\u2003DONE\u202f\nNeeds operator: nothing\nDefault: none', at(0), 'run-1');
     bumpDbMtime(9000);
     expect(expectAsked(await confirm(draft.id), 'done').messageId).toBe(shaped('m-done-spaced'));
-    seedMessage('m-done-fenced', 'th-run', 'assistant', 'Sent it myself.\n\nDONE ```\nlog\n```\nNeeds operator: nothing\nDefault: none', at(10), 'run-1');
-    bumpDbMtime(9500);
-    expect(expectAsked(await confirm(draft.id), 'done').messageId).toBe(shaped('m-done-fenced'));
+    for (const [i, line] of ['DONE ```\nlog\n```', 'DONE ```js\nlog\n```', 'DONE ~~~text\nlog\n~~~', '```js\nlog\n``` DONE'].entries()) {
+      seedMessage(`m-done-fenced-${i}`, 'th-run', 'assistant', `Sent it myself.\n\n${line}\nNeeds operator: nothing\nDefault: none`, at((i + 1) * 10), 'run-1');
+      bumpDbMtime(9500 + i * 500);
+      expect(expectAsked(await confirm(draft.id), 'done').messageId).toBe(shaped(`m-done-fenced-${i}`));
+    }
     expect(sends()).toEqual([]);
   });
 

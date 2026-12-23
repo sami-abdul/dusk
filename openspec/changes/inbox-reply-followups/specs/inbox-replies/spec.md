@@ -64,7 +64,7 @@ A card read over T3's own interface SHALL have the same reply box, messages and 
 - **THEN** the message says which machine is offline, stays, and is sent when the machine is back while its ask is still open
 
 ### Requirement: The Agent Has Finished Only When It Says So
-The question before a draft is sent SHALL name a later DONE only for a message that holds DONE alone on a line, as a closing block writes it. A message that only mentions the word SHALL NOT count, however many there are.
+The question before a draft is sent SHALL name a later DONE only for a message that holds DONE alone on a line, as a closing block writes it. A message that only mentions the word SHALL NOT count, however many there are. When more than a hundred later messages hold such a line and none of the newest hundred closes with it, the question SHALL name the newest of them.
 
 #### Scenario: The word is only mentioned
 - **WHEN** more than a hundred later messages mention DONE and none has a closing block that says it
@@ -75,7 +75,7 @@ The question before a draft is sent SHALL name a later DONE only for a message t
 - **THEN** the question names the message with the closing block
 
 ### Requirement: A Request Listed Again Keeps Its Snooze
-When T3 drops a pending request and lists the same request again, its card SHALL return to the state it had: open, snoozed until the same time, or hidden by the person. Whether a rule hides it SHALL follow the rules as they are now. A different request SHALL open as a new one, and so SHALL a request whose thread was settled or archived and brought back.
+When T3 drops a pending request and lists the same request again, its card SHALL return to the state it had: open, snoozed until the same time, or hidden by the person. Whether a rule hides it SHALL follow the rules as they are now. A different request SHALL open as a new one. A request whose thread was archived and brought back SHALL NOT stay in Done.
 
 #### Scenario: Snoozed until tomorrow
 - **WHEN** a request card is snoozed until tomorrow and T3 drops and lists its request again within the hour
