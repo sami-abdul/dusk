@@ -22,6 +22,7 @@ The cause is the same each time. Every kind of card went through the parts made 
 - `card-words-and-actions`: what each kind of card says, offers and does.
 
 ### Modified Capabilities
+- `command-inbox`: a row without a default says that the agent waits, and why.
 
 ## Impact
 

@@ -154,6 +154,7 @@ function extractBodyNumberedDecisions(
   closingNote: string | null | undefined,
   anchorIso?: string
 ): NeedsOperatorItem[] | null {
+  const answersBy = itemDeadline(closingSummaryAsk ?? '', null, anchorIso);
   // Scan the last ~6000 chars before NEEDS YOU for top-level numbered decision sections (1. ..., 2. ...)
   const windowText = bodyBeforeClosing.slice(-6000);
   const lines = windowText.split(/\r?\n/);
@@ -282,7 +283,10 @@ function extractBodyNumberedDecisions(
       const wording = [askRaw, ...ctxParts].join('\n')
         .replace(/(?<![.!?:;])\n(?=[a-z])|(?<=\b(?:by|before|at|on|until|than|the|an?|to|of|for|and|or|with|in))\n(?![-*#])/g, ' ');
       const own = itemDeadline(wording, rawDefault, anchorIso);
-      const inherit = !own.deadlinePkt && defInfo.hasDefault;
+      // A question that names no time takes the closing lines' one, when they speak for it: with the
+      // default it takes or the note it takes over, or with a deadline for every answer.
+      const takesClosing = defInfo.hasDefault || (rawDefault === null && Boolean(closingNote));
+      const closing = takesClosing ? { deadlinePkt: closingDeadlinePkt, deadlineAt: closingDeadlineAt } : answersBy;
 
       parsed.push({
         itemNumber: blk.num,
@@ -292,8 +296,7 @@ function extractBodyNumberedDecisions(
         hasDefault: defInfo.hasDefault,
         ...defaultNote(rawDefault ?? closingNote),
         reversible: defInfo.reversible,
-        deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
-        deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
+        ...(own.deadlinePkt ? own : closing),
       });
     }
 

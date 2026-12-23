@@ -5,6 +5,7 @@ import { itemDeadline, parseClosingBlock } from '../collectors/t3.js';
 const asked = '2026-12-23T15:30:00.000Z';
 const none = { deadlinePkt: null, deadlineAt: null };
 const TONIGHT = '2026-12-23T17:00:00.000Z';
+const TOMORROW = '2026-12-24T17:00:00.000Z';
 const FRIDAY = '2026-12-25T05:00:00.000Z';
 const read = (ask: string, fallback: string | null = null) => itemDeadline(ask, fallback, asked);
 const block = (ask: string, fallback: string) =>
@@ -29,6 +30,16 @@ describe('a time inside a question is not its deadline', () => {
     ['Are you free on Friday at 10:00 PKT?', 'none'],
     ['When should I deploy: by 22:00 PKT or later?', 'none'],
     ['Is the deadline 22:00 PKT?', 'none'],
+    ['Is Dana back by Friday?', 'none'],
+    ['Did Dana pay by Friday?', 'none'],
+    ['Does Dana need the deck by Friday?', 'none'],
+    ['Deploy at 22:00 PKT?', 'no'],
+    ['Deploy now or at 22:00 PKT?', 'deploy now'],
+    ['Stop the mail until Friday?', 'yes'],
+    ['Which banner goes up on Friday at 10:00 PKT?', 'the winter one'],
+    ['Pick one: (a) ship now, (b) ship on Friday.', '(b)'],
+    ['Which rollout?\n- A: ship now\n- B: ship by Friday', 'A'],
+    ['Which rollout?\nOption A: ship now\nOption B: ship by Friday', 'A'],
     ['Can you confirm whether the cafe closes by 18:00 PKT on Friday?', 'none'],
     ['Could you check if the shop is open until 18:00 PKT?', 'none'],
     ['Can you confirm the shop is open today?', 'none'],
@@ -46,6 +57,7 @@ describe('a time inside a question is not its deadline', () => {
   it.each([
     'Dana lands on Friday at 10:00. Which hotel should I book?',
     'The page now loads in two seconds. Merge it?',
+    'I fixed the header just now. Merge it?',
     'The shop is down now; nobody can book. Restart it?',
     'Northwind now pays per seat. Keep the plan?',
     'The shop is open today. Which banner goes up?',
@@ -57,6 +69,8 @@ describe('a time inside a question is not its deadline', () => {
     ['Clear the old logs every night?', 'yes, every night at 02:00 PKT.'],
     ['Where does the weekly report go?', 'to the team, on Mondays at 09:00 PKT.'],
     ['When should the copy run?', 'nightly at 02:00 PKT.'],
+    ['When should the copy run?', 'at 02:00 PKT daily.'],
+    ['Where does the report go?', 'to the team, at 09:00 PKT every Monday.'],
   ])('nor one that comes back: %s / %s', (ask, fallback) => {
     expect(read(ask, fallback)).toEqual(none);
   });
@@ -79,7 +93,14 @@ describe('the default says when the agent goes on', () => {
     ['Which plan?', 'wait until you answer; if nothing by 22:00 PKT, use the small plan', TONIGHT],
     ['Which plan?', 'because it is cheaper I take the small one at 22:00 PKT', TONIGHT],
     ['Which plan?', 'the small one at 22:00 PKT, since the offer ends at 23:00 PKT.', TONIGHT],
+    // The default agrees to the time in the question.
+    ['Deploy to production at 22:00 PKT?', 'yes', TONIGHT],
+    ['Would you like me to deploy at 22:00 PKT?', 'yes', TONIGHT],
+    ['Is it fine if I merge at 22:00 PKT?', 'yes', TONIGHT],
+    ['Deploy at 22:00 PKT?', 'I will deploy it', TONIGHT],
+    ['Should I deploy on Friday at 10:00 PKT?', 'go ahead', FRIDAY],
     // The ask names the day of what the default does.
+    ['Deploy it tomorrow?', 'yes, at 22:00 PKT', TOMORROW],
     ['Deploy the new build on Friday?', 'deploy it at 10:00 PKT.', FRIDAY],
     ['Should I deploy the new build on Friday?', 'yes, at 10:00 PKT.', FRIDAY],
     ['Approve the change on Friday.', 'I go on at 10:00 PKT', FRIDAY],
@@ -89,6 +110,10 @@ describe('the default says when the agent goes on', () => {
     ['Pick the banner for the sale on Friday.', 'the winter one, at 22:00 PKT.', TONIGHT],
     ['Dana wants the deck on Friday. Which one?', 'the short one, at 22:00 PKT.', TONIGHT],
     ['Does the sale end on Friday?', 'yes, I write that at 22:00 PKT.', TONIGHT],
+    ['Deploy it tomorrow?', 'I tell Dana at 22:00 PKT', TONIGHT],
+    ['Dana is away until Friday. Which deck do I use?', 'the short one, at 22:00 PKT', TONIGHT],
+    ['The invoice is due on Friday. Which account pays it?', 'the main one, at 22:00 PKT', TONIGHT],
+    ['Merge before Friday or after?', 'after, and I tell the team at 22:00 PKT', TONIGHT],
   ])('%s / %s', (ask, fallback, due) => {
     expect(read(ask, fallback).deadlineAt).toBe(due);
     expect(block(ask, fallback)?.deadlineAt).toBe(due);
@@ -106,6 +131,11 @@ describe('a deadline the agent states in the ask counts', () => {
     ['Are you OK with this by 22:00 PKT?', TONIGHT],
     ['Is the budget fine, and can you say so by 22:00 PKT?', TONIGHT],
     ['Is it fine to merge this by 22:00 PKT?', TONIGHT],
+    ['Is the plan OK by 22:00 PKT?', TONIGHT],
+    ['Does this plan work for you, yes or no by 22:00 PKT?', TONIGHT],
+    ['Would you like to approve it by 22:00 PKT?', TONIGHT],
+    ['Have you got a minute to sign in before 22:00 PKT?', TONIGHT],
+    ['Pick one by 22:00 PKT: (a) ship now, (b) ship on Friday.', TONIGHT],
     ['Any objections before I publish at 22:00 PKT?', TONIGHT],
     ['Which plan do you want? I need to know by 22:00 PKT.', TONIGHT],
     ['Which plan do you want? The offer ends, so please say so no later than Friday 10:00 PKT.', FRIDAY],
@@ -159,6 +189,22 @@ describe('a deadline the agent states in the ask counts', () => {
       'NEEDS YOU', 'Needs operator: decisions 1 and 2 above', 'Default: wait',
     ].join('\n'), asked)?.items;
     expect(items?.map((item) => item.deadlineAt ?? item.deadlinePkt)).toEqual([due, null]);
+  });
+});
+
+describe('numbered questions take the time of the closing lines', () => {
+  it.each([
+    ['decisions 1 and 2 above', 'wait. At 22:00 PKT I use the small plan.', [TONIGHT, null]],
+    ['decisions 1 and 2 above by 22:00 PKT', 'wait', [TONIGHT, TONIGHT]],
+    ['decisions 1 and 2 above by 22:00 PKT', 'the defaults above', [TONIGHT, TONIGHT]],
+    ['decisions 1 and 2 above', 'the defaults above, at 22:00 PKT', [null, null]],
+    ['decisions 1 and 2 above', 'wait', [null, null]],
+  ])('%s / %s', (ask, fallback, due) => {
+    const items = parseClosingBlock([
+      '1. Which plan do you want?', '2. Merge pull request 214?', '   Default: wait, because a merge goes live at once', '',
+      'NEEDS YOU', `Needs operator: ${ask}`, `Default: ${fallback}`,
+    ].join('\n'), asked)?.items;
+    expect(items?.map((item) => item.deadlineAt)).toEqual(due);
   });
 });
 

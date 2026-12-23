@@ -31,7 +31,7 @@ A notice or a closed card SHALL say "sent" only when a message went to an agent,
 - **THEN** the card moves to Closed, nothing is sent, and the notice says that the agent was not told
 
 ### Requirement: Deadlines Come From The Agent
-A deadline SHALL come from the agent's default or from its ask. When both say when, the earlier one SHALL count, and an answer needed now SHALL come first. A time that is part of what the agent asks about SHALL NOT become a deadline: a question about a fact or a wish SHALL give none, and in a question about the agent's next step only a time after "by", "before", "due" or "no later than" SHALL count, and only when the default names none. Every other sentence of the ask SHALL keep its time, unless it only tells when something else begins or comes back.
+A deadline SHALL come from the agent's default or from its ask. When both say when, the earlier one SHALL count, and an answer needed now SHALL come first. A time that is part of what the agent asks about SHALL NOT become a deadline: a question about the time itself, about the past or about a wish SHALL give none, and in any other question only a time after "by", "before", "due" or "no later than" SHALL count, and only when the default names none. A default that agrees to the step in the question SHALL take the time named there. Options to choose from SHALL give no deadline. Every other sentence of the ask SHALL keep its time, unless it only tells when something else begins or comes back. A numbered question that names no time SHALL take a deadline the closing lines state for all answers.
 
 #### Scenario: Now inside a question
 - **WHEN** an agent asks "Round the tax once on the order total, or on every line as the shop does now?" with the default "once on the order total, at 22:05"
@@ -52,6 +52,14 @@ A deadline SHALL come from the agent's default or from its ask. When both say wh
 #### Scenario: A stated deadline
 - **WHEN** an agent asks "Can you approve the budget by 18:00?" or "Decision needed by 18:00: ship A or B?"
 - **THEN** the card is due at 18:00
+
+#### Scenario: The default agrees
+- **WHEN** an agent asks "Deploy at 22:00?" with the default "yes"
+- **THEN** the card is due at 22:00, and has no deadline when the default is "wait"
+
+#### Scenario: Numbered questions
+- **WHEN** an agent writes two numbered questions and closes with "Needs operator: decisions 1 and 2 above by 22:00"
+- **THEN** both questions are due at 22:00
 
 #### Scenario: Both lines name a time
 - **WHEN** an agent writes "Which plan? Please answer by 22:00." and its default is "the small one, at 21:00"
