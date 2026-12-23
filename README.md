@@ -108,77 +108,32 @@ Dusk's data folder, `data/` in the checkout, is bound to the T3 profile it first
 
 ## Update Dusk
 
-On macOS or Linux, save the new archive as `~/Downloads/dusk-update.tar.gz`. Check the download date and filename first. If your browser added a number, rename the new download or use its actual name below. **Unpack into a new folder.** Extracting over the old one can leave files that break the build.
-
-These steps assume you installed Dusk in `~/dusk`. Adjust the paths if yours differ. If you installed pnpm under `~/.local`, run `export PATH="$HOME/.local/bin:$PATH"` in each terminal you use. Check the tools and archive before stopping Dusk.
+Open a terminal in Dusk's folder and run one command. It is the same for a git checkout and for an unpacked archive, and Dusk can go on running.
 
 ```bash
-node --version
-pnpm --version
-tar -tzf "$HOME/Downloads/dusk-update.tar.gz" > /dev/null
+sh scripts/update.sh
 ```
 
-If a check fails, fix it first. See [Quick start](#quick-start) for the required versions.
+It says which version it found and what it will do, and asks before it changes anything. It builds the new version next to the old one and tries it on a copy of your inbox. Then it stops Dusk for a few seconds, copies your inbox and settings to `backups/`, and starts the new version. If that one does not start, the old one comes back by itself.
 
-If Dusk listens beyond this machine, it needs an access token. For the login service, [save `apiToken` in your private `workspaces.json`](#access-from-another-machine) **before stopping the old copy**. The service cannot see `COMMAND_INBOX_API_TOKEN` exported in Terminal. The default local address needs no token.
-
-### Stop the old copy
-
-If you run `pnpm start`, press Ctrl+C in its terminal. If you installed the login service, run this instead. If you chose a custom service name, add the same `--name` and its value to both service commands.
+To return to the version before the last update, with your inbox as it was then, run this. The inbox you have now is kept in `backups/`.
 
 ```bash
-cd "$HOME/dusk" && scripts/keep-running.sh uninstall
+sh scripts/update.sh --back
 ```
 
-Check that the old address has stopped answering before you copy the database.
+If you have the new version as a file, name the file: `sh scripts/update.sh ~/Downloads/dusk.tar.gz`. If you changed files that came with Dusk, the command names them and stops. Run it again with `--set-aside` to copy them to `backups/` and go on.
 
-### Keep the old folder and copy your data
+### A copy from before this command
 
-If `~/dusk-previous` already exists, give it another name first. Run the block below. If it fails after the move, [restore the old copy](#restore-the-old-copy) before trying again.
+If your folder has no `scripts/update.sh`, bring it along once like this. In a git checkout, run `git pull && sh scripts/update.sh`. For an unpacked archive, unpack the new one into a folder of its own and let it update the old folder:
 
 ```bash
-cd "$HOME" &&
-  test ! -e dusk-previous &&
-  mv dusk dusk-previous &&
-  mkdir dusk &&
-  tar -xzf Downloads/dusk-update.tar.gz -C dusk &&
-  cp -Rp dusk-previous/data dusk/ &&
-  cd dusk &&
-  pnpm install &&
-  pnpm build
+mkdir ~/dusk-new && tar -xzf ~/Downloads/dusk.tar.gz -C ~/dusk-new
+sh ~/dusk-new/scripts/update.sh --folder ~/dusk
 ```
 
-The whole `data/` folder goes across, including the database and connector keys. Keep both copies private. Leave `workspaces.json`, `linear.env` and `plane.env` in their usual [settings folders](#settings). Your T3 files stay where they are.
-
-If you use dictation, rebuild its Python environment before starting Dusk.
-
-```bash
-cd "$HOME/dusk/voice" && uv sync
-```
-
-### Start and check the update
-
-If you used the login service, reinstall it from the new folder. On macOS, if launchd has a job with the same name loaded from another path, the installer leaves it alone and stops. Check the service name and use an unused name with `--name` if the other job is unrelated.
-
-```bash
-cd "$HOME/dusk" && scripts/keep-running.sh install
-```
-
-If you run Dusk in Terminal, use this instead and leave the terminal open.
-
-```bash
-cd "$HOME/dusk" && pnpm start
-```
-
-Open <http://127.0.0.1:8470> or your usual address. Check that setup stays complete and your cards, conversations and settings are still there. You can delete `~/dusk-previous` once those checks pass and you have saved any other files you kept there.
-
-### Restore the old copy
-
-If the update failed after the move, or you want to go back, check that `~/dusk-previous` holds your old installation. Stop the new copy as above if it started. Move any new or partly built `~/dusk` folder aside under an unused name. Then run this command and [start Dusk](#start-and-check-the-update) as before. The old copy has your data from before the update.
-
-```bash
-cd "$HOME" && test ! -e dusk && mv dusk-previous dusk
-```
+Afterwards you can delete `~/dusk-new`. Your inbox stays in `~/dusk/data`.
 
 ## Stack
 
@@ -210,6 +165,10 @@ The root scripts build `packages/shared` first. After editing it, run `pnpm buil
 Each push runs `pnpm typecheck`, `pnpm build` and every test on GitHub's machines and answers in about two and a half minutes, as the commit status `dusk/tests`. The run's page lists the failing tests by name. A test file that fails runs once more, alone, before it counts as failed. A fork's pull request starts nothing.
 
 A run with a failing test still ends as successful, because GitHub mails the owner about every failed run and work in progress fails often. For a normal failed run, set `gh variable set FAILED_TESTS_FAIL_THE_RUN --body true`.
+
+### Dusk on a real Mac
+
+`pnpm check:mac` tries your pushed branch on clean Macs at GitHub and answers as the commit status `dusk/mac`. It types the commands of this README, keeps Dusk running and runs every test there. The [guide](scripts/mac-check/README.md) names the parts.
 
 ## Settings
 

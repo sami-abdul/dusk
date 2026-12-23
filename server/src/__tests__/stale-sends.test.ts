@@ -130,7 +130,7 @@ if (args[0] === 'sql') {
     const { DatabaseSync } = require('node:sqlite');
     const w = new DatabaseSync(file('statev2.sqlite'));
     w.prepare('INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json) VALUES (?, ?, NULL, \\'user\\', 0, ?, ?, ?)')
-      .run(messageId, threadId, at, at, JSON.stringify({ createdBy: 'user', text }));
+      .run(messageId, threadId, at, at, JSON.stringify({ createdBy: 'agent', text }));
     w.close();
   }
   process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId }));

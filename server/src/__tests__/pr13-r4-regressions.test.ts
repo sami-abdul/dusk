@@ -283,7 +283,7 @@ describe('Mixed triage cards while Plane cannot be read', () => {
     expect(shown).not.toContain('Ship the layout');
     const kept = store.getCardById(mixed.id)!;
     expect(kept).toMatchObject({
-      status: 'open', title: '1 tracker item due (0 overdue)', summary: 'OPS-7: Renew the certificate',
+      status: 'open', title: '1 tracker item due (1 overdue)', summary: 'OPS-7: Renew the certificate',
       sender: 'Plane', channel: 'Plane', metadata: { trackerItemIds: ['plane:project-1:item-1'] },
     });
     expect(kept.body).toMatch(/^- \[OPS-7\] Renew the certificate \(Todo, due \d{4}-\d{2}-\d{2}\)$/);

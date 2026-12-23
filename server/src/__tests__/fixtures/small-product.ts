@@ -1,0 +1,258 @@
+/**
+ * A product small enough to install and update in a test: the real `scripts/` around a server of a few
+ * lines, with a git history, a download address and stand-ins for pnpm, systemd and launchd. Everything
+ * is in one temporary folder, and every process it starts is ended again.
+ */
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+const STAND_INS = path.join(REPO, 'server/src/__tests__/fixtures/small-product');
+
+const FILES: Record<string, string> = {
+  '.gitignore': 'node_modules/\ndist/\ndata/\n.versions/\nbackups/\n.venv/\n*.log\n',
+  '.gitattributes': 'scripts/lib/version.txt export-subst\n',
+  'README.md': 'One.\n',
+  'packages/shared/src/brand.ts': "export const BRAND = {\n  name: 'Small',\n  configDirNames: ['command-inbox', 'dusk'],\n};\n",
+  'server/package.json': '{ "type": "module" }\n',
+  'server/src/start.js': `
+    import path from 'node:path';
+    import { fileURLToPath } from 'node:url';
+    if (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) (await import('./index.js')).start();
+  `,
+  'server/src/index.js': `
+    import fs from 'node:fs';
+    import http from 'node:http';
+    import { loadConfig } from './config.js';
+    import { Store } from './db.js';
+    import { localUrl } from './start-checks.js';
+    export function start() {
+      const config = loadConfig();
+      const data = new URL('../../data/', import.meta.url);
+      const store = new Store(new URL('command-inbox.sqlite', data).pathname.replaceAll('%20', ' '));
+      const { id } = JSON.parse(fs.readFileSync(new URL('./build.json', import.meta.url), 'utf8'));
+      const note = new URL('running.json', data);
+      const server = http.createServer((request, response) => {
+        if (request.url === '/api/health') return response.end(JSON.stringify({ ok: true, build: id }));
+        if (request.url === '/') return response.end(fs.readFileSync(new URL('../../web/dist/index.html', import.meta.url)));
+        response.end('ok');
+      });
+      server.listen(config.port, config.host, () => {
+        const parent = Number(process.env.COMMAND_INBOX_PARENT) === process.ppid ? process.ppid : null;
+        fs.writeFileSync(note, JSON.stringify({ pid: process.pid, url: localUrl(config), build: id, parent }));
+        console.log('version', store.version, 'is up');
+      });
+      process.on('SIGTERM', () => { store.db.close(); fs.rmSync(note, { force: true }); process.exit(0); });
+      process.on('SIGINT', () => { store.db.close(); fs.rmSync(note, { force: true }); process.exit(0); });
+    }
+  `,
+  // Each version adds a line to the inbox when it opens it, so a test can read which ones used it.
+  'server/src/db.js': `
+    import { DatabaseSync } from 'node:sqlite';
+    export class Store {
+      version = 1;
+      constructor(file) {
+        this.db = new DatabaseSync(file);
+        this.db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS used (version)');
+        this.db.prepare('INSERT INTO used VALUES (?)').run(this.version);
+      }
+    }
+  `,
+  'server/src/config.js': `
+    import fs from 'node:fs';
+    export const loadConfig = () => ({
+      host: '127.0.0.1', ...JSON.parse(fs.readFileSync(process.env.HOME + '/.config/command-inbox/workspaces.json', 'utf8')),
+      ...(process.env.COMMAND_INBOX_PORT && { port: Number(process.env.COMMAND_INBOX_PORT) }),
+    });
+  `,
+  'server/src/start-checks.js': `
+    export const localUrl = ({ host, port }) => 'http://' + host + ':' + port;
+    export const startProblem = async ({ host }) => (host === 'nowhere' ? 'This computer has no address nowhere.' : null);
+  `,
+  'server/src/adapters/t3-install.js': "export const t3InstallState = () => 'missing';\nexport const t3StartLine = () => 'T3 is not here yet.';\n",
+  'web/src/index.html': '<script type="module" src="/app.js"></script>',
+  'voice/uv.lock': 'one\n',
+};
+
+export interface Outcome {
+  code: number;
+  out: string;
+}
+
+export class SmallProduct {
+  readonly dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'small-product-')));
+  readonly home = path.join(this.dir, 'home');
+  private readonly origin = path.join(this.dir, 'origin');
+  private readonly state = path.join(this.dir, 'services');
+  private readonly children: ChildProcess[] = [];
+  private web?: http.Server;
+  /** What a person set in the terminal they type the commands in. */
+  readonly terminal: NodeJS.ProcessEnv = {};
+  port = 0;
+
+  /** `system` picks the login service: systemd, launchd, or none at all. */
+  constructor(private readonly system: 'Linux' | 'Darwin' | 'none' = 'none') {
+    const bin = path.join(this.dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(this.home, '.config', 'command-inbox'), { recursive: true });
+    fs.symlinkSync(process.execPath, path.join(bin, 'node'));
+    const program = (name: string, command: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
+    program('pnpm', `exec sh '${STAND_INS}/pnpm.sh' "$@"`);
+    for (const name of ['systemctl', 'launchctl', 'journalctl']) {
+      program(name, system === 'none' ? 'exit 1' : `exec sh '${STAND_INS}/service-manager.sh' ${name} "$@"`);
+    }
+  }
+
+  /** Makes the first version, with a free port and an address to download from. */
+  async begin(): Promise<void> {
+    this.port = await freePort();
+    fs.writeFileSync(path.join(this.home, '.config', 'command-inbox', 'workspaces.json'), JSON.stringify({ port: this.port }));
+    this.web = http.createServer((request, response) => {
+      const name = /^\/small\/archive\/(?:refs\/heads\/)?(\w+)\.tar\.gz$/.exec(request.url ?? '')?.[1];
+      try {
+        response.end(this.git('archive', '--format=tar.gz', `--prefix=small-${name}/`, name!));
+      } catch {
+        response.writeHead(404).end();
+      }
+    });
+    await new Promise<void>((resolve) => this.web!.listen(0, '127.0.0.1', resolve));
+    const repository = `http://127.0.0.1:${(this.web.address() as AddressInfo).port}/small`;
+    fs.mkdirSync(this.origin);
+    this.git('init', '--quiet', '--initial-branch=main');
+    fs.cpSync(path.join(REPO, 'scripts'), path.join(this.origin, 'scripts'), { recursive: true });
+    this.commit({ ...FILES, 'package.json': JSON.stringify({ type: 'module', repository, engines: { node: '>=24.0.0' } }, null, 2) }, 'The first version');
+  }
+
+  private git(...args: string[]): Buffer {
+    const who = ['-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', '-c', 'commit.gpgsign=false'];
+    return execFileSync('git', ['-C', this.origin, ...who, ...args], { env: this.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1e8 });
+  }
+
+  /** Commits files. Null deletes one. */
+  commit(files: Record<string, string | null>, subject: string): string {
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(this.origin, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (text === null) fs.rmSync(file);
+      else fs.writeFileSync(file, text);
+    }
+    this.git('add', '--all');
+    this.git('commit', '--quiet', '-m', subject);
+    return this.git('rev-parse', 'HEAD').toString().trim();
+  }
+
+  /** The next version, which says its number in the inbox. */
+  release(version: number, files: Record<string, string | null> = {}): string {
+    return this.commit({ 'server/src/db.js': FILES['server/src/db.js']!.replace('version = 1', `version = ${version}`), 'README.md': `Version ${version}.\n`, ...files }, `Version ${version}`);
+  }
+
+  /** A copy of the newest version in a folder with a space in its name, from git or from an archive. */
+  get(how: 'git' | 'archive'): string {
+    const folder = path.join(this.home, how === 'git' ? 'my clone' : 'my copy');
+    if (how === 'git') execFileSync('git', ['clone', '--quiet', this.origin, folder], { env: this.env });
+    else fs.renameSync(this.unpack(), folder);
+    return folder;
+  }
+
+  /** The newest version in a folder of its own, as a person unpacks it. */
+  unpack(): string {
+    const folder = fs.mkdtempSync(path.join(this.dir, 'unpacked-'));
+    execFileSync('tar', ['-xzf', '-', '-C', folder], { input: this.git('archive', '--format=tar.gz', 'main') });
+    return folder;
+  }
+
+  get env(): NodeJS.ProcessEnv {
+    return {
+      PATH: `${path.join(this.dir, 'bin')}:/usr/bin:/bin`, HOME: this.home, STAND_IN_STATE: this.state,
+      ...(this.system !== 'none' && { KEEP_RUNNING_OS: this.system }), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+      ...this.terminal,
+    };
+  }
+
+  /** Runs a command of the product the way a person types it. */
+  run(folder: string, command: string, ...args: string[]): Promise<Outcome> {
+    return new Promise((resolve) => {
+      execFile('sh', [`scripts/${command}.sh`, ...args], { cwd: folder, env: this.env, encoding: 'utf8' }, (err, stdout, stderr) => {
+        resolve({ code: err ? Number(err.code ?? 1) : 0, out: stdout + stderr });
+      });
+    });
+  }
+
+  /** Starts a command that goes on, and ends it when the test does. */
+  open(folder: string, command: string, ...args: string[]): { child: ChildProcess; out: () => string; says: (text: string) => Promise<void>; ended: Promise<number> } {
+    const child = spawn('sh', [`scripts/${command}.sh`, ...args], { cwd: folder, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    this.children.push(child);
+    let out = '';
+    child.stdout!.on('data', (part) => (out += part));
+    child.stderr!.on('data', (part) => (out += part));
+    return {
+      child, out: () => out,
+      says: (text) => until(() => out.includes(text), () => `it never said "${text}", but:\n${out}`),
+      ended: new Promise((resolve) => child.once('exit', (code, signal) => resolve(signal ? -1 : code ?? -1))),
+    };
+  }
+
+  /** The versions that opened the inbox of a folder, in order. */
+  used(folder: string): number[] {
+    const out = execFileSync(process.execPath, ['--no-warnings', '-e', `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1], { readOnly: true });
+      console.log(JSON.stringify(db.prepare('SELECT version FROM used ORDER BY rowid').all().map((row) => row.version)));
+    `, path.join(folder, 'data', 'command-inbox.sqlite')], { encoding: 'utf8' });
+    return JSON.parse(out) as number[];
+  }
+
+  running(folder: string): { pid: number; url: string; build: string } | null {
+    const file = path.join(folder, 'data', 'running.json');
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  }
+
+  answers(): Promise<boolean> {
+    return fetch(`http://127.0.0.1:${this.port}/api/health`).then((answer) => answer.ok, () => false);
+  }
+
+  /** Ends every terminal with all that runs in it, the way a power cut does. */
+  cutPower(): void {
+    for (const child of this.children) kill(-child.pid!);
+  }
+
+  async end(): Promise<void> {
+    this.cutPower();
+    for (const name of fs.existsSync(this.state) ? fs.readdirSync(this.state) : []) {
+      if (/\.(manager|pid)$/.test(name)) kill(Number(fs.readFileSync(path.join(this.state, name), 'utf8')));
+    }
+    this.web?.close();
+    this.web?.closeAllConnections();
+    fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function kill(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // It ended by itself.
+  }
+}
+
+export async function until(done: () => boolean | Promise<boolean>, otherwise: () => string, ms = 30_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await done())) {
+    if (Date.now() > end) throw new Error(otherwise());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const probe = http.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+}

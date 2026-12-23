@@ -36,10 +36,11 @@ vi.mock('../services/push.js', () => ({
  * A stand-in for the history reader and the `t3` command, over one database shaped like T3's. The
  * reader hides long links as the real one does. A send lands as a message of the user, unless
  * send.json says otherwise: `lost` lands and loses the answer, `never` loses the answer without
- * landing, `down` finds no T3, and `slow` waits for the file `go` between landing and answering. With
- * the file `hold`, a sync waits before it reads the messages, and leaves the file `held`.
+ * landing, and `down` finds no T3. With `waits` it can also be held up: `slow` waits for the file `go`
+ * between landing and answering, and with the file `hold` a sync waits before it reads the messages, and
+ * leaves the file `held`. Such a reader needs a process for each read, so only two tests take it.
  */
-const fixtureCli = `#!/usr/bin/env node
+const fixtureCli = (waits = false) => `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -50,10 +51,10 @@ if (args[0] === 'sql') {
     process.stderr.write('database is locked');
     process.exit(2);
   }
-  while (/msg_updated_at/.test(args.at(-1)) && fs.existsSync(file('hold'))) {
+  ${waits ? `while (/msg_updated_at/.test(args.at(-1)) && fs.existsSync(file('hold'))) {
     fs.writeFileSync(file('held'), '');
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-  }
+  }` : ''}
   const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
   const rows = db.prepare(args.at(-1)).all();
   db.close();
@@ -71,7 +72,7 @@ if (args[0] === 'sql') {
     process.stderr.write('connect ECONNREFUSED 127.0.0.1');
     process.exit(1);
   }
-  const messageId = 'native-item:msg_cli-' + process.pid + '-' + Date.now() + '%3Atext%3A0';
+  const messageId = 'native-item:msg_cli-' + Math.random().toString(36).slice(2) + '-' + Date.now() + '%3Atext%3A0';
   if (mode !== 'never') {
     const at = new Date().toISOString();
     const db = new DatabaseSync(file('statev2.sqlite'));
@@ -83,7 +84,7 @@ if (args[0] === 'sql') {
     process.stderr.write('socket hang up');
     process.exit(1);
   }
-  while (mode === 'slow' && !fs.existsSync(file('go'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  ${waits ? `while (mode === 'slow' && !fs.existsSync(file('go'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);` : ''}
   process.stdout.write(JSON.stringify({ threadId, messageId }));
 }
 `;
@@ -92,6 +93,8 @@ let dir: string;
 let projection: DatabaseSync;
 let server: Awaited<ReturnType<typeof createApp>>;
 let clock: number;
+/** The IDs of what the test itself said in T3. */
+let said: string[];
 
 const file = (name: string) => path.join(dir, name);
 /** The next moment in T3, one second after the last one, in the last minutes before now. */
@@ -101,8 +104,8 @@ const sends = (): { threadId: string; text: string; mode: string }[] =>
   fs.existsSync(file('sends.log')) ? fs.readFileSync(file('sends.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 /** What T3 holds from this server, in the order it came. */
 const inT3 = () => (projection.prepare(
-  "SELECT json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages WHERE message_id LIKE '%msg_cli-%' ORDER BY rowid"
-).all() as { text: string }[]).map((r) => r.text);
+  "SELECT message_id AS id, json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages WHERE role = 'user' ORDER BY rowid"
+).all() as { id: string; text: string }[]).filter((r) => !said.includes(r.id)).map((r) => r.text);
 
 function touch() {
   const at = new Date(fs.statSync(file('statev2.sqlite')).mtimeMs + 5000);
@@ -112,6 +115,7 @@ function touch() {
 function say(id: string, role: 'user' | 'assistant', text: string, opts: { at?: string; finishedAt?: string; writing?: boolean } = {}) {
   const at = opts.at ?? tick();
   const updatedAt = opts.finishedAt ?? at;
+  said.push(shaped(id));
   projection.prepare('INSERT OR REPLACE INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, ?, ?, ?, ?)').run(
     shaped(id), 'th-1', role, opts.writing ? 1 : 0, at, updatedAt,
     JSON.stringify({ createdBy: role === 'user' ? 'user' : 'agent', text, updatedAt, streaming: Boolean(opts.writing) })
@@ -147,11 +151,56 @@ const confirmOnCard = (draftId: string, extra: Record<string, unknown> = {}) =>
   onCard(draftId, { message: 'Confirmed sent.', confirmSent: true, ...extra });
 
 /** Reads what was seeded, twice as a running server does, and returns the drafts that wait. */
-async function start() {
-  server = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config(), uploadsDir: dir });
+async function start(dbPath = ':memory:') {
+  server = await createApp({ dbPath, disableTimer: true, configOverride: config(), uploadsDir: dir });
   await sync();
   await sync();
   return drafts();
+}
+
+/**
+ * This device's connection to T3, as far as a note goes. T3 takes a command ID once, in the order it got
+ * them, and writes the message under the ID it came with. `next` is what becomes of the next one:
+ * `answer lost` is written, `late` waits in T3 until it goes on, `lost` never reaches it, `unread` stops
+ * before the send because the thread could not be read, `refused` is T3's no, and `cut` never returns.
+ */
+function connect() {
+  const taken = new Set<string>();
+  let waiting: (() => void)[] = [];
+  const flush = () => { for (const write of waiting) write(); waiting = []; };
+  const t3 = {
+    next: 'taken' as 'taken' | 'answer lost' | 'late' | 'lost' | 'unread' | 'refused' | 'cut',
+    /** Whether the connection is there, and whether T3 hangs. */
+    there: true, hangs: false,
+    commands: [] as string[],
+    goOn() { t3.hangs = false; flush(); },
+  };
+  const { localReply } = server.environments;
+  vi.spyOn(server.environments, 'namesReplies').mockImplementation(() => t3.there);
+  vi.spyOn(server.environments, 'hangs').mockImplementation(async () => t3.hangs);
+  vi.spyOn(server.environments, 'localReply').mockImplementation(async (threadId, text, { ids } = {}) => {
+    if (!ids) return localReply(threadId, text);
+    const what = t3.hangs ? 'unread' : t3.next;
+    t3.next = 'taken';
+    const failed = { ok: false, stdout: '', stderr: 'T3 did not answer.', failedBeforeDelivery: false, repeat: true };
+    if (what === 'unread') return { ...failed, failedBeforeDelivery: true };
+    if (what === 'refused') return { ...failed, failedBeforeDelivery: true, repeat: false, refused: true };
+    if (what === 'lost') return failed;
+    t3.commands.push(ids.commandId);
+    waiting.push(() => {
+      if (taken.has(ids.commandId)) return;
+      taken.add(ids.commandId);
+      const at = new Date().toISOString();
+      projection.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, 'user', 0, ?, ?, ?)")
+        .run(ids.messageId, threadId, at, at, JSON.stringify({ createdBy: 'user', text, updatedAt: at }));
+      touch();
+    });
+    if (what === 'late') return failed;
+    flush();
+    if (what === 'cut') return new Promise<never>(() => {});
+    return what === 'answer lost' ? failed : { ok: true, stdout: JSON.stringify({ messageId: ids.messageId }), stderr: '' };
+  });
+  return t3;
 }
 
 const config = () => ({
@@ -169,11 +218,12 @@ const config = () => ({
 
 beforeEach(() => {
   clock = Date.now() - 10 * 60_000;
+  said = [];
   dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-drafts-')), 'userdata');
   fs.mkdirSync(dir);
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('config.json'));
   fs.writeFileSync(file('config.json'), JSON.stringify({ t3EnvironmentId: 'local', t3DataDir: dir }));
-  fs.writeFileSync(file('t3.cjs'), fixtureCli, { mode: 0o700 });
+  fs.writeFileSync(file('t3.cjs'), fixtureCli(), { mode: 0o700 });
   projection = new DatabaseSync(file('statev2.sqlite'));
   projection.exec(`
     CREATE TABLE orchestration_v2_projection_threads (
@@ -251,6 +301,13 @@ describe('a note says which draft it is about', { timeout: 60_000 }, () => {
   });
 });
 
+/** The three ways to a note about a draft. */
+const NOTES: [string, (id: string, extra?: object) => ReturnType<typeof confirm>][] = [
+  ['a confirm', (id, extra) => confirm(id, { clientRequestId: 'try-1', ...extra })],
+  ['a change', (id, extra) => revise(id, 'Shorter, please.', { clientRequestId: 'try-1', ...extra })],
+  ['a confirm on the card', (id, extra) => confirmOnCard(id, { clientRequestId: 'try-1', ...extra })],
+];
+
 describe('a note reaches T3 once', { timeout: 60_000 }, () => {
   const LINK = `https://example.com/plan?key=${'a1B2c3D4'.repeat(8)}`;
 
@@ -276,11 +333,7 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
     expect(sends()).toHaveLength(1);
   });
 
-  it.each([
-    ['a confirm', (id: string, extra?: object) => confirm(id, { clientRequestId: 'try-1', ...extra })],
-    ['a change', (id: string, extra?: object) => revise(id, 'Shorter, please.', { clientRequestId: 'try-1', ...extra })],
-    ['a confirm on the card', (id: string, extra?: object) => confirmOnCard(id, { clientRequestId: 'try-1', ...extra })],
-  ])('posts %s again only when asked to, after one that never landed', async (_name, send) => {
+  it.each(NOTES)('posts %s again only when asked to, after one that never landed', async (_name, send) => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
     sendMode('never');
@@ -292,43 +345,127 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
     expect(inT3()).toHaveLength(1);
   });
 
-  it.each([
-    ['a confirm', (id: string, extra?: object) => confirm(id, { clientRequestId: 'try-1', ...extra })],
-    ['a change', (id: string, extra?: object) => revise(id, 'Shorter, please.', { clientRequestId: 'try-1', ...extra })],
-    ['a confirm on the card', (id: string, extra?: object) => confirmOnCard(id, { clientRequestId: 'try-1', ...extra })],
-  ])('sends %s again as the same request while T3 may still take the first one', async (_name, send) => {
-    say('m-wa', 'assistant', DANA);
-    const [draft] = await start();
-    const noAnswer = { ok: false, stdout: '', stderr: 'T3 did not answer.' };
-    const post = vi.spyOn(server.environments, 'localReply')
-      .mockResolvedValueOnce(noAnswer)
-      .mockResolvedValueOnce({ ...noAnswer, failedBeforeDelivery: true })
-      .mockImplementationOnce(async (_threadId, text) => {
-        // T3 goes on and has the first one now. It names the second one, which it did not take.
-        say('m-first', 'user', text, { at: new Date().toISOString() });
-        return { ok: true, stdout: JSON.stringify({ messageId: 'never-taken' }), stderr: '' };
-      });
-    expect((await send(draft.id)).json().dispatchFailedBeforeDelivery).toBe(false);
-    // What became of the first one is still open, also when the second try sent nothing.
-    expect((await send(draft.id, { confirmNotDelivered: true })).json().dispatchFailedBeforeDelivery).toBe(false);
-    expect((await send(draft.id, { confirmNotDelivered: true })).statusCode).toBe(200);
-    expect(post).toHaveBeenCalledTimes(3);
-    expect(new Set(post.mock.calls.map(([, , opts]) => opts!.requestId)).size).toBe(1);
-    expect(server.store.ownT3MessageIds('th-1')).toEqual([shaped('m-first')]);
+  describe.each(NOTES)('over the connection, %s', (_name, send) => {
+    const again = { confirmNotDelivered: true };
+
+    it('is found by its ID when the answer got lost, so Retry posts nothing', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.next = 'answer lost';
+      const first = await send(draft.id);
+      expect([first.statusCode, first.json().dispatchFailedBeforeDelivery]).toEqual([504, false]);
+      expect((await send(draft.id, again)).statusCode).toBe(200);
+      expect([t3.commands, inT3()].map((l) => l.length)).toEqual([1, 1]);
+    });
+
+    it('goes out again under the same ID when T3 is late with the first one, and T3 has it once', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.next = 'late';
+      expect((await send(draft.id)).statusCode).toBe(504);
+      expect((await send(draft.id, again)).statusCode).toBe(200);
+      expect(t3.commands).toHaveLength(2);
+      expect(new Set(t3.commands).size).toBe(1);
+      expect(inT3()).toHaveLength(1);
+    });
+
+    it('does not go another way while T3 hangs, and T3 has it once when it goes on', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.next = 'late';
+      expect((await send(draft.id)).statusCode).toBe(504);
+      Object.assign(t3, { hangs: true, there: false });
+      const second = await send(draft.id, again);
+      // The first try may still arrive, so nobody is told that nothing was sent.
+      expect([second.statusCode, second.json().dispatchFailedBeforeDelivery]).toEqual([504, false]);
+      expect(second.json().error).toMatch(/not known yet whether the first try arrived/);
+      t3.goOn();
+      expect((await send(draft.id, again)).statusCode).toBe(200);
+      expect(sends()).toEqual([]);
+      expect(inT3()).toHaveLength(1);
+    });
+
+    it('goes through the command when the connection stays away, T3 answers and never got the first try', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.next = 'lost';
+      expect((await send(draft.id)).statusCode).toBe(504);
+      t3.there = false;
+      expect((await send(draft.id, again)).statusCode).toBe(200);
+      expect(sends()).toHaveLength(1);
+      expect(inT3()).toHaveLength(1);
+    });
+
+    it('is in T3 once after Dusk was killed between the send and the answer', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start(file('inbox.sqlite'));
+      connect().next = 'cut';
+      void send(draft.id);
+      await vi.waitFor(() => expect(inT3()).toHaveLength(1), { timeout: 10_000 });
+      const killed = server;
+      await start(file('inbox.sqlite'));
+      const t3 = connect();
+      expect((await send(draft.id, { ...again, clientRequestId: 'try-2' })).statusCode).toBe(200);
+      expect(t3.commands).toEqual([]);
+      expect(inT3()).toHaveLength(1);
+      await killed.app.close();
+    });
   });
 
-  it('gives a change that is asked for again on purpose a request of its own', async () => {
+  it('finds a note by its ID alone when the reader hides a link in it and other words would go out now', async () => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
-    const post = vi.spyOn(server.environments, 'localReply').mockImplementation(async (_threadId, text) => {
-      const id = `m-sent-${post.mock.calls.length}`;
-      say(id, 'user', text, { at: new Date().toISOString() });
-      return { ok: true, stdout: JSON.stringify({ messageId: shaped(id) }), stderr: '' };
-    });
+    say('m-wa2', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, a newer text for Friday.'));
+    const change = (extra = {}) => revise(draft.id, `Add ${LINK}`, extra);
+    const { messageId } = (await change()).json().laterActivity;
+    const t3 = connect();
+    t3.next = 'answer lost';
+    expect((await change({ sendAnyway: messageId })).statusCode).toBe(504);
+    expect(inT3()).toEqual([expect.stringContaining('not the newest one')]);
+    expect((await change({ sendAnyway: messageId, confirmNotDelivered: true })).statusCode).toBe(200);
+    expect(t3.commands).toHaveLength(1);
+  });
+
+  it('goes through the command at once when the connection sent nothing, and not when T3 said no', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const t3 = connect();
+    t3.next = 'refused';
+    expect((await confirm(draftBy('WhatsApp').id)).json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+    expect(sends()).toEqual([]);
+    t3.next = 'unread';
+    expect((await confirm(draftBy('Email').id)).statusCode).toBe(200);
+    expect(sends()).toHaveLength(1);
+    expect([t3.commands, inT3()].map((l) => l.length)).toEqual([0, 1]);
+  });
+
+  it('says that T3 does not answer when it hangs before anything went out, and sends on the next press', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    const t3 = connect();
+    t3.hangs = true;
+    const first = await confirm(draft.id);
+    expect(first.statusCode).toBe(503);
+    expect(first.json()).toMatchObject({ error: expect.stringMatching(/T3 does not answer/), dispatchFailedBeforeDelivery: true });
+    t3.goOn();
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+    expect([sends(), inT3()].map((l) => l.length)).toEqual([0, 1]);
+  });
+
+  it('gives a change that is asked for again on purpose an ID of its own', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    const t3 = connect();
     expect((await revise(draft.id, 'Shorter, please.')).statusCode).toBe(200);
     const { messageId } = (await revise(draft.id, 'Shorter, please.')).json().laterActivity;
     expect((await revise(draft.id, 'Shorter, please.', { sendAnyway: messageId })).statusCode).toBe(200);
-    expect(new Set(post.mock.calls.map(([, , opts]) => opts!.requestId)).size).toBe(2);
+    expect(new Set(t3.commands).size).toBe(2);
+    expect(inT3()).toHaveLength(2);
   });
 
   it('counts a confirm from the card that landed without an answer when the draft is confirmed in Comms', async () => {
@@ -384,6 +521,7 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
   it('reports success when the draft moves while the note is on its way', async () => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
+    fs.writeFileSync(file('t3.cjs'), fixtureCli(true), { mode: 0o700 });
     sendMode('slow');
     const sending = confirm(draft.id);
     await vi.waitFor(() => expect(inT3()).toHaveLength(1), { timeout: 20_000 });
@@ -530,6 +668,7 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     say('m-both', 'assistant', `${DANA.split('\n\nNEEDS YOU')[0]}\n\n${MAIL}`);
     await start();
     const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    fs.writeFileSync(file('t3.cjs'), fixtureCli(true), { mode: 0o700 });
     fs.writeFileSync(file('hold'), '');
     const reading = sync();
     await vi.waitFor(() => expect(fs.existsSync(file('held'))).toBe(true), { timeout: 20_000 });
