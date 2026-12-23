@@ -29,6 +29,8 @@ export class SecondT3 extends T3Server {
 
   /** Gives this Mac the second name and address, and a certificate for it that the whole Mac trusts. */
   prepare() {
+    // `t3 environment link` connects by itself, so the command needs the authority as T3's app does.
+    process.env.NODE_EXTRA_CA_CERTS = this.authority;
     if (fs.existsSync(path.join(this.tls, 'cert.pem'))) return;
     fs.mkdirSync(this.tls, { recursive: true });
     fs.mkdirSync(this.folder, { recursive: true });

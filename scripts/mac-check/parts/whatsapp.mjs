@@ -5,9 +5,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { installApp, openApp } from '../lib/apps.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
 import { api, BASE, buildDusk, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/dusk.mjs';
-import { BREW, installNodeFromItsSite } from '../lib/node.mjs';
+import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -96,10 +97,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: runs });
 
   await report.point('WhatsApp from its maker', () => {
-    const { status, stdout, stderr } = spawnSync(`${BREW}/bin/brew`, ['install', '--cask', 'whatsapp'], {
-      encoding: 'utf8', timeout: 600_000, env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ANALYTICS: '1' },
-    });
-    check(status === 0 && fs.existsSync(APP), `${stdout}${stderr}`.trim().split('\n').slice(-15).join('\n'));
+    installApp('whatsapp', APP);
     const read = (key) => execFileSync('defaults', ['read', `${APP}/Contents/Info`, key], { encoding: 'utf8' }).trim();
     return `${read('CFBundleShortVersionString')}, ${read('CFBundleIdentifier')}`;
   });
@@ -115,7 +113,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: [installed, 'The step about tools, without WhatsApp'] });
 
   await report.point('WhatsApp opens and shows a code to scan', async () => {
-    execFileSync('open', [APP]);
+    openApp(APP);
     const seen = [];
     for (let i = 0; i < 12; i++) {
       await sleep(5000);

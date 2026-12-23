@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { answerCard, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { BASE, buildDusk, INSTALL, UNINSTALL, waitFor } from '../lib/dusk.mjs';
+import { api, BASE, buildDusk, INSTALL, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { cardOf, cards, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
@@ -123,6 +123,14 @@ export default async function run(report, { repo, out, home, temp }) {
     return lines.join('\n');
   }, { needs: open });
 
+  // Made before Dusk pairs, as someone has them who used T3 for a while.
+  let threads = {};
+  await report.point('Made-up threads that ask for something', async () => {
+    await t3.addAgent(execFileSync('/usr/bin/which', ['node'], { encoding: 'utf8' }).trim());
+    threads = await t3.content('one-ask', 'done', 'approval', 'failed-run');
+    return Object.keys(threads).join(', ');
+  }, { needs: [open, 'The folders T3 made, against what the README names'] });
+
   await report.point('Dusk finds T3 and pairs by itself', async () => {
     if (!(await machine(thisMac))) {
       const again = page.locator('[data-onb-local-retry]').first();
@@ -147,30 +155,43 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: [open, 'The folders T3 made, against what the README names'] });
   const paired = 'Dusk finds T3 and pairs by itself';
 
-  let threads = {};
-  await report.point('Made-up threads that ask for something', async () => {
-    await t3.addAgent(execFileSync('/usr/bin/which', ['node'], { encoding: 'utf8' }).trim());
-    threads = await t3.content('one-ask', 'done', 'approval', 'failed-run');
-    return Object.keys(threads).join(', ');
-  }, { needs: paired });
   await report.point('The rest of setup, with T3', async () => {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
     const seen = await walkSetup(page, { shot: (name) => shot(`6-${name}`) });
     await page.waitForTimeout(2500);
     await shot('7-inbox');
     fs.writeFileSync(path.join(out, 'setup-words.txt'), seen.map((step) => `=== ${step.step}: ${step.title} ["${step.button}"]\n${step.words}`).join('\n\n'));
+    const listed = Object.keys(threads).length;
+    check(listed === 0 || seen.some(({ words: said }) => new RegExp(`Threads\\n${listed}\\b`).test(said)), `Setup never says that there are ${listed} threads. Its first step here:\n${seen[0]?.words}`);
     return seen.map((step) => `${step.step}. ${step.title}: "${step.button}"`).join('\n');
   }, { needs: paired });
 
+  /** Throws when a thread has no card, with what T3 says about it. */
+  const lacksCard = async (id, name) => {
+    const row = (await (await t3.connect()).list()).threads.find((one) => one.id === id);
+    const held = ((await api('/api/snapshot')).workstreams ?? []).find((one) => one.threadId?.includes(id));
+    throw new Error(`No card for "${name}". T3 lists it as ${row ? `"${row.status}", last changed ${row.updatedAt}` : 'gone'}, Dusk as ${held ? `"${held.status}"` : 'no thread at all'}. The inbox holds: ${(await cards()).map((one) => one.title).join(', ') || 'nothing'}`);
+  };
   await report.point('The threads are in the inbox', async () => {
     const lines = [];
     for (const key of ['one-ask', 'approval', 'failed-run']) {
       const card = await cardOf(threads[key]);
-      check(card, `No card for "${key}". The inbox holds: ${(await cards()).map((one) => one.title).join(', ') || 'nothing'}`);
+      if (!card) await lacksCard(threads[key], key);
       lines.push(`${key}: "${card.title}" (${card.kind})`);
     }
     return lines.join('\n');
-  }, { needs: 'Made-up threads that ask for something' });
+  }, { needs: [paired, 'Made-up threads that ask for something'] });
+
+  await report.point('Runs that fail while Dusk watches have a card each', async () => {
+    const ids = [];
+    for (let i = 1; i <= 8; i++) {
+      ids.push(await t3.thread({ title: `Build number ${i}`, project: 'Mobile app', text: `Make build number ${i}.`, steps: [{ say: 'Building now.' }, { fail: 'The build tool stopped with code 137.' }] }));
+    }
+    const missing = [];
+    for (const [i, id] of ids.entries()) if (!(await cardOf(id, 10))) missing.push(i + 1);
+    if (missing.length > 0) await lacksCard(ids[missing[0] - 1], `Build number ${missing[0]}`).catch((err) => check(false, `${missing.length} of 8 have none: ${missing.join(', ')}. ${err.message}`));
+    return 'all 8';
+  }, { needs: 'The threads are in the inbox' });
 
   await report.point('An answer typed in Dusk reaches the agent in T3', async () => {
     const card = await cardOf(threads['one-ask']);

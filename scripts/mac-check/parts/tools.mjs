@@ -5,6 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { installApp, openApp } from '../lib/apps.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
 import { api, BASE, buildDusk, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { fromLaunchd } from '../lib/launchd.mjs';
@@ -82,11 +83,10 @@ export default async function run(report, { repo, out, home, temp }) {
   });
 
   await report.point('The Claude and Cursor apps, opened once', async () => {
-    const { status, stdout, stderr } = spawnSync(`${BREW}/bin/brew`, ['install', '--cask', 'claude', 'cursor'], {
-      encoding: 'utf8', timeout: 900_000, env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ANALYTICS: '1' },
-    });
-    check(status === 0, `${stdout}${stderr}`.trim().split('\n').slice(-15).join('\n'));
-    for (const app of ['Claude', 'Cursor']) execFileSync('open', [`/Applications/${app}.app`]);
+    for (const app of ['Claude', 'Cursor']) {
+      installApp(app.toLowerCase(), `/Applications/${app}.app`);
+      openApp(`/Applications/${app}.app`);
+    }
     await sleep(25_000);
     lookAtScreen(path.join(out, 'apps-opened.png'), { temp, secret: true });
     for (const app of ['Claude', 'Cursor']) spawnSync('osascript', ['-e', `tell application "${app}" to quit`], { timeout: 20_000 });
@@ -162,12 +162,8 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: 'Dusk as a service on a Mac where nobody signed in to anything' });
 
   await report.point('The Tailscale app answers a program without a window', async () => {
-    const { status, stdout, stderr } = spawnSync(`${BREW}/bin/brew`, ['install', '--cask', 'tailscale-app'], {
-      encoding: 'utf8', timeout: 600_000, env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ANALYTICS: '1' },
-    });
-    const app = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-    check(fs.existsSync(app), `ended with ${status}\n${`${stdout}${stderr}`.trim().split('\n').slice(-10).join('\n')}`);
-    const answer = await fromLaunchd([app, 'status', '--json'], { temp, env: { HOME: home, PATH: '/usr/bin:/bin' }, seconds: 20 });
+    installApp('tailscale-app', '/Applications/Tailscale.app');
+    const answer = await fromLaunchd(['/Applications/Tailscale.app/Contents/MacOS/Tailscale', 'status', '--json'], { temp, env: { HOME: home, PATH: '/usr/bin:/bin' }, seconds: 20 });
     const other = ['/usr/local/bin/tailscale', `${BREW}/bin/tailscale`].filter((file) => fs.existsSync(file));
     return `ended with ${answer.status}: ${answer.output.slice(0, 400)}\nA tailscale command: ${other.join(', ') || 'none'}`;
   });
