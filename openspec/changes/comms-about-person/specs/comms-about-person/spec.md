@@ -35,7 +35,7 @@ A person's ID SHALL stay the same over syncs, restarts and new conversations whi
 - **THEN** it leads to the person and the conversation it belongs to
 
 ### Requirement: The Next Move Is Told As It Is
-Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last or confirmed a draft as sent, else nobody. "Since when" SHALL be the time of their oldest open message, not of their last reminder. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote, and a teammate's comment SHALL NOT read as something the person said.
+Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last or confirmed a draft as sent, else nobody. An answer in a Slack channel SHALL NOT give the person the next move, because Dusk reads only the messages there that mention the operator. "Since when" SHALL be the time of their oldest open message, not of their last reminder. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote, and a teammate's comment SHALL NOT read as something the person said.
 
 #### Scenario: Waiting on two channels
 - **WHEN** a person waits for an answer since Monday by email and since Wednesday by WhatsApp
@@ -50,11 +50,66 @@ Each person SHALL say who has the next move: the operator when one of their conv
 - **THEN** its people are not listed
 
 ### Requirement: What Dusk Knows About A Person
-Dusk SHALL answer for each person with a status line, facts, open points on both sides, the draft, calls and linked work, from its own database and without a model or the network. Each open point SHALL carry the message it came from. What Dusk does not know SHALL be left out, and an old state SHALL NOT be shown as the current one.
+Dusk SHALL answer for each person with a status line, facts, open points on both sides, the draft, calls and linked work, from its own database and without a model or the network. Each open point SHALL carry the message it came from. What Dusk does not know SHALL be left out, and an old state SHALL NOT be shown as the current one. Opening a person SHALL read that person's conversations and no one else's.
 
 #### Scenario: Question without an answer
 - **WHEN** a person asked two questions and the operator answered one
 - **THEN** the panel lists the other one with its message and its time
+
+#### Scenario: A question they may have answered
+- **WHEN** the operator asked for something, and a later message or photo of theirs could be the answer
+- **THEN** the panel does not list it as unanswered
+
+#### Scenario: What comes right after a question
+- **WHEN** the operator asks "When is the poster printed?" and the next message is "The printers have it on Monday"
+- **THEN** the panel does not list the question as unanswered
+- **AND** "The poster is printed" after "Can you send me the logo?" leaves that request listed
+
+#### Scenario: One message answers and asks
+- **WHEN** the operator asks "When do you need it?" and the next message is "By Friday, and is the poster ready?"
+- **THEN** the panel does not list the operator's question as unanswered, and lists theirs
+
+#### Scenario: Small talk beside a question
+- **WHEN** a message says "Hi, how are you? Could you share the numbers for March?"
+- **THEN** the open point is the question about the numbers
+
+#### Scenario: An answer sent from Dusk
+- **WHEN** the operator answers a message of a linked account in Dusk
+- **THEN** the next move is the person's, and that answer is the last line, until they write again
+
+#### Scenario: A yes right after the question
+- **WHEN** the operator asks "Can we meet on Friday?" and the next message is "👍" or "Perfecto, gracias"
+- **THEN** the panel does not list the question as unanswered
+- **AND** "Danke dir!" after "Kannst du mir das Logo schicken?" leaves that question listed
+
+#### Scenario: An answer in a group
+- **WHEN** the operator asks for the logo in a group, and any member sends it
+- **THEN** the panel does not list the question as unanswered
+
+#### Scenario: A Slack channel
+- **WHEN** the operator answered a message in a Slack channel, where Dusk reads only the messages that mention the operator
+- **THEN** nobody has the next move, and the panel says which messages Dusk sees there
+
+#### Scenario: Thanks in another language
+- **WHEN** the person closes with "Danke dir!" or "¡Muchas gracias!"
+- **THEN** nobody has the next move
+
+#### Scenario: A longer name
+- **WHEN** a thread title names "Dana Reyes Lopez", and both Dana Reyes and Dana Reyes Lopez are in the workspace
+- **THEN** the thread is linked to Dana Reyes Lopez only
+
+#### Scenario: A quoted mail
+- **WHEN** a mail quotes the one it answers, and the quoted part holds a question
+- **THEN** only what its sender wrote counts, on both sides
+
+#### Scenario: A thread that has finished since
+- **WHEN** a stored thread was running at the last read, and this device's T3 says that it has finished
+- **THEN** the panel shows the state T3 gives, as the list of threads does
+
+#### Scenario: A thread on another machine
+- **WHEN** a thread on a paired machine names the person in its title
+- **THEN** the panel links to it with its state there
+- **AND** while that machine is not connected, the panel says that the machine is offline instead of the last state it had
 
 #### Scenario: No calls
 - **WHEN** no call record names the person

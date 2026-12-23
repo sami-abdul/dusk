@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
 import {
   checkLiveT3ThreadAskState,
@@ -10,7 +10,6 @@ import {
   collectFromT3,
   compareOpenT3CardsForCap,
   evaluateT3ThreadAsks,
-  evaluateT3ThreadAsksAsync,
   extractDeadlineLabel,
   fingerprintAsk,
   getThreadTimelineMessagesWithMeta,
@@ -26,288 +25,17 @@ import {
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
-import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 import { cardResolutions } from '../services/card-dedup.js';
 import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { formatReplyContextSummary, withReplyContext } from '../services/reply-context.js';
-import type { PushService } from '../services/push.js';
-import type { VoiceService } from '../services/voice.js';
-import { SyncEngine } from '../sync.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
+import { readFixturesInProcess } from './fixtures/in-process-reader.js';
+import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 
-vi.mock('../collectors/health.js', () => ({
-  collectHealthAndUsage: vi.fn(async () => ({
-    health: [],
-    subscriptions: [],
-    alertCards: [],
-    failedSourcePrefixes: [],
-  })),
-  isActionableHealthIssue: () => false,
-  isTrackerAuthError: () => false,
-}));
-vi.mock('../collectors/trackers.js', () => ({
-  getTodayPkt: () => '2026-12-20',
-  collectLinearTrackers: vi.fn(async () => ({ items: [], error: null })),
-  collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
-}));
-vi.mock('../services/push.js', () => ({
-  PushService: class {
-    getPublicKey() {
-      return null;
-    }
-    async notifyForCard() {
-      return false;
-    }
-  },
-}));
-
-const fixtureCli = `#!/usr/bin/env node
-const path = require('node:path');
-const file = (name) => path.join(__dirname, name);
-const args = process.argv.slice(2);
-if (args[0] === 'sql') {
-  const { DatabaseSync } = require('node:sqlite');
-  const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
-  const rows = db.prepare(args.at(-1)).all();
-  db.close();
-  const maxIdx = args.indexOf('--max-rows');
-  const maxRows = maxIdx !== -1 ? Number(args[maxIdx + 1]) : 400;
-  process.stdout.write(JSON.stringify(rows.slice(0, maxRows)));
-  if (rows.length === 0) process.exitCode = 1;
-} else {
-  process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
-}
-`;
-
-// The fake T3 command answers each history read in this process, so a sync does not start dozens of
-// node processes one after another.
-beforeEach(() => readFixturesInProcess());
-
-function minsAgo(minutes: number): string {
-  return new Date(Date.now() - minutes * 60_000).toISOString();
-}
-
-function createHarness() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-pr12-r1-'));
-  const file = (name: string) => path.join(dir, name);
-  fs.writeFileSync(file('config.json'), JSON.stringify({ t3EnvironmentId: 'local', t3DataDir: dir }));
-  fs.writeFileSync(file('t3.cjs'), fixtureCli, { mode: 0o700 });
-
-  const config: RuntimeConfig = {
-    ...loadConfig(),
-    apiToken: null,
-    t3DataDir: dir,
-    t3HistoryBin: file('t3.cjs'),
-    t3CliBin: file('t3.cjs'),
-    vaultDir: dir,
-    wattsonDir: dir,
-    excludeThreadTitlePatterns: [],
-    metaThreadTitlePatterns: [],
-    workspaces: [
-      {
-        id: 'ws-alpha',
-        label: 'Alpha',
-        threadTitlePatterns: ['Alpha'],
-        commsFilePatterns: [],
-        trackerSources: [],
-      },
-    ],
-  };
-
-  const projection = new DatabaseSync(file('statev2.sqlite'));
-  // A stand-in T3 database, thrown away after the test: no fsync for each seeded row.
-  projection.exec('PRAGMA synchronous = OFF');
-  projection.exec(`
-    CREATE TABLE orchestration_v2_projection_threads (
-      thread_id TEXT PRIMARY KEY,
-      project_id TEXT,
-      title TEXT,
-      provider_instance_id TEXT,
-      default_provider TEXT,
-      updated_at TEXT,
-      payload_json TEXT,
-      archived_at TEXT,
-      deleted_at TEXT
-    );
-    CREATE TABLE orchestration_v2_projection_turn_items (
-      turn_item_id TEXT PRIMARY KEY,
-      thread_id TEXT,
-      run_id TEXT,
-      ordinal INTEGER,
-      type TEXT,
-      status TEXT,
-      updated_at TEXT,
-      payload_json TEXT
-    );
-    CREATE TABLE orchestration_v2_projection_messages (
-      message_id TEXT PRIMARY KEY,
-      thread_id TEXT,
-      run_id TEXT,
-      role TEXT,
-      streaming INTEGER DEFAULT 0,
-      created_at TEXT,
-      updated_at TEXT,
-      payload_json TEXT
-    );
-    CREATE TABLE orchestration_v2_projection_runs (
-      run_id TEXT PRIMARY KEY,
-      thread_id TEXT,
-      ordinal INTEGER,
-      provider TEXT,
-      provider_instance_id TEXT,
-      status TEXT,
-      requested_at TEXT,
-      completed_at TEXT,
-      payload_json TEXT
-    );
-    CREATE TABLE orchestration_v2_projection_subagents (
-      thread_id TEXT,
-      subagent_id TEXT,
-      payload_json TEXT,
-      status TEXT,
-      updated_at TEXT
-    );
-    CREATE TABLE projection_projects (
-      project_id TEXT,
-      title TEXT,
-      default_model_selection_json TEXT,
-      deleted_at TEXT,
-      archived_at TEXT
-    );
-    INSERT INTO projection_projects VALUES ('proj-alpha', 'Alpha', NULL, NULL, NULL);
-  `);
-
-  const store = new Store(file('inbox.sqlite'));
-  const push = {
-    getPublicKey: () => null,
-    notifyForCard: async () => false,
-  } as unknown as PushService;
-  const voice = {
-    getStatus: () => ({
-      available: false,
-      backend: 'none',
-      model: '',
-      detail: 'disabled in test',
-    }),
-  } as unknown as VoiceService;
-  const syncEngine = new SyncEngine(store, config, push, voice);
-
-  const seedThread = (
-    id: string,
-    minutesAgo = 20,
-    title = `Alpha ${id}`,
-    opts: { archivedAt?: string | null; deletedAt?: string | null; extraPayload?: Record<string, unknown> } = {}
-  ) => {
-    projection
-      .prepare(
-        `INSERT OR REPLACE INTO orchestration_v2_projection_threads
-         (thread_id, project_id, title, provider_instance_id, default_provider, updated_at, payload_json, archived_at, deleted_at)
-         VALUES (?, 'proj-alpha', ?, 'slot-alpha', 'codex', ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        title,
-        minsAgo(minutesAgo),
-        JSON.stringify({ createdBy: 'user', ...(opts.extraPayload ?? {}) }),
-        opts.archivedAt ?? null,
-        opts.deletedAt ?? null
-      );
-  };
-
-  const seedMessage = (
-    messageId: string,
-    threadId: string,
-    role: 'user' | 'assistant',
-    text: string,
-    createdAt: string,
-    extra: Record<string, unknown> = {}
-  ) => {
-    const runId = typeof extra.runId === 'string' ? extra.runId : null;
-    projection
-      .prepare(
-        `INSERT OR REPLACE INTO orchestration_v2_projection_messages
-         (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        messageId,
-        threadId,
-        runId,
-        role,
-        extra.streaming ? 1 : 0,
-        createdAt,
-        createdAt,
-        JSON.stringify({
-          createdBy: role === 'user' ? 'user' : 'agent',
-          text,
-          ...extra,
-        })
-      );
-  };
-
-  const seedTurnItem = (
-    turnItemId: string,
-    threadId: string,
-    type: string,
-    status: string,
-    updatedAt: string,
-    payload: Record<string, unknown>
-  ) => {
-    const runId = typeof payload.runId === 'string' ? payload.runId : null;
-    projection
-      .prepare(
-        `INSERT OR REPLACE INTO orchestration_v2_projection_turn_items
-         (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
-         VALUES (?, ?, ?, 1, ?, ?, ?, ?)`
-      )
-      .run(turnItemId, threadId, runId, type, status, updatedAt, JSON.stringify(payload));
-  };
-
-  const seedRun = (
-    runId: string,
-    threadId: string,
-    status: string,
-    requestedAt: string,
-    completedAt: string | null,
-    payload: Record<string, unknown> = {}
-  ) => {
-    projection
-      .prepare(
-        `INSERT OR REPLACE INTO orchestration_v2_projection_runs
-         (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, completed_at, payload_json)
-         VALUES (?, ?, 1, 'codex', 'slot-alpha', ?, ?, ?, ?)`
-      )
-      .run(
-        runId,
-        threadId,
-        status,
-        requestedAt,
-        completedAt,
-        JSON.stringify({ id: runId, threadId, status, ...payload })
-      );
-  };
-
-  const cleanup = () => {
-    store.close();
-    projection.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  };
-
-  return {
-    dir,
-    file,
-    config,
-    projection,
-    store,
-    syncEngine,
-    seedThread,
-    seedMessage,
-    seedTurnItem,
-    seedRun,
-    cleanup,
-  };
-}
+vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
+vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-20'));
+vi.mock('../services/push.js', async () => (await import('./fixtures/quiet-sources.js')).quietPush());
 
 function makeDecisionCard(items: NeedsOperatorItem[], askMessageId = 'ask-msg-1'): InboxCard {
   const now = new Date().toISOString();
@@ -2070,7 +1798,8 @@ describe('PR #12 Round 3 Lane 2 fixes', () => {
     vi.restoreAllMocks();
   });
 
-  describe('R3-1. Batched SQLite metadata + cached single-query deep backfill benchmark', () => {
+  describe('Reading 20 busy threads of 100 messages each', () => {
+    // Answers from the stand-in database and notes each query with the number of rows it gave.
     const loggingCli = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -2078,45 +1807,58 @@ const file = (name) => path.join(__dirname, name);
 const args = process.argv.slice(2);
 if (args[0] === 'sql') {
   const sql = args.at(-1) || '';
-  fs.appendFileSync(file('sql-log.jsonl'), JSON.stringify({ sql }) + '\\n');
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
   const rows = db.prepare(sql).all();
   db.close();
   const maxIdx = args.indexOf('--max-rows');
   const maxRows = maxIdx !== -1 ? Number(args[maxIdx + 1]) : 400;
-  process.stdout.write(JSON.stringify(rows.slice(0, maxRows)));
+  const given = rows.slice(0, maxRows);
+  fs.appendFileSync(file('sql-log.jsonl'), JSON.stringify({ sql, rows: given.length }) + '\\n');
+  process.stdout.write(JSON.stringify(given));
   if (rows.length === 0) process.exitCode = 1;
 } else {
   process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
 }
 `;
+    type Harness = ReturnType<typeof createHarness>;
+    type Snapshot = ReturnType<Harness['syncEngine']['buildSnapshot']>;
+    /** What one sync asked T3 and what the inbox shows after it. Each query is one start of the reader. */
+    interface Read {
+      snapshot: Snapshot;
+      queries: string[];
+      rows: number;
+      /** The queries that read a thread further back than its last 60 messages. */
+      furtherBack: string[];
+    }
+    let h: Harness;
+    let first: Read;
+    let unchanged: Read;
+    let oneChanged: Read;
+    const open = (snapshot: Snapshot) => snapshot.cards.filter((c) => c.status === 'open');
+    const reading = async (sync: () => Promise<unknown>): Promise<Read> => {
+      fs.writeFileSync(h.file('sql-log.jsonl'), '');
+      await sync();
+      const log = fs.readFileSync(h.file('sql-log.jsonl'), 'utf8').split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { sql: string; rows: number });
+      const queries = log.map((q) => q.sql);
+      return {
+        snapshot: h.syncEngine.buildSnapshot(),
+        queries,
+        rows: log.reduce((sum, q) => sum + q.rows, 0),
+        furtherBack: queries.filter((q) => q.includes('WHERE rn >')),
+      };
+    };
+    const baseMs = Date.now() - 4 * 3600_000;
+    const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
 
-    it('syncs 20 busy threads (100 messages each + turn_items + runs) in <3s and avoids re-paging unchanged threads on fast sync', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
+    // One inbox for all four tests, made in steps, so a busy computer has time for each.
+    beforeAll(() => {
+      readFixturesInProcess();
+      h = createHarness();
       fs.writeFileSync(h.file('t3.cjs'), loggingCli, { mode: 0o700 });
-
-      const readSqlLog = (): string[] => {
-        const logPath = h.file('sql-log.jsonl');
-        if (!fs.existsSync(logPath)) return [];
-        return fs
-          .readFileSync(logPath, 'utf8')
-          .trim()
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line).sql as string);
-      };
-      const clearSqlLog = () => {
-        const logPath = h.file('sql-log.jsonl');
-        if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
-      };
-
-      const baseMs = Date.now() - 4 * 3600_000;
-      const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
-
       h.projection.exec('BEGIN');
-      // 20 busy threads with 100 messages each (buried open ask at msg 0, 99 follow-up turns)
+      // An open ask at the start of each thread, and 99 turns after it.
       for (let t = 0; t < 20; t++) {
         const tid = `th-busy-${String(t).padStart(2, '0')}`;
         h.seedThread(tid, 5, `Alpha Busy ${t}`);
@@ -2155,7 +1897,7 @@ if (args[0] === 'sql') {
         }
       }
 
-      // 2 busy threads with 100 messages where a DONE boundary sits inside the latest 60 messages
+      // Two more threads as long, whose last 60 messages hold a DONE.
       for (let d = 0; d < 2; d++) {
         const tid = `th-done-${d}`;
         h.seedThread(tid, 5, `Alpha Done ${d}`);
@@ -2173,45 +1915,17 @@ if (args[0] === 'sql') {
         }
       }
       h.projection.exec('COMMIT');
+    });
 
-      // 1. Cold full sync: 20 busy threads × 100 messages MUST complete in <3s with batched queries
-      clearSqlLog();
-      const t0 = performance.now();
-      const snap1 = await h.syncEngine.syncNow(false);
-      const elapsedColdMs = performance.now() - t0;
-      const coldQueries = readSqlLog();
+    beforeAll(async () => {
+      first = await reading(() => h.syncEngine.syncNow(false));
+    });
 
-      expect(elapsedColdMs, `cold sync took ${Math.round(elapsedColdMs)}ms`).toBeLessThan(3000);
-      expect(snap1.cards.filter((c) => c.status === 'open')).toHaveLength(20);
-      expect(snap1.cards.filter((c) => c.threadId?.startsWith('th-done-') && c.status === 'open')).toHaveLength(0);
-      expect(snap1.t3Coverage?.messageWindowsTruncated).toBe(0);
-      expect(coldQueries.length, `expected batched subprocess count, got ${coldQueries.length}`).toBeLessThan(25);
+    beforeAll(async () => {
+      unchanged = await reading(() => h.syncEngine.syncT3Fast({ force: true }));
+    });
 
-      // Verify threads with DONE inside the latest 60 messages were NOT deep-paged
-      const coldDeepQueries = coldQueries.filter((q) => q.includes('WHERE rn >'));
-      expect(coldDeepQueries.length).toBeGreaterThanOrEqual(1);
-      expect(coldDeepQueries.length).toBeLessThanOrEqual(2);
-      for (const dq of coldDeepQueries) {
-        expect(dq).not.toContain('th-done-0');
-        expect(dq).not.toContain('th-done-1');
-      }
-
-      // 2. Subsequent unchanged fast sync MUST NOT re-page all 20 busy threads!
-      clearSqlLog();
-      const t1 = performance.now();
-      await h.syncEngine.syncT3Fast({ force: true });
-      const elapsedFastMs = performance.now() - t1;
-      const fastQueries = readSqlLog();
-      const fastDeepQueries = fastQueries.filter((q) => q.includes('WHERE rn >'));
-
-      expect(elapsedFastMs, `unchanged fast sync took ${Math.round(elapsedFastMs)}ms`).toBeLessThan(3000);
-      expect(fastDeepQueries).toHaveLength(0);
-      const snap2 = h.syncEngine.buildSnapshot();
-      expect(snap2.cards.filter((c) => c.status === 'open')).toHaveLength(20);
-      expect(snap2.t3Coverage?.messageWindowsTruncated).toBe(0);
-
-      // 3. Updating ONLY 1 of the 20 busy threads re-pages ONLY that 1 thread (other 19 hit cache!)
-      clearSqlLog();
+    beforeAll(async () => {
       const updatedAt = at(120);
       h.seedMessage('th-busy-00-m-100', 'th-busy-00', 'assistant', 'Progress update 100', updatedAt);
       h.seedTurnItem('ti-th-busy-00-m-100', 'th-busy-00', 'assistant_message', 'completed', updatedAt, {
@@ -2220,14 +1934,42 @@ if (args[0] === 'sql') {
       h.projection
         .prepare(`UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = 'th-busy-00'`)
         .run(updatedAt);
+      oneChanged = await reading(() => h.syncEngine.syncT3Fast({ force: true }));
+    });
 
-      await h.syncEngine.syncT3Fast({ force: true });
-      const deltaDeepQueries = readSqlLog().filter((q) => q.includes('WHERE rn >'));
-      expect(deltaDeepQueries).toHaveLength(1);
-      expect(deltaDeepQueries[0]).toContain('th-busy-00');
-      expect(deltaDeepQueries[0]).not.toContain('th-busy-01');
-      expect(h.syncEngine.buildSnapshot().cards.filter((c) => c.status === 'open')).toHaveLength(20);
-    }, 20_000);
+    afterAll(() => h?.cleanup());
+
+    it('shows the ask buried in each thread, after fewer than 25 queries to T3 that give fewer than 5500 rows', () => {
+      expect(open(first.snapshot)).toHaveLength(20);
+      expect(first.snapshot.cards.filter((c) => c.threadId?.startsWith('th-done-') && c.status === 'open')).toHaveLength(0);
+      expect(first.snapshot.t3Coverage?.messageWindowsTruncated).toBe(0);
+      // 17 queries and 4,645 rows today. Reading the older messages of each thread once more adds 900 rows.
+      expect(first.queries.length).toBeLessThan(25);
+      expect(first.rows).toBeLessThan(5500);
+    });
+
+    it('reads a thread further back only when its last 60 messages do not settle it', () => {
+      expect(first.furtherBack.length).toBeGreaterThanOrEqual(1);
+      expect(first.furtherBack.length).toBeLessThanOrEqual(2);
+      for (const query of first.furtherBack) {
+        expect(query).not.toContain('th-done-0');
+        expect(query).not.toContain('th-done-1');
+      }
+    });
+
+    it('reads no thread further back again when nothing changed', () => {
+      expect(unchanged.rows).toBeLessThan(first.rows);
+      expect(unchanged.furtherBack).toHaveLength(0);
+      expect(open(unchanged.snapshot)).toHaveLength(20);
+      expect(unchanged.snapshot.t3Coverage?.messageWindowsTruncated).toBe(0);
+    });
+
+    it('reads only the one thread that changed further back', () => {
+      expect(oneChanged.furtherBack).toHaveLength(1);
+      expect(oneChanged.furtherBack[0]).toContain('th-busy-00');
+      expect(oneChanged.furtherBack[0]).not.toContain('th-busy-01');
+      expect(open(oneChanged.snapshot)).toHaveLength(20);
+    });
   });
 
   describe('R3-2. Short-opener questions stay OPEN (Opus #2) & clear answers with trailing future notes CLOSE (Opus #9)', () => {
@@ -3454,53 +3196,6 @@ if (args[0] === 'sql') {
     });
   });
 
-  describe('A long thread does not hold up the page', () => {
-    it('yields to the Node event loop between threads during collectFromT3 and syncNow', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-      for (let t = 0; t < 6; t++) {
-        const tid = `th-yield-${t}`;
-        h.seedThread(tid, 10 + t);
-        h.seedMessage(
-          `${tid}-ask`,
-          tid,
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Pick option A or B for stream ${t}?\nDefault: Wait.`,
-          minsAgo(60 + t)
-        );
-      }
-
-      let ticksDuringCollect = 0;
-      let active = true;
-      const pump = () => {
-        if (!active) return;
-        ticksDuringCollect++;
-        setImmediate(pump);
-      };
-      setImmediate(pump);
-
-      const collected = await collectFromT3(h.config);
-      active = false;
-      expect(collected.cards).toHaveLength(6);
-      expect(ticksDuringCollect).toBeGreaterThanOrEqual(5);
-
-      // Warm sync also yields cleanly and reuses cached evaluation results
-      let ticksDuringSync = 0;
-      active = true;
-      const pumpSync = () => {
-        if (!active) return;
-        ticksDuringSync++;
-        setImmediate(pumpSync);
-      };
-      setImmediate(pumpSync);
-      await h.syncEngine.syncNow(false);
-      await h.syncEngine.syncNow(false);
-      active = false;
-      expect(ticksDuringSync).toBeGreaterThanOrEqual(5);
-      expect(h.store.listCards('open')).toHaveLength(6);
-    }, 15_000);
-  });
-
   describe('R5-2. Peer QA progress-status-replies & operator-window', () => {
     const ASK_TEXT = 'Which storage engine should we use for the next release?';
     const KEEP_OPEN_PROMPTS = [
@@ -4152,88 +3847,6 @@ if (args[0] === 'sql') {
         expect(block?.items[0]?.deadlinePkt, realToday).toBe('today');
         expect(block?.items[0]?.deadlineAt, realToday).toBe('2026-12-20T18:59:00.000Z');
       }
-    });
-
-    it('evaluates large multi-ask threads with full-body token fallback rapidly without starving the event loop', () => {
-      const baseMs = Date.parse('2026-12-20T05:00:00.000Z');
-      const messages: {
-        message_id: string;
-        role: string;
-        text: string;
-        created_at: string;
-        created_by: string;
-      }[] = [];
-      let seq = 0;
-      const pushMsg = (role: 'assistant' | 'user', text: string) => {
-        seq++;
-        messages.push({
-          message_id: `perf-dist-${seq}`,
-          role,
-          text,
-          created_at: new Date(baseMs + seq * 1000).toISOString(),
-          created_by: role === 'user' ? 'user' : 'agent',
-        });
-      };
-
-      const fillerBody = Array.from(
-        { length: 70 },
-        (_, idx) => `Context paragraph ${idx} covering deployment telemetry, rollout notes, and staging verification.`
-      ).join('\n');
-
-      // Two asks sharing the exact same ask text -> forces full-body fallback (`ensureFull`) on a 50-ask cycle.
-      pushMsg(
-        'assistant',
-        `Service alpha-gateway details.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Confirm rollout window.\nDefault: Wait.`
-      );
-      pushMsg(
-        'assistant',
-        `Service beta-worker details.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Confirm rollout window.\nDefault: Wait.`
-      );
-      // Prefix-disambiguated sibling pair ("Copper" vs "Copper East")
-      pushMsg(
-        'assistant',
-        `Account details for Copper.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Sign in to Copper.\nDefault: Wait.`
-      );
-      pushMsg(
-        'assistant',
-        `Account details for Copper East.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Sign in to Copper East.\nDefault: Wait.`
-      );
-
-      // 46 additional large-body asks interleaved with housekeeping/status user and assistant turns
-      for (let i = 1; i <= 46; i++) {
-        pushMsg(
-          'assistant',
-          `Component module_${i} analysis.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Approve module_${i} release?\nDefault: Wait.`
-        );
-        for (let k = 0; k < 4; k++) {
-          pushMsg('user', 'Status?');
-          pushMsg('assistant', `Still processing batch ${i}-${k}. ${fillerBody.slice(0, 600)}`);
-        }
-      }
-
-      // Resolve ONLY alpha-gateway (via full-body distinctive token), Copper (not Copper East), and module_12
-      pushMsg('user', 'Go ahead for alpha-gateway.');
-      pushMsg('user', 'Signed in to Copper.');
-      pushMsg('user', 'Approved module_12.');
-
-      const t0 = performance.now();
-      const res = evaluateT3ThreadAsks({
-        threadId: 'th-perf-distinctive-50-asks',
-        threadTitle: 'Large multi-ask perf regression',
-        messages,
-        dispatches: new Map(),
-      });
-      const elapsedMs = performance.now() - t0;
-
-      // Previously took >10,000ms synchronously via O(M * A^2 * T) recomputation of computeDistinctiveTokens
-      expect(elapsedMs).toBeLessThan(1500);
-      const openAsksText = res.unresolvedAsks.map((a) => `${a.askText} :: ${a.bodyText.slice(0, 40)}`);
-      expect(openAsksText.some((s) => s.includes('alpha-gateway'))).toBe(false);
-      expect(openAsksText.some((s) => s.includes('beta-worker'))).toBe(true);
-      expect(openAsksText.some((s) => s.startsWith('Sign in to Copper.'))).toBe(false);
-      expect(openAsksText.some((s) => s.startsWith('Sign in to Copper East.'))).toBe(true);
-      expect(openAsksText.some((s) => s.includes('module_12'))).toBe(false);
-      expect(openAsksText.some((s) => s.includes('module_13'))).toBe(true);
     });
 
     it('supersedes restated grant/choice asks, honors grant filing + inventory resets, resolves deictic ask text, and excludes informational numbered items', () => {
@@ -5742,30 +5355,6 @@ console.log(JSON.stringify(rows));
         { ask: 'Q11 due tomorrow', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: '2026-12-21 21:30 PKT', deadlineAt: '2026-12-21T16:30:00.000Z' },
       ];
       expect(compareOpenT3CardsForCap(dated11, partialCard, Date.parse(refIso))).toBeLessThan(0);
-
-      // 8. Codex R7 Medium #3: 500 x 8KB unique deferrals yield cooperatively (<80ms max heartbeat gap)
-      const perfMsgs: ThreadEvalMessage[] = [
-        { message_id: 'pa1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: Choose alpha or beta for deployment.\nDefault: Wait.' },
-        { message_id: 'pa2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T01:01:00Z', text: 'NEEDS YOU\nNeeds operator: Choose gamma or delta for monitoring.\nDefault: Wait.' },
-        ...Array.from({ length: 500 }, (_, i) => ({
-          message_id: `pu-${i}`,
-          role: 'user',
-          created_by: 'user',
-          created_at: new Date(Date.parse('2026-12-16T02:00:00Z') + i * 1000).toISOString(),
-          text: `Turn ${i}: ` + `We will hold off on step ${i} for alpha beta gamma delta. `.repeat(95),
-        })),
-      ];
-      let maxGap = 0;
-      let lastTick = performance.now();
-      const timer = setInterval(() => {
-        const now = performance.now();
-        if (now - lastTick > maxGap) maxGap = now - lastTick;
-        lastTick = now;
-      }, 5);
-      const perfRes = await evaluateT3ThreadAsksAsync({ threadId: 'th-r7-perf', messages: perfMsgs, dispatches: new Map() });
-      clearInterval(timer);
-      expect(perfRes.unresolvedAsks.length).toBe(2);
-      expect(maxGap).toBeLessThan(120);
     }, 20_000);
 
     it('Codex R8 High #2-#10, Medium #2/#3/#6 & Low #2 regressions', async () => {

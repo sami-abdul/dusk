@@ -1,0 +1,567 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runGhApi } from '../adapters/gh-api.js';
+import { linkedItemCard, type GhApi } from '../linked-accounts/index.js';
+import { personToday } from '../person-time.js';
+import { accountsBench, type AccountsBench } from './fakes/bench.js';
+import { make, SERVICE_IDS } from './fakes/services.js';
+
+/** What T3 answers in these tests. Every account is read from `fakes/services.ts`. */
+const t3 = vi.hoisted(() => ({ cards: [] as unknown[], reads: 0, changedAt: null as string | null }));
+vi.mock('../collectors/t3.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../collectors/t3.js')>();
+  return {
+    ...actual,
+    collectFromT3: vi.fn(async () => {
+      t3.reads++;
+      return {
+        coverage: { scannedThreads: 0, totalThreads: 0, complete: true, incomplete: false, truncated: false, asksOmitted: 0, t3Error: null },
+        pullRequestsByThread: new Map(), cards: t3.cards, workstreams: [], projects: [], projectsOk: true, draftComms: [],
+        providerRuns24h: new Map(), activeRunsByThread: new Map(), threadVersions: new Map(),
+        latestHumanReplyByThread: new Map(), latestHumanMessageByThread: new Map(), latestAuthConfirmByThread: new Map(),
+        latestProgressAfterReplyByThread: new Map(), latestDoneAtByThread: new Map(), t3Error: null,
+      };
+    }),
+    findInactiveThreadIds: vi.fn(async () => ({ settled: new Set(), nonUser: new Set() })),
+    getT3DbChangeSignature: vi.fn(() => t3.changedAt),
+  };
+});
+vi.mock('../collectors/t3-runtime-requests.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../collectors/t3-runtime-requests.js')>()),
+  collectT3RuntimeRequests: vi.fn(async () => ({ cards: [], activeRuntimeRequestIds: new Set(), error: null })),
+  resolveFinishedRuntimeRequests: vi.fn(async () => {}),
+}));
+
+/** An ask in a T3 thread, as the history read files it. */
+const ask = (title: string) => ({
+  ...linkedItemCard({ connectorId: 'github', externalId: 'x', reason: 'Ask', title, where: null, url: null, from: null, updatedAt: null },
+    'work', new Date().toISOString()),
+  kind: 'decision', fingerprint: `t3:${title}`, sourceRef: 't3:thread-1', threadId: 'thread-1', title, summary: title, metadata: {},
+});
+
+let bench: AccountsBench;
+afterEach(async () => {
+  t3.cards = [];
+  t3.reads = 0;
+  t3.changedAt = null;
+  await bench?.close();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const shows = (text: string) => () => bench.openCards().some((title) => title.includes(text));
+
+describe('each connected account is read on its own', () => {
+  it('shows what the quick services have while others are still answering', async () => {
+    bench = await accountsBench();
+    for (const id of SERVICE_IDS) await bench.connect(id);
+    await bench.tick();
+    bench.services.fill();
+    for (const id of ['linear', 'plane', 'jira'] as const) bench.services.services[id].slow = 1200;
+    bench.services.services.gitlab.instead = () => ({ status: 401, body: { message: '401 Unauthorized' } });
+    void bench.tick();
+    expect(await bench.until(() => shows('Pull request 1')() && shows('Mail 1')() && shows('Question 1')() && shows('Direct message')(), 1000)).toBe(true);
+    expect(shows('Ticket 1')()).toBe(false);
+    expect(await bench.until(() => shows('Ticket 1')() && bench.store.listTrackerItems().length === 2, 15_000)).toBe(true);
+    // Only the one that refused is reported.
+    expect(bench.openCards().filter((title) => title.startsWith('Sign in'))).toEqual(['Sign in to GitLab account']);
+    expect(bench.store.listHealthChecks().filter((row) => row.category === 'connector' && row.state !== 'ok').map((row) => row.id)).toEqual(['linked:gitlab']);
+    expect(bench.services.strangers).toEqual([]);
+  }, 30_000);
+
+  it('files an ask from T3 and sends its alert before a slow tracker has answered', async () => {
+    bench = await accountsBench();
+    await bench.connect('linear');
+    await bench.tick();
+    bench.services.linear.mine.push(make.linearIssue(1));
+    bench.services.services.linear.slow = 3000;
+    t3.cards = [ask('Pick a database')];
+    const from = performance.now();
+    void bench.tick();
+    expect(await bench.until(() => bench.pushed.includes('Pick a database'), 2500)).toBe(true);
+    expect(performance.now() - from).toBeLessThan(600);
+    expect(bench.store.listTrackerItems()).toEqual([]);
+  });
+
+  it('shows an ask made while a tracker is still being read, and sends its alert, with nobody looking', async () => {
+    t3.changedAt = 'before';
+    bench = await accountsBench();
+    await bench.connect('linear');
+    await bench.tick();
+    bench.services.services.linear.slow = 9000;
+    void bench.tick();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    t3.cards = [ask('Pick a colour')];
+    t3.changedAt = 'after';
+    expect(await bench.until(() => bench.pushed.includes('Pick a colour'), 4000)).toBe(true);
+    expect(bench.services.services.linear.open).toBe(1);
+  }, 15_000);
+
+  it('goes on reading T3 on every round while one tracker never answers', async () => {
+    bench = await accountsBench();
+    await bench.connect('linear');
+    bench.services.services.linear.slow = 60_000;
+    await Promise.race([bench.tick(), new Promise((resolve) => setTimeout(resolve, 3000))]);
+    const before = t3.reads;
+    t3.cards = [ask('Name the release')];
+    void bench.tick();
+    expect(await bench.until(() => bench.pushed.includes('Name the release'), 600)).toBe(true);
+    expect(t3.reads).toBe(before + 1);
+  });
+
+  it('does not ask an account again until a read past its time limit has really ended', async () => {
+    let open = 0;
+    let mostOpen = 0;
+    let calls = 0;
+    const finish: (() => void)[] = [];
+    const ghApi: GhApi = async () => {
+      calls++;
+      mostOpen = Math.max(mostOpen, ++open);
+      await new Promise<void>((resolve) => finish.push(resolve));
+      open--;
+      return { status: 200, body: { total_count: 0, items: [] } };
+    };
+    bench = await accountsBench({ linkedAccounts: { ghApi, limitMs: 100 } });
+    const res = await bench.app.inject({ method: 'POST', url: '/api/connectors/github/connect', payload: { method: 'gh_cli' } });
+    expect(res.statusCode).toBe(200);
+    void bench.tick();
+    expect(await bench.until(() => bench.health('linked:github')?.state === 'degraded', 2000)).toBe(true);
+    for (let round = 0; round < 3; round++) await bench.tick();
+    expect(mostOpen).toBe(1);
+    // Once the program has ended, the next round reads again.
+    finish.splice(0).forEach((end) => end());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const before = calls;
+    void bench.tick();
+    expect(await bench.until(() => calls > before, 1000)).toBe(true);
+    expect(mostOpen).toBe(1);
+    // Connecting the account again replaces that read, which still has to end first.
+    const again = calls;
+    await bench.app.inject({ method: 'POST', url: '/api/connectors/github/connect', payload: { method: 'gh_cli' } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect([calls, mostOpen]).toEqual([again, 1]);
+    const ender = setInterval(() => finish.splice(0).forEach((end) => end()), 5);
+    expect(await bench.until(() => calls > again && open === 0, 1000)).toBe(true);
+    expect(mostOpen).toBe(1);
+    clearInterval(ender);
+  });
+
+  it('brings in what a tool holds right after it was connected, with no round in between', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await bench.connect('github');
+    expect(await bench.until(shows('Pull request 1'), 1500)).toBe(true);
+    await bench.connect('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 1, 1500)).toBe(true);
+    await bench.connect('outlook-zoho');
+    expect(await bench.until(shows('Mail 1'), 1500)).toBe(true);
+    // Open pages hear about it at once.
+    const seen: string[][] = [];
+    bench.sync.subscribe(() => { seen.push(bench.openCards()); });
+    await bench.connect('missive');
+    expect(await bench.until(() => seen.some((titles) => titles.some((title) => title.includes('Question 1'))), 1500)).toBe(true);
+  });
+
+  it('takes a disconnected account off at once, also while it is being read', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await bench.connect('linear');
+    await bench.connect('github');
+    await bench.until(() => shows('Pull request 1')() && bench.store.listTrackerItems().length === 1);
+    for (const id of ['linear', 'github'] as const) bench.services.services[id].slow = 5000;
+    void bench.tick();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await bench.disconnect('linear');
+    await bench.disconnect('github');
+    expect(await bench.until(() => !shows('Pull request 1')() && bench.store.listTrackerItems().length === 0, 1500)).toBe(true);
+    expect(bench.openCards()).toEqual([]);
+  });
+
+  it('asks for a new sign-in to Gmail, which no reader reads yet, and stops asking once it is disconnected', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench({ connectors: {
+      env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'made-up' },
+      oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'key-gmail', expires_in: 3600 }) }) },
+    } });
+    await bench.signIn('gmail');
+    await bench.tick();
+    expect(bench.openCards()).toEqual([]);
+    vi.setSystemTime(Date.now() + 3601_000);
+    await bench.tick();
+    expect(await bench.until(() => bench.openCards().length > 0)).toBe(true);
+    expect([bench.openCards(), bench.health('linked:gmail')?.state]).toEqual([['Sign in to Gmail account'], 'broken']);
+    await bench.disconnect('gmail');
+    expect(await bench.until(() => bench.openCards().length === 0)).toBe(true);
+    expect(bench.health('linked:gmail')).toBeUndefined();
+  });
+
+  it('renews a Gmail sign-in that ran out instead of asking for a new one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const asked: string[] = [];
+    bench = await accountsBench({ connectors: {
+      env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'made-up' },
+      oauthTransport: { postForm: async (_url, form) => {
+        asked.push(form.grant_type);
+        return { status: 200, body: JSON.stringify({ access_token: `key-gmail-${asked.length}`, refresh_token: 'renew', expires_in: 3600 }) };
+      } },
+    } });
+    await bench.signIn('gmail');
+    await bench.tick();
+    vi.setSystemTime(Date.now() + 3601_000);
+    await bench.tick();
+    expect(await bench.until(() => asked.length === 2)).toBe(true);
+    await bench.tick();
+    expect([asked, bench.openCards(), bench.health('linked:gmail')]).toEqual([['authorization_code', 'refresh_token'], [], undefined]);
+  });
+
+  it('keeps every other account when filing one account fails', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await bench.connect('github');
+    await bench.connect('linear');
+    // A field no reader checks yet: the database cannot store it.
+    bench.services.linear.mine = [make.linearIssue(1, { assignee: { id: 'linear-me', name: { odd: true } } })];
+    await bench.tick();
+    expect(await bench.until(shows('Pull request 1'))).toBe(true);
+    t3.cards = [ask('Choose a colour')];
+    await bench.tick();
+    expect(shows('Choose a colour')()).toBe(true);
+  });
+});
+
+describe('what else a round of reads keeps right', () => {
+  const triage = () => bench.store.listCards('open').filter((card) => card.kind === 'tracker_triage')
+    .map((card) => card.metadata.trackerItemIds);
+
+  it('sends open pages nothing extra when the accounts hold nothing new', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    for (const id of SERVICE_IDS) await bench.connect(id);
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 2 && shows('Mail 1')() && shows('Ticket 1')())).toBe(true);
+    await bench.tick();
+    let updates = 0;
+    bench.sync.subscribe(() => { updates++; });
+    await bench.tick();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    // The one that ends every round.
+    expect(updates).toBe(1);
+  });
+
+  it('reads no account for something that happened in T3', async () => {
+    bench = await accountsBench();
+    await bench.connect('linear');
+    await bench.tick();
+    const { requests } = bench.services.services.linear;
+    const before = requests.length;
+    await bench.sync.syncNow(false, { accounts: false });
+    expect(requests.length).toBe(before);
+    await bench.sync.syncNow(false);
+    expect(requests.length).toBeGreaterThan(before);
+  });
+
+  it('shows a change to a tracker item at once, however slow the tracker is to be read again', async () => {
+    bench = await accountsBench();
+    bench.services.linear.mine.push(make.linearIssue(1), make.linearIssue(2));
+    bench.services.plane.projects.push(make.planeProject(1, [make.planeIssue(1), make.planeIssue(2)]));
+    await bench.connect('linear');
+    await bench.connect('plane');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 4)).toBe(true);
+    for (const id of ['linear', 'plane'] as const) {
+      // Reads wait, changes do not.
+      bench.services.services[id].instead = async (req) => {
+        if (req.method !== 'PATCH' && !/issueUpdate|issue\(|\/states\//.test(req.body + req.url.pathname)) await new Promise((resolve) => setTimeout(resolve, 2000));
+        return undefined;
+      };
+    }
+    const change = async (id: string, payload: Record<string, unknown>) => {
+      const from = performance.now();
+      const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent(id)}/mutate`, payload });
+      expect(res.statusCode).toBe(200);
+      expect(performance.now() - from).toBeLessThan(1000);
+      return (res.json().snapshot.trackers as { id: string }[]).map((item) => item.id).sort();
+    };
+    const [linear1, linear2] = ['linear:linear-issue-1', 'linear:linear-issue-2'];
+    const [plane1, plane2] = ['plane:project-1:plane-issue-1', 'plane:project-1:plane-issue-2'];
+    expect(await change(linear1, { close: true })).toEqual([linear2, plane1, plane2]);
+    expect(triage().flatMap((ids) => ids as string[]).sort()).toEqual([linear2, plane1, plane2]);
+    // Moved to a later day: still listed, and no longer due.
+    expect(await change(plane2, { dueDate: '2999-01-01' })).toEqual([linear2, plane1, plane2]);
+    expect(triage().flatMap((ids) => ids as string[]).sort()).toEqual([linear2, plane1]);
+    // The reads that follow say the same.
+    expect(await bench.until(() => bench.services.services.linear.open + bench.services.services.plane.open === 0, 20_000)).toBe(true);
+    expect(triage().flatMap((ids) => ids as string[]).sort()).toEqual([linear2, plane1]);
+  }, 30_000);
+
+  it.each(['is being read', 'cannot be read'])('closes the card of the last due item at once when its tracker %s', async (tracker) => {
+    bench = await accountsBench();
+    bench.services.linear.mine.push(make.linearIssue(1));
+    await bench.connect('linear');
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    bench.services.services.linear.instead = async (req) => {
+      if (/issueUpdate|issue\(/.test(req.body)) return undefined;
+      if (tracker === 'cannot be read') return { status: 503, body: null };
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return undefined;
+    };
+    void bench.tick();
+    if (tracker === 'cannot be read') expect(await bench.until(() => bench.health('connector:linear')?.state === 'degraded')).toBe(true);
+    const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent('linear:linear-issue-1')}/mutate`, payload: { close: true } });
+    expect(res.statusCode).toBe(200);
+    expect(triage()).toEqual([]);
+    expect((res.json().snapshot.cards as { kind: string; status: string }[]).filter((card) => card.kind === 'tracker_triage').map((card) => card.status)).toEqual(['done']);
+    await bench.sync.syncNow(false, { accounts: false });
+    expect(triage()).toEqual([]);
+  });
+
+  it('shows an item the person moves to today, also before its tracker has answered that day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const day = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
+    bench.services.linear.mine.push(make.linearIssue(1, { dueDate: day(30) }));
+    await bench.connect('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 1)).toBe(true);
+    bench.services.services.linear.instead = async (req) => {
+      if (!/issueUpdate/.test(req.body)) await new Promise((resolve) => setTimeout(resolve, 1500));
+      return undefined;
+    };
+    vi.setSystemTime(Date.now() + 86_400_000);
+    void bench.tick();
+    const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent('linear:linear-issue-1')}/mutate`, payload: { dueDate: day(0) } });
+    expect(res.statusCode).toBe(200);
+    expect(triage()).toEqual([['linear:linear-issue-1']]);
+    await bench.sync.syncNow(false, { accounts: false });
+    expect(triage()).toEqual([['linear:linear-issue-1']]);
+  });
+
+  it('reads a tracker once after several changes in a row', async () => {
+    bench = await accountsBench();
+    bench.services.linear.mine.push(...[1, 2, 3].map((n) => make.linearIssue(n)));
+    await bench.connect('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 3)).toBe(true);
+    const { requests } = bench.services.services.linear;
+    const reads = () => requests.filter((req) => req.body.includes('query CommandInboxIssues')).length;
+    const before = reads();
+    for (const n of [1, 2, 3]) {
+      await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent(`linear:linear-issue-${n}`)}/mutate`, payload: { close: true } });
+    }
+    expect([bench.store.listTrackerItems(), triage()]).toEqual([[], []]);
+    expect(await bench.until(() => reads() > before, 4000)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(reads()).toBe(before + 1);
+  }, 10_000);
+
+  it('goes on with a read while the person changes items there, and lets it undo none of the changes', async () => {
+    bench = await accountsBench();
+    const { linear } = bench.services;
+    const service = bench.services.services.linear;
+    const isRead = (req: { body: string }) => req.body.includes('query CommandInboxIssues');
+    const reads = () => service.requests.filter(isRead).length;
+    const items = () => bench.store.listTrackerItems().map((item) => [item.id, item.dueDate]).sort();
+    const change = (n: number, payload: object) =>
+      bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent(`linear:linear-issue-${n}`)}/mutate`, payload });
+    linear.mine.push(make.linearIssue(1), make.linearIssue(2));
+    await bench.connect('linear');
+    expect(await bench.until(() => items().length === 2)).toBe(true);
+    const before = reads();
+    linear.mine.push(make.linearIssue(3));
+    // This answer is put together before the changes and arrives after them.
+    service.instead = async (req) => {
+      if (!isRead(req)) return undefined;
+      const answer = structuredClone(bench.services.answer(req));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return answer;
+    };
+    void bench.tick();
+    expect(await bench.until(() => reads() === before + 1)).toBe(true);
+    expect((await change(1, { close: true })).statusCode).toBe(200);
+    expect((await change(2, { dueDate: '2999-01-01' })).statusCode).toBe(200);
+    service.instead = undefined;
+    const right = [['linear:linear-issue-2', '2999-01-01'], ['linear:linear-issue-3', '2020-01-01']];
+    expect(await bench.until(() => items().length === 2)).toBe(true);
+    expect([items(), triage(), reads()]).toEqual([right, [['linear:linear-issue-3']], before + 1]);
+    expect(await bench.until(() => reads() === before + 2, 4000)).toBe(true);
+    await bench.tick();
+    expect(items()).toEqual(right);
+  }, 10_000);
+
+  it('does not renew a sign-in for a read that a change put off once Dusk closes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const asked: string[] = [];
+    bench = await accountsBench({ connectors: {
+      env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'made-up' },
+      oauthTransport: { postForm: async (_url, form) => {
+        asked.push(form.grant_type);
+        return { status: 200, body: JSON.stringify({ access_token: 'key-linear', refresh_token: 'renew', expires_in: 3600 }) };
+      } },
+    } });
+    bench.services.linear.mine.push(make.linearIssue(1));
+    await bench.signIn('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 1)).toBe(true);
+    const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent('linear:linear-issue-1')}/mutate`, payload: { close: true } });
+    expect(res.statusCode).toBe(200);
+    vi.setSystemTime(Date.now() + 3601_000);
+    await bench.app.close();
+    expect(asked).toEqual(['authorization_code']);
+  });
+
+  it('counts an item as overdue once its day has passed, also while its tracker cannot be read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const inTwoDays = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    bench.services.linear.mine.push(make.linearIssue(1, { dueDate: inTwoDays }));
+    await bench.connect('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 1)).toBe(true);
+    expect(triage()).toEqual([]);
+    bench.services.services.linear.instead = () => ({ status: 503, body: null });
+    vi.setSystemTime(Date.now() + 4 * 86_400_000);
+    await bench.tick();
+    expect(triage()).toEqual([['linear:linear-issue-1']]);
+    expect(bench.store.listTrackerItems()).toMatchObject([{ isOverdue: true, isDueToday: false }]);
+  });
+
+  it('opens no card in the morning for what was done in the tracker overnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const inTwoDays = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    bench.services.linear.mine.push(make.linearIssue(1, { dueDate: inTwoDays }));
+    await bench.connect('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 1)).toBe(true);
+    bench.services.linear.mine = [];
+    bench.services.services.linear.slow = 500;
+    vi.setSystemTime(Date.now() + 4 * 86_400_000);
+    void bench.tick();
+    expect(await bench.until(() => triage().length > 0, 1200)).toBe(false);
+    expect(bench.store.listTrackerItems()).toEqual([]);
+    expect(bench.store.listCards().filter((card) => card.kind === 'tracker_triage')).toEqual([]);
+  });
+
+  it('adds nothing of a slow tracker to the card a quick one opened in the morning', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const inTwoDays = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    bench.services.linear.mine.push(make.linearIssue(1, { dueDate: inTwoDays }));
+    bench.services.plane.projects.push(make.planeProject(1, [make.planeIssue(1, { target_date: inTwoDays }), make.planeIssue(2, { target_date: inTwoDays })]));
+    await bench.connect('linear');
+    await bench.connect('plane');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 3)).toBe(true);
+    // One of the two was done overnight.
+    bench.services.plane.projects[0].issues.shift();
+    bench.services.services.plane.slow = 400;
+    vi.setSystemTime(Date.now() + 4 * 86_400_000);
+    void bench.tick();
+    expect(await bench.until(() => triage().length > 0, 1500)).toBe(true);
+    await bench.sync.syncNow(false, { accounts: false });
+    expect(triage()).toEqual([['linear:linear-issue-1']]);
+    expect(await bench.until(() => (triage()[0] as string[]).length > 1, 8000)).toBe(true);
+    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+    // What a card of today shows stays on it, also when Dusk starts again and Plane has not answered yet.
+    await bench.restart();
+    bench.services.services.plane.slow = 3000;
+    void bench.tick();
+    await bench.sync.syncNow(false, { accounts: false });
+    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+  }, 20_000);
+
+  it('says once that saved sign-ins cannot be opened, and leaves every card as it is until they can', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    for (const id of ['github', 'gitlab', 'linear'] as const) await bench.connect(id);
+    expect(await bench.until(() => shows('Pull request 1')() && shows('To-do 1')() && bench.store.listTrackerItems().length === 1)).toBe(true);
+    const cards = bench.openCards().sort();
+    const vault = path.join(bench.root, 'connectors', 'connectors.vault.enc');
+    const good = fs.readFileSync(vault, 'utf8');
+    fs.writeFileSync(vault, '{}');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await bench.tick();
+    await bench.tick();
+    expect(warn.mock.calls.filter(([text]) => String(text).startsWith('[accounts]'))).toHaveLength(1);
+    expect(bench.health('linked:collection')).toMatchObject({ state: 'degraded' });
+    expect(bench.openCards().sort()).toEqual(cards);
+    fs.writeFileSync(vault, good);
+    await bench.tick();
+    expect(bench.health('linked:collection')).toBeUndefined();
+    expect(bench.openCards().sort()).toEqual(cards);
+  });
+});
+
+describe('a read through the GitHub CLI', () => {
+  it('ends the program when the read is given up, and answers only once it has ended', async () => {
+    const dir = fs.mkdtempSync(path.join(process.env.HOME!, 'fake-gh-'));
+    // A program that does not stop when asked nicely.
+    fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh\ntrap '' TERM INT\necho $$ > '${dir}/pid'\nwhile :; do sleep 0.05; done\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    const stop = new AbortController();
+    const answer = runGhApi('user', stop.signal);
+    const pidFile = path.join(dir, 'pid');
+    await vi.waitFor(() => expect(fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8')).toMatch(/^\d+\n$/), 5000);
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    stop.abort();
+    expect((await answer)?.status).not.toBe(200);
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+  });
+});
+
+describe('how long an account has failed is known after a restart', () => {
+  it('alerts fifteen minutes after the first failure, with a restart in between', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    await bench.connect('linear');
+    bench.services.services.linear.instead = () => ({ status: 500, body: null });
+    await bench.tick();
+    expect(await bench.until(() => bench.health('connector:linear')?.state === 'degraded')).toBe(true);
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    await bench.tick();
+    await bench.restart();
+    vi.setSystemTime(Date.now() + 5 * 60_000 + 1000);
+    await bench.tick();
+    expect(await bench.until(() => bench.health('connector:linear')?.state === 'broken')).toBe(true);
+    expect(bench.openCards()).toContain('Repair Linear Tracker');
+    // A disconnected account has nothing left to repair.
+    await bench.disconnect('linear');
+    expect(await bench.until(() => bench.openCards().length === 0, 1500)).toBe(true);
+  });
+
+  it('leaves its alert and its time as they are while the saved sign-ins cannot be opened', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    await bench.connect('linear');
+    bench.services.services.linear.instead = () => ({ status: 500, body: null });
+    await bench.tick();
+    expect(await bench.until(() => bench.health('connector:linear')?.state === 'degraded')).toBe(true);
+    for (let round = 0; round < 2; round++) {
+      vi.setSystemTime(Date.now() + 8 * 60_000);
+      await bench.tick();
+    }
+    expect(await bench.until(() => bench.openCards().includes('Repair Linear Tracker'))).toBe(true);
+    const vault = path.join(bench.root, 'connectors', 'connectors.vault.enc');
+    const good = fs.readFileSync(vault, 'utf8');
+    fs.writeFileSync(vault, '{}');
+    await bench.tick();
+    expect(await bench.until(() => bench.health('linked:collection')?.state === 'degraded')).toBe(true);
+    expect(bench.openCards()).toEqual(['Repair Linear Tracker']);
+    expect(bench.health('connector:linear')?.state).toBe('broken');
+    fs.writeFileSync(vault, good);
+    await bench.tick();
+    expect(await bench.until(() => bench.health('linked:collection') === undefined)).toBe(true);
+    expect(bench.health('connector:linear')?.state).toBe('broken');
+    expect(bench.openCards()).toEqual(['Repair Linear Tracker']);
+  });
+
+  it('starts over when nothing was read for longer than that', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    await bench.connect('linear');
+    bench.services.services.linear.instead = () => ({ status: 500, body: null });
+    await bench.tick();
+    await bench.until(() => bench.health('connector:linear')?.state === 'degraded');
+    // The computer slept overnight, and its network is not back when it wakes.
+    vi.setSystemTime(Date.now() + 8 * 3600_000);
+    await bench.tick();
+    await bench.until(() => false, 200);
+    expect(bench.health('connector:linear')?.state).toBe('degraded');
+  });
+});

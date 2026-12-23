@@ -26,7 +26,7 @@ export function whatsappPlace(places: ToolPlace[], connectedAtOpen: boolean): st
 }
 
 /**
- * Screen 4: tools. On the left, what the scan of this computer found. On the right, one list where
+ * Screen 5: tools. On the left, what the scan of this computer found. On the right, one list where
  * every tool is connected, found, or not connected, with one button that finishes the connection on
  * this screen. The scan runs by itself when the screen opens.
  */
@@ -57,7 +57,7 @@ export function ConnectorsStep({
 
   return (
     <StepLayout
-      step={4}
+      step={5}
       title="Connect your tools"
       copy="Bring in the rest of your work. Pull requests, issues and messages that need you show up next to your agents' asks."
       extra={<ToolScan tools={tools} place={place} />}

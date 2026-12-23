@@ -26,7 +26,6 @@ import * as llm from '../services/automation-llm.js';
 import { immediateHealthCards } from '../services/automation.js';
 import { SyncEngine } from '../sync.js';
 import type { CommsItem, HealthCheck, InboxCard, SubscriptionStatus } from '../types.js';
-import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
 const first = '2026-12-18T06:00:00.000Z';
 const second = '2026-12-18T07:00:00.000Z';
@@ -61,7 +60,6 @@ const patch = async (payload: Record<string, unknown>) => {
 const run = async (taskId?: string) => (await post(manual, taskId ? { taskId } : {})).json();
 
 beforeEach(async () => {
-  readFixturesInProcess();
   // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
   // be pointed at. This test's folder is that home, so the command takes no extra flag.
   directory = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-')), 'userdata');

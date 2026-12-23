@@ -1,6 +1,13 @@
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
-import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from '@dusk/shared';
+import { formatDueChip, type DueChipInfo } from '@/lib/urgency';
+import {
+  isImplicitReferenceApproval,
+  proposedDefaultAction,
+  readDefaultNote,
+  requiresExplicitAnswer,
+  type DefaultNote,
+} from '@dusk/shared';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
@@ -23,6 +30,8 @@ export interface RowModel {
   reversible: boolean;
   requiresAnswer: boolean;
   proposal: ProposalKind;
+  /** Without a default: why the agent waits, or what it does by itself. */
+  note: DefaultNote | null;
   /**
    * A staged choice. Only `default` rows can also participate in Take all defaults.
    * Sign-ins and outbound messages require a separate human action.
@@ -31,7 +40,7 @@ export interface RowModel {
   /** The operator can report the step as done by hand (sign-ins and grants). */
   canDone: boolean;
   sensitive: boolean;
-  deadline: string | null;
+  deadline: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>;
   answered: StoredAnswer | null;
   /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
   revision: string | null;
@@ -208,10 +217,11 @@ function describeItem(
     reversible,
     requiresAnswer,
     proposal: !hasDefault ? 'none' : accept === 'default' ? 'will' : 'needs_approval',
+    note: hasDefault ? null : readDefaultNote(item.defaultNote),
     accept,
     canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
     sensitive,
-    deadline: item.deadlinePkt ?? null,
+    deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null },
     answered,
     revision,
   };
@@ -244,11 +254,34 @@ export const CHOICE_LABELS: Record<DecisionChoice, string> = {
   done: 'Completed',
 };
 
-/** The line under an ask that says what the agent does next. */
-export function proposalLead(row: RowModel): string {
-  if (row.proposal === 'none') return 'No default. Agent waits.';
-  if (row.sensitive) return 'Proposed step:';
-  return row.proposal === 'will' ? 'Agent will:' : 'Agent will, once you approve:';
+/** The line under an ask that says what the agent does next: a lead, and its own words after it. */
+export function proposalLine(row: RowModel): { lead: string; text: string | null } {
+  if (row.proposal === 'none') {
+    if (!row.note) return { lead: 'The agent waits for your answer.', text: null };
+    if (!row.note.waits) return { lead: 'If you do not answer:', text: row.note.text };
+    const reason = row.note.text;
+    // A reason that is a sentence of its own starts with a capital.
+    return {
+      lead: `The agent waits for your answer${/^\p{Lu}/u.test(reason) ? '.' : ':'}`,
+      text: /[!?]$/.test(reason) ? reason : `${reason}.`,
+    };
+  }
+  const lead = row.sensitive
+    ? 'Proposed step:'
+    : row.proposal === 'will'
+      ? 'Agent will:'
+      : 'Agent will, once you approve:';
+  return { lead, text: row.defaultAction };
+}
+
+/** When the row is due, worded as in the list and in the viewer's own time. */
+export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now()): DueChipInfo | null {
+  const { deadlineAt, deadlinePkt } = row.deadline;
+  const due = formatDueChip(
+    { dueAt: null, items: [{ ask: '', defaultAction: '', reversible: false, deadlineAt, deadlinePkt }] },
+    nowMs
+  );
+  return due.ms === null ? null : due;
 }
 
 /**

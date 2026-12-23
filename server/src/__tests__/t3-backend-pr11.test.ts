@@ -18,7 +18,6 @@ import { createApp, isAuthFollowUp } from '../index.js';
 import { getProviderCatalog, resolveProviderHomePath } from '../services/provider-catalog.js';
 import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
 import { withReplyContext } from '../services/reply-context.js';
-import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: async () => ({ health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [] }),
@@ -112,7 +111,6 @@ function message(id: string, role: string, text: string) {
 }
 
 beforeEach(() => {
-  readFixturesInProcess();
   // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
   // be pointed at. This test's folder is that home, so the command takes no extra flag.
   dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-t3-')), 'userdata');

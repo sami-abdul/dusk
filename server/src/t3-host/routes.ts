@@ -12,7 +12,7 @@ import { pushKey } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
-import { EnvironmentAggregator, scoped } from './aggregator.js';
+import { EnvironmentAggregator, listState, scoped } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { replyIds, type ReplyIds } from './reply-ids.js';
@@ -692,14 +692,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   return {
     /** Paired machines' live thread lists, for setup's import preview. */
     threadLists: () => aggregate.threadLists(),
-    /** Waits up to `ms` while an enabled machine is still connecting, such as one paired a moment ago. */
+    /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
+    liveThreads: (passes: (thread: { id: string; title: string }) => boolean) => aggregate.liveThreads(passes),
+    /** Waits up to `ms` while a machine is still connecting or sending its list, such as one paired a moment ago. */
     async settled(ms: number) {
       const until = Date.now() + ms;
-      while (Date.now() < until && !closing.signal.aborted && [...hosts.values()].some((a) => a.status === 'connecting')) {
+      while (Date.now() < until && !closing.signal.aborted && [...hosts.values()].some((a) => listState(a) === 'sending')) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },
-    /** This device's T3 providers with their health and quota, or null when it is not paired over RPC. */
+    /** Whether this device's T3 is paired, turned on and lets this server in, so it answers once it can be reached. */
+    localConnected: () => ['online', 'connecting', 'degraded'].includes(hosts.get(config.t3EnvironmentId)?.status ?? ''),
+    /** This device's T3 providers with their health and quota, or null when it is not connected over RPC. */
     async localProviderLimits() {
       try {
         return (await hosts.get(config.t3EnvironmentId)?.providerLimits()) ?? null;

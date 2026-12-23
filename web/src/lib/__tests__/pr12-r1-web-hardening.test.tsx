@@ -29,8 +29,8 @@ import {
   handleInboxQueueNavigationKey,
   InboxView,
   runChunkedBatchRestore,
-  syncQueueRowAfterKeyboardStep,
 } from '@/components/InboxView';
+import { revealQueueRow } from '@/components/inbox/queue-place';
 import {
   buildWorkstreamLaunchPayload,
   clearNewWorkstreamDraft,
@@ -117,7 +117,6 @@ import {
   canAutoReloadOnChunkError,
   CHUNK_RELOAD_CARD_STORAGE_KEY,
   CHUNK_RELOAD_STORAGE_KEY,
-  consumeChunkReloadCardId,
   createRetryableLazy,
   hasUnsentWork,
   installChunkPreloadRecovery,
@@ -909,7 +908,7 @@ describe('PR #12 Round 1 — Fix 5: Synchronize list focus and nearest scroll on
       expect(activeCardId).toBe('c3');
 
       // Direct sync helper also refuses to steal focus from typing targets
-      syncQueueRowAfterKeyboardStep('c1', dom.container);
+      revealQueueRow('c1', dom.container);
       expect(dom.rows[0].focus).not.toHaveBeenCalled();
       expect(dom.getActive()).toBe(typingEl);
     }
@@ -2841,7 +2840,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       </FluidProvider>
     );
     expect(html).toContain('data-decision-row-conflict');
-    expect(html).toContain('Another tab deferred or updated this item');
+    expect(html).toContain('This item changed in another tab. Review it before sending.');
     expect(html).toContain('data-review-latest-decision');
     expect(html).toContain('Review latest');
     const staleSendBtn = html.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
@@ -3708,7 +3707,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     );
     expect(conflictHtml).toContain('data-decision-row-conflict');
     expect(conflictHtml).toContain('data-conflict-reason="default_changed"');
-    expect(conflictHtml).toContain("The agent&#x27;s proposed default changed — review before sending");
+    expect(conflictHtml).toContain("The agent&#x27;s default changed. Review it before sending.");
     expect(conflictHtml).toContain('data-review-latest-decision');
     expect(conflictHtml).toContain('Review latest');
     const disabledSendBtn = conflictHtml.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
@@ -4047,8 +4046,8 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     );
     expect(deepLinkHtml).toMatch(/aria-current="true"[^>]*data-card-id="card-release"/);
 
-    // 4. Consuming the stored card ID clears it so later normal reloads open the first card
-    expect(consumeChunkReloadCardId()).toBe(reportingCard.id);
+    // 4. With no card on the screen, such as a phone that shows the list, no card is kept
+    persistChunkReloadCardId(null);
     expect(peekChunkReloadCardId()).toBeNull();
 
     // 5. Manual Reload button in ChunkErrorBoundary also persists the active open card ID before reloading
@@ -4088,6 +4087,10 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     expect(clickReload).toBeTypeOf('function');
     clickReload!();
     expect(manualReloadSpy).toHaveBeenCalledTimes(1);
+    expect(entries.get(CHUNK_RELOAD_CARD_STORAGE_KEY)).toBe(reportingCard.id);
+    // Outside the Inbox no card is on the screen, and the one kept from there stays
+    setActiveChunkRecoveryCardId(null);
+    clickReload!();
     expect(entries.get(CHUNK_RELOAD_CARD_STORAGE_KEY)).toBe(reportingCard.id);
 
     // 6. Snoozed/closed card restoration switches statusTab automatically so the card is visible

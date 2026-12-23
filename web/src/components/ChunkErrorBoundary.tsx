@@ -6,6 +6,7 @@ import { LoadingSpinner } from '@/components/LoadingSkeleton';
 import {
   formatChunkBoundaryMessage,
   isChunkLoadError,
+  getActiveChunkRecoveryCardId,
   persistChunkReloadCardId,
   tryGuardedChunkReload,
 } from '@/lib/chunk-recovery';
@@ -109,7 +110,8 @@ export class ChunkErrorBoundary extends Component<
   };
 
   private handleReload = () => {
-    persistChunkReloadCardId();
+    // Outside the Inbox no card is on the screen: the one kept from it stays.
+    if (getActiveChunkRecoveryCardId()) persistChunkReloadCardId();
     if (this.props.onManualReload) {
       this.props.onManualReload();
       return;
