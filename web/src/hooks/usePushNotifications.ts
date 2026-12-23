@@ -48,7 +48,7 @@ export function usePushNotifications(vapidPublicKey: string | null) {
         endpoint: json.endpoint,
         keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
       });
-      setStatus('Tier-1 push notifications enabled on this browser.');
+      setStatus('Alerts are on in this browser.');
       return true;
     } catch (err) {
       setStatus((err as Error).message || 'Failed to subscribe to push notifications');
