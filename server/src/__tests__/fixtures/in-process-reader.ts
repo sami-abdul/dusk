@@ -20,9 +20,9 @@ class Exit {}
 
 /**
  * Runs a fixture reader script, a `#!/usr/bin/env node` CommonJS file, in this process with the
- * arguments a spawned run would get. It sees its own `__dirname`, `require` and `process.argv`, and
- * its writes to stdout and stderr, through `process` or `console`, `process.exitCode` and `process.exit()` make the run's answer, as
- * they would for a child process.
+ * arguments a spawned run would get. It sees its own `__dirname`, `require` and `process.argv`. What
+ * it writes to stdout and stderr, through `process` or `console`, and its `process.exitCode` or
+ * `process.exit()` make the run's answer, as they would for a child process.
  */
 export function runFixtureScript(bin: string, args: readonly string[]): ReaderRun {
   return runScript(bin, compile(fs.readFileSync(bin, 'utf8')), args);

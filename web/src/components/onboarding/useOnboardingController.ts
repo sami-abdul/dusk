@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { BRAND } from '@dusk/shared/brand';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { restartWithToast } from '@/components/restart/restart-toast';
 import { onboardingApi } from './onboarding-api';
 import type { OnboardingFinish, OnboardingMode, OnboardingStateDto } from './onboarding-types';
 
@@ -84,7 +86,11 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
         );
       } else if (result.outcome === 'completed') {
         if (result.applied === false && result.applyError) {
-          toast.error('Setup saved, not applied yet', { description: result.applyError });
+          toast.error('Setup saved, not applied yet', {
+            description: result.applyError,
+            duration: Infinity,
+            action: { label: `Restart ${BRAND.name}`, onAction: restartWithToast },
+          });
         } else {
           toast.success('Setup saved');
         }
