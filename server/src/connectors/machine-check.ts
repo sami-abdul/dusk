@@ -202,6 +202,16 @@ export class ConnectorSetup {
     return this.settingsFileHasKey(id) && !this.deps.connectorStore.isFileKeyIgnored(id);
   }
 
+  /**
+   * The person chose an account by hand, so a key in linear.env or plane.env no longer wins over it.
+   * With no key there, nothing is noted: to the readers that note alone means a Disconnect.
+   */
+  holdFileKey(id: string): void {
+    if (isSettingsFileService(id) && this.settingsFileHasKey(id)) {
+      this.deps.connectorStore.setFileKeyIgnored(id, new Date(this.now()).toISOString());
+    }
+  }
+
   overview(): ConnectorSetupResponse {
     const services = SETUP_SERVICE_ORDER.filter((id) => getConnectorCatalogEntry(id) && this.offered(id)).map((id) => this.service(id));
     const rank = { connected: 0, sign_in_again: 0, found: 1, not_connected: 2 };
@@ -277,8 +287,7 @@ export class ConnectorSetup {
     assertSameAccount();
     const nowIso = new Date(this.now()).toISOString();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
-    // The person chose this key, so one in linear.env or plane.env no longer wins over it.
-    this.deps.connectorStore.setFileKeyIgnored(id, nowIso);
+    this.holdFileKey(id);
     this.deps.tokenStore.setToken({
       connectorId: id,
       accessToken: key,

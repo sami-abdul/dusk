@@ -6,7 +6,7 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 - **BREAKING** The check no longer asks T3. Its source, its text, its calls to T3 and its field in the API answer go.
 - The scan runs by itself when the tools step opens. The step says what the scan reads, shows what it found by tool name, and offers "Scan again".
-- Every tool is in one state with its own words and one button: connected, sign in again, found on this computer, or not connected. Setup and Settings take the state from one shared rule. Connected tools come first, then found, then the rest, and a row never moves while the person looks at it.
+- Every tool is in one state with its own words and one button: connected, sign in again, found on this computer, or not connected. Setup and Settings take the state from one shared rule. Connected tools come first, then found, then the rest, and no row moves under the person's pointer.
 - A sign-in Dusk can use as it is connects in one press from the row. For a tool only the agents use, the row says what Dusk still needs.
 - A key in Dusk's own settings file counts as connected, since Dusk reads with it from the first sync.
 - Connecting a tool starts a read at once. The row then shows what came in, such as "4 pull requests wait on you", or that nothing waits.

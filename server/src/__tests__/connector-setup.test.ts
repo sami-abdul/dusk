@@ -362,6 +362,12 @@ describe('connecting on the spot', () => {
     expect(tool(await list(), 'plane')).toMatchObject({ status: 'connected', authMode: 'settings_file' });
   });
 
+  it('notes nothing about a settings file that holds no key, since that would read as a Disconnect', async () => {
+    const { runtime, connect } = setup();
+    await connect('linear', { method: 'api_key', values: { apiKey: SECRET } });
+    expect(runtime.connectorStore.isFileKeyIgnored('linear')).toBe(false);
+  });
+
   it('keeps the settings file path for Linear and Plane, and alerts when the key goes', async () => {
     let present = true;
     const { app, runtime } = setup({ settings: () => present });

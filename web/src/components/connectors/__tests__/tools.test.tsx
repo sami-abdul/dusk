@@ -1,0 +1,407 @@
+import type { ConnectorSetupResponse, ConnectorSetupService, ToolIntake } from '@dusk/shared';
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  byAttr, byType, call, click, findAll, hasAttr, key, mount, settle, stubWindow, unmountAll, type Mounted,
+} from '../../onboarding/__tests__/harness';
+import { ConnectPanel } from '../ConnectPanel';
+import { ServiceRow, ToolList } from '../ToolRow';
+import { ToolScan } from '../ToolScan';
+import { computerWords, disconnectWords, listWords, onDuskComputer, toolWords } from '../tool-words';
+import { FIRST_SCAN_WAIT_MS, useTools, type Tools, type ToolsApi } from '../useTools';
+
+const service = (patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
+  id: 'linear', name: 'Linear', blurb: 'Issues assigned to you and due', sendPolicy: 'read_only',
+  status: 'disconnected', authMode: null, accountLabel: null, methods: ['api_key'],
+  apiKey: { fields: [{ id: 'apiKey', label: 'Personal API key', secret: true, placeholder: 'lin_api_…' }], helpUrl: 'https://linear.app/settings/account/security', helpText: 'Make a key.' },
+  ghLogin: null, usedBy: [], intake: null, ...patch,
+});
+const github = (patch: Partial<ConnectorSetupService> = {}) => service({ id: 'github', name: 'GitHub', blurb: 'Pull requests and reviews that wait on you', ...patch });
+const foundGitHub = (patch: Partial<ConnectorSetupService> = {}) => github({ methods: ['gh_cli', 'api_key'], ghLogin: 'dana-reyes', ...patch });
+const connectedGitHub = (intake: ToolIntake | null = { state: 'reading', line: 'Reading what waits on you…' }) =>
+  foundGitHub({ status: 'connected', authMode: 'gh_cli', accountLabel: 'dana-reyes', intake });
+const setupOf = (services: ConnectorSetupService[], patch: Partial<ConnectorSetupResponse> = {}): ConnectorSetupResponse => ({
+  services, scanDue: false, computer: { name: 'Studio', mac: true },
+  lastCheck: { checkedAt: '2026-12-23T09:00:00.000Z', sources: [{ source: 'gh_cli', label: 'GitHub CLI', state: 'none', summary: 'Not signed in' }] },
+  ...patch,
+});
+const unscanned = (services: ConnectorSetupService[]) => setupOf(services, { scanDue: true, lastCheck: null });
+
+/** A promise the test settles when it wants to. */
+function held<T>() {
+  let give!: (value: T) => void;
+  let refuse!: (error: Error) => void;
+  const promise = new Promise<T>((resolve, reject) => ([give, refuse] = [resolve, reject]));
+  return { promise, give, refuse };
+}
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  stubWindow({ location: { search: '', href: 'http://localhost/', origin: 'http://localhost', hostname: 'localhost' }, open: vi.fn() });
+  vi.useFakeTimers();
+});
+afterEach(async () => {
+  await unmountAll();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const later = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+async function open(patch: Partial<ToolsApi>, preview: string | null = null) {
+  const api: ToolsApi = {
+    getSetup: vi.fn(async () => setupOf([service()])), runMachineCheck: vi.fn(async () => setupOf([service()])),
+    connect: vi.fn(), revoke: vi.fn(), startOAuth: vi.fn(), ...patch,
+  };
+  let tools!: Tools;
+  const screen: Mounted = await mount(() => {
+    tools = useTools({ api, preview });
+    return ToolList({ tools, place: 'this Mac' });
+  });
+  await settle();
+  const rowProps = (id: string) => findAll(screen.view(), (el) => el.type === ServiceRow && (el.props.service as ConnectorSetupService).id === id)[0].props;
+  /** The row itself, so its buttons can be pressed. */
+  const row = (id: string) => mount(() => ServiceRow(rowProps(id) as Parameters<typeof ServiceRow>[0]));
+  return {
+    api, screen, row, tools: () => tools,
+    ids: () => findAll(screen.view(), (el) => el.type === ServiceRow).map((el) => (el.props.service as ConnectorSetupService).id),
+    press: async (id: string, button: string) => {
+      const mounted = await row(id);
+      await click(byAttr(mounted.view(), button, id));
+      await settle();
+    },
+    html: async (id: string) => (await row(id)).markup(),
+  };
+}
+
+describe('the words of a tool in each state', () => {
+  const words = (patch: Partial<ConnectorSetupService>) => toolWords(service(patch), 'this Mac');
+
+  it('says as whom it is connected, and leaves what came in to the count', () => {
+    expect(toolWords(connectedGitHub(), 'this Mac')).toMatchObject({
+      state: 'connected', pill: { text: 'Connected' }, line: 'As dana-reyes, through the GitHub CLI', note: null, main: null, other: null,
+    });
+    expect(words({ status: 'connected', authMode: 'settings_file', accountLabel: 'linear.env' }).line).toBe('With the key in linear.env');
+    // No account in the answer, and nothing counted: what the tool is for.
+    expect(words({ status: 'connected', authMode: 'oauth_pkce' })).toMatchObject({ line: null, note: 'Issues assigned to you and due' });
+    expect(words({ status: 'error', authMode: 'api_key', accountLabel: 'dana@northwind.example' })).toMatchObject({
+      state: 'connected', line: 'As dana@northwind.example', note: 'The last check of this account did not work.',
+    });
+  });
+
+  it('connects what it found with one press, and names a second way', () => {
+    expect(toolWords(foundGitHub(), 'this Mac')).toMatchObject({
+      pill: { text: 'Found on this Mac' }, line: 'Signed in to GitHub as dana-reyes', note: null,
+      main: { text: 'Use this sign-in', press: { kind: 'connect', method: 'gh_cli' } }, other: 'Use another account',
+    });
+    expect(words({ methods: ['settings_file', 'api_key'] })).toMatchObject({
+      line: 'Its key is in linear.env', main: { text: 'Use this key', press: { kind: 'connect', method: 'settings_file' } }, other: 'Use another key',
+    });
+  });
+
+  it('says what is still needed when only an agent uses the tool', () => {
+    expect(words({ usedBy: ['Claude Code', 'Codex'] })).toMatchObject({
+      state: 'found', line: 'Your agents in Claude Code and Codex use it', note: 'Dusk needs a key of its own.',
+      main: { text: 'Connect', press: { kind: 'open' } }, other: null,
+    });
+    expect(words({ usedBy: ['Codex'], methods: ['oauth'] }).note).toBe('Dusk needs a sign-in of its own.');
+  });
+
+  it('says what stopped working and gives the shortest way back', () => {
+    const expired = (patch: Partial<ConnectorSetupService>) => words({ status: 'expired', ...patch });
+    expect(toolWords(github({ status: 'expired', authMode: 'gh_cli', accountLabel: 'dana-reyes' }), 'this Mac')).toMatchObject({
+      pill: { text: 'Sign in again' }, line: 'The GitHub CLI sign-in stopped working', note: 'Run gh auth login in a terminal, then connect again.',
+      main: { text: 'Connect again', press: { kind: 'connect', method: 'gh_cli' } }, other: 'Use another account',
+    });
+    expect(expired({ authMode: 'api_key' })).toMatchObject({ line: 'Linear no longer accepts this key', main: { press: { kind: 'open' } }, other: null });
+    expect(expired({ authMode: 'oauth_pkce', methods: ['api_key', 'oauth'] })).toMatchObject({ line: 'Your Linear sign-in ran out', main: { press: { kind: 'sign_in' } }, other: 'Use a key' });
+    expect(expired({ authMode: 'settings_file', methods: ['settings_file', 'api_key'] })).toMatchObject({
+      line: 'Linear did not accept the key in linear.env', main: { press: { kind: 'connect', method: 'settings_file' } }, other: 'Use another key',
+    });
+    expect(expired({ authMode: 'settings_file' })).toMatchObject({ line: 'There is no key in linear.env any more', main: { press: { kind: 'open' } }, other: null });
+    // A tool this install cannot connect again says so, and offers no button that does nothing.
+    expect(expired({ authMode: 'oauth_pkce', methods: [] })).toMatchObject({ note: 'Dusk cannot sign in to Linear on this computer.', main: null });
+  });
+
+  it('says what a tool brings when it is not connected', () => {
+    expect(words({})).toMatchObject({ state: 'not_connected', pill: null, line: 'Issues assigned to you and due', main: { text: 'Connect' }, other: null });
+  });
+
+  it('names the computer on a page that is open somewhere else', () => {
+    expect(computerWords({ name: 'Studio', mac: true }, true)).toBe('this Mac');
+    expect(computerWords({ name: 'Studio', mac: false }, true)).toBe('this computer');
+    expect(computerWords({ name: 'Studio', mac: true }, false)).toBe('Studio');
+    expect(computerWords({ name: '', mac: true }, false)).toBe('the computer Dusk runs on');
+    expect(['localhost', '127.0.0.1', '[::1]', 'studio.example.ts.net', '127.example.com', undefined].map((h) => onDuskComputer(h ?? ''))).toEqual([true, true, true, false, false, false]);
+    expect([listWords([]), listWords(['A']), listWords(['A', 'B']), listWords(['A', 'B', 'C'])]).toEqual(['', 'A', 'A and B', 'A, B and C']);
+  });
+
+  it('says before a disconnect what stops and what stays', () => {
+    const asked = (authMode: ConnectorSetupService['authMode']) => disconnectWords({ id: 'linear', name: 'Linear', authMode });
+    expect([asked('gh_cli'), asked('settings_file'), asked('api_key'), asked('oauth_pkce')]).toEqual([
+      'Dusk stops reading Linear. The GitHub CLI stays signed in.', 'Dusk stops reading Linear. The key stays in linear.env.',
+      'Dusk stops reading Linear and deletes its key.', 'Dusk stops reading Linear and signs out.',
+    ]);
+  });
+});
+
+describe('the list and its scan', () => {
+  it('scans by itself when the last scan is old, and shows the rows once it has the answer', async () => {
+    const scan = held<ConnectorSetupResponse>();
+    const list = await open({ getSetup: vi.fn(async () => unscanned([github(), service()])), runMachineCheck: vi.fn(() => scan.promise) });
+    expect(list.api.runMachineCheck).toHaveBeenCalledTimes(1);
+    expect(hasAttr(list.screen.view(), 'data-onb-tools-loading', true)).toBe(true);
+    await act(async () => scan.give(setupOf([service({ usedBy: ['Codex'] }), github()])));
+    await settle();
+    expect(list.ids()).toEqual(['linear', 'github']);
+    expect(list.tools().scanning).toBe(false);
+  });
+
+  const slowScan = async () => {
+    const scan = held<ConnectorSetupResponse>();
+    const plane = service({ id: 'plane', name: 'Plane' });
+    const list = await open({ getSetup: vi.fn(async () => unscanned([plane, github()])), runMachineCheck: () => scan.promise });
+    await later(FIRST_SCAN_WAIT_MS);
+    expect(list.ids()).toEqual(['plane', 'github']);
+    expect(await list.html('github')).not.toContain('Found on');
+    return { list, end: async () => { await act(async () => scan.give(setupOf([foundGitHub(), plane]))); await settle(); } };
+  };
+
+  it('does not wait long for a slow scan, and puts what it found first when it ends', async () => {
+    const { list, end } = await slowScan();
+    await end();
+    expect(list.ids()).toEqual(['github', 'plane']);
+    expect(await list.html('github')).toContain('Found on this Mac');
+  });
+
+  it('moves no row while the pointer or the keyboard is in the list', async () => {
+    const { list, end } = await slowScan();
+    const inList = vi.fn(() => ({}));
+    vi.stubGlobal('document', { querySelector: inList, hidden: false });
+    await end();
+    expect(inList).toHaveBeenCalledWith('.onb-svc-list:is(:hover, :focus-within)');
+    expect(list.ids()).toEqual(['plane', 'github']);
+    expect(await list.html('github')).toContain('Found on this Mac');
+  });
+
+  it('does not scan when the last one is fresh, and puts the rows in a new order only on Scan again', async () => {
+    const list = await open({
+      getSetup: vi.fn(async () => setupOf([service(), github()])),
+      runMachineCheck: vi.fn(async () => setupOf([foundGitHub(), service()])),
+    });
+    expect(list.api.runMachineCheck).not.toHaveBeenCalled();
+    expect(list.ids()).toEqual(['linear', 'github']);
+    await call(list.tools().scan);
+    expect(list.ids()).toEqual(['github', 'linear']);
+  });
+
+  it('shows the list when the scan fails, with the reason', async () => {
+    const list = await open({ getSetup: vi.fn(async () => unscanned([github()])), runMachineCheck: vi.fn(async () => Promise.reject(new Error('HTTP 500'))) });
+    expect(list.ids()).toEqual(['github']);
+    expect(list.tools().scanError).toBe('Could not look for tools: HTTP 500');
+  });
+
+  it('says that the list could not be loaded, and loads it on Try again', async () => {
+    let up = false;
+    const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new Error('HTTP 502')))) });
+    expect(list.tools().loadError).toBe('Could not load your tools: HTTP 502');
+    up = true;
+    await call(list.tools().start);
+    expect([list.tools().loadError, list.ids()]).toEqual([null, ['github']]);
+  });
+});
+
+describe('connecting from a row', () => {
+  it('connects what was found with one press, in place, and then says what came in', async () => {
+    let intake: ToolIntake = { state: 'reading', line: 'Reading what waits on you…' };
+    let connected = false;
+    const getSetup = vi.fn(async () => setupOf([service({ usedBy: ['Codex'] }), connected ? connectedGitHub(intake) : foundGitHub()]));
+    const connect = vi.fn(async () => {
+      connected = true;
+      return { ok: true as const, service: connectedGitHub(intake) };
+    });
+    const list = await open({ getSetup, connect });
+    expect(await list.html('github')).toContain('Use this sign-in');
+    await list.press('github', 'data-onb-connect');
+    expect(connect).toHaveBeenCalledWith('github', { method: 'gh_cli' });
+    expect(list.ids()).toEqual(['linear', 'github']);
+    expect(await list.html('github')).toContain('Reading what waits on you…');
+    expect(list.tools().row('github').landed).toBeGreaterThan(0);
+    // The page asks by itself until the read is done, and then stops.
+    intake = { state: 'read', line: '4 pull requests wait on you' };
+    await later(1500);
+    expect(await list.html('github')).toContain('4 pull requests wait on you');
+    const asked = getSetup.mock.calls.length;
+    await later(60_000);
+    expect(getSetup).toHaveBeenCalledTimes(asked);
+  });
+
+  it('is not undone by an answer from before the connect', async () => {
+    const old = held<ConnectorSetupResponse>();
+    let answers = 0;
+    const getSetup = vi.fn(() => {
+      answers += 1;
+      if (answers === 1) return Promise.resolve(setupOf([service({ status: 'connected', authMode: 'api_key', intake: { state: 'reading', line: 'Reading…' } }), foundGitHub()]));
+      return answers === 2 ? old.promise : new Promise<never>(() => {});
+    });
+    const list = await open({ getSetup, connect: vi.fn(async () => ({ ok: true as const, service: connectedGitHub() })) });
+    await later(1500);
+    expect(answers).toBe(2);
+    await list.press('github', 'data-onb-connect');
+    await act(async () => old.give(setupOf([service(), foundGitHub()])));
+    await settle();
+    expect(await list.html('github')).toContain('data-status="connected"');
+  });
+
+  it('shows why one press failed under the row, and stops offering what is gone', async () => {
+    let gone = false;
+    const list = await open({
+      getSetup: vi.fn(async () => setupOf([gone ? github() : foundGitHub()])),
+      connect: vi.fn(async () => {
+        gone = true;
+        throw new Error('The GitHub CLI is not signed in.');
+      }),
+    });
+    await list.press('github', 'data-onb-connect');
+    const html = await list.html('github');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('The GitHub CLI is not signed in.');
+    expect(html).not.toContain('Use this sign-in');
+    expect(html).toContain('data-state="not_connected"');
+  });
+
+  it('opens the key form under the row without the one-press ways, one row at a time', async () => {
+    const connect = vi.fn(async () => ({ ok: true as const, service: service({ status: 'connected', authMode: 'api_key', accountLabel: 'dana@northwind.example' }) }));
+    const list = await open({ getSetup: vi.fn(async () => setupOf([foundGitHub(), service()])), connect });
+    await list.press('github', 'data-onb-other');
+    expect((byType((await list.row('github')).view(), ConnectPanel).service as ConnectorSetupService).methods).toEqual(['api_key']);
+    await list.press('linear', 'data-onb-connect');
+    expect([list.tools().row('github').open, list.tools().row('linear').open]).toEqual([false, true]);
+    await call(byType((await list.row('linear')).view(), ConnectPanel).onValues, { apiKey: 'lin_api_test' });
+    await call(byType((await list.row('linear')).view(), ConnectPanel).onConnect, { method: 'api_key', values: { apiKey: 'lin_api_test' } });
+    await settle();
+    expect(await list.html('linear')).toContain('As dana@northwind.example');
+    // The key leaves the page once it is stored.
+    expect(list.tools().row('linear').values).toEqual({});
+  });
+
+  it('closes the panel on Escape, and leaves the key to the page when nothing is open', async () => {
+    const list = await open({});
+    expect(await key(byAttr((await list.row('linear')).view(), 'state'), 'Escape')).toEqual({ prevented: false, stopped: false });
+    await list.press('linear', 'data-onb-connect');
+    expect(await key(byAttr((await list.row('linear')).view(), 'state'), 'Escape')).toEqual({ prevented: true, stopped: true });
+    expect(list.tools().row('linear').open).toBe(false);
+  });
+
+  it('opens a sign-in page and turns the row connected by itself', async () => {
+    let done = false;
+    const signedIn = service({ status: 'connected', authMode: 'oauth_pkce', methods: ['oauth'] });
+    const list = await open({
+      getSetup: vi.fn(async () => setupOf([done ? signedIn : service({ status: 'expired', authMode: 'oauth_pkce', methods: ['oauth'] })])),
+      startOAuth: vi.fn(async () => ({ authorizationUrl: 'https://linear.app/oauth/authorize?state=s' }) as Awaited<ReturnType<ToolsApi['startOAuth']>>),
+    });
+    await list.press('linear', 'data-onb-connect');
+    expect(window.open).toHaveBeenCalledWith('https://linear.app/oauth/authorize?state=s', '_blank', 'noopener,noreferrer');
+    expect(await list.html('linear')).toContain('This row changes by itself.');
+    done = true;
+    await later(1500);
+    const html = await list.html('linear');
+    expect(html).toContain('data-status="connected"');
+    expect(html).not.toContain('This row changes by itself.');
+  });
+
+  it('says that Dusk does not answer after a few missed answers, and takes it back', async () => {
+    let up = true;
+    const reading = setupOf([connectedGitHub()]);
+    const list = await open({ getSetup: vi.fn(async () => (up ? reading : Promise.reject(new Error('gone')))) });
+    up = false;
+    await later(3000);
+    expect(list.tools().loadError).toBeNull();
+    await later(1500);
+    expect(list.tools().loadError).toBe('Dusk does not answer right now. This page tries again by itself.');
+    up = true;
+    await later(1500);
+    expect(list.tools().loadError).toBeNull();
+  });
+});
+
+describe('disconnecting from a row', () => {
+  it('asks once, and disconnects only on the second press', async () => {
+    let connected = true;
+    const revoke = vi.fn(async () => void (connected = false));
+    const list = await open({
+      getSetup: vi.fn(async () => setupOf([service(), connected ? connectedGitHub({ state: 'read', line: 'Nothing waits on you now' }) : foundGitHub()])), revoke,
+    });
+    await list.press('github', 'data-onb-disconnect');
+    expect(await list.html('github')).toContain('Dusk stops reading GitHub. The GitHub CLI stays signed in.');
+    await list.press('github', 'data-onb-keep');
+    expect(list.tools().row('github').asking).toBe(false);
+    await list.press('github', 'data-onb-disconnect');
+    expect(await key(byAttr((await list.row('github')).view(), 'state'), 'Escape')).toEqual({ prevented: true, stopped: true });
+    expect(revoke).not.toHaveBeenCalled();
+    await list.press('github', 'data-onb-disconnect');
+    await list.press('github', 'data-onb-disconnect-now');
+    expect(revoke).toHaveBeenCalledWith('github');
+    expect(list.ids()).toEqual(['linear', 'github']);
+    expect(await list.html('github')).toContain('Use this sign-in');
+  });
+
+  it('keeps the row connected when it could not be disconnected, with the reason', async () => {
+    const list = await open({ getSetup: vi.fn(async () => setupOf([connectedGitHub(null)])), revoke: vi.fn(async () => Promise.reject(new Error('HTTP 500'))) });
+    await list.press('github', 'data-onb-disconnect');
+    await list.press('github', 'data-onb-disconnect-now');
+    const html = await list.html('github');
+    expect(html).toContain('data-status="connected"');
+    expect(html).toContain('HTTP 500');
+  });
+
+  it('connects and disconnects nothing in a replay of setup', async () => {
+    const list = await open({ getSetup: vi.fn(async () => setupOf([foundGitHub(), service(), service({ id: 'slack', name: 'Slack', status: 'connected', authMode: 'api_key' })])) }, 'Nothing changes here.');
+    await list.press('github', 'data-onb-connect');
+    await list.press('linear', 'data-onb-connect');
+    await list.press('slack', 'data-onb-disconnect');
+    for (const id of ['github', 'linear', 'slack']) expect(await list.html(id)).toContain('Nothing changes here.');
+    expect(list.api.connect).not.toHaveBeenCalled();
+    expect(list.api.revoke).not.toHaveBeenCalled();
+    expect([list.tools().row('linear').open, list.tools().row('slack').asking]).toEqual([false, false]);
+  });
+});
+
+describe('what the scan found', () => {
+  const panel = (patch: Partial<Parameters<typeof ToolScan>[0]['tools']>) =>
+    mount(() => ToolScan({ place: 'this Mac', tools: { setup: setupOf([]), services: null, scanning: false, scanError: null, scan: vi.fn(), ...patch } })).then((screen) => screen.markup());
+
+  it('names the tools it found, marks the connected ones, and leaves the others out', async () => {
+    const services = [connectedGitHub(), service({ usedBy: ['Claude Code'] }), service({ id: 'plane', name: 'Plane' })];
+    const html = await panel({ setup: setupOf(services), services });
+    expect(html).toContain('Found on this Mac');
+    expect(html).toMatch(/data-onb-found="github" data-connected="true"/);
+    expect(html).toMatch(/data-onb-found="linear">/);
+    expect(html).not.toContain('data-onb-found="plane"');
+  });
+
+  it('says that it is looking, that nothing was found, and which place could not be read', async () => {
+    expect(await panel({ setup: unscanned([]), scanning: true })).toContain('Looking on this Mac…');
+    const none = setupOf([github()], {
+      lastCheck: { checkedAt: 'now', sources: [
+        { source: 'gh_cli', label: 'GitHub CLI', state: 'failed', summary: 'Did not answer' }, { source: 'agent_app', label: 'Codex', state: 'none', summary: 'No tools set up' },
+      ] },
+    });
+    const html = await panel({ setup: none, services: none.services });
+    expect(html).toContain('Nothing found on this Mac');
+    expect(html).toContain('GitHub CLI: did not answer');
+    expect(html).toContain('No tools set up');
+    // A failed scan found nothing and also ruled nothing out.
+    const failed = await panel({ setup: unscanned([github()]), scanError: 'Could not look for tools: HTTP 500' });
+    expect(failed).toContain('Could not look for tools: HTTP 500');
+    expect(failed).not.toContain('Nothing found');
+  });
+
+  it('always says what it reads, and never speaks of T3', async () => {
+    for (const setup of [unscanned([]), setupOf([foundGitHub()])]) {
+      const html = await panel({ setup, services: setup.services, scanning: setup.scanDue });
+      expect(html).toContain('keeps names, never keys');
+      expect(html).not.toContain('T3');
+    }
+  });
+});

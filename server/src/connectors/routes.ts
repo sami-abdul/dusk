@@ -357,7 +357,10 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         error: query.error,
         errorDescription: query.error_description,
       });
-      if (result.authMode !== 'local_demo') deps.onConnected?.(result.connectorId);
+      if (result.authMode !== 'local_demo') {
+        deps.setup.holdFileKey(result.connectorId);
+        deps.onConnected?.(result.connectorId);
+      }
 
       const accept = String(req.headers.accept ?? '').toLowerCase();
       const wantsHtml =

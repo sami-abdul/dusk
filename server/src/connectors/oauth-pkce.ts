@@ -701,8 +701,6 @@ export class OAuthPkceManager {
     // A new account starts a new generation, so a refresh or health check begun for the account
     // before it can never write over this one.
     this.connectorStore.bumpGeneration(entry.id, obtainedAt);
-    // The person chose this account, so a key in linear.env or plane.env no longer wins over it.
-    if (tokenRecord.authMode === 'oauth_pkce') this.connectorStore.setFileKeyIgnored(entry.id, obtainedAt);
     this.tokenStore.setToken(tokenRecord);
     this.connectorStore.upsertConnector({
       id: entry.id,

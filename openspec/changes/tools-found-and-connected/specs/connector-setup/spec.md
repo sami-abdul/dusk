@@ -83,7 +83,7 @@ Dusk SHALL look for tools on the computer it runs on when the person opens the t
 - **THEN** no row of the tools step mentions it
 
 ### Requirement: One State for Each Tool
-Every listed tool SHALL be in exactly one state, with its own words and one main button. Connected: as whom, what it brings, and a quiet Disconnect. Sign in again: what stopped working, and a button that connects it again. Found: where it was found, and one press that connects it when Dusk can use what it found, or else one line that says what Dusk still needs. Not connected: what the tool brings, and Connect. Setup and Settings SHALL take the state from the same rule. Connected tools SHALL come first, then found ones, then the rest, and a row SHALL keep its place while the person looks at the list.
+Every listed tool SHALL be in exactly one state, with its own words and one main button. Connected: as whom, what it brings, and a quiet Disconnect. Sign in again: what stopped working, and a button that connects it again. Found: where it was found, and one press that connects it when Dusk can use what it found, or else one line that says what Dusk still needs. Not connected: what the tool brings, and Connect. Setup and Settings SHALL take the state from the same rule. Connected tools SHALL come first, then found ones, then the rest. The order SHALL be set when the first scan ends and when the person presses "Scan again". No row SHALL move at any other time, or while the pointer or the keyboard is in the list.
 
 #### Scenario: GitHub signed in on this computer
 - **WHEN** the scan finds the GitHub CLI signed in as `dana-reyes`
@@ -100,6 +100,10 @@ Every listed tool SHALL be in exactly one state, with its own words and one main
 #### Scenario: Connected in place
 - **WHEN** the person connects a tool in the middle of the list
 - **THEN** that row turns connected where it stands and no other row moves
+
+#### Scenario: A slow first scan
+- **WHEN** the first scan takes longer than a moment
+- **THEN** the list shows without it, and what the scan finds goes to its place when it ends, unless the person is already at the list
 
 #### Scenario: The sign-in stopped working
 - **WHEN** a connected account's sign-in ran out or was refused
