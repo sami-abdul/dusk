@@ -2,9 +2,8 @@ import type { ConnectorSetupResponse, ConnectorSetupService, ToolIntake } from '
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  byAttr, byType, call, click, findAll, hasAttr, key, mount, settle, stubWindow, unmountAll, type Mounted,
+  byAttr, byType, call, click, comeBack, findAll, hasAttr, key, mount, settle, stubWindow, unmountAll, type Mounted,
 } from '../../onboarding/__tests__/harness';
-import { watchDusk } from '@/lib/away';
 import { NoAnswerError, unreachable } from '@/lib/reach';
 import { ConnectPanel } from '../ConnectPanel';
 import { ServiceRow, ToolList } from '../ToolRow';
@@ -204,16 +203,11 @@ describe('the list and its scan', () => {
   });
 
   it('loads the list by itself when Dusk is back', async () => {
-    vi.stubGlobal('document', new EventTarget());
     const getSetup = vi.fn(async () => setupOf([github()])).mockRejectedValueOnce(new NoAnswerError(null));
     const list = await open({ getSetup });
     expect(list.ids()).toEqual([]);
-    const live = watchDusk({ connect: vi.fn() });
-    live.broken();
-    await call(() => live.alive());
-    await settle();
+    await comeBack();
     expect([list.tools().loadError, list.ids()]).toEqual([null, ['github']]);
-    live.stop();
   });
 
   it('says that the list could not be loaded, and loads it on Try again', async () => {

@@ -2,6 +2,7 @@ import { act, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { vi } from 'vitest';
+import { watchDusk } from '@/lib/away';
 import { FluidProvider } from '@/lib/fluid-provider';
 
 // The web suite runs under Node with no DOM. React owns state, effects and cleanup on a root
@@ -192,4 +193,14 @@ export async function settle(): Promise<void> {
   await act(async () => {
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
   });
+}
+
+/** Dusk was away and answers again, as an open page notices it. */
+export async function comeBack(): Promise<void> {
+  vi.stubGlobal('document', new EventTarget());
+  const live = watchDusk({ connect: () => {} });
+  live.broken();
+  await call(() => live.alive());
+  await settle();
+  live.stop();
 }

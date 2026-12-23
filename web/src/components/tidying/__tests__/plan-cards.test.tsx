@@ -211,6 +211,53 @@ describe('Change model', () => {
   });
 });
 
+describe('a plan saved without a thinking level', () => {
+  it('shows as it runs, and takes a level or another model from there', async () => {
+    const { screen, box } = await cards([codex, claude], { ...codexPick, effort: null });
+    expect(checked(screen)).toEqual(['codex-main']);
+    expect(screen.markup()).toContain('Model Mini · Default effort');
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    expect(byAttr(screen.view(), 'data-plan-effort-select').value).toBe('');
+    expect(screen.markup()).toContain('<option value="" selected="">Default</option>');
+    await type(byAttr(screen.view(), 'data-plan-effort-select'), 'medium');
+    expect(box.pick).toEqual({ ...codexPick, effort: 'medium' });
+    expect(screen.markup()).not.toContain('>Default</option>');
+
+    // Tidying runs without a level now, so there is a way back to that.
+    const inUse = { ...codexPick, effort: null };
+    const back = await cards([codex, claude], inUse, { inUse });
+    await click(byAttr(back.screen.view(), 'data-plan-change'));
+    await type(byAttr(back.screen.view(), 'data-plan-effort-select'), 'medium');
+    await type(byAttr(back.screen.view(), 'data-plan-effort-select'), '');
+    expect(back.box.pick).toEqual(inUse);
+
+    // Another model starts at its own lightest level, not at a level nobody picked.
+    const other = await cards([codex, claude], { ...codexPick, effort: null });
+    await click(byAttr(other.screen.view(), 'data-plan-change'));
+    await type(byAttr(other.screen.view(), 'data-plan-model-select'), 'model-large');
+    expect(other.box.pick).toEqual({ providerInstanceId: 'codex-main', model: 'model-large', effort: 'medium' });
+  });
+});
+
+describe('a plan with a single thinking level', () => {
+  const single = { ...codex, models: [{ ...codex.models[0], efforts: [codex.models[0].efforts[0]] }] };
+
+  it('can go from no level to that one and back', async () => {
+    const inUse = { ...codexPick, effort: null };
+    const { screen, box } = await cards([single, claude], inUse, { inUse });
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    await type(byAttr(screen.view(), 'data-plan-effort-select'), 'low');
+    expect(box.pick).toEqual(codexPick);
+    await type(byAttr(screen.view(), 'data-plan-effort-select'), '');
+    expect(box.pick).toEqual(inUse);
+  });
+
+  it('has nothing to change when it runs at that level', async () => {
+    const { screen } = await cards([single, claude], codexPick, { inUse: codexPick });
+    expect(findAll(screen.view(), (el) => 'data-plan-change' in el.props)).toEqual([]);
+  });
+});
+
 describe('while a pick is saved', () => {
   it('takes no other pick', async () => {
     const { screen } = await cards([codex, claude, full], codexPick, {}, true);

@@ -154,7 +154,7 @@ export function usePushNotifications(vapidPublicKey: string | null) {
         applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
       });
       await giveSubscription(sub);
-      setStatus('Tier-1 push notifications enabled on this browser.');
+      setStatus('Alerts are on in this browser.');
       return true;
     } catch (err) {
       setStatus((err as Error).message || 'Failed to subscribe to push notifications');

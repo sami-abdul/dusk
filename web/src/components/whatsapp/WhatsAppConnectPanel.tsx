@@ -4,6 +4,7 @@ import { ExternalLink, MessageCircle, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { useAgainWhenBack } from '@/lib/away';
 import { cn } from '@/lib/utils';
 import { whatsappApi, type WhatsAppApi } from '@/lib/whatsapp-api';
 
@@ -91,6 +92,7 @@ export function WhatsAppConnectPanel({
   useEffect(() => {
     if (!known) void run('refresh', api.status);
   }, [api, run, known]);
+  useAgainWhenBack(error !== null && !status, () => void run('refresh', api.status));
 
   const visibleChats = useMemo(() => {
     const needle = query.trim().toLowerCase();

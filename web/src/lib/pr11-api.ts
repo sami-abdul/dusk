@@ -16,6 +16,7 @@ import type {
   ProviderCatalogEntry,
 } from './pr11-types';
 import type { DashboardSnapshot } from './types';
+import type { TidyingPlans } from '@dusk/shared';
 
 async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await reach(url, {
@@ -598,6 +599,16 @@ export const pr11Api = {
   getAutomationSettings: async (): Promise<AutomationSettingsState> => {
     const raw = await pr11Fetch<unknown>('/api/automation/settings');
     return readSettingsResponse(raw);
+  },
+
+  /** The plans tidying can run on, best first. `fresh` asks T3 again instead of an answer up to a minute old. */
+  getTidyingPlans: async (fresh = false): Promise<TidyingPlans> => {
+    const raw = await pr11Fetch<unknown>(`/api/automation/plans${fresh ? '?fresh=1' : ''}`);
+    const plans = isRecord(raw) ? raw.plans : null;
+    if (!isRecord(plans) || !Array.isArray(plans.candidates) || !Array.isArray(plans.notes) || typeof plans.profile !== 'string') {
+      throw new ApiError('Unexpected list of plans', 200, false);
+    }
+    return plans as unknown as TidyingPlans;
   },
 
   updateAutomationSettings: async (

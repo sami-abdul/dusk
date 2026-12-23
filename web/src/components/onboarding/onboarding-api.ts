@@ -2,7 +2,6 @@ import { ApiError, notifyUnauthorized } from '@/lib/api';
 import { reach } from '@/lib/reach';
 import type { ScanPreviewRequest } from '@dusk/shared';
 import type {
-  MobilePairSession,
   OnboardingPreferencesPatch,
   OnboardingStateDto,
   OnboardingStatePatch,
@@ -157,13 +156,5 @@ export const onboardingApi = {
   },
   reset(): Promise<OnboardingStateDto> {
     return inOrder(async () => state(await request<{ state?: unknown }>('/api/onboarding/reset', post({}))));
-  },
-  async mobilePairCode(): Promise<MobilePairSession> {
-    const res = await request<{ session?: MobilePairSession }>('/api/onboarding/mobile-pair-code', post({}));
-    const s = res?.session;
-    if (!isRecord(s) || !isRecord(s.qr) || !Array.isArray(s.qr.modules) || typeof s.shortCode !== 'string') {
-      throw new ApiError('Unexpected pairing response', 200, false);
-    }
-    return s;
   },
 };

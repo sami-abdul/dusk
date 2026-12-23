@@ -3,8 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { AwayStrip } from '@/components/away/AwayStrip';
+import { ConnectorsView } from '@/components/connectors';
 import { createThreadTimelineController, LIVE_TIMELINE_POLL_MS } from '@/components/inbox/useThreadTimeline';
-import { mount, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { comeBack, mount, settle, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
+import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
+import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { ASK_EVERY_MS, awayNow, lastAlive, OLD_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
 import { awayWords, START_WITH, type Away } from '@/lib/away-words';
 import { installChunkPreloadRecovery, lazyPart, loadAhead, tryGuardedChunkReload } from '@/lib/chunk-recovery';
@@ -294,6 +298,23 @@ describe('a screen that opens while Dusk is stopped', () => {
     live.alive();
     expect(failed).toHaveBeenCalledOnce();
     expect(fine).not.toHaveBeenCalled();
+    await unmountAll();
+  });
+
+  it.each([
+    ['Workstreams', '/api/workstreams/tracker', () => WorkstreamsView({} as never)],
+    ['the plans in Settings', '/api/automation/plans', () => TidyingPlanSection({ settings: { profile: 'a' }, saving: false, onSave() {}, onReload() {} } as never)],
+    ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ workspaces: [] })],
+    ['WhatsApp', '/api/whatsapp', () => WhatsAppConnectPanel({})],
+  ])('reads %s again without a press', async (_, path, screen) => {
+    http.mockImplementation(nothing);
+    await mount(screen);
+    await settle();
+    const reads = () => http.mock.calls.filter(([url]) => String(url).split('?')[0] === path).length;
+    const before = reads();
+    expect(before).toBeGreaterThan(0);
+    await comeBack();
+    expect(reads()).toBe(before + 1);
     await unmountAll();
   });
 
