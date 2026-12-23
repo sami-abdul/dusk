@@ -4415,7 +4415,7 @@ export function matchDispatchedReplies(
   const byId = new Map(dispatched.map((r) => [r.messageId ?? r.replyId, r] as const).filter(([id]) => id));
   const earliest = windowFull ? Date.parse(messages[0]?.created_at ?? '') : NaN;
   const remaining = dispatched.filter((r) =>
-    !r.messageId && !(earliest > r.createdAtMs + 2 * 60_000)
+    !r.messageId && (r.draftId || !(earliest > r.createdAtMs + 2 * 60_000))
   );
   for (const [i, m] of messages.entries()) {
     if (m.role !== 'user') continue;
@@ -4430,8 +4430,9 @@ export function matchDispatchedReplies(
     const at = Date.parse(m.created_at);
     if (!Number.isFinite(at) || !m.text?.trim()) continue;
     const hash = hashReplyText(m.text);
+    // The words of a note name its draft, and a later try keeps the time of the first, so it has no end.
     const candidates = remaining.filter((r) =>
-      r.messageHash === hash && at >= r.createdAtMs && at <= r.createdAtMs + DISPATCH_MATCH_MS);
+      r.messageHash === hash && at >= r.createdAtMs && (r.draftId || at <= r.createdAtMs + DISPATCH_MATCH_MS));
     // Two outstanding identical sends cannot safely verify each other, even on the same card.
     if (candidates.length !== 1) continue;
     matched.set(i, candidates[0]);

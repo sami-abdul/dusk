@@ -37,9 +37,10 @@ vi.mock('../services/push.js', () => ({
  * A stand-in for the history reader and the `t3` command, over one database shaped like T3's. The
  * reader hides long links as the real one does. A send lands as a message of the user, unless
  * send.json says otherwise: `lost` lands and loses the answer, `never` loses the answer without
- * landing, and `down` finds no T3. With `waits` it can also be held up: `slow` waits for the file `go`
- * between landing and answering, and with the file `hold` a sync waits before it reads the messages, and
- * leaves the file `held`. Such a reader needs a process for each read, so only two tests take it.
+ * landing, `named` does so after it gave the message an ID, and `down` finds no T3. With `waits` it can
+ * also be held up: `slow` waits for the file `go` between landing and answering, and with the file `hold`
+ * a sync waits before it reads the messages, and leaves the file `held`. Such a reader needs a process
+ * for each read, so only two tests take it.
  */
 const fixtureCli = (waits = false) => `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -74,14 +75,15 @@ if (args[0] === 'sql') {
     process.exit(1);
   }
   const messageId = 'native-item:msg_cli-' + Math.random().toString(36).slice(2) + '-' + Date.now() + '%3Atext%3A0';
-  if (mode !== 'never') {
+  if (mode !== 'never' && mode !== 'named') {
     const at = new Date().toISOString();
     const db = new DatabaseSync(file('statev2.sqlite'));
     db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, 'user', 0, ?, ?, ?)")
       .run(messageId, threadId, at, at, JSON.stringify({ createdBy: 'agent', text, updatedAt: at }));
     db.close();
   }
-  if (mode === 'never' || mode === 'lost') {
+  if (mode === 'named') process.stdout.write(JSON.stringify({ threadId, messageId }));
+  if (['never', 'named', 'lost'].includes(mode)) {
     process.stderr.write('socket hang up');
     process.exit(1);
   }
@@ -100,7 +102,7 @@ let said: string[];
 const file = (name: string) => path.join(dir, name);
 /** The next moment in T3, one second after the last one, in the last minutes before now. */
 const tick = () => new Date((clock += 1000)).toISOString();
-const sendMode = (mode: 'ok' | 'lost' | 'never' | 'down' | 'slow') => fs.writeFileSync(file('send.json'), JSON.stringify(mode));
+const sendMode = (mode: 'ok' | 'lost' | 'never' | 'named' | 'down' | 'slow') => fs.writeFileSync(file('send.json'), JSON.stringify(mode));
 const sends = (): { threadId: string; text: string; mode: string }[] =>
   fs.existsSync(file('sends.log')) ? fs.readFileSync(file('sends.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 /** What T3 holds from this server, in the order it came. */
@@ -572,6 +574,72 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
     expect(inT3()).toHaveLength(2);
   });
 
+  it('gives a change asked for again on purpose the same ID when that second one gets no answer', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    const t3 = connect();
+    expect((await revise(draft.id, 'Shorter, please.')).statusCode).toBe(200);
+    const { messageId } = (await revise(draft.id, 'Shorter, please.')).json().laterActivity;
+    const again = { sendAnyway: messageId, clientRequestId: 'try-2' };
+    t3.next = 'late';
+    expect((await revise(draft.id, 'Shorter, please.', again)).statusCode).toBe(504);
+    expect((await revise(draft.id, 'Shorter, please.', again)).statusCode).toBe(200);
+    expect(t3.commands).toHaveLength(3);
+    expect(new Set(t3.commands).size).toBe(2);
+    expect(inT3()).toHaveLength(2);
+  });
+
+  it('answers with the words of the first try when T3 takes that one late', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    connect().next = 'late';
+    expect((await confirm(draft.id)).statusCode).toBe(504);
+    say('m-wa2', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, a newer text for Friday.'));
+    const { messageId } = (await confirm(draft.id)).json().laterActivity;
+    const sent = await confirm(draft.id, { sendAnyway: messageId });
+    expect(sent.statusCode).toBe(200);
+    expect(inT3()).toEqual([sent.json().dispatchedMessage]);
+    expect(inT3()[0]).not.toContain('not the newest one');
+  });
+
+  it('asks to look first when a command on the card failed after it named its message', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    const t3 = connect();
+    t3.there = false;
+    sendMode('named');
+    expect((await confirmOnCard(draft.id)).statusCode).toBe(502);
+    t3.there = true;
+    const second = await confirmOnCard(draft.id);
+    expect([second.statusCode, second.json().uncertainConfirmation]).toEqual([409, true]);
+    expect(t3.commands).toEqual([]);
+    expect((await confirmOnCard(draft.id, { confirmNotDelivered: true })).statusCode).toBe(200);
+    expect(inT3()).toHaveLength(1);
+  });
+
+  it('asks to look first when a change through the command got no answer and another page asks for it', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    sendMode('never');
+    expect((await revise(draft.id, 'Shorter, please.', { clientRequestId: 'one' })).statusCode).toBe(502);
+    sendMode('ok');
+    expect((await revise(draft.id, 'Shorter, please.', { clientRequestId: 'two' })).statusCode).toBe(409);
+    expect(sends()).toHaveLength(1);
+    expect((await revise(draft.id, 'Shorter, please.', { clientRequestId: 'two', confirmNotDelivered: true })).statusCode).toBe(200);
+    expect(inT3()).toHaveLength(1);
+  });
+
+  it('leaves nothing behind when a confirm on the card cannot be reserved, so the next press sends it', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    vi.spyOn(server.store, 'recordT3ConfirmReceipts').mockReturnValueOnce(false);
+    const failed = await confirmOnCard(draft.id);
+    expect([failed.statusCode, failed.json().dispatchFailedBeforeDelivery]).toEqual([503, true]);
+    expect(sends()).toEqual([]);
+    expect((await confirmOnCard(draft.id)).statusCode).toBe(200);
+    expect(inT3()).toHaveLength(1);
+  });
+
   it('counts a confirm from the card that landed without an answer when the draft is confirmed in Comms', async () => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
@@ -805,6 +873,22 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     expect(inT3()).toHaveLength(1);
     // The note is this server's own, not something the operator wrote after the other draft.
     expect((await check(em)).state).toBe('clear');
+    say('m-done', 'assistant', DONE, { at: new Date(Date.now() + 1000).toISOString() });
+    await sync();
+    expect([state(em), cardOf(em).status]).toEqual(['pending_review', 'open']);
+  });
+
+  it('leaves it too when a second try through the command landed long after the first, and its answer got lost', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    sendMode('never');
+    expect((await confirm(wa)).statusCode).toBe(502);
+    server.store.db.prepare('UPDATE dispatched_replies SET created_at = ?').run(new Date(Date.now() - 15 * 60_000).toISOString());
+    sendMode('lost');
+    expect((await confirm(wa, { confirmNotDelivered: true })).statusCode).toBe(502);
+    expect(inT3()).toHaveLength(1);
     say('m-done', 'assistant', DONE, { at: new Date(Date.now() + 1000).toISOString() });
     await sync();
     expect([state(em), cardOf(em).status]).toEqual(['pending_review', 'open']);

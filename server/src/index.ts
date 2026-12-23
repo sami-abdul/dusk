@@ -470,7 +470,7 @@ async function attributeTimelinePage(
     const r = receipts[i];
     if (r.messageId || !hashes.has(r.messageHash)) continue;
     const from = r.createdAtMs;
-    const to = r.createdAtMs + DISPATCH_MATCH_MS;
+    const to = r.draftId ? Infinity : r.createdAtMs + DISPATCH_MATCH_MS;
     if (from <= lastMs && to >= Math.min(firstMs, floor)) floor = Math.min(floor, from);
   }
 
@@ -839,11 +839,11 @@ export async function createApp(opts?: {
   /**
    * An earlier note about a draft, from Comms or from its card. `sent`: T3 has it, so another one
    * would be a repeat, `words` is what it says, and `told` whether the operator heard that it went out.
-   * `missing`: a try ended without an answer and T3 does not have it. Null: none was tried, or T3 rolled
-   * it back.
+   * `missing`: a try ended without an answer and T3 does not have it. `open` is that try. A `sent` note
+   * has one too when the operator asked for it once more since. Null: none was tried, or T3 rolled it back.
    */
   type EarlierNote =
-    | { state: 'sent'; id: string; messageId: string; words: string; told: boolean }
+    | { state: 'sent'; id: string; messageId: string; words: string; told: boolean; open: NoteTry | null }
     | { state: 'missing'; open: NoteTry }
     | { state: 'unreadable' };
 
@@ -851,7 +851,9 @@ export async function createApp(opts?: {
     let open: NoteTry | null = null;
     for (const row of store.draftNotes(note)) {
       const found = await findOwnT3Message(config, threadId, row, words);
-      if (found?.live) return { state: 'sent', id: row.id, messageId: found.id, words: found.words, told: row.toldAt !== null };
+      if (found?.live) {
+        return { state: 'sent', id: row.id, messageId: found.id, words: found.words, told: row.toldAt !== null, open };
+      }
       // Without a history reader nothing can be looked up, so the operator is asked to check the thread.
       if (found === undefined && t3HistoryAvailable(config)) return { state: 'unreadable' };
       if (!found && !row.toldAt) open = row;
@@ -859,9 +861,14 @@ export async function createApp(opts?: {
     return open && { state: 'missing', open };
   }
 
-  const openTry = (earlier: EarlierNote | null) => earlier?.state === 'missing' ? earlier.open : null;
+  const openTry = (earlier: EarlierNote | null) => earlier && 'open' in earlier ? earlier.open : null;
+  /** Whether a try went out under the ID of its record. A `t3` command that failed may have named another one. */
+  const underOurId = (note: NoteTry) => note.messageId !== null && note.messageId === note.replyId;
   /** T3 knows that try by its ID, so a second one is the same message, and nobody has to look for the first. */
-  const safeToRepeat = (earlier: EarlierNote | null) => Boolean(openTry(earlier)?.messageId);
+  const safeToRepeat = (earlier: EarlierNote | null) => {
+    const open = openTry(earlier);
+    return open !== null && underOurId(open);
+  };
 
   /** T3 has this note, and the operator hears so now. */
   function keepNote({ id, messageId }: { id: string; messageId: string | null }): void {
@@ -893,7 +900,7 @@ export async function createApp(opts?: {
   async function postNote(threadId: string, words: string, record: string, open: NoteTry | null) {
     const ids = replyIds('note', record);
     // The record keeps the ID only while no try without it may still arrive.
-    const named = open && !open.messageId ? null : ids.messageId;
+    const named = open && !underOurId(open) ? null : ids.messageId;
     const keep = (messageId: string | null, hash?: string) =>
       store.repeatDispatchedReply(record, ids.messageId, messageId, hash);
     const notSent = (stderr: string, repeat = false) =>
@@ -913,6 +920,13 @@ export async function createApp(opts?: {
         if (known) return known;
         keep(named);
         const res = await environments.localReply(threadId, words, { ids, settled: true });
+        if (res.ok && open) {
+          // T3 takes the message once, so it can hold the words of the first try.
+          const held = await findOwnT3Message(
+            config, threadId, { ...open, messageId: ids.messageId, toldAt: open.createdAt }, words
+          ).catch(() => null);
+          return outcomeOf({ ...res, words: held?.words }, open);
+        }
         if (res.ok || !res.failedBeforeDelivery || res.refused) return outcomeOf(res, open);
       }
       const known = await lookAgain();
@@ -2515,6 +2529,7 @@ export async function createApp(opts?: {
         // 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage failures or crashes never
         // lose restart protection across views or between /reply and /respond.
         let dispatchId: string;
+        let newRecord: string | null = null;
         let claimedPrompt = false;
         try {
           if (nativePromptLock && !nativePromptLock.hadPriorUncertain) {
@@ -2531,7 +2546,7 @@ export async function createApp(opts?: {
           const messageName = named ? ids.messageId : null;
           if (retry) store.repeatDispatchedReply(retry.id, ids.messageId, messageName);
           // A note about a draft gets its IDs from this record, right before it goes out.
-          dispatchId = retry?.id ?? openTry(prior)?.id ?? store.recordDispatchedReply(
+          dispatchId = retry?.id ?? openTry(prior)?.id ?? (newRecord = store.recordDispatchedReply(
             card.threadId,
             card.id,
             hashReplyText(finalMessage),
@@ -2541,7 +2556,7 @@ export async function createApp(opts?: {
             body.clientRequestId,
             aboutSent ? null : ids.messageId,
             aboutSent ?? undefined
-          );
+          ));
           if (body.confirmSent && confirmReceiptKeys.length > 0) {
             const reserved = recordConfirmReceipts(confirmReceiptKeys, 'uncertain');
             if (!reserved) {
@@ -2552,6 +2567,14 @@ export async function createApp(opts?: {
             throw new Error('Failed to persist pending prompt reservation');
           }
         } catch (err) {
+          // Nothing went out, so no record may say that something did.
+          if (newRecord) {
+            try {
+              store.deleteDispatchedReply(newRecord);
+            } catch {
+              // ignore cleanup error
+            }
+          }
           releaseUndelivered(requestKey);
           if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
             clearInMemoryConfirmReceipts(confirmReceiptKeys);
@@ -4410,6 +4433,10 @@ export async function createApp(opts?: {
         const landed = asked?.state === 'sent' && !asked.told ? asked : null;
         const told = asked?.state === 'sent' && asked.told ? asked.messageId : undefined;
         if (!landed) {
+          // A try through the `t3` command may still arrive, whichever page it came from, so the operator looks first.
+          if (openTry(asked) && !safeToRepeat(asked) && !body.confirmNotDelivered) {
+            return reply.code(409).send(alreadyDispatched);
+          }
           if (await blockWaitingPrompt(reply, draft.threadId)) return reply;
           const check = await askOrRefuseDraft(reply, draft, body.sendAnyway, told);
           if (check === 'answered') return reply;

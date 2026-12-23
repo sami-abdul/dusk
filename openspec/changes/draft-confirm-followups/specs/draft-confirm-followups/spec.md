@@ -12,7 +12,7 @@ A confirm and a change request SHALL name the person, the channel and the draft'
 - **THEN** the agent gets the same words as from Comms
 
 ### Requirement: A Note Is Posted Once
-The server SHALL record a note before it sends it, and SHALL give the message an ID in T3 made from that record, so that every try over the connection is the same message and T3 takes only one of them. Before a later try posts, the server SHALL look in T3 for the earlier one, by its ID or by its exact words since that try, and SHALL finish without posting when it is there. While T3 does not answer or cannot be read, the server SHALL NOT send a note another way than its earlier try, and SHALL say so. After a try over the connection, a second press SHALL need no other answer from the operator. A confirm from Comms and one from the Inbox SHALL share the record. After T3 has taken a note, the answer SHALL NOT say that the draft changed.
+The server SHALL record a note before it sends it, and SHALL give the message an ID in T3 made from that record, so that every try over the connection is the same message and T3 takes only one of them. Before a later try posts, the server SHALL look in T3 for the earlier one, by its ID or by its exact words since that try, and SHALL finish without posting when it is there. While T3 does not answer or cannot be read, the server SHALL NOT send a note another way than its earlier try, and SHALL say so. After a try over the connection, a second press SHALL need no other answer from the operator. After a try through the `t3` command that got no answer and that T3 does not have, the server SHALL ask the operator to look in the thread before it posts again, whichever page the second press comes from. A confirm from Comms and one from the Inbox SHALL share the record. After T3 has taken a note, the answer SHALL NOT say that the draft changed.
 
 #### Scenario: The first try landed after all
 - **WHEN** a change request ended in a timeout, T3 has the message, and the operator presses Retry
@@ -25,6 +25,10 @@ The server SHALL record a note before it sends it, and SHALL give the message an
 #### Scenario: A plain second press
 - **WHEN** a confirm over the connection got no answer, T3 does not have it, and the operator loads the page again and confirms
 - **THEN** the note goes out without a question, as the same message
+
+#### Scenario: From another page after the t3 command
+- **WHEN** a change request through the `t3` command got no answer, T3 does not have it, and another page asks for the same change
+- **THEN** nothing is posted until the operator looked in the thread and sends it again
 
 #### Scenario: Dusk ends in the middle
 - **WHEN** Dusk is ended after T3 took a confirm and before the answer, is started again, and the operator confirms again
