@@ -68,6 +68,7 @@ export const commsAboutSchema = z.object({
   facts: z.array(z.object({
     label: z.string(),
     value: z.string(),
+    at: z.string().optional(),
     tone: z.literal('attention').optional(),
     href: z.string().optional(),
   })),
@@ -81,6 +82,7 @@ export const commsAboutSchema = z.object({
     state: z.string(),
     link: nullableText,
     at: nullableText,
+    threadId: z.string().optional(),
   })),
   summary: commsSummarySchema.nullable(),
 }) satisfies z.ZodType<CommsAbout>;

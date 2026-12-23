@@ -13,6 +13,7 @@
     "test": "pnpm build:shared && pnpm --filter @dusk/shared test && pnpm --filter command-inbox-server test && pnpm --filter command-inbox-web test",
     "test:ui": "node scripts/e2e-smoke.mjs",
     "test:import-enter": "node scripts/check-import-enter.mjs",
+    "check:mac": "node scripts/mac-check/run.mjs",
     "icons": "pnpm build:shared && node scripts/render-brand-icons.mjs",
     "typecheck": "pnpm build:shared && pnpm --filter @dusk/shared typecheck && pnpm --filter command-inbox-server typecheck && pnpm --filter command-inbox-web typecheck",
     "start": "node scripts/start.mjs"
