@@ -46,10 +46,14 @@ Health checks and sign-in alerts SHALL cover services connected by key, by the G
 
 #### Scenario: GitHub CLI signed out
 - **WHEN** GitHub was connected through the GitHub CLI, and the CLI is signed out or GitHub refuses its token
-- **THEN** one sign-in alert for GitHub appears in Needs You, which says which of the two happened and what to do
+- **THEN** one sign-in alert for GitHub appears in Needs You
+
+#### Scenario: The connection is checked
+- **WHEN** the person has the connection checked after one of the two happened
+- **THEN** the alert says which of them it was and what to do
 
 #### Scenario: GitHub cannot be asked
-- **WHEN** a health check of that connection cannot reach GitHub, or the CLI cannot read its own token
+- **WHEN** that check cannot reach GitHub, or the CLI cannot read its own token
 - **THEN** no alert appears and the connection stays as it was
 
 ## ADDED Requirements

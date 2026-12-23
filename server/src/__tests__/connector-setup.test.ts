@@ -220,6 +220,10 @@ describe('the list of tools and the scan', () => {
     await connect('github', { method: 'gh_cli' });
     named = 'dana-reyes';
     expect(refused((await look({})).json())).toEqual(['found', ['gh_cli', 'api_key'], 'Signed in as dana-reyes']);
+    // Whose sign-in it was could not be read right after the refusal, so it stands for the one named now.
+    setGh({ installed: true, login: null, refused: { login: null, fromOutside: false } });
+    await connect('github', { method: 'gh_cli' });
+    expect(refused((await look({})).json())).toEqual(said);
   });
 
   it('says which token to change when the refused one comes from the environment', async () => {
@@ -511,10 +515,10 @@ describe('connecting on the spot', () => {
       setGh({ installed: true, login: null, ...(refused && { refused }) });
       return (await runtime.healthMonitor.probeConnector('github')).alertCard?.summary;
     };
-    expect(await alert()).toBe('The GitHub CLI is not signed in. Run gh auth login, or connect GitHub with a token.');
+    expect(await alert()).toBe('The GitHub CLI is not signed in to github.com. Run gh auth login, or connect GitHub with a token.');
     expect(await alert({ login: 'octocat', fromOutside: false })).toBe('GitHub no longer accepts the sign-in of the GitHub CLI. Run gh auth login, or connect GitHub with a token.');
     expect(await alert({ login: null, fromOutside: true })).toBe(
-      'GitHub no longer accepts the token in GH_TOKEN or GITHUB_TOKEN, which the GitHub CLI uses. Change it there, or connect GitHub with a token.'
+      'GitHub no longer accepts the token in GH_TOKEN or GITHUB_TOKEN, which the GitHub CLI uses. Put in a new one and start Dusk again, or connect GitHub with a token.'
     );
   });
 

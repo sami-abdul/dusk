@@ -139,7 +139,8 @@ export class ConnectorSetup {
   private async look(): Promise<void> {
     let answer = await (this.deps.ghAccount ?? this.deps.ghSignIn ?? (() => ghAccount()))().catch(() => NO_ANSWER);
     // The settings go on naming an account whose sign-in GitHub refused.
-    if ((answer.login || answer.unnamed) && answer.login === this.refused?.refused?.login) answer = this.refused;
+    const was = this.refused;
+    if (was && (answer.login || answer.unnamed) && (was.refused?.login ?? answer.login) === answer.login) answer = was;
     let files: AgentMcpFile[] = [];
     try {
       files = (this.deps.readAgentFiles ?? (() => readAgentMcpFiles()))();
