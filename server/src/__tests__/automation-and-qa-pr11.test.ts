@@ -674,12 +674,15 @@ describe('Structured provider checks', () => {
     const call = invocation();
     expect(call).toMatchObject({ home: file('profile'), prompt, schema: JSON.stringify(schema) });
     if (driver === 'codex') {
-      expect(call.args).toEqual(['exec', '--ephemeral', '--sandbox', 'read-only', '--model', model.model,
+      // tidying-answers-only.test.ts covers the options between these two, which switch the tools off.
+      expect(call.args.slice(0, 4)).toEqual(['exec', '--ephemeral', '--sandbox', 'read-only']);
+      expect(call.args.slice(-7)).toEqual(['--model', model.model,
         '-c', 'model_reasoning_effort=high', '--output-schema', call.schemaPath, '-']);
       expect(fs.existsSync(call.schemaPath)).toBe(false);
     } else {
-      expect(call.args).toEqual(['--print', '--output-format', 'json', '--json-schema', JSON.stringify(schema),
-        '--tools', '', '--model', model.model, '--effort', 'high']);
+      expect(call.args.slice(0, 7)).toEqual(['--print', '--output-format', 'json', '--json-schema', JSON.stringify(schema),
+        '--tools', '']);
+      expect(call.args.slice(-4)).toEqual(['--model', model.model, '--effort', 'high']);
     }
     fs.writeFileSync(file('output'), 'untrusted bad output');
     const invalid = await llm.runStructuredLlm(server.config, model, prompt, schema, validator);
