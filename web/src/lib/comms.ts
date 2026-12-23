@@ -1,55 +1,5 @@
-import { isPendingDraft, isWaitingOnOperator } from '@dusk/shared';
-import type { CommsItem, CommsWaitReason } from './types';
-
 // Who counts as waiting, and who is one person, are shared rules: the server and the page have to agree.
 export {
-  countCommsPeople, countWaitingOnOperator, findCommsPerson, groupCommsPeople, isPendingDraft, isWaitingOnOperator,
+  countCommsPeople, findCommsPerson, groupCommsPeople, isPendingDraft, isWaitingOnOperator,
   normalizeChannelGroup, type CommsChannelGroup,
 } from '@dusk/shared';
-
-export const WAIT_REASON_LABELS: Record<CommsWaitReason, string> = {
-  operator_replied: 'You replied last',
-  automated: 'Automated message',
-  acknowledged: 'Closed with thanks',
-  call: 'Call record',
-  unparsed: 'Summary note',
-  archive_backfill: 'Historical archive',
-  bridge_stub: 'System notice',
-  handled_by_team: 'Handled by team',
-  resolved_by_reconciler: 'Reconciled',
-};
-
-export type CommsAttention =
-  | { kind: 'waiting_on_you'; label: 'Waiting on you' }
-  | { kind: 'draft'; label: 'Draft, not sent' }
-  | { kind: 'quiet'; label: string };
-
-/** How a conversation reads in the list: who has the next move, and why. */
-export function describeCommsAttention(
-  item: Pick<CommsItem, 'direction' | 'state' | 'waitReason'>
-): CommsAttention {
-  if (isWaitingOnOperator(item)) return { kind: 'waiting_on_you', label: 'Waiting on you' };
-  if (isPendingDraft(item)) return { kind: 'draft', label: 'Draft, not sent' };
-  if (item.state === 'approved') return { kind: 'quiet', label: 'Sent' };
-  if (item.state === 'archived') return { kind: 'quiet', label: 'Archived' };
-  if (item.waitReason) return { kind: 'quiet', label: WAIT_REASON_LABELS[item.waitReason] };
-  if (item.direction === 'waiting_external') {
-    return { kind: 'quiet', label: WAIT_REASON_LABELS.operator_replied };
-  }
-  return { kind: 'quiet', label: 'No reply needed' };
-}
-
-/**
- * The subject as a reader wants it: without the date stamp the collector appends, and dropped
- * when it only repeats the contact's name.
- */
-export function commsSubjectLine(item: Pick<CommsItem, 'subject' | 'contact'>): string | null {
-  const subject = item.subject.replace(/\s+·\s+\d{4}-\d{2}-\d{2}$/, '').trim();
-  if (!subject || subject.toLowerCase() === item.contact.trim().toLowerCase()) return null;
-  return subject;
-}
-
-/** The preview without the mail address that follows a sender's name. */
-export function commsPreviewLine(item: Pick<CommsItem, 'preview'>): string {
-  return item.preview.replace(/\s*<[^<>\s]+@[^<>\s]+>/g, '').trim();
-}
