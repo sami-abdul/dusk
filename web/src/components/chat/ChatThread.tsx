@@ -41,6 +41,7 @@ export function ChatThread({
   renderBody,
   renderFooter,
   draftBadge = 'Draft, not sent',
+  markedId = null,
 }: {
   messages: ChatMessage[];
   nowMs?: number;
@@ -56,6 +57,8 @@ export function ChatThread({
   renderBody?: (message: ChatMessage) => ReactNode;
   renderFooter?: (message: ChatMessage) => ReactNode;
   draftBadge?: string;
+  /** The message a link led to. It is ringed for a moment, so the eye finds it. */
+  markedId?: string | null;
 }) {
   const rows = useMemo(() => groupChatMessages(messages, nowMs), [messages, nowMs]);
   const sections = useMemo(() => toSections(rows), [rows]);
@@ -65,9 +68,13 @@ export function ChatThread({
   );
   const namesOn = showSenderNames ?? manySenders;
 
-  // History that is there when the thread opens does not animate. What arrives later springs in.
+  // History that is there when the thread opens does not animate, nor does older history that
+  // joins above it. What arrives at the end springs in.
   const seen = useRef<Set<string> | null>(null);
   if (seen.current === null) seen.current = new Set(messages.map((m) => m.id));
+  let lastSeen = messages.length - 1;
+  while (lastSeen >= 0 && !seen.current.has(messages[lastSeen].id)) lastSeen -= 1;
+  const arrived = new Set(messages.slice(lastSeen + 1).map((m) => m.id));
   useEffect(() => {
     for (const m of messages) seen.current?.add(m.id);
   }, [messages]);
@@ -91,7 +98,8 @@ export function ChatThread({
                 last={row.last}
                 showSender={namesOn}
                 channelIcon={channelIcon}
-                animateIn={!seen.current?.has(row.message.id)}
+                animateIn={arrived.has(row.message.id)}
+                marked={row.message.id === markedId}
                 tone={askTone}
                 badge={
                   variant === 'ask'

@@ -9,10 +9,17 @@
 
 ## 2. Merging with the answer
 
-- [ ] 2.1 The answer can be read by a script: status, failing tests by name, tests that needed a second try
-- [ ] 2.2 This pull request merged on it, and refused with a test that fails
+- [x] 2.1 The answer can be read by a script: status, failing tests by name, tests that needed a second try
+- [x] 2.2 This pull request merged on it, and refused with a test that fails
 
 ## 3. The versions the README names
 
-- [ ] 3.1 Daily and on demand: oldest and newest Node, pnpm 10, 11 and 12, and an archive in a folder with a space
-- [ ] 3.2 Fix or report what breaks
+- [x] 3.1 Daily and on demand: oldest and newest Node, pnpm 10, 11 and 12, and an archive in a folder with a space
+- [x] 3.2 Fix or report what breaks
+- [x] 3.3 Read threads and accounts again on Node 24.0 to 24.6, which refuse numbered SQL parameters
+
+## 4. The app in a browser
+
+- [x] 4.1 `pnpm test:ui` in the job that already has the built app, with a second try and a picture of where it failed
+- [x] 4.2 A script's browser, its made-up Dusk and their folders end with the script, also when it is killed, with a test
+- [x] 4.3 The look waits for a button and for an open window before it presses anything, so a busy machine does not fail it, tried with a processor four and ten times slower

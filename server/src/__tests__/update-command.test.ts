@@ -496,6 +496,9 @@ describe('An update that is cut off', () => {
       await update.says(line);
       product.cutPower();
       await until(async () => !(await product.answers()), () => 'the server did not end');
+      // The other cuts are too late for this one, which comes between the two halves of the switch.
+      const current = path.join(folder, '.versions/current');
+      if (line === '✓ Trying') fs.symlinkSync(fs.readlinkSync(current), `${current}.new`);
 
       const again = product.open(folder, 'start');
       await again.says('is up');

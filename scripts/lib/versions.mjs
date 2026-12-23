@@ -105,9 +105,11 @@ export function inPlace(p) {
 export async function pointTo(p, version) {
   // A power cut after the rename must not find files that never reached the disk.
   await run('sync', []).catch(() => {});
-  fs.rmSync(`${p.current}.new`, { force: true });
-  fs.symlinkSync(version, `${p.current}.new`);
-  fs.renameSync(`${p.current}.new`, p.current);
+  const next = `${p.current}.new`;
+  // A cut right here leaves this link, and on Node 24.0 rmSync refuses a link to a folder.
+  if (fs.lstatSync(next, { throwIfNoEntry: false })) fs.unlinkSync(next);
+  fs.symlinkSync(version, next);
+  fs.renameSync(next, p.current);
   for (const name of ENTRIES) writeWhole(entryOf(p.root, name), fs.readFileSync(LAUNCHER, 'utf8'));
   // It was about the build that was there, and one that failed would stop a restart from the page.
   fs.rmSync(stampFile(p.root), { force: true });
