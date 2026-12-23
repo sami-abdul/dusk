@@ -198,9 +198,11 @@ The root scripts build `packages/shared` first. After editing it, run `pnpm buil
 
 ### Tests on GitHub
 
-Each push runs `pnpm typecheck`, `pnpm build` and every test on GitHub's machines and answers in about two and a half minutes, as the commit status `dusk/tests`. The run's page lists the failing tests by name. A test file that fails runs once more, alone, before it counts as failed. A fork's pull request starts nothing.
+Each push runs `pnpm typecheck`, `pnpm build`, every test and `pnpm test:ui` on GitHub's machines and answers in about three minutes, as the commit status `dusk/tests`. The run's page lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts as failed, and so does `pnpm test:ui`. A fork's pull request starts nothing.
 
 A run with a failing test still ends as successful, because GitHub mails the owner about every failed run and work in progress fails often. For a normal failed run, set `gh variable set FAILED_TESTS_FAIL_THE_RUN --body true`.
+
+Once a day the newest commit of `main` is installed, built, tested and started with Node 24.0.0 and the newest Node, with pnpm 10, 11 and 12, and from an archive in a folder with a space in its name. The answer is the commit status `dusk/versions`. `gh workflow run versions.yml` does it now, in under ten minutes.
 
 ### Dusk on a real Mac
 
@@ -217,7 +219,23 @@ The first folder that has the file wins, so adding the second folder never chang
 
 ### Access from another machine
 
-Skip this section if you use the default `127.0.0.1`. Dusk requires an access token to listen beyond this machine.
+There are two ways: Tailscale Serve, which needs no token, or an access token.
+
+**With Tailscale Serve.** Dusk keeps listening on `127.0.0.1`, and Tailscale on the same computer publishes it to your tailnet:
+
+```bash
+tailscale serve --bg 8470
+```
+
+Set `tailscaleUrl` to the address that command prints, such as `https://laptop.example.ts.net`, and restart Dusk. It then opens on your own devices, the ones signed in to Tailscale as you, with nothing else to set up. Everybody else on the tailnet, and anyone who comes through Tailscale Funnel or another proxy, sees a page that says this Dusk is private.
+
+- To let somebody else in, name their Tailscale login in `workspaces.json`: `"tailscaleUsers": ["sam@example.com"]`. They can then do everything you can.
+- A computer that carries a Tailscale tag, such as a server, belongs to nobody. It lets you in by itself only on a tailnet that carries your login as its name and has nobody else on it. Otherwise name your own login the same way.
+- Use the command above, not its `--tcp` form. That form passes on bare connections, and Dusk cannot tell them from your own computer. The same is true for a proxy that adds no headers. Set an access token if you use either.
+
+**With an access token.** Dusk requires one to listen beyond this machine, and then asks for it on every device.
+
+Alerts follow the same rule either way. A browser that would not be let in gets none. That goes for a phone you removed from your tailnet, and for every device after you change the token. A browser that is let in again gets its alerts back when it opens Dusk.
 
 For `pnpm start`, you can export `COMMAND_INBOX_API_TOKEN` in the same terminal. On macOS and Linux, the login service saves only `PATH` from that terminal. Put `apiToken` in `~/.config/command-inbox/workspaces.json` before you install or update the service.
 

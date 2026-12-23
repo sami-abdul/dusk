@@ -372,9 +372,9 @@ export class AutomationService {
   /**
    * The subscription this run uses, or an empty plan when only the fixed rules may run. Nothing goes
    * to a model until the person has picked a plan: with none saved, one Needs You card names the plan
-   * with the most room and Settings offers it for one tap. When the saved plan cannot serve, the next
-   * plan with room serves this run only. When none can, one Needs You card says why and closes once a
-   * plan can serve. A plan T3 has by itself stays in use while T3 is not there to name it. While the T3
+   * with the most room, which Settings lists first. When the saved plan cannot serve, the next plan
+   * with room serves this run only. When none can, one Needs You card says why and closes once a plan
+   * can serve. A plan T3 has by itself stays in use while T3 is not there to name it. While the T3
    * folder is another profile than this inbox's, tidying is paused.
    */
   async choosePlan(): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {

@@ -12,7 +12,7 @@ describe('WhatsApp in setup step 4', () => {
     expect(html).toContain('data-onb-service="whatsapp"');
     expect(html).toContain('data-onb-connect="whatsapp"');
     expect(html).toContain('Chats you choose on this Mac. Replies open in WhatsApp for you to send.');
-    expect(html).toContain('#25D366');
+    expect(html).toContain('data-logo="whatsapp"');
     expect(html).not.toContain('data-whatsapp-panel');
   });
 

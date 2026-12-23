@@ -155,6 +155,15 @@ export class ConnectorStore {
         updated_at TEXT NOT NULL
       );
     `);
+    // Outlook was once called "Outlook / Zoho Mail", and what its connection stored still says so.
+    this.db.exec(`
+      UPDATE connectors SET
+        account_label = REPLACE(account_label, 'Outlook / Zoho Mail', 'Outlook'),
+        last_probe_error = REPLACE(last_probe_error, 'Outlook / Zoho Mail', 'Outlook')
+      WHERE id = 'outlook-zoho';
+      UPDATE connector_health_events SET summary = REPLACE(summary, 'Outlook / Zoho Mail', 'Outlook')
+      WHERE connector_id = 'outlook-zoho';
+    `);
     // The Disconnect table is created and, on an upgrade, filled in one step: if the fill fails, the
     // table is not left behind empty, so the next start fills it again.
     if (!hadFileKeyTable) {
