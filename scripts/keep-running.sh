@@ -37,6 +37,10 @@ case "$NAME" in
     ;;
 esac
 
+# What a person types to install this service again.
+INSTALL="scripts/keep-running.sh install"
+[ "$NAME" = "command-inbox" ] || INSTALL="$INSTALL --name $NAME"
+
 # Overridable so tests can run in a scratch HOME without reaching a real service manager.
 OS="${KEEP_RUNNING_OS:-$(uname -s)}"
 SYSTEMCTL="${KEEP_RUNNING_SYSTEMCTL:-systemctl}"
@@ -239,7 +243,7 @@ status_linux() {
   local unit
   unit="$(linux_unit)"
   if [ ! -e "$unit" ]; then
-    echo "No $NAME service is installed. Run: scripts/keep-running.sh install"
+    echo "No $NAME service is installed. Run: $INSTALL"
     return 0
   fi
   "$SYSTEMCTL" --user --no-pager status "$NAME.service" || true
@@ -313,17 +317,41 @@ uninstall_mac() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
+# The Node.js that a plist of this script starts: the first of its ProgramArguments. Nothing when that
+# is not a full path, since it then means a file in a folder that only launchd knows.
+mac_node() {
+  grep -q "$MARK" "$1" || return 0
+  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n '1{/^\//p;}' |
+    sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'
+}
+
 status_mac() {
-  local plist
+  local plist node gone job="" code=0
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
-    echo "No $NAME service is installed. Run: scripts/keep-running.sh install"
+    echo "No $NAME service is installed. Run: $INSTALL"
     return 0
   fi
-  if "$LAUNCHCTL" print "gui/$(id -u)/$NAME" >/dev/null 2>&1; then
+  # 113 says that launchd has no such job. Any other failure says nothing about it.
+  job="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || code=$?
+  node="$(mac_node "$plist")"
+  if [ -n "$node" ] && [ ! -x "$node" ]; then
+    gone="the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
+    # What runs goes on without the file it was started from, until it is started again.
+    if grep -Eq '^[[:space:]]*state = running' <<<"$job"; then
+      echo "$APP still runs, but it cannot start again: $gone"
+    elif [ "$code" -eq 0 ] || [ "$code" -eq 113 ]; then
+      echo "$APP cannot start: $gone"
+    else
+      echo "launchctl could not say whether $APP still runs (exit $code), and it cannot start again: $gone"
+    fi
+    echo "Logs: $(mac_log)"
+  elif [ "$code" -eq 0 ]; then
     echo "The $NAME service is loaded. Logs: $(mac_log)"
+  elif [ "$code" -eq 113 ]; then
+    echo "The $NAME service is installed but not loaded. Run: $INSTALL"
   else
-    echo "The $NAME service is installed but not loaded. Run: scripts/keep-running.sh install"
+    echo "The $NAME service is installed. launchctl could not say whether it is loaded (exit $code). Logs: $(mac_log)"
   fi
 }
 
