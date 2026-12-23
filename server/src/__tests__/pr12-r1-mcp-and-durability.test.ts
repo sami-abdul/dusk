@@ -1132,7 +1132,7 @@ describe('sync reconciliation', () => {
     expect(after.updatedAt).not.toBe(before.updatedAt);
     expect(pass.changedThreadIds).toContain(threadId);
     expect(listener).toHaveBeenCalledOnce();
-    expect(listener.mock.calls[0][0].cards[0]).toMatchObject({
+    expect(sync.buildSnapshot().cards[0]).toMatchObject({
       id: input.id, updatedAt: after.updatedAt, items: [{ context: 'New detail' }],
     });
   }, 15_000);
