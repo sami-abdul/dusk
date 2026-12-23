@@ -1687,7 +1687,7 @@ export async function createApp(opts?: {
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
   });
-  const automation = new AutomationService(store, config, () => sync.emitSnapshot(), maintenancePlanner);
+  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -1742,7 +1742,8 @@ export async function createApp(opts?: {
     const { taskId } = z.object({
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
-    return automation.run(taskId);
+    const result = await automation.run(taskId);
+    return { ...result, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {

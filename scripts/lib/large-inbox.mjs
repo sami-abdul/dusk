@@ -531,7 +531,7 @@ export function writeMonthOfUse(db, inbox, now, size = LARGE) {
     created_at, updated_at, messages_json, wait_reason, conversation_key, last_activity_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const ask = db.prepare(`INSERT INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at, content_json,
-    resolved_at, resolution_note, created_at, updated_at) VALUES (?, 'env-studio', ?, ?, 'decision', 'resolved', ?, ?, ?, 'answered', ?, ?)`);
+    resolved_at, resolution_note, created_at, updated_at) VALUES (?, 'env-studio', ?, ?, 'decision', 'done', ?, ?, ?, 'answered_in_dusk', ?, ?)`);
   db.exec('BEGIN');
   for (let day = 0; day < size.days; day++) {
     for (let i = 0; i < size.answeredPerDay; i++) {

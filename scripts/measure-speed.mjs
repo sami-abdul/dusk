@@ -395,7 +395,11 @@ async function measurePage(baseUrl, work, server, cleanups) {
       return { 'middle ms': slowest[Math.floor(slowest.length / 2)], 'slowest ms': slowest.at(-1), 'longest task ms': Math.max(...all.map((r) => r.longest)) };
     };
     const presses = async (when) => {
-      note(`open a card, ${when}`, await press(8, (i) => cdp.pointerClick(`[data-queue-row]:nth-of-type(${i + 2}), [data-queue-row]`, 'row')));
+      note(`open a card, ${when}`, await press(8, async (i) => {
+        // The first rows in turn, and not the one that is open.
+        await js(`document.querySelectorAll('[data-queue-row]').forEach((row, at) => { row.dataset.measured = at === ${i + 1}; })`);
+        await cdp.pointerClick('[data-queue-row][data-measured="true"]', 'row');
+      }));
       note(`next card with the keyboard, ${when}`, await press(8, () => cdp.press('j')));
       const views = ['workstreams', 'comms', 'health', 'inbox'];
       note(`switch screens, ${when}`, await press(8, (i) => cdp.pointerClick(`[data-nav="${views[i % 4]}"]`, views[i % 4])));
