@@ -4,7 +4,7 @@ import {
   applyClusterOverrides, CONNECTOR_SEND_POLICIES, machineClusterId, resolveClusterOverrides, defaultOnboardingPreferences, findMergeCycle, HOST_CAPABILITY_NAMES,
   LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
-  type CommsItem, type CommsMessage, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
+  type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteSuggestion,
   type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
@@ -23,8 +23,10 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.automationRunRecordSchema>>().toEqualTypeOf<AutomationRunRecord>();
     expectTypeOf<Out<typeof schemas.automationSettingsStateSchema>>().toEqualTypeOf<AutomationSettingsState>();
     expectTypeOf<Out<typeof schemas.automationTaskConfigSchema>>().toEqualTypeOf<AutomationTaskConfig>();
+    expectTypeOf<Out<typeof schemas.commsAboutSchema>>().toEqualTypeOf<CommsAbout>();
     expectTypeOf<Out<typeof schemas.commsItemSchema>>().toEqualTypeOf<CommsItem>();
     expectTypeOf<Out<typeof schemas.commsMessageSchema>>().toEqualTypeOf<CommsMessage>();
+    expectTypeOf<Out<typeof schemas.commsPersonSchema>>().toEqualTypeOf<CommsPerson>();
     expectTypeOf<Out<typeof schemas.contextVisibilityStateSchema>>().toEqualTypeOf<ContextVisibilityState>();
     expectTypeOf<Out<typeof schemas.contextVisibilityUpdateSchema>>().toEqualTypeOf<ContextVisibilityUpdate>();
     expectTypeOf<Out<typeof schemas.dashboardSnapshotSchema>>().toEqualTypeOf<DashboardSnapshot>();

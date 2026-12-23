@@ -127,6 +127,7 @@ import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
 } from './types.js';
+import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
 
@@ -1675,6 +1676,7 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
+  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts });
 
   // One planner for setup's list and the runs, so the plan setup recommends is the one a run would try first.
   const maintenancePlanner = new MaintenancePlanner({
