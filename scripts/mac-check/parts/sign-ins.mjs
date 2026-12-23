@@ -8,8 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildDusk } from '../lib/dusk.mjs';
+import { fromLaunchd } from '../lib/launchd.mjs';
 import { check } from '../lib/report.mjs';
-import { sleep, Terminal } from '../lib/terminal.mjs';
+import { Terminal } from '../lib/terminal.mjs';
 
 export const title = 'Where the agents keep their sign-in';
 
@@ -150,20 +151,7 @@ exec /usr/bin/security "$@"
   await report.point('The same Keychain from a program launchd started', async () => {
     forget();
     remember(names.plain, 'pro');
-    const label = 'dusk-mac-check-sign-in';
-    const file = path.join(temp, `${label}.plist`);
-    const answer = path.join(temp, `${label}.txt`);
-    const entries = Object.entries(env()).map(([key, value]) => `<key>${key}</key><string>${value}</string>`).join('');
-    fs.writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>Label</key><string>${label}</string>
-<key>ProgramArguments</key><array><string>${claude}</string><string>auth</string><string>status</string></array>
-<key>EnvironmentVariables</key><dict>${entries}</dict>
-<key>RunAtLoad</key><true/><key>StandardOutPath</key><string>${answer}</string></dict></plist>`);
-    const domain = `gui/${process.getuid()}`;
-    execFileSync('launchctl', ['bootstrap', domain, file]);
-    for (let i = 0; i < 100 && !(fs.existsSync(answer) && fs.readFileSync(answer, 'utf8').includes('}')); i++) await sleep(200);
-    spawnSync('launchctl', ['bootout', `${domain}/${label}`]);
-    const text = fs.existsSync(answer) ? fs.readFileSync(answer, 'utf8') : '';
+    const { output: text } = await fromLaunchd([claude, 'auth', 'status'], { temp, env: env() });
     check(/"subscriptionType": "pro"/.test(text), `It did not find the sign-in: ${text || 'no answer'}`);
     return 'It finds the sign-in too.';
   }, { needs });

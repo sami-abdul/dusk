@@ -55,3 +55,28 @@ export function buildDusk({ repo, folder, temp }) {
   }
   return folder;
 }
+
+/** The login service of `scripts/keep-running.sh`, and what the README has a person type for it. */
+export const SERVICE = 'command-inbox';
+export const INSTALL = 'scripts/keep-running.sh install';
+export const UNINSTALL = 'scripts/keep-running.sh uninstall';
+
+/** What launchd says about a job, or null when it has none by that name. */
+export function job(name = SERVICE) {
+  const { status, stdout } = spawnSync('launchctl', ['print', `gui/${process.getuid()}/${name}`], { encoding: 'utf8' });
+  if (status !== 0) return null;
+  const read = (key) => new RegExp(`^\\s*${key} = (.*)$`, 'm').exec(stdout)?.[1] ?? null;
+  return { state: read('state'), pid: Number(read('pid')) || null, program: read('program'), path: read('path'), runs: read('runs'), lastExit: read('last exit code') };
+}
+
+/** Asks Dusk's API, and says what it answered when that is not what was wanted. */
+export async function api(route, { method = 'GET', body, seconds = 30, base = BASE } = {}) {
+  const response = await fetch(`${base}${route}`, {
+    method,
+    signal: AbortSignal.timeout(seconds * 1000),
+    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Dusk answered ${response.status} to ${method} ${route}: ${text.slice(0, 400)}`);
+  return text ? JSON.parse(text) : null;
+}

@@ -11,6 +11,7 @@ const MACHINES = [
   { name: 'setup', mac: 'macos-26', parts: ['readme', 'keep-running'] },
   { name: 'suite', mac: 'macos-15', parts: ['tests', 'sign-ins'] },
   { name: 't3', mac: 'macos-26', parts: ['t3'] },
+  { name: 'apps', mac: 'macos-26', parts: ['tools', 'whatsapp'] },
 ];
 
 const [wanted = '', mac = ''] = process.argv.slice(2);

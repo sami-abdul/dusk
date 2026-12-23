@@ -2,29 +2,17 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { answers, buildDusk, listener, waitFor } from '../lib/dusk.mjs';
+import { answers, buildDusk, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite, NVM_VERSION } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'Keep Dusk running';
 
-const NAME = 'command-inbox';
-const INSTALL = 'scripts/keep-running.sh install';
-const UNINSTALL = 'scripts/keep-running.sh uninstall';
-
-/** What launchd says about the job, or null when it has none by that name. */
-function job(name = NAME) {
-  const { status, stdout } = spawnSync('launchctl', ['print', `gui/${process.getuid()}/${name}`], { encoding: 'utf8' });
-  if (status !== 0) return null;
-  const read = (key) => new RegExp(`^\\s*${key} = (.*)$`, 'm').exec(stdout)?.[1] ?? null;
-  return { state: read('state'), pid: Number(read('pid')) || null, program: read('program'), path: read('path'), runs: read('runs'), lastExit: read('last exit code') };
-}
-
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
-  const plist = path.join(home, 'Library', 'LaunchAgents', `${NAME}.plist`);
-  const log = path.join(home, 'Library', 'Logs', `${NAME}.log`);
+  const plist = path.join(home, 'Library', 'LaunchAgents', `${SERVICE}.plist`);
+  const log = path.join(home, 'Library', 'Logs', `${SERVICE}.log`);
   const zprofile = path.join(home, '.zprofile');
   const zshrc = path.join(home, '.zshrc');
   let windows = 0;
@@ -159,7 +147,7 @@ export default async function run(report, { repo, out, home, temp }) {
     spawnSync('screencapture', ['-x', path.join(out, 'desktop-after-install.png')]);
     const { stdout } = spawnSync('sudo', ['sfltool', 'dumpbtm'], { encoding: 'utf8', timeout: 30_000 });
     fs.writeFileSync(path.join(out, 'background-items.txt'), stdout ?? '');
-    const items = (stdout ?? '').split(/^\s*#\d+:/m).filter((item) => item.includes(NAME));
+    const items = (stdout ?? '').split(/^\s*#\d+:/m).filter((item) => item.includes(SERVICE));
     return items.map((item) => item.split('\n').filter((line) => /Name|Developer|Type|Disposition|Identifier|Executable/.test(line)).map((line) => line.trim()).join('\n')).join('\n--\n') || 'macOS lists no item for it';
   });
 
