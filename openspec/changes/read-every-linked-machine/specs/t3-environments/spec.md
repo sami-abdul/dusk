@@ -56,3 +56,14 @@ The server SHALL use the ticket T3 just gave it for a connection, whatever this 
 #### Scenario: Machine whose clock is behind
 - **WHEN** the clock of a paired machine is an hour behind this device's
 - **THEN** the machine connects, and its threads show
+
+### Requirement: Settings of a Newer T3 Do Not Cost the Connection
+The server SHALL leave out what it cannot read of the settings T3 sends beside the thread list, and SHALL keep the connection. Providers it already knows SHALL stay when later news of them cannot be read. It SHALL still refuse a T3 whose settings name another machine.
+
+#### Scenario: New kind of address
+- **WHEN** a machine's T3 names an address of a kind the server does not know
+- **THEN** the machine is online with its threads and cards, and that address is not used
+
+#### Scenario: Another machine
+- **WHEN** the settings name another machine than the paired one
+- **THEN** the connection ends, and the machine does not count as online

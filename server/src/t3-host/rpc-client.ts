@@ -39,11 +39,14 @@ const shell = z.object({
 });
 // What a thread row says when it cannot be read as a whole: which thread it is, and whether it has left.
 const rowPart = z.object({ id: threadId, archivedAt: z.unknown(), settledAt: z.unknown(), deletedAt: z.unknown() });
+// What T3 says of itself. A newer T3 may say more, or say it in another way. What cannot be read is left
+// out, as T3's own client does, since the same connection brings the threads.
 const config = z.object({
-  environment: z.object({ environmentId: z.string() }).optional(),
-  providers: z.array(z.unknown()),
-  directEndpoints: z.array(z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() })).optional(),
-});
+  environment: z.object({ environmentId: z.string() }).optional().catch(undefined),
+  providers: z.array(z.unknown()).optional().catch(undefined),
+  directEndpoints: z.array(z.unknown()).optional().catch(undefined),
+}).catch({});
+const endpoint = z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() });
 const detail = z.object({
   kind: z.string(), projection: projection.optional(), snapshotSequence: sequence,
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(), sequence,
@@ -302,16 +305,13 @@ export class RpcClient {
   }
 
   private catalog(raw: unknown) {
-    const event = z.object({ type: z.string(), config: z.unknown(), payload: z.unknown() }).parse(raw);
-    if (event.type !== 'snapshot' && event.type !== 'providerStatuses') return;
-    const data = config.parse(event.type === 'snapshot' ? event.config : event.payload);
-    if (data.environment && data.environment.environmentId !== this.options.environmentId) throw offline();
+    const event = z.object({ type: z.string(), config: z.unknown(), payload: z.unknown() }).safeParse(raw).data;
+    if (event?.type !== 'snapshot' && event?.type !== 'providerStatuses') return;
+    const { environment, providers, directEndpoints } = config.parse(event.type === 'snapshot' ? event.config : event.payload);
+    if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     if (event.type === 'snapshot') this.configReady = true;
-    this.options.onEvent({ type: 'catalog', providers: data.providers.flatMap((p) => {
-      const parsed = provider.safeParse(p);
-      return parsed.success ? [parsed.data] : [];
-    }) });
-    if (data.directEndpoints) this.options.onDiscovery?.(data.directEndpoints);
+    if (providers) this.options.onEvent({ type: 'catalog', providers: providers.flatMap((p) => provider.safeParse(p).data ?? []) });
+    if (directEndpoints) this.options.onDiscovery?.(directEndpoints.flatMap((e) => endpoint.safeParse(e).data ?? []));
   }
 
   /**

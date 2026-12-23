@@ -10,6 +10,7 @@
 - [x] 2.3 Check both T3 versions on this host, and what a T3 that does not know the options does
 - [x] 2.4 Checks of an address, reads and replies wait as long as a slow line brings something, up to a limit
 - [x] 2.5 A machine whose clock is behind connects
+- [x] 2.6 A machine whose newer T3 says something new of itself connects
 
 ## 3. The import step keeps up
 

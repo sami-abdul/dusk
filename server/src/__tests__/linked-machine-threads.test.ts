@@ -79,6 +79,8 @@ async function anotherMachine(id = 'studio') {
     runs: new Map<string, object[]>(),
     /** What Dusk asked for with the thread list, on each connection. */
     listOptions: [] as object[],
+    /** What T3 says of itself on each connection, where a test wants it other than usual. */
+    settings: {} as object,
     /** A slow line: the list comes in this many pieces, one with each call of `piece`. The same for reads of threads. */
     pieces: 0, readPieces: 0,
     /** Turned off: nothing answers at its address. */
@@ -162,7 +164,7 @@ async function anotherMachine(id = 'studio') {
       }
       if (tag === 'subscribeServerConfig') {
         streams.set('config', frame.id);
-        return void chunk('config', { type: 'snapshot', config: { environment: { environmentId: id }, providers: [] } });
+        return void chunk('config', { type: 'snapshot', config: { environment: { environmentId: id }, providers: [], ...state.settings } });
       }
       if (tag === 'orchestration.subscribeThread') {
         streams.set(payload.threadId, frame.id);
@@ -201,6 +203,8 @@ async function anotherMachine(id = 'studio') {
     },
     /** Sends messages on the thread list stream, in one frame. */
     send: (...values: unknown[]) => chunk('list', ...values),
+    /** Sends news of T3's settings. */
+    sendSettings: (...values: unknown[]) => chunk('config', ...values),
     /** Starts the same over a slow line. Nothing T3 sends meanwhile gets through before its last piece. */
     sendSlowly: (pieces: number, ...values: unknown[]) => putSlowly({ _tag: 'Chunk', requestId: streams.get('list'), values }, pieces),
     /** Sends messages on the thread list stream although an answer is still held back. */
@@ -255,7 +259,8 @@ async function dusk(t3: Machine, dbPath = database()) {
   const close = async () => { if (open) { open = false; await app.close(); } };
   cleanup.push(close);
   const feed = async () => (await app.inject('/api/environments/feed')).json() as {
-    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[] };
+    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[];
+    providers: { instanceId: string }[] };
   const threads = async () => (await feed()).threads.map((t) => t.threadId).sort();
   const cards = async () => (await feed()).cards.map((c) => c.id.split('/')[1]).sort();
   /** Every stored ask of the other machine: its thread, its state and why it closed. */
@@ -1159,6 +1164,49 @@ describe('A check of the route in use', () => {
     await manager.watch();
     expect(host.activeRoute).toBe(active);
   });
+});
+
+describe('A machine whose T3 is newer', () => {
+  const relay = { kind: 'relay', httpBaseUrl: 'https://studio.example.net' };
+  it.each<[string, object]>([
+    ['name a new kind of address', { directEndpoints: [relay] }],
+    ['list its addresses in a new shape', { directEndpoints: { relay } }],
+    ['list its providers in a new shape', { providers: { claudeAgent: {} } }],
+    ['name the machine in a new shape', { environment: 'studio' }],
+  ])('keeps its connection, threads and cards when its settings %s', async (_what, settings) => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.state.settings = settings;
+    const inbox = await dusk(t3);
+    await vi.waitFor(async () => expect([(await inbox.feed()).environments.map((e) => e.status), await inbox.cards()])
+      .toEqual([['online'], ['colour']]), { timeout: 5000 });
+    // The same as news later, and news without any shape.
+    t3.sendSettings({ type: 'providerStatuses', payload: settings }, { type: 7 }, 'nothing');
+    t3.send(t3.updated({ ...t3.rows.get('colour')!, title: 'Header colour, lighter', updatedAt: at(5) }));
+    await inbox.shows('Header colour, lighter');
+    expect([await inbox.cards(), t3.state.sockets]).toEqual([['colour'], 1]);
+  }, 20_000);
+
+  it('keeps the providers it named when later news of them cannot be read', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'));
+    t3.state.settings = { providers: [{ instanceId: 'claudeAgent', driver: 'claude', enabled: true, status: 'ready' }, { instanceId: 7 }] };
+    const inbox = await dusk(t3);
+    const providers = async () => (await inbox.feed()).providers.map((p) => p.instanceId);
+    await vi.waitFor(async () => expect(await providers()).toEqual(['claudeAgent']), { timeout: 5000 });
+    t3.sendSettings({ type: 'providerStatuses', payload: { providers: { claudeAgent: {} } } });
+    t3.send(t3.updated({ ...t3.rows.get('colour')!, title: 'Header colour, lighter', updatedAt: at(5) }));
+    await inbox.shows('Header colour, lighter');
+    expect(await providers()).toEqual(['claudeAgent']);
+  }, 20_000);
+
+  it('is not taken for the paired one when its settings name another machine', async () => {
+    const t3 = await anotherMachine();
+    t3.state.settings = { environment: { environmentId: 'laptop' } };
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.sockets).toBeGreaterThan(1), { timeout: 5000 });
+    expect((await inbox.feed()).environments.map((e) => e.status)).not.toContain('online');
+  }, 20_000);
 });
 
 describe('A machine whose clock is an hour behind', () => {

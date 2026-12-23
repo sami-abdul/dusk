@@ -11,6 +11,7 @@ The list itself is large and has little time. T3 sends every subagent thread and
 - Dusk gives up on a first list only when nothing arrives for a minute. While the list arrives, the machine counts as connecting, not as offline.
 - A slow line no longer passes for an offline machine: a check that gets no answer while the connection brings something changes nothing, and reads and replies wait as long as something comes, up to a limit.
 - A machine whose clock is some minutes behind connects. Before, it never did.
+- A newer T3 that says something new of itself, such as a new kind of address, no longer costs the connection.
 - While a machine is still sending its list, the import step reads again by itself, also when other machines are already shown.
 - A machine that wakes up or is connected in another window while the import step is open brings its threads without a press.
 
