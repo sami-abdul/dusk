@@ -315,7 +315,8 @@ export function writeHistoryDatabase(file, inbox, now, size = LARGE, template = 
     });
   }
   db.exec('COMMIT');
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE); ANALYZE;');
+  // No ANALYZE: a real T3 keeps no statistics either, and with them SQLite reads faster than it does there.
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
   db.close();
 }
 

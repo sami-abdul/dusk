@@ -4,7 +4,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
-import { collectFromT3, forgetKeptThreads } from '../collectors/t3.js';
+import { collectFromT3, forgetKeptThreads, readT3ChangeMark } from '../collectors/t3.js';
+import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
@@ -132,4 +133,13 @@ describe('messages of threads T3 did not change', () => {
     expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
     expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
   });
+});
+
+it('goes to the steps of a thread through T3\'s indexes, never through every step of every thread', async () => {
+  expect(await readT3ChangeMark(warm)).not.toBeNull();
+  expect((await collectT3RuntimeRequests(warm)).error).toBeNull();
+  const reads = vi.mocked(history.runReader).mock.calls.map(([, args]) => args.at(-1)!).filter((query) => query.includes('turn_items'));
+  expect(reads.length).toBeGreaterThan(3);
+  const plan = reads.flatMap((query) => t3.prepare(`EXPLAIN QUERY PLAN ${query}`).all().map(({ detail }) => String(detail)));
+  expect(plan.filter((step) => /^SCAN (i|\S*turn_items)$/.test(step))).toEqual([]);
 });
