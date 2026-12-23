@@ -32,7 +32,7 @@ const ISSUES: FakeIssue[] = [
   fakeIssue(2, { title: 'Overdue', due: dayFromNow(-3), priority: 2, state: 'Todo', stateType: 'unstarted' }),
   fakeIssue(3, { title: 'Due next week', due: dayFromNow(7), priority: 4, state: 'Backlog', stateType: 'backlog' }),
   fakeIssue(4, { title: 'No date', priority: 0 }),
-  fakeIssue(5, { title: "Someone else's", mine: false, assignee: 'sam', due: dayFromNow(0) }),
+  fakeIssue(5, { title: "Someone else's", mine: false, assignee: 'robin', due: dayFromNow(0) }),
   fakeIssue(6, { title: "Nobody's", mine: false }),
   fakeIssue(7, { title: 'Finished', state: 'Done', stateType: 'completed', due: dayFromNow(0) }),
 ];

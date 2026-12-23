@@ -269,7 +269,7 @@ export class FakeCompany {
     const list = rows.slice(from, from + size);
     const more = from + size < rows.length;
     return {
-      issues: list.map((i) => ({ id: i.id, key: i.key, self: `https://api.atlassian.com/ex/jira/${siteId}/rest/api/3/issue/${i.id}`, fields: { summary: i.title, duedate: i.due, priority: { name: JIRA_PRIORITIES[i.priority] }, updated: i.updated.replace('Z', '+0000'), reporter: { displayName: 'Sam Okafor' }, project: { key: 'WEB', name: i.project ?? 'Website' } } })),
+      issues: list.map((i) => ({ id: i.id, key: i.key, self: `https://api.atlassian.com/ex/jira/${siteId}/rest/api/3/issue/${i.id}`, fields: { summary: i.title, duedate: i.due, priority: { name: JIRA_PRIORITIES[i.priority] }, updated: i.updated.replace('Z', '+0000'), reporter: { displayName: 'Robin Okafor' }, project: { key: 'WEB', name: i.project ?? 'Website' } } })),
       isLast: !more, ...(more ? { nextPageToken: String(from + list.length) } : {}),
     };
   }
@@ -349,7 +349,7 @@ export function fakeTodo(n: number, over: Json = {}): Json {
   return {
     id: String(5_000 + n), action: 'assigned', state: 'pending', body: `Merge request ${n}`, createdAt: '2026-12-20T08:00:00Z', targetType: 'MERGEREQUEST',
     targetUrl: `https://gitlab.com/northwind/website/-/merge_requests/${n}`, targetEntity: { name: `Merge request ${n}`, iid: String(n) },
-    author: { id: '9', username: 'sam.okafor' }, project: { id: '3', fullPath: 'northwind/website' }, group: null, ...over,
+    author: { id: '9', username: 'robin.okafor' }, project: { id: '3', fullPath: 'northwind/website' }, group: null, ...over,
   };
 }
 
@@ -473,7 +473,7 @@ function answerWithKey(companies: FakeCompanies, url: URL, body: string): unknow
       const { issues, me } = companies.plane;
       const list = (results: Json[]) => ({ results, next_page_results: false, total_results: results.length });
       const [, part] = /^\/api\/v1\/(?:workspaces\/northwind\/)?(?:projects\/[0-9a-f-]+\/)?([a-z-]+)(?:\/me)?\/$/.exec(url.pathname) ?? [];
-      const people = [{ id: me.id, display_name: 'dana', first_name: 'Dana' }, { id: fakeUuid(900), display_name: 'sam', first_name: 'Sam' }];
+      const people = [{ id: me.id, display_name: 'dana', first_name: 'Dana' }, { id: fakeUuid(900), display_name: 'robin', first_name: 'Robin' }];
       switch (part) {
         case 'users': return { id: me.id, display_name: 'dana' };
         case 'members': return people;
@@ -494,7 +494,7 @@ function answerWithKey(companies: FakeCompanies, url: URL, body: string): unknow
     case 'gitlab.com':
       return companies.gitlab.todos.map((todo) => ({
         id: Number(todo.id), action_name: todo.action, target: { title: (todo.targetEntity as Json).name }, target_url: todo.targetUrl,
-        project: { path_with_namespace: (todo.project as Json).fullPath }, author: { name: 'Sam Okafor' }, updated_at: todo.createdAt,
+        project: { path_with_namespace: (todo.project as Json).fullPath }, author: { name: 'Robin Okafor' }, updated_at: todo.createdAt,
       }));
     default: return null;
   }

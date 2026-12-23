@@ -302,10 +302,10 @@ describe('one way in at a time', () => {
     // Some companies end every session of a person with one of them.
     expect(dusk.companies.jira.count('POST /revoke')).toBe(0);
     expect(dusk.companies.jira.liveSessions).toHaveLength(2);
-    dusk.companies.jira.me = { id: '66666666-6666-4666-8666-666666666666', name: 'Sam Okafor', email: 'sam@northwind.example' };
+    dusk.companies.jira.me = { id: '66666666-6666-4666-8666-666666666666', name: 'Robin Okafor', email: 'robin@northwind.example' };
     await browser.signIn('jira');
     await vi.waitFor(() => expect(dusk.companies.jira.liveSessions).toHaveLength(2));
-    expect((await browser.connector('jira')).accountLabel).toBe('Sam Okafor, northwind');
+    expect((await browser.connector('jira')).accountLabel).toBe('Robin Okafor, northwind');
     expect(dusk.companies.jira.liveSessions.at(-1)).toBe(dusk.companies.jira.sessions.at(-1));
   });
 });
