@@ -13,6 +13,7 @@ export * from './types.js';
 export * from './cards.js';
 export * from './credentials.js';
 export * from './feed.js';
+export * from './intake.js';
 export * from './readers.js';
 
 /** What the sync pass asks of linked accounts. */
