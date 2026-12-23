@@ -42,6 +42,13 @@ if (run('gh', ['auth', 'status']).status !== 0) stop('This needs the GitHub CLI,
 const repository = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This is no folder of the repository.');
 const here = wanted === 'HEAD' ? must('git', ['rev-parse', 'HEAD'], 'This is no folder of the repository.') : wanted;
 const commit = must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
+// A check takes eight of the twenty machines GitHub gives, and the tests of pull requests need the others.
+for (let told = false; ; told = true) {
+  const other = run('gh', ['run', 'list', '--workflow', 't3.yml', '--json', 'status,url', '--jq', 'map(select(.status != "completed"))[0].url // ""']).stdout.trim();
+  if (!other) break;
+  if (!told) tell(`Another check runs. This one starts after it: ${other}`);
+  await new Promise((resolve) => setTimeout(resolve, 10_000 + 20_000 * Math.random()));
+}
 const said = must('gh', ['workflow', 'run', 't3.yml', '--ref', opt.with, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
 const id = /\/runs\/(\d+)/.exec(said)?.[1];
 if (!id) stop('It has started, but this GitHub CLI is too old to say where. Update it, or look at the Actions page of the repository.');

@@ -12,7 +12,8 @@ pnpm check:t3 --with my-branch      # with the check as it is on that branch
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the repository,
 and your commit pushed. The command waits and prints one line for each point, with the answer for both
-setups:
+setups. While another check runs it waits for that one first, so that the tests of pull requests keep
+machines too.
 
 | Setup | Next to Dusk | On the linked machine | History reader |
 |---|---|---|---|
