@@ -88,6 +88,29 @@ describe('a reply in a linked account', () => {
     }
   });
 
+  it('is locked from the moment it leaves, for a page that never gets the answer', async () => {
+    let arrive = (_: Response) => {};
+    answer = () => new Promise((resolve) => (arrive = resolve));
+    const view = await open();
+    await type(view.now(), 'Looks good to me.');
+    await press(withData(view.now(), 'data-review-reply'));
+    let sent: Promise<void> = Promise.resolve();
+    await act(async () => void (sent = (slider(view.now())!.onConfirm as () => Promise<void>)()));
+    // Here it is still the slider that runs. A page opened meanwhile, or after a reload, asks first
+    expect(slider(view.now())).not.toBeNull();
+    const other = await open(view.item);
+    expect(withData(other.now(), 'data-reply-locked')).not.toBeNull();
+    expect(find(other.now(), (_, kind) => kind === 'textarea')).toBeNull();
+    await act(async () => {
+      arrive(json({ sent: true, draftSaved: false }));
+      await sent;
+    });
+    expect(readReplyLock(view.item.id)).toBeNull();
+    expect(wordsOf(withData(view.now(), 'data-reply-text')!.children)).toBe('Looks good to me.');
+    expect(find(other.now(), (_, kind) => kind === 'textarea')!.value).toBe('');
+    expect(sends()).toHaveLength(1);
+  });
+
   it('can be written again only after the operator said that it did not arrive', async () => {
     answer = async () => json({ error: 'Slack did not answer' }, 502);
     const view = await open();

@@ -49,9 +49,11 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   /** It went out. What stands here now is only the end of the slide, until the conversation shows the reply. */
   const [done, setDone] = useState(false);
   const [resolving, setResolving] = useState(false);
+  /** While a send is on its way from here, its lock is only for a page that never gets the answer. */
+  const sending = useRef(false);
   const lock = useSyncExternalStore(
     useCallback((notify) => (typeof window === 'undefined' || !window.addEventListener ? () => {} : subscribeReplyLocks(notify)), []),
-    () => readReplyLock(item.id)?.at ?? null,
+    () => (sending.current ? null : readReplyLock(item.id)?.at ?? null),
     () => null
   );
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -99,6 +101,9 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   };
   const send = async () => {
     setBusy(true);
+    // Locked before it leaves: after a reload nobody here knows whether it went out
+    sending.current = true;
+    const { at: sentAt } = lockReply(item.id);
     try {
       const result = await connectorsApi.confirmReply(target.connectorId, payload, token);
       if (savesDraft ? !result.draftSaved : !result.sent) throw new Error('The answer did not say whether it arrived.');
@@ -113,14 +118,17 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
       if (!savesDraft) onSent({ itemId: item.id, text: body, at: new Date().toISOString() });
     } catch (error) {
       setToken('');
+      sending.current = false;
       if (mayHaveArrived(error)) {
-        lockReply(item.id);
+        lockReply(item.id, sentAt);
         toast.warning('Not sure it arrived', { description: `Look in ${item.channel} before you send it again.` });
       } else {
+        unlockReply(item.id);
         toast.error('Nothing was sent', { description: errorWords(error) });
       }
       throw error;
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
