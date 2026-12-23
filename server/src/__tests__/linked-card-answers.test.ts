@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
+import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT } from '../t3-host/asks.js';
 import type { InboxCard } from '../types.js';
-import { cleanUp, command, fakeT3, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
+import { at, cleanUp, command, fakeT3, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
 
@@ -337,6 +338,56 @@ describe('An answer to an ask that a long run followed', () => {
     t3.drops(t3.askId);
     expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 409, error: 'The agent has moved on from this question.' });
     expect(t3.answers()).toEqual([]);
+  });
+});
+
+describe('A read of a thread that does not hold the ask', () => {
+  const said = (id: string, minute: number, by: 'agent' | 'person' | 'another agent' = 'agent') => ({
+    id, role: by === 'agent' ? 'assistant' as const : 'user' as const, text: 'Step ' + id, streaming: false,
+    createdBy: by === 'person' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute),
+  });
+  const newest = [said('one', 30), said('two', 31), said('three', 32)];
+  /** What Dusk held before: the messages it saw, and when a person last wrote as T3's list says. */
+  const held = (wrote: number | null, ...messages: ReturnType<typeof said>[]) => {
+    const evidence = emptyEvidence();
+    noteWindow(evidence, messages);
+    if (wrote !== null) noteHuman(evidence, at(wrote));
+    return evidence;
+  };
+
+  it('puts the older message that T3 adds at the end where it was written', () => {
+    const ids = (...last: ReturnType<typeof said>[]) => {
+      const { messages, from } = inOrder([...newest, ...last]);
+      return [messages.map((m) => m.id).join(' '), from];
+    };
+    expect(ids(said('begin', 1, 'person'))).toEqual(['begin one two three', 1]);
+    expect(ids(said('note', 1, 'another agent'))).toEqual(['note one two three', 1]);
+    expect(ids(said('answer', 33, 'person'))).toEqual(['one two three answer', 0]);
+    expect(ids(said('same moment', 30, 'person'))).toEqual(['one two three same moment', 0]);
+    expect(ids()).toEqual(['one two three', 0]);
+    expect(inOrder([])).toEqual({ messages: [], from: 0 });
+  });
+
+  const begin = said('begin', 1, 'person');
+  const note = said('note', 14, 'another agent');
+  const back = said('back', 12, 'person');
+  it.each<[string, string | null, ReturnType<typeof said>[], ReturnType<typeof held>?, string[]?]>([
+    ['waits while the agent was last sent something before it', null, [...newest, begin]],
+    ['is answered by what a person wrote after it', 'answered_in_t3', [...newest, back]],
+    ['waits when that was a question back from here', null, [...newest, back], held(12), ['back']],
+    ['waits when another agent wrote last and a person did only before it', null, [...newest, note], held(1)],
+    ['is answered when another agent wrote last and a person did after it', 'answered_in_t3', [...newest, note], held(12)],
+    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12, back), ['back']],
+    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13, back), ['back']],
+    ['is out of sight when another agent wrote last and nobody says when a person did', OUT_OF_SIGHT, [...newest, note]],
+    ['is out of sight when Dusk does not hold the question back that was sent from here', OUT_OF_SIGHT, [...newest, note], held(12), ['back']],
+    ['is out of sight when the read names nothing the agent was sent', OUT_OF_SIGHT, newest, held(1)],
+  ])('%s', (_what, result, read, before, asides) => {
+    expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);
+  });
+
+  it('was taken out of the thread when the newest messages span its time', () => {
+    expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(31) }, [...newest, begin])).toBe('superseded_in_t3');
   });
 });
 
