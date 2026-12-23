@@ -14,6 +14,7 @@ import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } fro
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
+import { KeptRows, keepStatements } from './kept-rows.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -112,6 +113,17 @@ export function normalizeCommsChannel(raw: string): string {
   return trimmed;
 }
 
+const idsOf = (rows: Record<string, unknown>[]): string[] => rows.map((row) => String(row.id));
+
+const archived = new WeakMap<InboxCard, InboxCard>();
+/** A closed card as the lists show it: a very long body is cut. The same card gives the same object. */
+function archivedCard(card: InboxCard): InboxCard {
+  if (card.body.length <= 4000) return card;
+  const cut = archived.get(card) ?? { ...card, body: `${card.body.slice(0, 4000)}\n...[truncated in archive view]` };
+  archived.set(card, cut);
+  return cut;
+}
+
 export interface CardStateSnapshot {
   id: string;
   status: CardStatus;
@@ -155,9 +167,24 @@ export function databaseHeldTables(dbPath: string, key: string, value: string): 
   }
 }
 
+/** What a conversation is stored with after its ID and the time it was first seen, which never change. */
+const COMMS_COLUMNS = [
+  'workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json', 'source_file',
+  'thread_id', 'thread_link', 'updated_at', 'conversation_key', 'wait_reason', 'source_message_id', 'last_inbound_at',
+  'last_activity_at', 'event_key', 'linked_reply_json',
+];
+// Every pass lists all recent conversations, and nearly all are as they were. Those are not written again.
+const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.join(', ')})
+  VALUES (?, ?, ${COMMS_COLUMNS.map(() => '?').join(', ')})
+  ON CONFLICT(id) DO UPDATE SET ${COMMS_COLUMNS.map((column) => `${column} = excluded.${column}`).join(', ')}
+  WHERE (${COMMS_COLUMNS.map((column) => `comms_items.${column}`).join(', ')})
+    IS NOT (${COMMS_COLUMNS.map((column) => `excluded.${column}`).join(', ')})`;
+
 export class Store {
   readonly db: DatabaseSync;
   private txDepth = 0;
+  private readonly keptCards: KeptRows<InboxCard>;
+  private readonly keptComms: KeptRows<CommsItem>;
   /** Conversations written since `takeChangedComms` last ran. */
   private readonly changedComms = new Set<string>();
   /** Counts what other processes wrote to the database file. */
@@ -179,6 +206,9 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
+    keepStatements(this.db);
+    this.keptCards = new KeptRows(this.db, 'cards', (row) => this.rowToCard(row));
+    this.keptComms = new KeptRows(this.db, 'comms_items', (row) => this.rowToComms(row));
     this.watchComms();
     if (dbPath !== ':memory:') {
       for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
@@ -254,6 +284,7 @@ export class Store {
       );
 
       CREATE INDEX IF NOT EXISTS idx_cards_status_score ON cards(status, score DESC, ask_created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cards_thread ON cards(thread_id);
 
       CREATE TABLE IF NOT EXISTS workstreams (
         id TEXT PRIMARY KEY,
@@ -550,7 +581,7 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO kv_meta (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value IS NOT excluded.value`
       )
       .run(key, value);
   }
@@ -657,9 +688,9 @@ export class Store {
    */
   listSnapshotCards(resolvedLimit = 60, hiddenWorkspaces: readonly string[] = []): InboxCard[] {
     const shown = `(workspace NOT IN (${hiddenWorkspaces.map(() => '?').join(',')}) OR source_ref LIKE 'health:%')`;
-    const activeRows = this.db
+    const active = this.db
       .prepare(
-        `SELECT * FROM cards
+        `SELECT id FROM cards
          WHERE status IN ('open', 'snoozed') AND ${shown}
          ORDER BY
            CASE status WHEN 'open' THEN 0 ELSE 1 END,
@@ -668,23 +699,18 @@ export class Store {
            ask_created_at ASC,
            id ASC`
       )
-      .all(...hiddenWorkspaces) as Record<string, unknown>[];
-    const resolvedRows = this.db
+      .all(...hiddenWorkspaces);
+    const resolved = this.db
       .prepare(
-        `SELECT * FROM cards
+        `SELECT id FROM cards
          WHERE status IN ('done', 'hidden')
            AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
          ORDER BY updated_at DESC LIMIT ?`
       )
-      .all(...hiddenWorkspaces, resolvedLimit) as Record<string, unknown>[];
+      .all(...hiddenWorkspaces, resolvedLimit);
     return [
-      ...activeRows.map((r) => this.rowToCard(r)),
-      ...resolvedRows.map((r) => {
-        const card = this.rowToCard(r);
-        return card.body.length > 4000
-          ? { ...card, body: `${card.body.slice(0, 4000)}\n...[truncated in archive view]` }
-          : card;
-      }),
+      ...this.keptCards.list(idsOf(active)),
+      ...this.keptCards.list(idsOf(resolved)).map(archivedCard),
     ];
   }
 
@@ -908,18 +934,26 @@ export class Store {
     return rows.map((row) => row.fingerprint);
   }
 
+  /**
+   * Cards in the order the inbox shows them. The ones still waiting are read on every pass, so they
+   * come from the rows kept in memory, which nobody changes in place.
+   */
   listCards(status?: CardStatus): InboxCard[] {
-    const stmt = status
-      ? this.db.prepare(
-          status === 'open' || status === 'snoozed'
-            ? `SELECT * FROM cards WHERE status = ?
-               ORDER BY
-                 CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
-                 COALESCE(due_at, '9999-12-31T23:59:59Z') ASC,
-                 ask_created_at ASC,
-                 id ASC`
-            : 'SELECT * FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC'
-        )
+    if (status && status !== 'done') {
+      const rows = this.db.prepare(
+        status === 'hidden'
+          ? 'SELECT id FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC'
+          : `SELECT id FROM cards WHERE status = ?
+             ORDER BY
+               CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
+               COALESCE(due_at, '9999-12-31T23:59:59Z') ASC,
+               ask_created_at ASC,
+               id ASC`
+      ).all(status);
+      return this.keptCards.list(idsOf(rows));
+    }
+    const rows = status
+      ? this.db.prepare('SELECT * FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC').all(status)
       : this.db.prepare(
           `SELECT * FROM cards
            ORDER BY
@@ -928,9 +962,49 @@ export class Store {
              COALESCE(due_at, '9999-12-31T23:59:59Z') ASC,
              ask_created_at ASC,
              id ASC`
-        );
-    const rows = (status ? stmt.all(status) : stmt.all()) as Record<string, unknown>[];
+        ).all();
     return rows.map((r) => this.rowToCard(r));
+  }
+
+  /** Cards the limit of open cards per thread set aside. They open again once there is room. */
+  listParkedCards(): InboxCard[] {
+    return this.keptCards.list(idsOf(this.db.prepare(
+      `SELECT id FROM cards WHERE status = 'done' AND resolution_note = 'capped_by_per_thread_limit'
+       ORDER BY updated_at DESC, ask_created_at DESC`
+    ).all()));
+  }
+
+  /**
+   * The asks of T3 threads that were closed, dismissed or snoozed here, as a read of T3 needs them.
+   * There are thousands after a month, so only these columns are read. Requests, asks closed because
+   * their thread was settled and asks set aside by the limit per thread are left out.
+   */
+  listClosedT3Asks(): {
+    fingerprint: string;
+    status: 'done' | 'hidden' | 'snoozed';
+    askCreatedAt: string;
+    askMessageId: string | null;
+    resolvedAt: string | null;
+    resolutionNote: string | null;
+    snoozedUntil: string | null;
+  }[] {
+    const rows = this.db.prepare(
+      `SELECT fingerprint, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until FROM cards
+       WHERE status IN ('done', 'hidden', 'snoozed') AND COALESCE(thread_id, '') != ''
+         AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 'capped_by_per_thread_limit'))
+         AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
+           OR COALESCE(json_type(metadata_json, '$.t3RuntimeRequest'), 'null') = 'null')`
+    ).all();
+    const text = (value: unknown) => (value ? String(value) : null);
+    return rows.map((r) => ({
+      fingerprint: String(r.fingerprint),
+      status: r.status as 'done' | 'hidden' | 'snoozed',
+      askCreatedAt: String(r.ask_created_at),
+      askMessageId: text(r.ask_message_id),
+      resolvedAt: text(r.resolved_at),
+      resolutionNote: text(r.resolution_note),
+      snoozedUntil: text(r.snoozed_until),
+    }));
   }
 
   /**
@@ -2649,42 +2723,46 @@ export class Store {
 
   // ---- Workstreams ----
 
+  /** Files the threads as they are now. Most passes find every one as it was, and then write nothing. */
   replaceWorkstreams(items: Workstream[]): void {
+    const columns = [
+      'id', 'workspace', 'title', 'thread_id', 'thread_link', 'status', 'active_provider', 'active_model',
+      'active_options_json', 'active_run_json', 'lane', 'blocked_on_me_count', 'waiting_on_others_count', 'has_active_run',
+      'running_workers_count', 'item_count', 'compaction_risk', 'open_prs_json', 'blocked_on_me_summary_json',
+      'waiting_on_others_summary_json', 'running_summary_json', 'last_activity_at',
+    ];
+    const rows = items.map((w) => [
+      w.id,
+      w.workspace,
+      w.title,
+      w.threadId,
+      w.threadLink,
+      w.status,
+      w.activeProvider,
+      w.activeModel,
+      w.activeOptions ? JSON.stringify(w.activeOptions) : null,
+      w.activeRun ? JSON.stringify(w.activeRun) : null,
+      w.lane,
+      w.blockedOnMeCount,
+      w.waitingOnOthersCount,
+      w.hasActiveRun ? 1 : 0,
+      w.runningWorkersCount,
+      w.itemCount,
+      w.compactionRisk ? 1 : 0,
+      JSON.stringify(w.openPrs),
+      JSON.stringify(w.blockedOnMeSummary),
+      JSON.stringify(w.waitingOnOthersSummary),
+      JSON.stringify(w.runningSummary),
+      w.lastActivityAt,
+    ]);
+    const stored = this.db.prepare(`SELECT ${columns.join(', ')} FROM workstreams ORDER BY rowid`).all();
+    if (stored.length === rows.length && JSON.stringify(stored.map((row) => Object.values(row))) === JSON.stringify(rows)) return;
     this.runInTransaction(() => {
       this.db.exec('DELETE FROM workstreams');
-      const stmt = this.db.prepare(
-        `INSERT INTO workstreams (
-          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, active_options_json, active_run_json, lane,
-          blocked_on_me_count, waiting_on_others_count, has_active_run, running_workers_count, item_count, compaction_risk,
-          open_prs_json, blocked_on_me_summary_json, waiting_on_others_summary_json, running_summary_json, last_activity_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      const insert = this.db.prepare(
+        `INSERT INTO workstreams (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
       );
-      for (const w of items) {
-        stmt.run(
-          w.id,
-          w.workspace,
-          w.title,
-          w.threadId,
-          w.threadLink,
-          w.status,
-          w.activeProvider,
-          w.activeModel,
-          w.activeOptions ? JSON.stringify(w.activeOptions) : null,
-          w.activeRun ? JSON.stringify(w.activeRun) : null,
-          w.lane,
-          w.blockedOnMeCount,
-          w.waitingOnOthersCount,
-          w.hasActiveRun ? 1 : 0,
-          w.runningWorkersCount,
-          w.itemCount,
-          w.compactionRisk ? 1 : 0,
-          JSON.stringify(w.openPrs),
-          JSON.stringify(w.blockedOnMeSummary),
-          JSON.stringify(w.waitingOnOthersSummary),
-          JSON.stringify(w.runningSummary),
-          w.lastActivityAt
-        );
-      }
+      for (const row of rows) insert.run(...row);
     });
   }
 
@@ -2763,7 +2841,7 @@ export class Store {
       return null;
     });
     const shown = ['workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json',
-      'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json'];
+      'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json', 'source_file'];
     const all = (row: string) => shown.map((column) => `${row}.${column}`).join(', ');
     this.db.exec(`
       CREATE TEMP TRIGGER comms_added AFTER INSERT ON main.comms_items BEGIN SELECT comms_changed(NEW.id); END;
@@ -2782,6 +2860,12 @@ export class Store {
     if (version === this.commsDataVersion) return changed;
     this.commsDataVersion = version;
     return 'all';
+  }
+
+  /** Changes with every write to the database, from here or from another process. */
+  writeMark(): string {
+    const { here, elsewhere } = this.db.prepare('SELECT total_changes() AS here, data_version AS elsewhere FROM pragma_data_version').get() as { here: number; elsewhere: number };
+    return `${here}/${elsewhere}`;
   }
 
   /** Each conversation with its place in the order they were stored, which no later write changes. */
@@ -2910,36 +2994,10 @@ export class Store {
         : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
     this.db
-      .prepare(
-        `INSERT INTO comms_items (
-          id, workspace, channel, direction, state, contact, subject, preview, full_text, messages_json,
-          source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason,
-          source_message_id, last_inbound_at, last_activity_at, event_key, linked_reply_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          workspace = excluded.workspace,
-          channel = excluded.channel,
-          direction = excluded.direction,
-          state = excluded.state,
-          contact = excluded.contact,
-          subject = excluded.subject,
-          preview = excluded.preview,
-          full_text = excluded.full_text,
-          messages_json = excluded.messages_json,
-          source_file = excluded.source_file,
-          thread_id = excluded.thread_id,
-          thread_link = excluded.thread_link,
-          updated_at = excluded.updated_at,
-          conversation_key = excluded.conversation_key,
-          event_key = excluded.event_key,
-          linked_reply_json = excluded.linked_reply_json,
-          source_message_id = excluded.source_message_id,
-          last_inbound_at = excluded.last_inbound_at,
-          last_activity_at = excluded.last_activity_at,
-          wait_reason = excluded.wait_reason`
-      )
+      .prepare(UPSERT_COMMS)
       .run(
         item.id,
+        item.createdAt,
         item.workspace,
         normalizedChannel,
         item.direction,
@@ -2952,7 +3010,6 @@ export class Store {
         item.sourceFile,
         item.threadId,
         item.threadLink,
-        item.createdAt,
         effectiveUpdatedAt,
         conversationKey,
         waitReason,
@@ -2962,6 +3019,8 @@ export class Store {
         eventKey,
         item.linkedReply ? JSON.stringify({
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
+          // They wrote again, so the answer from here is no longer the last word.
+          answer: changed ? undefined : existing?.linkedReply?.answer,
         }) : null
       );
   }
@@ -2988,6 +3047,13 @@ export class Store {
     // A draft is not a sent reply. Keep the original ask and prevent duplicate drafts.
     this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.draftSaved', json('true'))
       WHERE id = ? AND linked_reply_json IS NOT NULL`).run(id);
+  }
+
+  /** Closes a conversation that was answered from here, and keeps the answer: it is the last word now. */
+  markReplySent(id: string, text: string, at = new Date().toISOString()): void {
+    this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.answer', json(?))
+      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(JSON.stringify({ text, at }), id);
+    this.updateCommsState(id, 'archived');
   }
 
   private closeLinkedCommsCard(id: string): void {
@@ -3144,25 +3210,31 @@ export class Store {
     const shown = `workspace NOT IN (${hiddenWorkspaces.map(() => '?').join(',')})`;
     const active = this.db
       .prepare(
-        `SELECT * FROM comms_items
+        `SELECT id FROM comms_items
          WHERE ((direction = 'inbound' AND state = 'needs_reply')
             OR (direction = 'outbound_draft' AND state = 'pending_review')) AND ${shown}
          ORDER BY updated_at DESC`
       )
-      .all(...hiddenWorkspaces) as Record<string, unknown>[];
+      .all(...hiddenWorkspaces);
     const others = this.db
       .prepare(
-        `SELECT * FROM comms_items
+        `SELECT id FROM comms_items
          WHERE NOT (
            (direction = 'inbound' AND state = 'needs_reply')
            OR (direction = 'outbound_draft' AND state = 'pending_review')
          ) AND ${shown}
          ORDER BY updated_at DESC LIMIT 80`
       )
-      .all(...hiddenWorkspaces) as Record<string, unknown>[];
-    return [...active, ...others]
-      .map((r) => this.rowToComms(r))
+      .all(...hiddenWorkspaces);
+    return this.keptComms.list([...idsOf(active), ...idsOf(others)])
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /** Every draft with its state, as one text that differs once a draft was added, changed or decided. */
+  draftsMark(): string {
+    return JSON.stringify(this.db.prepare(
+      "SELECT id, state, updated_at FROM comms_items WHERE direction = 'outbound_draft' ORDER BY id"
+    ).all());
   }
 
   /**

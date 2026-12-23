@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BRAND } from '@dusk/shared/brand';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureT3Thread, dispatchToT3Thread, getT3ThreadMessages, startT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING, T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
@@ -16,6 +16,10 @@ import { MIN_NODE_MAJOR, nodeVersionProblem } from '../start.js';
 import { localCredential, t3BaseDir } from '../t3-host/adapter.js';
 import { HostError } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
+import { readFixturesAsProcesses } from './fixtures/in-process-reader.js';
+
+// The reader a host has is found and started here as it is outside tests.
+beforeEach(() => readFixturesAsProcesses());
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
