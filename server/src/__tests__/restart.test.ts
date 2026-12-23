@@ -108,6 +108,12 @@ describe('when it cannot restart itself', () => {
   });
 });
 
+it('never closes it for a Node.js that is older than the one it runs on', () => {
+  fs.writeFileSync(path.join(root, 'node'), '#!/bin/sh\necho v18.20.8\n', { mode: 0o755 });
+  expect(statusOf({ execPath: path.join(root, 'node-24.1', 'node'), env: { PATH: root } }))
+    .toMatchObject({ canRestart: false, problem: 'The Node.js that Dusk runs on is gone.' });
+});
+
 describe('the restart', () => {
   it('closes the server, then runs the same command with the same settings', async () => {
     const steps: string[] = [];
@@ -152,6 +158,17 @@ describe('the restart', () => {
     const { process, execve } = fakeProcess({ argv: [path.join(link, 'server', 'dist', 'start.js')] });
     await createRestarter({ root, process, close: async () => {} }).restart();
     expect(execve.mock.calls[0]![1]).toEqual([process.execPath, path.join(link, 'server', 'dist', 'start.js')]);
+  });
+
+  it('can be asked again after a restart that could not go ahead', async () => {
+    const { process, execve } = fakeProcess();
+    const restarter = createRestarter({ root, process, close: async () => {} });
+    fs.rmSync(startFile);
+    await restarter.restart();
+    expect(execve).not.toHaveBeenCalled();
+    fs.writeFileSync(startFile, '');
+    await restarter.restart();
+    expect(execve).toHaveBeenCalledOnce();
   });
 
   it('stays stopped when a stop came while it closed', async () => {

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -83,6 +84,16 @@ function realPath(file: string): string {
   }
 }
 
+/** Whether another Node.js is of the same major version as this one, or newer. */
+function asNewAsThis(file: string): boolean {
+  try {
+    const said = execFileSync(file, ['--version'], { encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return Number.parseInt(said.replace(/^v/, ''), 10) >= Number.parseInt(process.versions.node, 10);
+  } catch {
+    return false;
+  }
+}
+
 const quote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
 
 /** The service that keeps this process running, or `null` when it ends with its terminal. */
@@ -112,33 +123,33 @@ export function createRestarter(options: RestarterOptions): Restarter {
   const ours = realPath(startFile).startsWith(path.join(realPath(root), 'server') + path.sep);
   let running: Promise<void> | null = null;
 
-  /** The Node.js that runs this copy, or the one on PATH now when an update removed it. */
+  /** The Node.js that runs this copy, or one on PATH that can when an update removed it. */
   function program(): string | null {
     if (isExecutableFile(p.execPath)) return p.execPath;
     return (p.env.PATH ?? '').split(path.delimiter)
       .filter((dir) => path.isAbsolute(dir))
       .map((dir) => path.join(dir, path.basename(p.execPath)))
-      .find(isExecutableFile) ?? null;
+      .find((file) => isExecutableFile(file) && asNewAsThis(file)) ?? null;
   }
 
-  function problem(): string | null {
+  function problem(node: string | null): string | null {
     if (!p.execve || p.supervised || !ours) return `${BRAND.name} cannot restart itself the way it was started.`;
     if (!fs.existsSync(startFile)) return `The files ${BRAND.name} starts from are gone.`;
-    if (!program()) return `The Node.js that ${BRAND.name} runs on is gone.`;
+    if (!node) return `The Node.js that ${BRAND.name} runs on is gone.`;
     return null;
   }
 
-  function command(): string {
+  function command(node: string | null): string {
     const built = fs.existsSync(startFile);
-    if (service && built && program()) return service.restart;
+    if (service && built && node) return service.restart;
     const name = !service || service.name === DEFAULT_SERVICE ? '' : ` --name ${quote(service.name)}`;
     const start = service ? `scripts/keep-running.sh install${name}` : 'pnpm start';
     return `cd ${quote(root)} && ${built || !ours ? '' : 'pnpm build && '}${start}`;
   }
 
   async function run(): Promise<void> {
-    const file = program();
-    if (problem() || !file) return;
+    const node = program();
+    if (problem(node) || !node) return;
     let stopped = false;
     const stop = () => { stopped = true; };
     process.once('SIGTERM', stop);
@@ -158,15 +169,17 @@ export function createRestarter(options: RestarterOptions): Restarter {
     process.off('SIGINT', stop);
     // Someone stopped the program while it closed. The shutdown handler ends it.
     if (stopped) return;
-    p.execve!(file, [file, ...p.execArgv, ...p.argv], p.env);
+    p.execve!(node, [node, ...p.execArgv, ...p.argv], p.env);
   }
 
   return {
     status() {
-      const why = problem();
-      return { bootId, canRestart: why === null, problem: why, runs: service ? 'service' : 'terminal', command: command() };
+      const node = program();
+      const why = problem(node);
+      return { bootId, canRestart: why === null, problem: why, runs: service ? 'service' : 'terminal', command: command(node) };
     },
-    restart: () => (running ??= run()),
+    // Cleared when it returns, so a restart that could not go ahead can be asked for again.
+    restart: () => (running ??= run().finally(() => { running = null; })),
   };
 }
 

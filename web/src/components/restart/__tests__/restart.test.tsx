@@ -89,6 +89,30 @@ describe('restarting from the page', () => {
     expect(phases()).toEqual(['restarting', 'back']);
   });
 
+  it.each([
+    ['a server that is closing already', () => json({ error: 'Service Unavailable' }, 503)],
+    ['a proxy that lost the server', () => new Response('Bad gateway', { status: 502 })],
+    ['an answer that was cut off', () => new Response('{"boot', { status: 202 })],
+  ])('looks for the new start after %s', async (_, answered) => {
+    press = answered;
+    const done = start();
+    await vi.advanceTimersByTimeAsync(1);
+    answer = () => json(second);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await done;
+    expect(phases()).toEqual(['restarting', 'back']);
+  });
+
+  it('does not wait for the answer to the press without a limit', async () => {
+    const stop = new AbortController();
+    const done = start(stop.signal);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.mock.calls.find(([, init]) => init?.method === 'POST')![1]!.signal).toBeInstanceOf(AbortSignal);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await done;
+  });
+
   it('says so when it is not reached, or refuses', async () => {
     answer = down;
     await start();
