@@ -558,13 +558,15 @@ describe('Authenticated RPC and environment routes', () => {
     expect((await call('POST', path, { ...input, confirmed: false })).status).toBe(400);
     expect((await call('POST', path, { ...input, environmentId: 'other' })).status).toBe(409);
     expect((await call('POST', path, { ...input, cardId: 'stale' })).status).toBe(409);
-    expect((await call('POST', path, input)).status).toBe(200);
-    expect((await call('POST', path, input)).status).toBe(409);
+    const sent = await call('POST', path, input);
+    expect(sent).toMatchObject({ status: 200, body: { ok: true } });
+    // The same request again is the same reply: it was sent, and it is not sent a second time.
+    expect(await call('POST', path, input)).toMatchObject({ status: 200, body: { ok: true, messageId: sent.body.messageId } });
     // A different request ID cannot answer the same ask twice: the reply closed it.
     expect((await call('POST', path, { ...input, requestId: randomUUID() })).status).toBe(409);
     expect((await call('GET', '/feed')).body.cards).toEqual([]);
     expect(host.state.sent[0]).toMatchObject({
-      type: 'message.dispatch', createdBy: 'user', creationSource: 'web', commandId: input.requestId,
+      type: 'message.dispatch', createdBy: 'user', creationSource: 'web', messageId: sent.body.messageId,
       text: input.text, threadId: row.id, dispatchMode: { type: 'start_immediately' },
     });
     host.drop();
