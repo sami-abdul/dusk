@@ -30,4 +30,5 @@
 - [x] 5.3 A changed draft or a begun note whose draft closed elsewhere stays in view, and its words can be used below
 - [x] 5.4 A phone on its side, and the same with its keyboard up
 - [x] 5.5 The logo of a tool beside its name in the channel tabs and the filter
-- [ ] 5.6 Looked at again in a browser at every size, light and dark, by keyboard and by touch
+- [x] 5.6 The panel with a summary that background tidying wrote
+- [x] 5.7 Looked at again in a browser at every size, light and dark, by keyboard and by touch
