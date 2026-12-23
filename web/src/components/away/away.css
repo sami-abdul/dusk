@@ -45,8 +45,13 @@
   margin-top: var(--away-height);
 }
 
-[data-away] :is(.fixed.inset-0, .onb-overlay, .onb-modal-scrim) {
+[data-away] :is(.fixed.inset-0, .onb-overlay, .onb-modal-scrim, dialog:modal) {
   top: var(--away-height);
+}
+
+/* A layer that follows the keyboard of a phone sets its own place and height. */
+[data-away] .fixed.top-0.h-dvh {
+  padding-top: var(--away-height);
 }
 
 [data-away] [data-slot='toast-region'] {

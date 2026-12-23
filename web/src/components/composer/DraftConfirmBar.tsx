@@ -20,6 +20,8 @@ export interface DraftConfirmBarProps {
   /** An error the caller shows itself, such as a question about later activity: no toast for it. */
   isQuietError?: (error: unknown) => boolean;
   disabled?: boolean;
+  /** Buttons at the size of a thumb and as wide as the bar, for a card on a phone. */
+  roomy?: boolean;
   className?: string;
 }
 
@@ -36,6 +38,7 @@ export function DraftConfirmBar({
   onConfirm,
   isQuietError,
   disabled = false,
+  roomy = false,
   className,
 }: DraftConfirmBarProps) {
   const where = channel?.trim() || 'the channel';
@@ -69,10 +72,11 @@ export function DraftConfirmBar({
           {BRAND.name} cannot send this draft. Copy it, send it yourself, then slide to confirm.
         </p>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={cn('flex flex-wrap items-center gap-2', roomy && 'w-full')}>
         <Button
           type="button"
-          size="compact"
+          size={roomy ? 'default' : 'compact'}
+          className={roomy ? 'h-11 w-full' : undefined}
           variant="secondary"
           leadingIcon={Copy}
           data-copy-draft
@@ -83,10 +87,10 @@ export function DraftConfirmBar({
         </Button>
         {/* The slider fills its parent and its label is laid over the track, so it has no width
             of its own: without this box it shrinks to the copy button and cuts its label short */}
-        <div key={confirmKey} className="w-[200px] max-w-full shrink-0" data-confirm-slider>
+        <div key={confirmKey} className={cn('max-w-full shrink-0', roomy ? 'w-full' : 'w-[200px]')} data-confirm-slider>
           <GlassSlideToConfirm
             key={confirmKey}
-            size="sm"
+            size={roomy ? 'md' : 'sm'}
             disabled={disabled}
             pendingLabel="Confirming"
             successLabel="Marked sent"

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { CopyAction } from '@/components/rich/CopyAction';
+import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { formatLocalTime } from '@/lib/api';
 import { lastAlive, useAway } from '@/lib/away';
 import { awayWords, START_WITH, type Away } from '@/lib/away-words';
@@ -14,6 +15,8 @@ import './away.css';
 export function AwayStrip({ hasState }: { hasState: boolean }) {
   const away = useAway();
   const line = useRef<HTMLDivElement>(null);
+  // An iPhone pushes the page up under its keyboard. The line stays on what is seen of it.
+  const top = useVisualViewport(away !== null)?.top;
 
   useLayoutEffect(() => {
     const box = line.current;
@@ -32,7 +35,7 @@ export function AwayStrip({ hasState }: { hasState: boolean }) {
   }, [away]);
 
   return (
-    <div ref={line} role="status" data-away-strip={away ?? undefined} className={away ? 'away-strip' : undefined}>
+    <div ref={line} role="status" data-away-strip={away ?? undefined} className={away ? 'away-strip' : undefined} style={top ? { top } : undefined}>
       {away && <Line away={away} hasState={hasState} />}
     </div>
   );
