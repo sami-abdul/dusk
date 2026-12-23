@@ -3,6 +3,7 @@
  * `@dusk/shared/schemas`, so that the browser does not load Zod for a type or a constant.
  */
 
+export * from './about.js';
 export * from './badges.js';
 export * from './brand.js';
 export * from './comms-people.js';

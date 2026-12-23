@@ -2,7 +2,7 @@ import { Check, RefreshCw, ScanSearch } from 'lucide-react';
 import { BRAND, toolState, type MachineCheckSourceResult } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { ToolLogo } from '../logos/Logo';
-import { foundOnComputer } from './tool-words';
+import { foundOnComputer, onDuskComputer, scanWords } from './tool-words';
 import './tool-rows.css';
 import type { Tools } from './useTools';
 
@@ -10,21 +10,46 @@ import type { Tools } from './useTools';
 const failedWords = ({ label, summary }: MachineCheckSourceResult) => `${label}: ${summary.charAt(0).toLowerCase()}${summary.slice(1)}`;
 
 /**
- * What the scan of this computer found, by name, and where it looked. It runs by itself when the
- * list opens, so what it reads is always on screen.
+ * The scan of the computer Dusk runs on. It asks first: one line says what Dusk looks at, and one
+ * button starts it. After that yes it runs by itself when the list opens, and this names what it
+ * found and where it looked. The line stays, so what is read is always on screen.
  */
-export function ToolScan({ tools, place }: { tools: Pick<Tools, 'setup' | 'services' | 'scanning' | 'loadError' | 'scanError' | 'scan'>; place: string }) {
+export function ToolScan({
+  tools, place, here = onDuskComputer(),
+}: {
+  tools: Pick<Tools, 'setup' | 'services' | 'scanning' | 'loadError' | 'scanError' | 'scan'>;
+  /** Where Dusk runs, from `computerWords`. */
+  place: string;
+  /** Whether this page is open on that computer. */
+  here?: boolean;
+}) {
   const { setup, services, scanning, loadError, scanError, scan } = tools;
+  if (!setup && !loadError) {
+    return (
+      <section className="tool-scan" data-onb-check aria-busy="true" aria-label="Loading">
+        {['52%', '100%', '100%', '64%'].map((width, n) => (
+          <span key={n} className="onb-skeleton tool-scan-blank" style={{ width }} />
+        ))}
+      </section>
+    );
+  }
   const last = setup?.lastCheck ?? null;
-  const found = (services ?? setup?.services ?? []).filter(foundOnComputer);
+  const asks = setup !== null && !setup.scanAllowed;
+  const found = asks ? [] : (services ?? setup?.services ?? []).filter(foundOnComputer);
   const failed = last?.sources.filter((source) => source.state === 'failed') ?? [];
-  const looking = !last && (scanning || (!setup && !loadError));
+  const looking = !last && scanning;
+  const title = () => {
+    if (looking) return `Looking on ${place}…`;
+    if (asks) return `Let ${BRAND.name} find your tools on ${place}`;
+    if (found.length > 0) return `Found on ${place}`;
+    return last ? `Nothing found on ${place}` : `Tools on ${place}`;
+  };
   return (
-    <section className="tool-scan" data-onb-check aria-labelledby="tool-scan-title">
+    <section className="tool-scan" data-onb-check data-asks={asks || undefined} aria-labelledby="tool-scan-title">
       <div className="tool-scan-head">
         <ScanSearch aria-hidden="true" />
         <strong id="tool-scan-title" role="status">
-          {looking ? `Looking on ${place}…` : found.length > 0 ? `Found on ${place}` : last ? `Nothing found on ${place}` : `Tools on ${place}`}
+          {title()}
         </strong>
       </div>
       {looking ? (
@@ -58,15 +83,22 @@ export function ToolScan({ tools, place }: { tools: Pick<Tools, 'setup' | 'servi
           {scanError}
         </p>
       )}
-      <p className="tool-scan-what">
-        {BRAND.name} looks at the GitHub CLI sign-in and at the tools set up in Claude Code, Codex, Cursor and Claude Desktop. It
-        keeps names, never keys, and connects nothing by itself.
-      </p>
+      <p className="tool-scan-what">{scanWords(place, here)}</p>
       <div className="tool-scan-foot">
         {/* With no list there is nothing to fill in, and the list has a Try again of its own. */}
-        {(setup || looking) && (
-          <button type="button" className="onb-btn" data-size="xs" data-onb-run-check aria-disabled={looking || scanning || undefined} onClick={() => !looking && !scanning && void scan()}>
-            <RefreshCw aria-hidden="true" data-spin={scanning || undefined} /> {scanning ? 'Looking…' : 'Scan again'}
+        {setup && (
+          // One button from the question to Scan again, so the keyboard stays on it.
+          <button
+            type="button"
+            className="onb-btn"
+            data-size={asks ? undefined : 'xs'}
+            data-variant={asks ? 'ink' : undefined}
+            data-onb-run-check
+            aria-disabled={scanning || undefined}
+            onClick={() => !scanning && void scan()}
+          >
+            {(scanning || !asks) && <RefreshCw aria-hidden="true" data-spin={scanning || undefined} />}
+            {scanning ? 'Looking…' : asks ? 'Find my tools' : 'Scan again'}
           </button>
         )}
         {last && (
