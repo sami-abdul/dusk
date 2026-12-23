@@ -1,0 +1,60 @@
+## ADDED Requirements
+
+### Requirement: Health Lists What Needs A Look
+Health SHALL start with one list of everything that does not work: a tool, an account or a plan that needs a new sign-in or cannot be read, a machine that must be paired again, and T3 when it is missing, stopped on this computer or on another profile than this inbox's. Each entry SHALL say in plain words what is wrong and what it means, SHALL NOT show an error code, a program's error text or an address, and SHALL have one button to where it is fixed when there is such a place. One fault SHALL be listed once. The number of entries SHALL be the number on Health's badge.
+
+#### Scenario: A key that is refused
+- **WHEN** Linear answers a read with 401
+- **THEN** Health says that Linear does not accept the key, with a button that opens the tools in Settings
+- **AND** it shows neither the status code nor a file name
+
+#### Scenario: A tool that does not answer
+- **WHEN** a tool cannot be reached
+- **THEN** Health says that it does not answer and that Dusk tries again by itself
+
+#### Scenario: The badge and the page agree
+- **WHEN** one tool is refused and another does not answer
+- **THEN** the list has two entries and the badge says 2
+
+### Requirement: Health Is Green Only When It Is True
+Health SHALL say that everything works only while T3 is connected, the list is empty and the page is in touch with Dusk. When the page has lost Dusk, Health SHALL say so and from when its facts are. While T3 connects after a start, Health SHALL say that it is connecting.
+
+#### Scenario: Dusk is stopped
+- **WHEN** the server stops while Health is open
+- **THEN** the page says that it has lost Dusk and from when its facts are, and nothing on it says that everything works
+- **AND** after the server is back it shows the state of then, without a reload
+
+#### Scenario: T3 is not connected
+- **WHEN** no T3 is paired and Dusk reads none in another way
+- **THEN** Health says that T3 is not connected, with a button that opens the connections, and the badge counts it
+
+### Requirement: Health Names Every Machine
+Health SHALL list each paired machine by its name and state: connected, connecting, offline and since when, to be paired again, or turned off. It SHALL mark this computer. A machine other than this computer that is only offline SHALL NOT count as something that needs a look.
+
+#### Scenario: A laptop that sleeps
+- **WHEN** another machine goes offline at 14:05
+- **THEN** its row says "Offline since 14:05", the badge stays as it is, and the page says how many machines are connected
+- **AND** the row changes back by itself once the machine answers
+
+#### Scenario: T3 stops on this computer
+- **WHEN** T3 on this computer has not answered for a minute
+- **THEN** Health says that T3 is not running on this computer and that Dusk connects by itself once it runs
+
+### Requirement: Health Shows Tools And Plans As They Are
+Health SHALL show for each connected tool what came in from it, or that it could not be read. For each plan it SHALL show how much is left, or that it is used up and until when, signed out, or not checked. Only a state that was read SHALL be shown as good. A plan that is used up SHALL NOT count as something that needs a look.
+
+#### Scenario: A plan that ran out
+- **WHEN** a plan has nothing left until 18:40
+- **THEN** its row says that it is used up until 18:40, without a green tick
+
+#### Scenario: A plan nobody checked
+- **WHEN** nothing is known about a plan
+- **THEN** its row says "Not checked"
+
+### Requirement: The Strip Names The Fault
+When something needs the person, the strip at the top of every page except Health SHALL name the first entry in the words Health uses, say how many more there are, and open Health.
+
+#### Scenario: Two faults
+- **WHEN** Linear refuses the key and a machine must be paired again
+- **THEN** the strip names one of them, says that there is one more, and its button opens Health
+- **AND** no strip shows on Health
