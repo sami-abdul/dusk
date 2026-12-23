@@ -47,11 +47,19 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **THEN** the message says that it may have arrived and to check the thread, and is sent again only when the person says so
 
 ### Requirement: A Reply Belongs To The Ask It Was Sent For
-A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask. When the ask moved or was answered first, the message SHALL stop, say so and offer Edit and Remove. Text in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears it. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box.
+A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask. When the ask moved or was answered first, the message SHALL stop, say so and offer Edit and Remove. Text in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears it. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box with the number of its question when there were several.
 
 #### Scenario: Answered on the phone first
 - **WHEN** a person answers a card on a phone while a message for the same ask waits on the computer
 - **THEN** the computer's message is not sent, says that the ask is answered, and keeps its text
+
+#### Scenario: An answer typed for one question of an older ask
+- **WHEN** a person typed an answer for the second of three questions, and the agent asks something newer on that card
+- **THEN** the box holds `2.` and the typed answer, with the line that the ask changed
+
+#### Scenario: Undo after the agent asked again
+- **WHEN** a person hides a card, the agent asks the same again, and the person presses Undo
+- **THEN** the card is back with the ask that T3 waits on now
 
 #### Scenario: Edit after the ask changed
 - **WHEN** the person presses Edit on a message whose ask changed
@@ -74,6 +82,10 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 #### Scenario: Answered there while the machine was offline
 - **WHEN** a reply waits for a machine, and a person answered the ask on that machine before it is back
 - **THEN** the reply is not sent, and says that the ask was answered there
+
+#### Scenario: An ask that a long run followed
+- **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and nobody answered
+- **THEN** the card stays and takes an answer, and that answer goes out once
 
 #### Scenario: The link breaks in the middle of a send
 - **WHEN** the link breaks after the other T3 took the reply and before it said so
