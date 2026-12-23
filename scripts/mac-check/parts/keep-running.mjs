@@ -34,7 +34,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await terminal.run(`cd ${JSON.stringify(where)}`);
     return terminal;
   };
-  const said = ({ status, output }) => `${output.trim().split('\n').slice(1).join('\n').trim()}\nended with ${status}`;
+  const said = ({ status, output }) => `${output}\nended with ${status}`;
 
   // A copy an earlier part left running would answer in place of the service.
   const left = listener();
@@ -80,8 +80,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await report.point(about('A new window finds Node.js'), async () => {
       await source.prepare();
       terminal = await openWindow(`service-${index + 1}`);
-      const { output } = await terminal.run('command -v node; node --version');
-      return output.trim().split('\n').slice(1).join('\n');
+      return (await terminal.run('command -v node; node --version')).output;
     }, { needs: 'A built copy of Dusk' });
 
     await report.point(about('Install'), async () => {

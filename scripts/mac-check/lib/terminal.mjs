@@ -18,8 +18,8 @@ export function plain(text) {
     .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
     .replace(/\u001b[[(][0-9;?<>=]*[A-Za-z]/g, '')
     .replace(/\u001b[=>78]/g, '')
-    .replace(/[^\n]*\r(?!\n)/g, '')
-    .replace(/\r/g, '')
+    .replace(/\r+\n/g, '\n')
+    .replace(/[^\n]*\r/g, '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 }
 
@@ -43,6 +43,16 @@ export class Terminal {
     window.child.stdin.write(` precmd() { print -r -- "done $?" >> ${window.events}; }\r`);
     await window.#ended(1, 20_000);
     return window;
+  }
+
+  /** What a command printed: without the command itself, and without the prompt that follows. */
+  #shown(command, from) {
+    const lines = plain(this.screen.slice(from)).split('\n');
+    const typed = command.split('\n').at(-1);
+    const at = lines.findIndex((line) => line.trimEnd().endsWith(typed));
+    if (at !== -1) lines.splice(0, at + 1);
+    if (/ [%#] ?$/.test(lines.at(-1) ?? '')) lines.pop();
+    return lines.join('\n').trim();
   }
 
   #count() {
@@ -72,7 +82,7 @@ export class Terminal {
     this.#type(command);
     const status = await this.#ended(before + 1, timeoutMs);
     await sleep(150);
-    return { status, seconds: (Date.now() - started) / 1000, output: plain(this.screen.slice(from)) };
+    return { status, seconds: (Date.now() - started) / 1000, output: this.#shown(command, from) };
   }
 
   /** Types a command that keeps running, such as `pnpm start`, and waits until it shows `until`. */
@@ -83,12 +93,12 @@ export class Terminal {
     this.running = before + 1;
     this.#type(command);
     while (Date.now() < deadline) {
-      const output = plain(this.screen.slice(from));
+      const output = this.#shown(command, from);
       if (until.test(output)) return { ready: true, status: null, output };
       if (this.#count().length > before) return { ready: false, status: await this.#ended(before + 1, 1000), output };
       await sleep(100);
     }
-    return { ready: false, status: null, output: plain(this.screen.slice(from)) };
+    return { ready: false, status: null, output: this.#shown(command, from) };
   }
 
   /** Presses Ctrl+C and waits until the command that runs has ended. */

@@ -62,7 +62,8 @@ const run = async (taskId?: string) => (await post(manual, taskId ? { taskId } :
 beforeEach(async () => {
   // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
   // be pointed at. This test's folder is that home, so the command takes no extra flag.
-  directory = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-')), 'userdata');
+  // The real path, since macOS names its temp folder through a link and Dusk follows links.
+  directory = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-'))), 'userdata');
   fs.mkdirSync(directory);
   vi.stubEnv('T3CODE_HOME', path.dirname(directory));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));

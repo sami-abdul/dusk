@@ -9,7 +9,8 @@ import fs from 'node:fs';
 /** One machine per entry. Its parts run in this order, and a later one may find what an earlier one left. */
 const MACHINES = [
   { name: 'setup', mac: 'macos-26', parts: ['readme', 'keep-running'] },
-  { name: 'suite', mac: 'macos-15', parts: ['tests'] },
+  { name: 'suite', mac: 'macos-15', parts: ['tests', 'sign-ins'] },
+  { name: 't3', mac: 'macos-26', parts: ['t3'] },
 ];
 
 const [wanted = '', mac = ''] = process.argv.slice(2);

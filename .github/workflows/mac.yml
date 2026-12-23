@@ -17,8 +17,6 @@ on:
         description: The kind of Mac for all parts, such as macos-26-intel. Empty takes each part's own.
         type: string
         default: ''
-  push:
-    branches: [test/real-mac]
 
 permissions: {}
 

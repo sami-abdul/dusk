@@ -2,13 +2,15 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 
 export const title = 'Every test of the suite';
 
 export default async function run(report, { repo, out, temp }) {
   const pnpmHome = path.join(temp, 'pnpm');
-  const env = { ...process.env, PATH: `${path.join(pnpmHome, 'bin')}:${process.env.PATH}` };
+  // The Node.js a stranger gets today, not the one this machine came with.
+  const env = { ...process.env, PATH: `${path.join(pnpmHome, 'bin')}:/usr/local/bin:${process.env.PATH}` };
   const command = (name, args, options = {}) => {
     const { status, stdout, stderr } = spawnSync(name, args, { cwd: repo, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...options });
     const text = `${stdout ?? ''}${stderr ?? ''}`;
@@ -20,6 +22,7 @@ export default async function run(report, { repo, out, temp }) {
     check(status === 0, `ended with ${status}\n${text.trim().split('\n').slice(-40).join('\n')}`);
   };
 
+  await report.point('Node.js from the installer on its site', () => installNodeFromItsSite(temp));
   await report.point('pnpm and the packages', () => {
     passes('npm', ['install', '-g', '--prefix', pnpmHome, 'pnpm@10']);
     passes('pnpm', ['install', '--frozen-lockfile']);

@@ -31,7 +31,7 @@ export default async function run(report, { repo, out, home, temp }) {
     for (const command of block) {
       const { status, seconds, output } = await terminal.run(command, { timeoutMs: 10 * 60_000 });
       const wanted = expect[command];
-      const result = `$ ${command}\n${output.trim().split('\n').slice(1).slice(-12).join('\n')}\nended with ${status} after ${seconds.toFixed(1)} s`;
+      const result = `$ ${command}\n${output.split('\n').slice(-12).join('\n')}\nended with ${status} after ${seconds.toFixed(1)} s`;
       if (wanted === 'missing' ? status !== 127 : status !== 0) throw new Error(result);
       seen.push(`$ ${command.split('\n')[0]} (${seconds.toFixed(1)} s)`);
     }
@@ -40,7 +40,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('A new Terminal window opens', async () => {
     terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
-    return (await terminal.run('sw_vers -productVersion; which node; print -r -- $PATH')).output.trim();
+    return (await terminal.run('sw_vers -productVersion; which node; print -r -- $PATH')).output;
   });
   // pnpm is not there yet. The README checks for it and then says how to get it.
   await report.point('On a Mac, block 1: check the tools', () => step('On a Mac', 0, { 'pnpm --version': 'missing' }), { needs: 'A new Terminal window opens' });
@@ -53,21 +53,21 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('pnpm install', async () => {
     const [install] = text.commandsOf(build)[0];
     const { status, seconds, output } = await terminal.run(install, { timeoutMs: 10 * 60_000 });
-    check(status === 0, `ended with ${status}\n${output.trim().split('\n').slice(-30).join('\n')}`);
+    check(status === 0, `ended with ${status}\n${output.split('\n').slice(-30).join('\n')}`);
     const warnings = output.split('\n').filter((line) => /warn|ignored|approve|deprecated/i.test(line));
     return [`${seconds.toFixed(0)} s`, ...warnings].join('\n');
   }, { needs: ['On a Mac, block 2: get pnpm', 'On a Mac, block 3: unpack the archive'] });
   await report.point('pnpm build', async () => {
     const [, command] = text.commandsOf(build)[0];
     const { status, seconds, output } = await terminal.run(command, { timeoutMs: 10 * 60_000 });
-    check(status === 0, `ended with ${status}\n${output.trim().split('\n').slice(-30).join('\n')}`);
+    check(status === 0, `ended with ${status}\n${output.split('\n').slice(-30).join('\n')}`);
     return `${seconds.toFixed(0)} s`;
   }, { needs: 'pnpm install' });
   await report.point('pnpm start prints its address', async () => {
     const [, , command] = text.commandsOf(build)[0];
     const { ready, output } = await terminal.start(command, /http:\/\/127\.0\.0\.1:8470/, { timeoutMs: 60_000 });
-    check(ready, output.trim());
-    return output.trim().split('\n').slice(1).join('\n');
+    check(ready, output);
+    return output;
   }, { needs: 'pnpm build' });
   await report.point('Dusk answers on that address', async () => {
     const health = await (await fetch(`${BASE}/api/health`)).json();
@@ -83,7 +83,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const walk = async (kind, options) => {
     const browser = await browsers[kind].launch();
     try {
-      const { page, faults } = await openPage(browser, options);
+      const { page, faults, notes } = await openPage(browser, options);
       const shot = (name) => page.screenshot({ path: path.join(out, `${kind}-${name}.png`) });
       await page.goto(BASE, { waitUntil: 'domcontentloaded' });
       const seen = await walkSetup(page, { shot });
@@ -95,7 +95,7 @@ export default async function run(report, { repo, out, home, temp }) {
         ...Object.entries(words).map(([view, value]) => `=== ${view}\n${value}`),
         `=== faults the page met\n${faults.join('\n') || 'none'}`,
       ].join('\n\n'));
-      const route = seen.map((s) => `${s.step}. ${s.title}: "${s.button}"`).join('\n');
+      const route = [...seen.map((s) => `${s.step}. ${s.title}: "${s.button}"`), ...notes].join('\n');
       check(faults.length === 0, `${route}\nThe page met these faults:\n${[...new Set(faults)].join('\n')}`);
       return route;
     } finally {
@@ -116,7 +116,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check((await terminal.run('mv data data-first')).status === 0, 'data could not be moved');
     const [, , command] = text.commandsOf(build)[0];
     const { ready, output } = await terminal.start(command, /http:\/\/127\.0\.0\.1:8470/);
-    check(ready, output.trim());
+    check(ready, output);
   }, { needs: 'Ctrl+C in Terminal stops Dusk' });
   await report.point("Setup from start to end in Safari's engine", () => walk('safari'), {
     needs: ['Chrome and WebKit are there', 'A fresh data folder starts setup again'],

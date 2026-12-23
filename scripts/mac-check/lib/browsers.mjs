@@ -22,7 +22,11 @@ export function installBrowsers(temp) {
   };
 }
 
-/** A page that notes what a person would only see as "it does not work": errors, and requests that fail. */
+/**
+ * A page that notes what a person would only see as "it does not work": errors, and requests that fail.
+ * `notes` holds what is this machine's and not Dusk's: its graphics card is a virtual one, and WebKit
+ * loses it now and then.
+ */
 export async function openPage(browser, { width = 1440, height = 900, dark = false, phone = false } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -32,9 +36,13 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   });
   const page = await context.newPage();
   const faults = [];
+  const notes = [];
+  const where = () => new URL(page.url()).search || new URL(page.url()).pathname;
   page.on('pageerror', (err) => faults.push(`error on the page: ${err.message}`));
   page.on('console', (message) => {
-    if (message.type() === 'error') faults.push(`console: ${message.text()}`);
+    if (message.type() !== 'error') return;
+    if (/^WebGL: context lost/.test(message.text())) notes.push(`${message.text()} on ${where()}`);
+    else faults.push(`console: ${message.text()}`);
   });
   page.on('response', (response) => {
     if (response.status() >= 400) faults.push(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`);
@@ -44,7 +52,7 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
     // The live stream is cut when the page moves on, which is no fault.
     if (!/abort|cancel/i.test(reason)) faults.push(`no answer: ${request.method()} ${new URL(request.url()).pathname} ${reason}`);
   });
-  return { page, faults, close: () => context.close() };
+  return { page, faults, notes, close: () => context.close() };
 }
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
