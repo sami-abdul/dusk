@@ -166,6 +166,21 @@ describe('the arrow keys', () => {
   });
 });
 
+describe('a picked card', () => {
+  it('comes into view whole, and the page stays put for the pick it opened with and for a new list', async () => {
+    const { screen, box } = await cards([codex, full], codexPick);
+    const scroll = vi.fn();
+    // The harness has no page, so the card's element is handed over the way React would.
+    for (const id of [codex.providerInstanceId, 'full']) (card(screen, id).ref as (el: unknown) => void)({ focus() {}, parentElement: { scrollIntoView: () => scroll(id) } });
+    await act(async () => box.show([{ ...codex }, full]));
+    expect(scroll).not.toHaveBeenCalled();
+    await click(byAttr(screen.view(), 'data-plan-anyway', 'full'));
+    expect(scroll.mock.calls).toEqual([['full']]);
+    await act(async () => box.show([codex, { ...full }]));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Change model', () => {
   it('opens the model and its effort for the picked plan, and keeps a level the new model takes', async () => {
     const { screen, box } = await cards();

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Check } from 'lucide-react';
 import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingPlans } from '@dusk/shared';
 import { ProviderLogo } from '../ProviderLogo';
@@ -31,6 +31,8 @@ export function PlanCards({
   const [changing, setChanging] = useState<string | null>(null);
   const cards = useRef(new Map<string, HTMLButtonElement>());
   const order = useRef<string[]>([]);
+  /** The card the person picked here, until it is on screen as the picked one. */
+  const chosen = useRef<string | null>(null);
   const shown = heldOrder(order.current, plans.candidates);
   order.current = shown.map((plan) => plan.providerInstanceId);
 
@@ -42,8 +44,17 @@ export function PlanCards({
   const choose = (plan: MaintenanceModelCandidate) => {
     if (disabled || plan.providerInstanceId === picked) return;
     setChanging(null);
+    chosen.current = plan.providerInstanceId;
     onPick(cardPick(plan, plans.inUse));
   };
+
+  // A card grows by its note and its buttons as it is picked. One at the lower edge comes into view
+  // whole, so what the note says about a plan that cannot run is read before the button is pressed.
+  useEffect(() => {
+    if (!picked || chosen.current !== picked) return;
+    chosen.current = null;
+    cards.current.get(picked)?.parentElement?.scrollIntoView?.({ block: 'nearest' });
+  }, [picked]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;

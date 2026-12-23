@@ -229,10 +229,9 @@ describe('screen 3: import preview', () => {
     await click(byAttr(failed.screen.view(), 'data-onb-continue', true));
     expect(onContinue).toHaveBeenCalled();
 
-    const sample = scanResult({ source: 'synthetic', notes: ['T3 is not connected on this host, so this preview shows a sample.'] });
-    const synthetic = await mountImport({ status: 'ready', result: sample, error: null });
+    const synthetic = await mountImport({ status: 'ready', result: scanResult({ source: 'synthetic' }), error: null });
     expect(synthetic.screen.markup()).toContain('data-onb-sample');
-    expect(synthetic.screen.markup()).toContain('this preview shows a sample');
+    expect(synthetic.screen.markup()).toContain('Below is a sample of what it would find.');
   });
 });
 

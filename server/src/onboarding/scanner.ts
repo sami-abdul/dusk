@@ -502,7 +502,7 @@ export class OnboardingScanner {
         excluded: { ...excluded, total: excluded.subagents + excluded.settled + excluded.archived },
       },
       clusters,
-      notes: ['T3 is not connected on this host, so this preview shows a sample.'],
+      notes: [],
     };
   }
 
