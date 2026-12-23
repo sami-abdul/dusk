@@ -70,7 +70,7 @@ describe('what the WhatsApp panel says', () => {
     const words = (here: boolean) => stateWords({ state: 'schema_mismatch', selection: three }, here);
     expect(words(true)).toMatchObject({ command: 'sh scripts/update.sh', next: { text: 'Check now' } });
     expect(words(true).lines.at(-1)).toBe('To update Dusk, open a terminal in its folder and run this:');
-    expect(words(false).lines.at(-1)).toBe('To update Dusk, open a terminal in its folder on the Mac that runs Dusk and run this:');
+    expect(words(false).lines.at(-1)).toBe('To update Dusk, open a terminal in its folder on the Mac that runs it and run this:');
     expect(existsSync(new URL('../../../../../scripts/update.sh', import.meta.url))).toBe(true);
   });
 
@@ -132,8 +132,12 @@ describe('the steps to the permission', () => {
     expect(text(steps)).not.toMatch(/paste|Copy|browser/);
   });
 
+  it('ends a line between keys pressed together only after "Command ⌘"', () => {
+    expect(text(permissionSteps(terminal, true))).toContain('press **Command\u00a0⌘ Shift\u00a0⇧\u00a0G** together');
+  });
+
   it('says what is left after a restart that did not help, for the program macOS lists', () => {
-    expect(afterRestartWords(terminal)).toContain('Quit Terminal with **Command\u00a0⌘ Q**, open it again and run this in it:');
+    expect(afterRestartWords(terminal)).toContain('Quit Terminal with **Command\u00a0⌘\u00a0Q**, open it again and run this in it:');
     expect(afterRestartWords(node)).toContain('Select it there and press **−**. Then add it again.');
   });
 });

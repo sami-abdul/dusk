@@ -16,9 +16,9 @@ export function onDuskMac(hostname?: string, agent: string | undefined = globalT
   return onDuskComputer(hostname) && /Macintosh/.test(agent ?? '');
 }
 
-/** A key with its sign, which stay together where a line ends. */
-export const COMMAND = 'Command\u00a0⌘';
-const SHIFT = 'Shift\u00a0⇧';
+/** Keys to press together, each with its sign. A line ends between them only after "Command ⌘". */
+const keys = (text: string) => text.replaceAll(' ', '\u00a0').replace('⌘\u00a0Shift', '⌘ Shift');
+export const COPY_KEYS = keys('Command ⌘ C');
 
 const macWords = (here: boolean) => (here ? 'this Mac' : `the Mac that runs ${dusk}`);
 
@@ -102,7 +102,7 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
         lines: [
           `WhatsApp keeps its chats in a new way, so ${dusk} read nothing.`,
           ...kept,
-          `To update ${dusk}, open a terminal in its folder${here ? '' : ` on ${mac}`} and run this:`,
+          `To update ${dusk}, open a terminal in its folder${here ? '' : ' on the Mac that runs it'} and run this:`,
         ],
         command: 'sh scripts/update.sh',
         next: CHECK,
@@ -148,7 +148,7 @@ export interface StepWords {
  */
 export function permissionSteps(help: FullDiskAccessHelp, here: boolean): StepWords[] {
   const { name, kind, confirms, unlisted } = help;
-  const goTo = `press **${COMMAND} ${SHIFT} G** together`;
+  const goTo = `press **${keys('Command ⌘ Shift ⇧ G')}** together`;
   const later = kind === 'app' ? [`If macOS wants to quit ${name}, press **Later**. ${dusk} runs inside it.`] : [];
   const steps: (StepWords | null)[] = [
     here ? {
@@ -230,7 +230,7 @@ export function permissionSteps(help: FullDiskAccessHelp, here: boolean): StepWo
 /** For a permission that is on and does not count, also after Dusk started again. */
 export function afterRestartWords({ name, kind }: FullDiskAccessHelp): string {
   return kind === 'app'
-    ? `macOS counts the switch only after ${name} was closed. Quit ${name} with **${COMMAND} Q**, open it again and run this in it:`
+    ? `macOS counts the switch only after ${name} was closed. Quit ${name} with **${keys('Command ⌘ Q')}**, open it again and run this in it:`
     : `macOS may keep an older ${name} in the list. Select it there and press **−**. Then add it again.`;
 }
 
