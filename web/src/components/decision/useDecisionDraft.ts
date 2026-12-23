@@ -18,6 +18,7 @@ import {
   rowDefaultAction,
   rowRevision,
   selectSafeDefaults,
+  typedText,
   type AskChangedMark,
   type DecisionDraft,
   withNote,
@@ -41,8 +42,8 @@ function readStored(cardId: string, askMessageId: string | null, questionsHash: 
   }
 }
 
-/** What is typed for a card now, in whichever view of it. */
-export const keptNote = (cardId: string): string => readStored(cardId, null).note;
+/** What is typed for a card now, as one text, in whichever view of it. */
+export const keptText = (card: InboxCard): string => typedText(readStored(card.id, card.askMessageId ?? null), card.items);
 
 function writeStored(cardId: string, draft: DecisionDraft): void {
   writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : JSON.stringify(draft));

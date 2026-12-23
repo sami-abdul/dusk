@@ -393,9 +393,22 @@ describe('Connections', () => {
       await type(await linked(), 'Blue, pl');
       await unmountAll();
       expect(full()).toMatch(/<textarea[^>]*>Blue, pl</);
-      writeCardDraft(draftStorageKey(card.id), JSON.stringify({ askMessageId: card.askMessageId, rows: {}, reopened: [], note: 'Blue, please.' }));
+      const keep = (draft: object) => writeCardDraft(draftStorageKey(card.id), JSON.stringify({ askMessageId: card.askMessageId, rows: {}, reopened: [], note: '', ...draft }));
+      keep({ note: 'Blue, please.' });
       expect(full()).toMatch(/<textarea[^>]*>Blue, please.</);
       expect((await linked()).value).toBe('Blue, please.');
+      await unmountAll();
+      // The full card has a box for each question as well. Here all of it is in the one box, and it is one reply once it was edited.
+      card.items = ['Choose a colour', 'Choose a font'].map((ask) => ({ ask, defaultAction: 'wait', reversible: false, deadlinePkt: null }));
+      keep({ rows: { 0: { choice: 'default', text: 'Red' }, 1: { choice: 'override', text: 'A plain' } }, note: 'Thank you' });
+      expect(full()).toContain('>A plain</textarea>');
+      const box = await linked();
+      expect(box.value).toBe('2. A plain\nThank you');
+      await type(box, '2. A plain one\nThank you');
+      await unmountAll();
+      expect((await linked()).value).toBe('2. A plain one\nThank you');
+      expect(full()).toMatch(/<textarea[^>]*>2. A plain one\nThank you</);
+      expect(full()).not.toContain('>A plain</textarea>');
     });
 
     it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
