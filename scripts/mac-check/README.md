@@ -14,7 +14,7 @@ pnpm check:mac --mac macos-26       # Apple silicon. The wait for one can be lon
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the
 repository, and your commits pushed. The command waits, prints each point that failed with what was
 seen, and names the folder with the logs and pictures. GitHub's page of the run lists every point. The
-commit gets the status `dusk/mac`.
+commit gets the status `dusk/mac`, or `dusk/mac (tests)` after a run of only that part.
 
 It also starts by itself when a change to what sets Dusk up on a Mac reaches `main`.
 
@@ -29,10 +29,10 @@ It also starts by itself when a change to what sets Dusk up on a Mac reaches `ma
 
 Each part is one file in `parts/`. It is a list of points: a title, what to do, and what must be true. A
 point that fails stops no other, and one that needs a failed one is "not reached". To add one, write
-another `report.point(...)`.
+another `report.point(...)`. A part that was cut off counts as failed.
 
-The parts share machines as `plan.mjs` says, since an account gets five Macs at once. When no Mac comes
-for 13 minutes the run is cancelled, and `pnpm check:mac` starts those parts again.
+The parts share machines as `lib/machines.mjs` says, since an account gets five Macs at once. When no
+Mac comes for 13 minutes the run is cancelled, and `pnpm check:mac` starts those parts again.
 
 ## Everything is public
 

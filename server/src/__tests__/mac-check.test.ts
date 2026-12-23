@@ -11,7 +11,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const folder = path.join(root, 'scripts', 'mac-check');
 const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${file}`, import.meta.url).href);
 const { commands, readme } = await load('readme.mjs');
-const { readResults } = await load('results.mjs');
+const { PARTS } = await load('machines.mjs');
+const { readResults, statusName } = await load('results.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
 describe('the README the Mac check types', () => {
@@ -35,16 +36,51 @@ describe('the README the Mac check types', () => {
 });
 
 describe('the answer of the Mac check', () => {
-  it('counts a part that left nothing as failed, and names every failed point', () => {
+  const ok = { title: 'pnpm install', state: 'ok', saw: '' };
+  /** The answer when each file holds what a Mac left: `{ '1/readme': { … } }`. */
+  const answer = (left: Record<string, unknown>, expected: string[]) => {
     const results = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
-    fs.mkdirSync(path.join(results, 'readme'));
-    const points = [{ title: 'pnpm build', state: 'failed', saw: 'no' }, { title: 'pnpm start', state: 'not reached', saw: '' }];
-    fs.writeFileSync(path.join(results, 'readme', 'result.json'), JSON.stringify({ part: 'The README', points }));
-    expect(readResults(results, ['readme', 'tests'])).toMatchObject({
-      line: '2 of 3 points failed: readme, tests',
-      failed: [{ part: 'readme', title: 'pnpm build' }, { part: 'tests', title: 'it left no result' }],
-    });
+    for (const [part, result] of Object.entries(left)) {
+      fs.mkdirSync(path.join(results, part), { recursive: true });
+      fs.writeFileSync(path.join(results, part, 'result.json'), typeof result === 'string' ? result : JSON.stringify(result));
+    }
+    const { line, failed, unfinished } = readResults(results, expected);
     fs.rmSync(results, { recursive: true });
+    return { line, unfinished, failed: failed.map((point: { part: string; title: string }) => `${point.part}: ${point.title}`) };
+  };
+
+  it('counts a part that left nothing as failed, and names every failed point', () => {
+    const points = [{ title: 'pnpm build', state: 'failed', saw: 'no' }, { title: 'pnpm start', state: 'not reached', saw: '' }];
+    expect(answer({ readme: { finished: true, points } }, ['readme', 'tests'])).toEqual({
+      line: '2 of 3 points failed: readme, tests',
+      failed: ['readme: pnpm build', 'tests: it left no result'],
+      unfinished: ['tests'],
+    });
+  });
+
+  it('counts a part that was cut off as failed, also when every point so far was ok', () => {
+    expect(answer({ readme: { points: [ok] } }, ['readme'])).toEqual({
+      line: '1 of 2 points failed: readme',
+      failed: ['readme: it broke off after 1 points'],
+      unfinished: ['readme'],
+    });
+    expect(answer({ readme: '{"finished": true, "poi' }, ['readme'])).toMatchObject({ failed: ['readme: it left no result'] });
+  });
+
+  it('says how many points could not be tried', () => {
+    const points = [ok, { title: 'Install with nvm', state: 'skipped', saw: '' }];
+    expect(answer({ readme: { finished: true, points } }, ['readme'])).toMatchObject({ line: '1 points are ok, 1 could not be tried: readme', failed: [] });
+    expect(answer({ readme: { finished: true, points: [ok] } }, ['readme'])).toMatchObject({ line: 'All 1 points are ok: readme', failed: [] });
+  });
+
+  it('takes the later round of a part that ran twice', () => {
+    const left = { '1/readme': { points: [ok] }, '2/readme': { finished: true, points: [ok, ok] }, '1/tests': { finished: true, points: [ok] } };
+    expect(answer(left, ['readme', 'tests'])).toEqual({ line: 'All 3 points are ok: readme, tests', failed: [], unfinished: [] });
+  });
+
+  it('speaks for the commit as a whole only after every part', () => {
+    expect(statusName(PARTS)).toBe('dusk/mac');
+    expect(statusName(['tests'])).toBe('dusk/mac (tests)');
   });
 });
 

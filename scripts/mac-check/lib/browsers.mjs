@@ -24,7 +24,7 @@ export function installBrowsers(temp) {
 
 /**
  * A page that notes what a person would only see as "it does not work": errors, and requests that fail.
- * `notes` holds what is this machine's and not Dusk's: its graphics card is a virtual one, and WebKit
+ * `notes` holds what is this machine's fault and not the page's: its graphics card is a virtual one, and WebKit
  * loses it now and then.
  */
 export async function openPage(browser, { width = 1440, height = 900, dark = false, phone = false } = {}) {

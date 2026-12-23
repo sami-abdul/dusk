@@ -1,20 +1,49 @@
-/** Reads what the parts left behind. A part without a result counts as failed: silence is not success. */
+/** What the parts left behind, and the one line about it on the commit. */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PARTS } from './machines.mjs';
 
+/**
+ * Reads the results in a folder. Silence is not success: a part without a result, or one that was cut
+ * off halfway, counts as failed. Of two results of a part, the later round's counts.
+ */
 export function readResults(folder, expected = []) {
-  const results = new Map(expected.map((name) => [name, null]));
-  for (const entry of fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }) : []) {
-    if (path.basename(entry) !== 'result.json') continue;
-    results.set(path.basename(path.dirname(entry)), JSON.parse(fs.readFileSync(path.join(folder, entry), 'utf8')));
+  const results = new Map(expected.map((name) => [name, { finished: false, points: [] }]));
+  const files = fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }) : [];
+  for (const file of files.filter((name) => path.basename(name) === 'result.json').sort()) {
+    try {
+      results.set(path.basename(path.dirname(file)), JSON.parse(fs.readFileSync(path.join(folder, file), 'utf8')));
+    } catch {
+      // Cut off while it was written, so what is known without it stands.
+    }
   }
   const failed = [];
-  let total = 0;
-  for (const [name, result] of results) {
-    total += result?.points.length ?? 1;
-    if (!result) failed.push({ part: name, title: 'it left no result', saw: 'GitHub had no free Mac for it, or it broke off. The run says which.' });
-    for (const point of result?.points ?? []) if (point.state === 'failed') failed.push({ part: name, ...point });
+  const unfinished = [];
+  for (const [part, { finished, points }] of results) {
+    for (const point of points) if (point.state === 'failed') failed.push({ part, ...point });
+    if (finished) continue;
+    unfinished.push(part);
+    failed.push({ part, title: points.length > 0 ? `it broke off after ${points.length} points` : 'it left no result', saw: 'GitHub had no free Mac for it, or it was stopped. The page of the run says which.' });
   }
-  const line = `${failed.length === 0 ? `All ${total} points are ok` : `${failed.length} of ${total} points failed`}: ${[...results.keys()].join(', ')}`;
-  return { results, failed, total, line };
+  const points = [...results.values()].flatMap((result) => result.points);
+  const ok = points.filter((point) => point.state === 'ok').length;
+  const untried = points.filter((point) => point.state === 'skipped' || point.state === 'not reached').length;
+  const line = failed.length > 0 ? `${failed.length} of ${points.length + unfinished.length} points failed`
+    : untried > 0 ? `${ok} points are ok, ${untried} could not be tried` : `All ${ok} points are ok`;
+  return { results, failed, unfinished, line: `${line}: ${[...results.keys()].join(', ')}` };
+}
+
+/** The status a run of these parts has. Only a run of every part speaks for the commit as a whole. */
+export function statusName(parts) {
+  return PARTS.every((part) => parts.includes(part)) ? 'dusk/mac' : `dusk/mac (${parts.join(', ')})`;
+}
+
+/** Puts the outcome on the commit. */
+export function publish({ repository, commit, url }, { results, failed, line }) {
+  execFileSync('gh', [
+    'api', `repos/${repository}/statuses/${commit}`, '--silent',
+    '-f', `state=${failed.length === 0 ? 'success' : 'failure'}`, '-f', `context=${statusName([...results.keys()])}`,
+    '-f', `description=${line.slice(0, 140)}`, '-f', `target_url=${url}`,
+  ], { stdio: 'inherit' });
 }

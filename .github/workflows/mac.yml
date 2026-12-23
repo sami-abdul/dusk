@@ -1,9 +1,9 @@
 # Checks Dusk on a real, clean Mac of GitHub's: what it does is in scripts/mac-check/. The machines,
 # the logs and the results are public, so nothing here uses a secret, an account or a real name.
 #
-# The answer is the commit status `dusk/mac` and the page of the run. GitHub mails the owner whenever
-# a run fails, so a run ends as successful unless the repository variable FAILED_TESTS_FAIL_THE_RUN is
-# `true`, as in tests.yml.
+# The answer is the commit status `dusk/mac` and the page of the run. A run of only some parts has a
+# status of its own, such as `dusk/mac (tests)`. GitHub mails the owner whenever a run fails, so a run
+# ends as successful unless the repository variable FAILED_TESTS_FAIL_THE_RUN is `true`, as in tests.yml.
 #
 # It starts by hand, with `pnpm check:mac` on any branch, and when a change to what sets Dusk up on a
 # Mac reaches main.
@@ -33,9 +33,10 @@ on:
 
 permissions: {}
 
+# One run at a time for main. A run that has begun is let finish, so its commit gets its answer.
 concurrency:
   group: mac-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -107,6 +108,8 @@ jobs:
           name: mac-${{ matrix.machine.name }}
           path: ${{ runner.temp }}/mac-check
           retention-days: 14
+          # When someone runs a job again, its new result takes the place of the old one.
+          overwrite: true
 
   outcome:
     needs: [plan, mac]
@@ -132,5 +135,4 @@ jobs:
         env:
           PARTS: ${{ needs.plan.outputs.parts }}
           GH_TOKEN: ${{ github.token }}
-          STATUS_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

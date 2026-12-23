@@ -1,11 +1,14 @@
-/** Dusk itself on this Mac: a built copy, whether it answers, and which process is it. */
+/** The product itself on this Mac: a built copy, whether it answers, and which process is it. */
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { APP } from '../../lib/product.mjs';
 import { sleep } from './terminal.mjs';
 
 export const PORT = 8470;
 export const BASE = `http://127.0.0.1:${PORT}`;
+/** The address as the start command prints it. */
+export const ADDRESS = /http:\/\/127\.0\.0\.1:8470/;
 
 export async function answers(base = BASE) {
   try {
@@ -15,7 +18,7 @@ export async function answers(base = BASE) {
   }
 }
 
-/** Waits until Dusk answers, or does not. Returns the seconds it took, or null when the time is up. */
+/** Waits until it answers, or does not. Returns the seconds it took, or null when the time is up. */
 export async function waitFor(wanted, { seconds = 30, base = BASE } = {}) {
   const started = Date.now();
   while (Date.now() - started < seconds * 1000) {
@@ -25,7 +28,7 @@ export async function waitFor(wanted, { seconds = 30, base = BASE } = {}) {
   return null;
 }
 
-/** The process that listens on Dusk's port, or null. */
+/** The process that listens on its port, or null. */
 export function listener(port = PORT) {
   const { stdout } = spawnSync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' });
   const pid = Number(stdout.trim().split('\n')[0]);
@@ -42,7 +45,7 @@ export function pnpmFor(temp) {
 }
 
 /** Unpacks the code as an archive into a new folder and builds it there. An existing build is kept. */
-export function buildDusk({ repo, folder, temp }) {
+export function buildApp({ repo, folder, temp }) {
   if (fs.existsSync(path.join(folder, 'server', 'dist', 'start.js'))) return folder;
   fs.mkdirSync(folder, { recursive: true });
   const archive = path.join(temp, 'dusk.tar.gz');
@@ -69,7 +72,7 @@ export function job(name = SERVICE) {
   return { state: read('state'), pid: Number(read('pid')) || null, program: read('program'), path: read('path'), runs: read('runs'), lastExit: read('last exit code') };
 }
 
-/** Asks Dusk's API, and says what it answered when that is not what was wanted. */
+/** Asks its API, and says what it answered when that is not what was wanted. */
 export async function api(route, { method = 'GET', body, seconds = 30, base = BASE } = {}) {
   const response = await fetch(`${base}${route}`, {
     method,
@@ -77,6 +80,6 @@ export async function api(route, { method = 'GET', body, seconds = 30, base = BA
     ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`Dusk answered ${response.status} to ${method} ${route}: ${text.slice(0, 400)}`);
+  if (!response.ok) throw new Error(`${APP} answered ${response.status} to ${method} ${route}: ${text.slice(0, 400)}`);
   return text ? JSON.parse(text) : null;
 }
