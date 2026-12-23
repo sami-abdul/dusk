@@ -36,6 +36,7 @@ interface Answer {
   summary: string;
   waitingOnYou: ReturnType<typeof point>[];
   waitingOnThem: ReturnType<typeof point>[];
+  needNothing: string[];
 }
 /** A point of an answer: what it says, the numbers of its messages, and the found points it stands for. */
 const point = (text: string, messages: number[], covers: string[] = []) => ({ text, messages, covers });
@@ -109,7 +110,7 @@ function plan(answer: (sent: Sent, question: string) => Partial<Answer> | string
     asked.push(sent);
     const answered = answer(sent, question);
     if (answered instanceof Error) return { ok: false, error: answered.message, sent: true };
-    const parsed = validator.safeParse(typeof answered === 'string' ? answered : { summary: 'Dana waits for the price list.', waitingOnYou: [], waitingOnThem: [], ...answered });
+    const parsed = validator.safeParse(typeof answered === 'string' ? answered : { summary: 'Dana waits for the price list.', waitingOnYou: [], waitingOnThem: [], needNothing: [], ...answered });
     return parsed.success ? { ok: true, data: parsed.data } : { ok: false, error: 'The model returned an invalid structured response.', sent: true, unusable: true };
   });
   return asked;
@@ -463,6 +464,32 @@ describe('what comes back', () => {
     expect(onYou(item)).toEqual(['Send both menus', 'Who books the hall?']);
   });
 
+  it('drops a line that needs nothing, and never a question', async () => {
+    agree();
+    const item = chat('Launch crew', ['@Ida Holm: Who brings the projector?', '@Ida Holm: And I will do the flowers.', '@Max Vogel: When do the doors open?'], { conversationKey: 'whatsapp-mac:4917-1@g.us' });
+    expect(onYou(item)).toEqual(['Ida Holm: Who brings the projector?', 'Ida Holm: And I will do the flowers.', 'Max Vogel: When do the doors open?']);
+    plan(() => ({ waitingOnYou: [point('Tell Ida who brings the projector', [1], ['f1'])], needNothing: ['f2', 'f3'] }));
+    await summarize();
+    expect(onYou(item)).toEqual(['Tell Ida who brings the projector', 'Max Vogel: When do the doors open?']);
+    expect(about(item).status.line).toBe('2 things in this chat wait for you.');
+  });
+
+  it('leaves a question on its side, and never an empty side for the one who has the next move', async () => {
+    agree();
+    const item = chat('Dana Reyes', ['Thanks for the logo.', 'Can you send me the list?', 'I will send you the floor plan tomorrow.']);
+    const promise = point('Send the floor plan', [3], ['f3']);
+    plan(() => ({ waitingOnThem: [promise, point('Say which list', [2], ['f2'])], needNothing: ['f1'] }));
+    await summarize();
+    expect(onYou(item)).toEqual(['Can you send me the list?']);
+    expect(about(item).summary!.waitingOnThem.map(({ text }) => text)).toEqual(['Send the floor plan', 'Say which list']);
+
+    const other = chat('Ida Holm', ['Thanks for the logo.', 'We look at it.', 'I will send you the floor plan tomorrow.']);
+    plan(() => ({ waitingOnThem: [promise], needNothing: ['f1', 'f2'] }));
+    await summarize();
+    expect(onYou(other)).toEqual(['Thanks for the logo.', 'We look at it.', 'I will send you the floor plan tomorrow.']);
+    expect(about(other).status.line).toBe('3 things wait for you.');
+  });
+
   it('takes no point that says it stands for everything', async () => {
     agree();
     const questions = ['Can you send the menu?', 'Who books the hall?', 'When does it start?', 'What about the band?', 'Is there parking?'];
@@ -602,7 +629,7 @@ describe('in the running app', () => {
       const { settings } = await send('PATCH', '/api/automation/settings', { provider: 'claude_work', model: 'm', profile: 'A' });
       expect(settings).toMatchObject({ provider: 'claude_work', tasks: expect.arrayContaining([expect.objectContaining({ id: 'summarize_comms', enabled: true })]) });
 
-      fs.writeFileSync(path.join(root, 'answer.json'), JSON.stringify({ summary: 'Dana needs the price list.', waitingOnYou: [point('Send the price list', [3], ['f1'])], waitingOnThem: [] }));
+      fs.writeFileSync(path.join(root, 'answer.json'), JSON.stringify({ summary: 'Dana needs the price list.', waitingOnYou: [point('Send the price list', [3], ['f1'])], waitingOnThem: [], needNothing: [] }));
       await send('POST', '/api/automation/run', { taskId: 'summarize_comms' });
       expect((await panel()).summary).toMatchObject({ text: 'Dana needs the price list.', waitingOnYou: [{ text: 'Send the price list' }], madeBy: expect.stringMatching(/\S/) });
       expect(asked()).toContain('Can you send it by Friday?');

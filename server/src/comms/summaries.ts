@@ -90,7 +90,7 @@ const INSTRUCTION = `You help someone answer their messages. "by" says who wrote
 Write short, plain English, whatever language the messages are in, and no formatting.
 "summary": one or two sentences on what this is about and where it stands now.
 "waitingOnYou": what the reader still has to answer, send or do. "waitingOnThem": what the other side still has to answer, send or do. Questions, requests and promises count. What a later message settled does not. List at most three each, the most urgent first. "text" is a few words that begin with a verb, such as "Send the price list". "messages" holds the numbers of the messages it comes from. In a group, say who asked.
-"found" lists questions and requests that a simple search found, each with an ID and the number of its message. "covers" holds the IDs of those that a point says in its own words, with the reminders of the same thing, at most four. The reader sees each one that no point covers as well, so never name one that is about something else.
+"found" lists what a simple search took for open, each with an ID and the number of its message. "covers" holds the IDs of those that a point says in its own words, with the reminders of the same thing, at most four. "needNothing" holds the IDs of those that ask for nothing and leave nothing to do, such as "See you there". The reader sees all others as well, so never name one that is about something else.
 Say only what the messages say. When a message names a day, such as "by Friday", add its date, such as "by Friday 18 December", counted from the day of that message. Words in square brackets stand for a photo, a file, a voice note or a link that you cannot see. A text that ends in … was cut.`;
 
 const DAY_WORDS = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -108,12 +108,12 @@ const spelled = (text: string) => text.toLowerCase().replace(/[^\p{L}\d@/:]/gu, 
 
 const pointsSchema = z.array(z.object({ text: z.string(), messages: z.array(z.number()), covers: z.array(z.string()) }).strict());
 const jsonPoints = arrayOf(objectSchema({ text: stringSchema, messages: arrayOf({ type: 'integer' }), covers: arrayOf(stringSchema) }));
-type Answer = { summary: string; waitingOnYou: z.infer<typeof pointsSchema>; waitingOnThem: z.infer<typeof pointsSchema> };
+type Answer = { summary: string; needNothing: string[] } & Record<Side, z.infer<typeof pointsSchema>>;
 
 const oneLine = (text: string, max: number) => clipLine(text.replace(/\s*—\s*/g, ', '), max);
 
 /** The question to a plan about one person's messages, and what its answer has to look like. `open` is what Dusk found itself. */
-function questionAbout({ chats, isGroup, state }: Covered, team: string[], open: readonly FoundPoint[]) {
+function questionAbout({ chats, isGroup, state }: Covered, team: string[], open: Record<Side, readonly FoundPoint[]>) {
   const isSomeoneElse = teamOrMachine(isGroup ? [] : teamBesides(team, chats.map(({ item }) => item.contact)));
   const isOurs = ({ sender, external }: CommsMessage) => external === false || isSomeoneElse(sender);
   const numbered: { itemId: string; message: CommsMessage; by: Writer }[] = [];
@@ -143,9 +143,13 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
 
   const numberOf = new Map(numbered.map(({ itemId, message }, index) => [messageKey(itemId, message.id), index + 1]));
   // What was found in another message, such as your question in a mail, does not go out and stays listed.
-  const offered = open.filter(({ sources }) => sources.every((key) => numberOf.has(key)));
+  const offered = (['waitingOnYou', 'waitingOnThem'] as const).flatMap((side) =>
+    open[side].filter(({ sources }) => sources.every((key) => numberOf.has(key))).map((point) => ({ ...point, side })));
   const found = offered.map(({ itemId, messageId, whole }, index) =>
     ({ id: `f${index + 1}`, message: numberOf.get(messageKey(itemId, messageId ?? '')), text: clipAsk(sendable(whole), POINT_CHARS) }));
+  /** The found points that an answer names and may take off the list. */
+  const named = (ids: string[], mayTake: (point: typeof offered[number]) => boolean) =>
+    offered.filter((point, at) => ids.includes(found[at].id) && mayTake(point)).map(({ id }) => id);
 
   const toPoints = (side: Side, answer: Answer) => answer[side].flatMap(({ text, messages, covers }, index) => {
     const from = numbered.filter((_, at) => messages.includes(at + 1));
@@ -155,13 +159,14 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
     // It is as old as the first message that asked for it, or that promised it.
     const { itemId, message } = from.find(({ by }) => (by === 'you') === (side === 'waitingOnThem')) ?? from[0];
     const point: CommsOpenPoint = { id: [state.slice(0, 12), side, index].join('/'), text: words, at: message.sentAt ?? null, itemId, messageId: message.id || null };
-    return [{ point, covers: covers.length > COVERS ? [] : offered.filter((_, at) => covers.includes(found[at].id)).map(({ id }) => id) }];
+    // A question stays on its side. "I will send it" may turn out to be theirs to do.
+    return [{ point, covers: covers.length > COVERS ? [] : named(covers, (one) => !one.asks || one.side === side) }];
   }).slice(0, POINTS);
 
   return {
     prompt: prompt(INSTRUCTION, { group: isGroup, conversations, found }),
-    schema: objectSchema({ summary: stringSchema, waitingOnYou: jsonPoints, waitingOnThem: jsonPoints }),
-    validator: z.object({ summary: z.string().trim().min(1), waitingOnYou: pointsSchema, waitingOnThem: pointsSchema }).strict()
+    schema: objectSchema({ summary: stringSchema, waitingOnYou: jsonPoints, waitingOnThem: jsonPoints, needNothing: arrayOf(stringSchema) }),
+    validator: z.object({ summary: z.string().trim().min(1), waitingOnYou: pointsSchema, waitingOnThem: pointsSchema, needNothing: z.array(z.string()) }).strict()
       .refine(({ summary, waitingOnYou, waitingOnThem }) => ![summary, ...[...waitingOnYou, ...waitingOnThem].map(({ text }) => text)].some(isMadeUp)),
     toSummary(answer: Answer, madeBy: string, now: number): KeptSummary {
       const [onYou, onThem] = [toPoints('waitingOnYou', answer), toPoints('waitingOnThem', answer)];
@@ -172,15 +177,15 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
         madeAt: new Date(now).toISOString(),
         madeBy,
         upToMessageId: chats.at(-1)!.messages.at(-1)!.id,
-        covers: [...onYou, ...onThem].flatMap(({ covers }) => covers),
+        dealtWith: [...[...onYou, ...onThem].flatMap(({ covers }) => covers), ...named(answer.needNothing, ({ asks }) => !asks)],
       };
     },
   };
 }
 
-/** A summary with the IDs of the found points that its own stand for. */
+/** A summary with the IDs of the found points that need no line of their own beside it. */
 export interface KeptSummary extends CommsSummary {
-  covers: string[];
+  dealtWith: string[];
 }
 
 /** The summaries, one for each state, kept in Dusk's own database. A removed conversation takes its summary along. */
@@ -295,8 +300,7 @@ export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit,
     };
     const details = asBefore();
     if (!details) continue;
-    const { waitingOnYou, waitingOnThem } = openWith(details, comms);
-    const { prompt: question, schema, validator, toSummary } = questionAbout(covered, people.teamOf(person.workspace), [...waitingOnYou, ...waitingOnThem]);
+    const { prompt: question, schema, validator, toSummary } = questionAbout(covered, people.teamOf(person.workspace), openWith(details, comms));
     calls++;
     const result = await ask(question, schema, validator, () => permit() ?? (asBefore() ? null : 'These messages changed.'));
     if (result.ok || result.sent) summaries.countCall(Date.now());

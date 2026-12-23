@@ -27,8 +27,17 @@ export const messageKey = (itemId: string, messageId: string) => `${itemId}/${me
 
 export type Side = 'waitingOnYou' | 'waitingOnThem';
 type Said = { message: CommsMessage; asks: string[] };
-/** An open point with the sender's name apart, so the status line can quote it, its text before it was cut, and the messages it was read from. */
-export type FoundPoint = CommsOpenPoint & { sender: string | null; whole: string; sources: string[] };
+/** An open point that Dusk found itself. */
+export interface FoundPoint extends CommsOpenPoint {
+  /** Its name stands apart, so the status line can quote the point. */
+  sender: string | null;
+  /** The text before it was cut. */
+  whole: string;
+  /** Whether it holds a question or a request, and not only something they said. */
+  asks: boolean;
+  /** The messages it was read from. */
+  sources: string[];
+}
 
 const ms = (at: string | null | undefined) => Date.parse(at ?? '') || 0;
 const oldestFirst = (a: { at: string | null }, b: { at: string | null }) => ms(a.at) - ms(b.at);
@@ -55,17 +64,17 @@ export function clipAsk(text: string, max: number): string {
 /** What one conversation leaves open, one point for each thing. */
 function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage) => string | null): FoundPoint[] {
   const points: FoundPoint[] = [];
-  const add = (from: CommsMessage, text: string, part = 0, all = [from]) => points.push({
+  const add = (from: CommsMessage, text: string, { part = 0, all = [from], asks = true } = {}) => points.push({
     id: [itemId, from.id, part].join('/'), text: clipAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null,
-    sender: senderOf(from), whole: text, sources: all.map(({ id }) => messageKey(itemId, id)),
+    sender: senderOf(from), whole: text, asks, sources: all.map(({ id }) => messageKey(itemId, id)),
   });
   let lead: CommsMessage[] = [];
-  const close = () => {
+  const close = (asks = false) => {
     if (lead.length > 0) {
       const whole = inOneLine(lead.map(({ text }) => text));
       // After a long story only the question fits.
       const asking = Array.from(whole).length > POINT_CHARS ? lead.find(({ text }) => askingParts(text).length > 0) : undefined;
-      add(asking ?? lead[0], asking?.text ?? whole, 0, lead);
+      add(asking ?? lead[0], asking?.text ?? whole, { all: lead, asks });
     }
     lead = [];
   };
@@ -77,12 +86,12 @@ function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage
     if (asks.length > 1 || (asks.length === 1 && asks[0] !== message.text && askingParts(message.text).some((part) => part !== asks[0]))) {
       // Two questions are two points, and one that was answered already is none.
       close();
-      asks.forEach((ask, part) => add(message, ask, part));
+      asks.forEach((ask, part) => add(message, ask, { part }));
       continue;
     }
     // "Can you look at it?" says little without the rest.
     lead.push({ ...message, text: withoutSmallTalk(message.text) || message.text });
-    if (asks.length > 0) close();
+    if (asks.length > 0) close(true);
   }
   close();
   return points;
@@ -93,11 +102,13 @@ const shown = ({ id, text, at, itemId, messageId, sender }: FoundPoint): CommsOp
 
 /**
  * The summary with its lists made whole. What a plan leaves out is still open, so every point that was
- * found and that none of its own stands for comes after them.
+ * found comes after its own ones, but for those it has dealt with. It is still your turn, so your side
+ * is never empty when something was found there.
  */
-function withFound({ covers, ...summary }: KeptSummary, found: Record<Side, FoundPoint[]>): CommsSummary {
-  const both = (side: Side) => [...summary[side], ...found[side].filter(({ id }) => !covers.includes(id)).map(shown)];
-  return { ...summary, waitingOnYou: both('waitingOnYou'), waitingOnThem: both('waitingOnThem') };
+function withFound({ dealtWith, ...summary }: KeptSummary, found: Record<Side, FoundPoint[]>): CommsSummary {
+  const both = (side: Side) => [...summary[side], ...found[side].filter(({ id }) => !dealtWith.includes(id)).map(shown)];
+  const onYou = both('waitingOnYou');
+  return { ...summary, waitingOnYou: onYou.length > 0 ? onYou : found.waitingOnYou.map(shown), waitingOnThem: both('waitingOnThem') };
 }
 
 const quoted = (text: string) => `“${clipAsk(text, QUOTE_CHARS)}”`;
