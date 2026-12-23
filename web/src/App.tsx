@@ -1,5 +1,4 @@
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -80,6 +79,7 @@ import {
   isSnapshotStale,
 } from '@/lib/badges';
 import { areAllContextsHidden } from '@/lib/contexts-api';
+import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
@@ -87,34 +87,34 @@ import { restartUnderWay } from '@/lib/restart-api';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
-// Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
-const WorkstreamsView = lazy(() =>
+// Secondary views and dialogs load after the Inbox, which keeps its own bundle light
+const WorkstreamsView = lazyPart(() =>
   import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }))
 );
-const CommsView = lazy(() =>
+const CommsView = lazyPart(() =>
   import('@/components/CommsView').then((m) => ({ default: m.CommsView }))
 );
-const HealthView = lazy(() =>
+const HealthView = lazyPart(() =>
   import('@/components/HealthView').then((m) => ({ default: m.HealthView }))
 );
-const AutomationSettingsView = lazy(() =>
+const AutomationSettingsView = lazyPart(() =>
   import('@/components/AutomationSettingsView').then((m) => ({ default: m.AutomationSettingsView }))
 );
-const CommandPalette = lazy(() =>
+const CommandPalette = lazyPart(() =>
   import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
 );
-const ActivityDrawer = lazy(() =>
+const ActivityDrawer = lazyPart(() =>
   import('@/components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }))
 );
-const NewWorkstreamModal = lazy(() =>
+const NewWorkstreamModal = lazyPart(() =>
   import('@/components/NewWorkstreamModal').then((m) => ({ default: m.NewWorkstreamModal }))
 );
-const ShortcutsModal = lazy(() =>
+const ShortcutsModal = lazyPart(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
 );
 const NO_HEALTH: DashboardSnapshot['health'] = [];
 
-const OnboardingFlow = lazy(() =>
+const OnboardingFlow = lazyPart(() =>
   import('@/components/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
 );
 
@@ -125,6 +125,8 @@ const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
   cobalt: 'bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand)]/20',
 };
 
+/** The Inbox comes first. Then the rest loads, so every screen still opens when Dusk stops later. */
+const LOAD_AHEAD_MS = 2_000;
 const THEME_KEY = 'command-inbox-theme-v2';
 const THEME_COLOR = { light: BRAND.theme.light.canvas, dark: BRAND.theme.dark.canvas } as const;
 
@@ -367,6 +369,12 @@ export function App() {
     };
   }, [authRequired]);
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
+  const loaded = Boolean(snapshot);
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = setTimeout(() => void loadAhead(), LOAD_AHEAD_MS);
+    return () => clearTimeout(timer);
+  }, [loaded]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);

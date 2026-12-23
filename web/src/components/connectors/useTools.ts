@@ -4,6 +4,7 @@ import {
   type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest, type ConnectResponse,
   type OAuthStartResponse, type ToolState,
 } from '@dusk/shared';
+import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
 import type { ConnectValues } from './ConnectPanel';
 
@@ -76,9 +77,8 @@ export interface Tools {
   type: (id: string, values: ConnectValues) => void;
 }
 
-/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+/** Why a call failed, as a sentence. */
 function words(err: unknown): string {
-  if (err instanceof TypeError) return `${BRAND.name} did not answer. Check that it is running.`;
   const message = err instanceof Error ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
   return message || 'Something went wrong. Try again.';
@@ -199,6 +199,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     clearTimeout(wait);
     show();
   }, [api, latest, look, take]);
+
+  useAgainWhenBack(Boolean(loadError ?? scanError), () => void (scanError ? look(false) : setup ? refresh() : start()));
 
   useEffect(() => {
     alive.current = true;

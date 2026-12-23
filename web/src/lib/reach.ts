@@ -39,11 +39,20 @@ export class NoAnswerError extends TypeError {
   }
 }
 
+/**
+ * Whether a proxy, such as Tailscale Serve, answered in place of a program that is stopped. The
+ * errors of the server itself are JSON.
+ */
+const fromProxy = ({ status, headers }: Response): boolean =>
+  status >= 502 && status <= 504 && !headers.get('content-type')?.includes('json');
+
 /** `fetch` for Dusk's own server. When no answer comes, its error says so in plain words. */
 export async function reach(url: string, init?: RequestInit): Promise<Response> {
   const long = setTimeout(doubtDusk, LONG_MS);
   try {
-    return await fetch(url, init);
+    const answer = await fetch(url, init);
+    if (fromProxy(answer)) throw new TypeError(`HTTP ${answer.status}`);
+    return answer;
   } catch (err) {
     // A request that was called off or ran out of time keeps its own error.
     throw err instanceof TypeError ? new NoAnswerError(err) : err;

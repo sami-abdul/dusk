@@ -3,8 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { AwayStrip } from '@/components/away/AwayStrip';
-import { awayNow, lastAlive, OLD_MS, watchDusk, type DuskWatch } from '@/lib/away';
+import { createThreadTimelineController, LIVE_TIMELINE_POLL_MS } from '@/components/inbox/useThreadTimeline';
+import { mount, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { ASK_EVERY_MS, awayNow, lastAlive, OLD_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
 import { awayWords, START_WITH, type Away } from '@/lib/away-words';
+import { installChunkPreloadRecovery, lazyPart, loadAhead, tryGuardedChunkReload } from '@/lib/chunk-recovery';
 import { ABOUT_KEY } from '@/lib/dusk-about';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { canReach, NoAnswerError, reach } from '@/lib/reach';
@@ -105,6 +108,16 @@ describe('whether Dusk answers', () => {
     expect(canReach()).toBe(true);
   });
 
+  it('notices at once that the phone went offline', async () => {
+    vi.stubGlobal('navigator', { onLine: false });
+    http.mockImplementation(nothing);
+    open(THERE);
+    await pass(1_000);
+    win.dispatchEvent(new Event('offline'));
+    await pass(5_000);
+    expect(awayNow()).toBe('offline');
+  });
+
   it('takes one late answer for a slow network, and two for silence', async () => {
     http.mockImplementation(slow);
     open(THERE).broken();
@@ -181,6 +194,13 @@ describe('a request without an answer', () => {
       expect((failure as Error).message).not.toContain('fetch');
     });
 
+  it('is also one that a proxy answered, unlike an error of Dusk itself', async () => {
+    http.mockResolvedValueOnce(new Response('', { status: 502 }));
+    await expect(reach('/api/sync')).rejects.toBeInstanceOf(NoAnswerError);
+    http.mockResolvedValueOnce(Response.json({ error: 'T3 is closed.' }, { status: 503 }));
+    await expect(reach('/api/sync')).resolves.toHaveProperty('status', 503);
+  });
+
   it('keeps the error of a request that was called off', async () => {
     http.mockRejectedValue(new DOMException('', 'AbortError'));
     await expect(reach('/api/sync')).rejects.toHaveProperty('name', 'AbortError');
@@ -196,6 +216,103 @@ describe('a request without an answer', () => {
     expect(http).toHaveBeenLastCalledWith('/api/health', expect.anything());
     await pass(5_000);
     expect(awayNow()).toBe('silent');
+  });
+});
+
+describe('a screen that opens while Dusk is stopped', () => {
+  const part = { default: () => null };
+  const storage = { length: 0, key: () => null, getItem: () => null, setItem: () => {} };
+  beforeEach(() => {
+    Object.assign(win, { sessionStorage: storage, HTMLIFrameElement: class {} });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  });
+
+  it('is loaded before, with the parts inside it, also when another one fails', async () => {
+    const inside = vi.fn(async () => part);
+    const broken = vi.fn(() => Promise.reject(new Error('gone')));
+    lazyPart(broken);
+    lazyPart(async () => {
+      lazyPart(inside);
+      return part;
+    });
+    await loadAhead();
+    expect(inside).toHaveBeenCalledOnce();
+    await loadAhead();
+    expect(inside).toHaveBeenCalledOnce();
+    expect(broken).toHaveBeenCalledOnce();
+  });
+
+  it('reloads the page only when somebody opened it', async () => {
+    const target = new EventTarget();
+    const reload = vi.fn();
+    const remove = installChunkPreloadRecovery(target, { reload });
+    const fail = () => target.dispatchEvent(new Event('vite:preloadError'));
+    lazyPart(async () => {
+      fail();
+      return part;
+    });
+    await loadAhead();
+    expect(reload).not.toHaveBeenCalled();
+    fail();
+    expect(reload).toHaveBeenCalledOnce();
+    remove();
+  });
+
+  it('waits for Dusk before it reloads the page', async () => {
+    const reload = vi.fn();
+    Object.assign(win.location, { reload });
+    const target = new EventTarget();
+    const remove = installChunkPreloadRecovery(target);
+    const failed = () => {
+      const event = new Event('vite:preloadError', { cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
+    http.mockImplementation(nothing);
+    // The screen that failed says so meanwhile, so its error goes on to it.
+    expect(failed().defaultPrevented).toBe(false);
+    expect(tryGuardedChunkReload()).toBe(true);
+    await pass(10_000);
+    expect(reload).not.toHaveBeenCalled();
+    http.mockImplementation(status(200));
+    await pass(ASK_EVERY_MS);
+    expect(reload).toHaveBeenCalledOnce();
+    remove();
+  });
+
+  it('loads what it shows as soon as Dusk is back', async () => {
+    const [failed, fine] = [vi.fn(), vi.fn()];
+    await mount(() => {
+      useAgainWhenBack(true, failed);
+      useAgainWhenBack(false, fine);
+      return null;
+    });
+    const live = open(THERE);
+    live.broken();
+    expect(failed).not.toHaveBeenCalled();
+    live.alive();
+    live.alive();
+    expect(failed).toHaveBeenCalledOnce();
+    expect(fine).not.toHaveBeenCalled();
+    await unmountAll();
+  });
+
+  it('keeps the messages of a thread, and reads the new ones by itself', async () => {
+    const messages = (...ids: string[]) => ({
+      messages: ids.map((id) => ({ id, role: 'assistant' as const, createdBy: null, text: id, createdAt: `2026-12-24T10:0${id}:00Z` })),
+    });
+    const fetchPage = vi.fn(async () => messages('1'));
+    const thread = createThreadTimelineController({ threadId: 'away-thread', fetchPage });
+    thread.start();
+    await pass(0);
+    fetchPage.mockRejectedValueOnce(new NoAnswerError(null));
+    await thread.refresh();
+    expect(thread.getState()).toMatchObject({ state: 'ready', error: null, messages: [{ id: '1' }] });
+    fetchPage.mockResolvedValue(messages('1', '2'));
+    await pass(LIVE_TIMELINE_POLL_MS);
+    expect(thread.getState().messages).toHaveLength(2);
+    expect(thread.isPolling()).toBe(false);
+    thread.dispose();
   });
 });
 

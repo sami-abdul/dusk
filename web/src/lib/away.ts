@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import type { Away } from './away-words';
 import { onDuskComputer } from './dusk-computer';
 
@@ -54,6 +54,25 @@ async function ask(): Promise<Away | 'slow' | null> {
     if (onDuskComputer()) return 'stopped';
     return navigator.onLine === false ? 'offline' : 'silent';
   }
+}
+
+/** Ends when Dusk answers, at once or as soon as it is there again. */
+export async function untilDuskAnswers(): Promise<void> {
+  while ((await ask()) !== null) await new Promise((done) => setTimeout(done, ASK_EVERY_MS));
+}
+
+const waiters = new Set<() => void>();
+
+/** Calls `again` when Dusk is back, for a screen that `failed` to load while it was away. */
+export function useAgainWhenBack(failed: boolean, again: () => void): void {
+  const latest = useRef(again);
+  useEffect(() => { latest.current = again; });
+  useEffect(() => {
+    if (!failed) return;
+    const waiter = () => latest.current();
+    waiters.add(waiter);
+    return () => { waiters.delete(waiter); };
+  }, [failed]);
 }
 
 export interface DuskWatch {
@@ -122,19 +141,24 @@ export function watchDusk({ connect, hushed = () => false }: DuskWatchOptions): 
   const look = () => {
     if (away !== null || !connected || failingSince !== null || Date.now() - aliveAt > QUIET_MS) void step();
   };
-  const wakers = [[document, 'visibilitychange'], [window, 'pageshow'], [window, 'online'], [window, 'offline']] as const;
-  for (const [target, event] of wakers) target.addEventListener(event, look);
-  const timer = setInterval(look, ASK_EVERY_MS);
   const asked = () => void step();
+  // A device that goes offline knows it before the live connection does.
+  const wakers = [
+    [document, 'visibilitychange', look], [window, 'pageshow', look], [window, 'online', look], [window, 'offline', asked],
+  ] as const;
+  for (const [target, event, wake] of wakers) target.addEventListener(event, wake);
+  const timer = setInterval(look, ASK_EVERY_MS);
   askNow = asked;
 
   return {
     alive() {
+      const back = !connected;
       aliveAt = Date.now();
       connected = true;
       failingSince = null;
       slowOnes = 0;
       setAway(null);
+      if (back) for (const waiter of waiters) waiter();
     },
     broken() {
       connected = false;
@@ -143,7 +167,7 @@ export function watchDusk({ connect, hushed = () => false }: DuskWatchOptions): 
     stop() {
       stopped = true;
       clearInterval(timer);
-      for (const [target, event] of wakers) target.removeEventListener(event, look);
+      for (const [target, event, wake] of wakers) target.removeEventListener(event, wake);
       if (askNow === asked) askNow = null;
       setAway(null);
     },

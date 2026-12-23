@@ -1,4 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import { untilDuskAnswers } from './away';
 import { hasUnsentComposerInput } from './draft-store';
 
 export const CHUNK_RELOAD_STORAGE_KEY = 'ci-chunk-reload-at';
@@ -163,23 +164,31 @@ function notifyBlockedChunkReload(): void {
   }
 }
 
+/** True while a reload waits for Dusk to answer. Until then the page keeps what it shows. */
+let reloadWaits = false;
+
+function reloadWhenDuskAnswers(): void {
+  reloadWaits = true;
+  void untilDuskAnswers().then(() => {
+    reloadWaits = false;
+    if (canAutoReloadOnChunkError()) window.location.reload();
+    else notifyBlockedChunkReload();
+  });
+}
+
 /**
  * Triggers a one-shot browser reload guarded by a timestamp in `sessionStorage`
  * so stale-chunk deploy recovery can never enter a reload loop.
- * Returns `true` if a reload was initiated, `false` if suppressed by unsent work, cooldown, or unavailable storage.
+ * Returns `true` if a reload was initiated or waits for Dusk to answer, `false` if suppressed by
+ * unsent work, cooldown, or unavailable storage.
  */
 export function tryGuardedChunkReload(options: GuardedReloadOptions = {}): boolean {
   const nowMs = options.nowMs ?? Date.now();
   const cooldownMs = options.cooldownMs ?? CHUNK_RELOAD_COOLDOWN_MS;
   const storage = options.storage === undefined ? defaultSessionStorage() : options.storage;
-  const reload =
-    options.reload ??
-    (() => {
-      if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
-        window.location.reload();
-      }
-    });
+  const reload = options.reload ?? reloadWhenDuskAnswers;
 
+  if (reloadWaits) return true;
   if (!canAutoReloadOnChunkError()) {
     notifyBlockedChunkReload();
     return false;
@@ -222,8 +231,11 @@ export function installChunkPreloadRecovery(
   if (!target) return () => undefined;
 
   const onPreloadError: EventListener = (event) => {
+    // Nobody opened the parts that are loaded ahead, so nothing is broken yet.
+    if (loadingAhead) return;
     const reloaded = tryGuardedChunkReload(reloadOptions);
-    if (reloaded && typeof event.preventDefault === 'function') {
+    // While the reload waits, the part that failed says so in its place.
+    if (reloaded && !reloadWaits && typeof event.preventDefault === 'function') {
       event.preventDefault();
     }
   };
@@ -232,6 +244,23 @@ export function installChunkPreloadRecovery(
   return () => {
     target.removeEventListener('vite:preloadError', onPreloadError);
   };
+}
+
+const parts: (() => Promise<unknown>)[] = [];
+let loadingAhead = false;
+
+/** `React.lazy` for a part of the page that `loadAhead` loads too. */
+export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): LazyExoticComponent<T> {
+  parts.push(load);
+  return lazy(load);
+}
+
+/** Loads every part nobody opened yet, so that each still opens when Dusk stops later. */
+export async function loadAhead(): Promise<void> {
+  loadingAhead = true;
+  // A part can bring parts of its own.
+  while (parts.length) await Promise.allSettled(parts.splice(0).map((load) => load()));
+  loadingAhead = false;
 }
 
 export interface ResolveRetryModuleUrlOptions {
