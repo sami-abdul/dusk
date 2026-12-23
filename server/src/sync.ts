@@ -45,7 +45,7 @@ import {
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse } from './collectors/trackers.js';
 import { CommsPeople } from './comms/people.js';
-import type { LinkedAccountsProvider } from './linked-accounts/index.js';
+import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { connectorName, dropChangedAccounts, linkedHealthCheck, refusedSummary, signInAlertCard } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
@@ -126,6 +126,8 @@ export class SyncEngine {
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
   linkedAccounts?: LinkedAccountsProvider;
+  /** Told when a full pass begins to read accounts and when it has stored what it read. */
+  toolReads?: Pick<ToolReads, 'passStarted' | 'passStored'>;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -1626,6 +1628,7 @@ export class SyncEngine {
     // snapshot, so the full pass cannot overwrite a newer ask with an older read.
     this.readingAccounts = true;
     this.alertDuringAccountReads = notifyPush;
+    this.toolReads?.passStarted();
     const accounts = this.readAccounts().finally(() => {
       this.readingAccounts = false;
       this.alertDuringAccountReads = false;
@@ -2493,6 +2496,8 @@ export class SyncEngine {
     this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;
     this.store.setMeta('last_synced_at', nowIso);
+    // Without the rows kept from an earlier pass: an account this pass could not read has no result.
+    this.toolReads?.passStored(freshHealth, linearPartial ? ['linear'] : []);
     this.announce();
     if (changedThreadIds.length > 0 || dbChanged) {
       this.emitTimelineUpdated({

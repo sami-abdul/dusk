@@ -4,11 +4,11 @@ import path from 'node:path';
 import { looksLikeSecretValue } from '../connectors/url-secrets.js';
 
 /**
- * The MCP settings files of known agent apps, read at fixed paths only when the user starts the
- * machine check. Nothing here lists a folder or opens any other file.
+ * The MCP settings files of known agent apps, read at fixed paths only while a page that lists tools
+ * scans this computer. Nothing here lists a folder or opens any other file.
  *
  * What leaves this file is a server's name, its address's host and the words in its command that
- * look like package names, which the check uses to tell which service it is. Environment values,
+ * look like package names, which the scan uses to tell which tool it is. Environment values,
  * headers, full addresses and anything that looks like a secret are never read into the result.
  */
 

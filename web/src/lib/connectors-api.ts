@@ -63,9 +63,9 @@ export const connectorsApi = {
     }),
 
   getOverview: () => connectorFetch<ConnectorsOverviewResponse>('/api/connectors'),
-  /** Setup's tools list, the machine check's plan and its last result. */
+  /** The list of tools, each in its state, with the last scan of the computer Dusk runs on. */
   getSetup: () => connectorFetch<ConnectorSetupResponse>('/api/connectors/setup'),
-  /** Runs the machine check. Call it only after the user agreed to it. */
+  /** Scans the computer Dusk runs on for tools. Only a page that lists tools calls it. */
   runMachineCheck: () =>
     connectorFetch<ConnectorSetupResponse>('/api/connectors/machine-check', {
       method: 'POST',
