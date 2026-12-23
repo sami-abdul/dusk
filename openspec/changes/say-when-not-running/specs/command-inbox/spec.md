@@ -37,6 +37,21 @@ A request that got no answer SHALL be reported as "Dusk is not running" on the c
 - **WHEN** a person presses Sync now while Dusk is stopped
 - **THEN** the notice says that Dusk is not running
 
+#### Scenario: A send behind Tailscale Serve
+- **WHEN** a person sends an answer from a phone and the address says 502 because Dusk is stopped
+- **THEN** the notice says that Dusk does not answer, and the text stays in the box
+
+### Requirement: Every screen opens while Dusk is stopped
+A page that was open for a few seconds before Dusk stopped SHALL open every screen, window and menu of Dusk, also one that was not opened before. A screen that could not load its content SHALL load it as soon as Dusk answers, without a press. The page SHALL NOT reload to fetch a missing part while Dusk does not answer.
+
+#### Scenario: A screen opened for the first time while Dusk is stopped
+- **WHEN** Dusk is stopped and a person opens Workstreams, which this page has not shown yet
+- **THEN** the screen opens and says that Dusk does not answer, and shows the work as soon as Dusk runs again
+
+#### Scenario: A thread is read while Dusk stops
+- **WHEN** the messages of a thread are on the screen and Dusk stops for a minute
+- **THEN** the messages stay, and the new ones come by themselves when Dusk is back
+
 ### Requirement: Opening Dusk while it is stopped
 A browser that has opened Dusk before, on the same computer or over https, SHALL show a page of Dusk's own when Dusk does not answer. The page SHALL say what is known in the words of the line, show the command that starts Dusk on its own computer, and open Dusk as soon as it answers. It SHALL hold no card, message or name of a person. Every other request SHALL go to the network as before.
 
