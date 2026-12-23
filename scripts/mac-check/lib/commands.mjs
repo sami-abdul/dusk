@@ -8,15 +8,14 @@ import { sleep } from './terminal.mjs';
 
 /** A build takes two minutes on these Macs, and much longer on a slow one. */
 const BUILD_MS = 15 * 60_000;
-const ASKS = /Go on\? \[Y\/n\]/;
 
 export const said = ({ status, output }) => `${output}\nended with ${status}`;
 
-/** Types a command that asks before it changes anything, and answers with Return. */
-export async function agree(terminal, command) {
-  const asked = await terminal.start(command, ASKS, { timeoutMs: 180_000 });
+/** Types a command that asks before it changes anything, and answers: with Return, or with the word it wants. */
+export async function agree(terminal, command, { asks = /Go on\? \[Y\/n\]/, word = '' } = {}) {
+  const asked = await terminal.start(command, asks, { timeoutMs: 180_000 });
   check(asked.ready, `It did not ask.\n${said(asked)}`);
-  const done = await terminal.answer('', { timeoutMs: BUILD_MS });
+  const done = await terminal.answer(word, { timeoutMs: BUILD_MS });
   return { ...done, output: `${asked.output}\n${done.output}` };
 }
 

@@ -1,6 +1,6 @@
 /**
  * WhatsApp for Mac next to Dusk as a login service, up to the code that a phone would scan. Nobody
- * signs in here: the chats at the end are made up and put into the file that WhatsApp itself made.
+ * signs in here: the chats at the end are made up and put into WhatsApp's own folder.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,6 +13,7 @@ import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { clickOn, lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
+import { ANSWERED, OPEN, whatsappFolder, writeChats } from '../lib/whatsapp-file.mjs';
 
 export const title = 'WhatsApp on the Mac';
 
@@ -20,8 +21,7 @@ const WHATSAPP = '/Applications/WhatsApp.app';
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
-  const container = path.join(home, 'Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared');
-  const database = path.join(container, 'ChatStorage.sqlite');
+  const container = whatsappFolder(home);
   const look = (name, options) => lookAtScreen(path.join(out, `${name}.jpg`), { temp, ...options });
   let terminal;
   let browser;
@@ -118,22 +118,31 @@ export default async function run(report, { repo, out, home, temp }) {
       if (now.codes > 0) {
         return `The code came after ${((Date.now() - from) / 1000).toFixed(0)} s. It is covered in the picture and was not read.\n${pressed.join('\n')}\n${files()}`;
       }
-      // Its first screens have one button to go on.
-      const next = now.words.find((one) => /^(agree (and|&) )?continue$/i.test(one.text.trim()));
-      if (next) pressed.push(clickOn(next, { temp, way: pressed.length % 2 ? 'System Events' : 'mouse' }));
+      const read = (words) => now.words.find((one) => words.test(one.text.trim()));
+      // The white words "Log in" are not always read. That button is right above the one for a new account.
+      const other = read(/^create new account$/i);
+      const next = read(/^((agree (and|&) )?continue|log in)$/i) ?? (other && { text: 'Log in', x: other.x, y: other.y - 36 });
+      if (next) pressed.push(clickOn(next, temp));
     }
     throw new Error(`No code came. ${pressed.join(', ') || 'There was no button to go on'}. The screen at the end:\n${now.text}\n${files()}`);
+  }, { needs: installed });
+
+  const written = "Made-up chats in WhatsApp's own folder";
+  await report.point(written, async () => {
+    spawnSync('osascript', ['-e', 'tell application "WhatsApp" to quit'], { timeout: 20_000 });
+    spawnSync('pkill', ['-x', 'WhatsApp']);
+    await sleep(3000);
+    return writeChats(home) ? 'in the file that WhatsApp made' : 'in a file of its name, since WhatsApp makes it only after a sign-in';
   }, { needs: installed });
 
   await report.point(`${APP} before the permission`, async () => {
     await api('/api/whatsapp/connect', { method: 'POST', body: {} }).catch(() => {});
     const first = await ask();
     const after = look('5-screen-before-permission', { secret: true }).text;
-    const log = fs.readFileSync(path.join(home, 'Library', 'Logs', 'command-inbox.log'), 'utf8').split('\n').filter((line) => /whatsapp/i.test(line)).slice(-5).join('\n');
-    const story = `${told(first)}\n-- the panel:\n${await panel('5-panel-before-permission')}\n-- the whole screen after it:\n${after}\n-- the log:\n${log}`;
-    check(first.others, story);
+    const story = `${told(first)}\n-- the panel:\n${await panel('5-panel-before-permission')}\n-- the whole screen after it:\n${after}`;
+    check(first.others && first.value?.state === 'needs_full_disk_access', story);
     return story;
-  }, { needs: [runs, 'WhatsApp is there and was never opened'] });
+  }, { needs: [runs, written] });
 
   await report.point(`The permission, given while ${APP} runs`, async () => {
     giveFullDiskAccess(node);
@@ -151,23 +160,15 @@ export default async function run(report, { repo, out, home, temp }) {
     return story;
   }, { needs: `${APP} before the permission` });
 
-  await report.point("Made-up chats in WhatsApp's own file reach Comms", async () => {
-    spawnSync('osascript', ['-e', 'tell application "WhatsApp" to quit'], { timeout: 20_000 });
-    spawnSync('pkill', ['-x', 'WhatsApp']);
-    await sleep(3000);
-    const sql = (statement) => execFileSync('sqlite3', [database, statement], { encoding: 'utf8' }).trim();
-    const now = Math.floor(Date.now() / 1000) - 978_307_200;
-    sql(`INSERT INTO ZWACHATSESSION (Z_PK, Z_ENT, Z_OPT, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE, ZSESSIONTYPE) VALUES (9001, 0, 1, '15550100001@s.whatsapp.net', 'Dana Reyes', ${now}, 0), (9002, 0, 1, '15550100002-1@g.us', 'Northwind launch', ${now - 60}, 1);
-      INSERT INTO ZWAMESSAGE (Z_PK, Z_ENT, Z_OPT, ZCHATSESSION, ZISFROMME, ZMESSAGETYPE, ZTEXT, ZMESSAGEDATE, ZSTANZAID) VALUES (9001, 0, 1, 9001, 0, 0, 'Can you send me the invoice today?', ${now}, 'MADEUP1'), (9002, 0, 1, 9002, 0, 0, 'Who brings the posters tomorrow?', ${now - 60}, 'MADEUP2');`);
+  await report.point('The chats reach Comms', async () => {
     const listed = await api('/api/whatsapp/chats');
     const words = await panel('7-panel-with-chats');
     await api('/api/whatsapp/selection', { method: 'PUT', body: { allChats: true, chatIds: [] } });
     let comms = [];
     for (let i = 0; i < 40 && comms.length < 2; i++) {
       await sleep(1000);
-      const snapshot = await api('/api/snapshot');
-      comms = JSON.stringify(snapshot).match(/Can you send me the invoice today\?|Who brings the posters tomorrow\?/g) ?? [];
-      comms = [...new Set(comms)];
+      const now = JSON.stringify((await api('/api/snapshot')).comms);
+      comms = [OPEN, ANSWERED].filter((one) => now.includes(one.question)).map((one) => `${one.chat}: ${one.question}`);
     }
     const story = `${listed.chats.map((chat) => `${chat.name} (${chat.kind})`).join(', ')}\n${words}\nin Comms: ${comms.join(' / ') || 'nothing'}`;
     check(listed.chats.length === 2 && comms.length === 2, story);

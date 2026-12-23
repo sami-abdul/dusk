@@ -1,8 +1,8 @@
 /**
  * What someone does who has T3 on a Mac and gets an archive of the code: unpack it, install it with one
  * command, set it up, update it with a newer archive, go back, and meet a version that does not start.
- * Then the same for those who installed it before there was an update command. The lines typed here are
- * the README's, so a line there that does not work fails here.
+ * Then move it, start over, remove it and come back. Last, the update for those who installed it before
+ * there was an update command. The lines typed here are the README's, so one that does not work fails here.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,7 +18,7 @@ import { check } from '../lib/report.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
-export const title = 'A newcomer installs, sets up, updates and goes back';
+export const title = 'A newcomer installs, sets up, updates, goes back and leaves';
 
 const INSTALL = 'sh scripts/install.sh';
 const RUNS = /runs at http:\/\/127\.0\.0\.1:8470/;
@@ -272,6 +272,70 @@ export default async function run(report, { repo, out, home, temp }) {
     return `T3 got "${got.split('\n')[0]}"`;
   }, { needs: ready });
 
+  // ---- Moving, starting over and leaving ----
+
+  /** The commands of that section, in its order: move, start over, remove. */
+  const leaving = () => text.commandsOf(`Move, start over or remove ${APP}`).flat();
+  let place = folder;
+  let last;
+  const moved = 'Move it to another folder';
+  await report.point(moved, async () => {
+    last = await holding();
+    const [command] = leaving();
+    const answer = await agree(terminal, command);
+    check(answer.status === 0, `$ ${command}\n${said(answer)}`);
+    place = command.split(' ').at(-1).replace('~', home);
+    check(!fs.existsSync(folder), `${folder} is still there: ${fs.existsSync(folder) && fs.readdirSync(folder).join(', ')}\n${said(answer)}`);
+    await holdsStill(last, answer);
+    await opens('7-moved');
+    return `$ ${command}\n${said(answer)}\n${runsHere(place)}`;
+  }, { needs: ready });
+
+  await report.point('Start over with an empty inbox, and take the old one back', async () => {
+    await type(`cd ${JSON.stringify(place)}`);
+    const [, command] = leaving();
+    const answer = await agree(terminal, command);
+    check(answer.status === 0, `$ ${command}\n${said(answer)}`);
+    await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
+    await shot('8-started-over');
+    const undo = /run: (sh scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
+    check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
+    const again = await agree(terminal, undo);
+    check(again.status === 0, `$ ${undo}\n${said(again)}`);
+    await holdsStill(last, again);
+    await opens('9-took-it-back');
+    return `$ ${command}\n${said(answer)}\n$ ${undo}\n${said(again)}`;
+  }, { needs: ready });
+
+  const removed = 'Remove it, and keep what is mine';
+  let kept;
+  await report.point(removed, async () => {
+    const command = leaving()[2];
+    const answer = await agree(terminal, command, { asks: /Remove .*\[y\/N\]/, word: 'y' });
+    kept = /What is yours is in (.*)/.exec(answer.output)?.[1]?.trim();
+    const files = ['Library/LaunchAgents', 'Library/Logs', '.config'].flatMap((dir) => fs.readdirSync(path.join(home, dir)).filter((name) => /command-inbox|dusk/i.test(name)).map((name) => `~/${dir}/${name}`));
+    const left = [...files, ...(fs.existsSync(place) ? [`${place} with ${fs.readdirSync(place).join(', ')}`] : []), ...(job() ? ['the login service'] : []), ...(listener() ? ['a program that still answers'] : [])];
+    check(answer.status === 0 && left.length === 0, `${left.length > 0 ? `Left on this Mac: ${left.join(', ')}` : 'It failed.'}\n${said(answer)}`);
+    check(kept && fs.existsSync(path.join(kept, 'data', 'command-inbox.sqlite')), `There is no inbox in ${kept}.\n${said(answer)}`);
+    return `$ ${command}\n${said(answer)}`;
+  }, { needs: ready });
+
+  await report.point('Install it again, with that inbox', async () => {
+    fs.copyFileSync(files.this, archive);
+    await comeBack('again');
+    await type(text.commandsOf('On a Mac').at(-1)[0]);
+    const answer = await agree(terminal, INSTALL);
+    check(answer.status === 0, said(answer));
+    const take = `sh scripts/start-over.sh --with ${JSON.stringify(kept)}`;
+    const again = await agree(terminal, take);
+    check(again.status === 0, `$ ${take}\n${said(again)}`);
+    await holdsStill(last, again);
+    await opens('10-installed-again');
+    fs.rmSync(kept, { recursive: true });
+    return `$ ${take}\n${said(again)}\n${runsHere(folder)}`;
+  }, { needs: removed });
+
   // ---- Those who came before the update command ----
 
   /** Installs the last version without the command by its own README, and then follows today's. */
@@ -323,7 +387,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const section = 'A copy from before this command';
   const origin = path.join(temp, 'origin.git');
   const checkout = path.join(home, 'Projects', 'dusk');
-  await fromBefore('A git checkout', '7-checkout', {
+  await fromBefore('A git checkout', '11-checkout', {
     place: checkout,
     unpack: async () => {
       execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin]);
@@ -332,12 +396,12 @@ export default async function run(report, { repo, out, home, temp }) {
     },
     renew: async () => {
       git('push', '--quiet', origin, 'handed-out:refs/heads/main');
-      await comeBack('7-checkout-update', checkout);
+      await comeBack('11-checkout-update', checkout);
       const command = lineIn(section, /`(git pull[^`]+)`/);
       return { command, answer: await agree(terminal, command) };
     },
   });
-  await fromBefore('An unpacked archive', '8-archive', {
+  await fromBefore('An unpacked archive', '12-archive', {
     place: folder,
     unpack: async () => {
       fs.copyFileSync(files.old, archive);
@@ -345,7 +409,7 @@ export default async function run(report, { repo, out, home, temp }) {
     },
     renew: async () => {
       fs.copyFileSync(files.this, archive);
-      await comeBack('8-archive-update');
+      await comeBack('12-archive-update');
       const [unpack, command] = text.commandsOf(section)[0];
       await type(unpack);
       return { command: `${unpack}\n$ ${command}`, answer: await agree(terminal, command) };

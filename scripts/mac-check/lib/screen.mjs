@@ -38,13 +38,9 @@ export function lookAtScreen(file, { temp, secret = false }) {
   return { codes, words, text, kept };
 }
 
-/**
- * Clicks on words that `lookAtScreen` read, such as a button of another program. macOS may swallow a
- * click that a program makes, so there are two ways: as a mouse, and through System Events.
- */
-export function clickOn(word, { temp, way = 'mouse' }) {
-  const place = [word.x, word.y].map((one) => String(Math.round(one)));
-  if (way === 'mouse') execFileSync(helper(temp), ['click', ...place], { stdio: 'pipe', timeout: 30_000 });
-  else execFileSync('osascript', ['-e', `tell application "System Events" to click at {${place.join(', ')}}`], { stdio: 'pipe', timeout: 30_000 });
-  return `clicked on "${word.text}" at ${place.join(', ')}, ${way}`;
+/** Clicks on words that `lookAtScreen` read, such as a button of another program, as a mouse does. */
+export function clickOn({ text, x, y }, temp) {
+  const place = [x, y].map((one) => String(Math.round(one)));
+  execFileSync(helper(temp), ['click', ...place], { stdio: 'pipe', timeout: 30_000 });
+  return `clicked on "${text}" at ${place.join(', ')}`;
 }

@@ -6,6 +6,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { check } from './report.mjs';
 import { RIG, T3Server } from './t3-server.mjs';
 import { sleep } from './terminal.mjs';
@@ -56,8 +57,10 @@ export class SecondT3 extends T3Server {
     });
     if (!this.front) {
       // What stands in front of a machine of the rig, with this Mac's folders.
+      const machine = path.join(RIG, 'machine');
       const front = path.join(this.temp, 'studio-front.mjs');
-      fs.writeFileSync(front, fs.readFileSync(path.join(RIG, 'machine', 'front.mjs'), 'utf8').replaceAll('/rig-tls', this.tls).replaceAll('/rig-agent', this.scripts));
+      fs.writeFileSync(front, fs.readFileSync(path.join(machine, 'front.mjs'), 'utf8')
+        .replaceAll('/rig-tls', this.tls).replaceAll('/rig-agent', this.scripts).replaceAll("'./", `'${pathToFileURL(machine).href}/`));
       this.front = spawn(process.execPath, [front], { env: { ...process.env, RIG_FRONT: JSON.stringify({ t3Port: PORT }) }, stdio: ['ignore', log, log] });
     }
     const answered = await this.answered(from, seconds);
@@ -67,10 +70,10 @@ export class SecondT3 extends T3Server {
     return answered;
   }
 
-  /** The end of what it printed, without any code or token. */
+  /** The end of what it printed, without any code or token, also none drawn to be scanned. */
   log() {
-    const text = fs.readFileSync(path.join(this.temp, 'studio.log'), 'utf8').trim();
-    return text.split('\n').slice(-15).join('\n').replace(/((?:token|code|credential)\S*?[=: ]+)\S+/gi, '$1…');
+    const lines = fs.readFileSync(path.join(this.temp, 'studio.log'), 'utf8').split('\n').filter((line) => line.trim() && !/[█▀▄]/.test(line));
+    return lines.slice(-15).join('\n').replace(/((?:token|code|credential)\S*?[=: ]+)\S+/gi, '$1…');
   }
 
   async stop() {
