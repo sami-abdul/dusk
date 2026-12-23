@@ -27,7 +27,8 @@ on:
       - README.md
       - package.json
       - pnpm-lock.yaml
-      - scripts/**
+      - scripts/*
+      - scripts/mac-check/**
       - server/src/restart.ts
       - server/src/start*.ts
 
