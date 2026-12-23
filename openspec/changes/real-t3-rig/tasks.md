@@ -5,7 +5,7 @@
 - [x] 1.3 A scripted agent and made-up content for every state the inbox shows
 - [x] 1.4 Commands to add a thread, post an agent message, cut an address, take a machine offline, restart T3 and Dusk, and choose each machine's T3 version
 - [x] 1.5 Several rigs at once, and a machine with 5,000 threads
-- [ ] 1.6 The guide, followed word for word from an empty start
+- [x] 1.6 The guide, followed word for word from an empty start
 
 ## 2. The suite
 
