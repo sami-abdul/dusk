@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
+import { personToday } from '../person-time.js';
 import { PushService } from '../services/push.js';
 import type {
   CommsItem, ContextVisibilityState, DashboardSnapshot, HealthCheck, InboxCard, TimelineUpdatedEvent, TrackerItem,
@@ -435,7 +436,7 @@ describe('tracker issues a hidden context claims', () => {
       workspace('services', 'Studio: Services', { context: 'Studio', trackerSources: ['linear'], linearProjects: ['Invoices'] }),
     ], { linearEnvFile: file('linear.env') });
     await restart();
-    const due = new Date(Date.now() + 5 * 3_600_000).toISOString().slice(0, 10);
+    const due = personToday();
     const issue = (key: string, projectId: string, projectName: string) => ({
       id: key, identifier: key, title: `${key} private title`, dueDate: due, priority: 2, url: null,
       updatedAt: minutesAgo(30), state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
