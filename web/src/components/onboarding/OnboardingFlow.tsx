@@ -11,6 +11,7 @@ import { ConnectorsStep } from './ConnectorsStep';
 import { ConnectT3Step, type ConnectSignInHandler, type DirectPairRequest } from './ConnectT3Step';
 import type { MapSelection } from './environments';
 import {
+  canOpen,
   clampStep,
   enterOnPlan,
   errorMessage,
@@ -20,13 +21,15 @@ import {
   newerChoices,
   preferencesPatch,
   rebasePatch,
-  PLAN_SEEN_MS,
   startStep,
+  takeNewer,
+  tidyingAnswer,
+  TIDYING_STEP,
+  TOOLS_STEP,
   withTimeZone,
   type SeenPlan,
 } from './flow-state';
 import { ImportPreviewStep } from './ImportPreviewStep';
-import { importFootInView, planKey, planOnScreen } from './import-plan';
 import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
 import {
   browserTimeZone,
@@ -37,6 +40,7 @@ import {
   ONBOARDING_STEPS,
   type LocalConnectState,
   type LocalMachine,
+  type MaintenanceModelConfig,
   type OnboardingEnvironment,
   type OnboardingFinish,
   type OnboardingMode,
@@ -48,6 +52,8 @@ import { QuietHoursMobileStep } from './QuietHoursMobileStep';
 import { completedCount } from './sample-inbox';
 import { SampleInboxStep } from './SampleInboxStep';
 import { SCENIC_SKY_STYLE } from './scenic';
+import { tidyingFootInView } from './tidying-foot';
+import { TidyingStep } from './TidyingStep';
 import { describeTarget, useSampleInbox } from './useSampleInbox';
 import './onboarding.css';
 
@@ -55,9 +61,7 @@ export type { OnboardingFinish } from './onboarding-types';
 
 /** Draft choices save this long after the last change, so a burst of clicks is one request. */
 export const SAVE_DELAY_MS = 450;
-/** After the plan comes into view on step 3, Enter waits this long, so it is seen before it is agreed to. */
-export const REVEAL_HOLD_MS = PLAN_SEEN_MS;
-/** How many frames the import step watches for its foot to settle on screen before waiting for a scroll or resize. */
+/** How many frames the tidying step watches for its foot to settle on screen before waiting for a scroll or resize. */
 const FOOT_WATCH_FRAMES = 90;
 /** How soon setup reads T3 again while a paired machine is still sending its threads. */
 export const CONNECTING_RESCAN_MS = 1_000;
@@ -70,13 +74,21 @@ export const CONNECTING_RESCAN_FOR_MS = 60_000;
 /** What the import screen says when that time is up. */
 export const CONNECTING_GAVE_UP = 'T3 is paired, and its threads have not arrived yet. Scan again in a moment.';
 
-/** What screens 3 to 5 say while this device is not paired. */
+/** What the last screen says when another window saved setup while this one finished it. */
+const CHANGED_ELSEWHERE = 'Setup was changed in another window. Check your choices here, then finish again.';
+
+/** What every screen after the connect screen says while this device is not paired. */
 export const UNPAIRED_NOTE =
   'This device is not paired, so replies cannot reach its T3. You can pair it later in Settings, Connections.';
 
 /** Whether T3 has run on this device, so pairing can work. An older server only says whether it found T3. */
 function t3Ready(environment: OnboardingStateDto['environment']): boolean {
   return (environment.t3 ?? (environment.localT3Detected ? 'ready' : 'not_installed')) === 'ready';
+}
+
+/** A card that is picked already has nothing left to do on Enter, so there the key is the step's own. */
+function onPickedCard(target: EventTarget | null): boolean {
+  return Boolean((target as Partial<Element> | null)?.closest?.('[data-plan][aria-checked="true"]'));
 }
 
 export interface OnboardingFlowProps {
@@ -113,7 +125,7 @@ const STAGE_VARIANTS = {
 };
 
 /**
- * Dusk's five-screen setup over a twilight backdrop. In a first run every choice saves as a draft
+ * Dusk's six-screen setup over a twilight backdrop. In a first run every choice saves as a draft
  * and "Open Dusk" commits them; Skip or Escape ends setup without changing anything. A preview
  * replays the same screens and saves nothing (it does make a real pairing code, so the QR works).
  */
@@ -137,7 +149,7 @@ export function OnboardingFlow({
   const touch = useTouchPrimary();
   const timeZone = useMemo(() => browserTimeZone(), []);
   const [flow, dispatch] = useReducer(flowReducer, null, () =>
-    initialFlowState(state?.preferences ?? defaultOnboardingPreferences(), startStep(state, firstRun))
+    initialFlowState(state?.preferences ?? defaultOnboardingPreferences(), startStep(state, firstRun), firstRun && state?.status === 'in_progress')
   );
   const demo = useSampleInbox();
 
@@ -184,6 +196,19 @@ export function OnboardingFlow({
     if (mounted.current) dispatch({ type: 'prefs', patch });
   }, []);
 
+  /**
+   * Brings in what another window saved, in this window's record at once too. When that takes this
+   * window back to the tidying step, the saved place follows.
+   */
+  const applyNewer = useCallback((patch: OnboardingPreferencesPatch) => {
+    if (Object.keys(patch).length === 0) return;
+    const { step } = flowRef.current;
+    flowRef.current = takeNewer(flowRef.current, patch);
+    if (mounted.current) dispatch({ type: 'newer', patch });
+    if (flowRef.current.step !== step) queueRef.current({ currentStep: flowRef.current.step });
+  }, []);
+  const queueRef = useRef<(patch: OnboardingStatePatch) => void>(() => undefined);
+
   const cancelSave = useCallback(() => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = null;
@@ -204,12 +229,11 @@ export function OnboardingFlow({
         const before = base.current;
         patch = rebasePatch(patch ?? {}, before, current);
         if (pending.current) pending.current = rebasePatch(pending.current, before, current);
-        const newer = newerChoices(before, current);
-        if (Object.keys(newer).length > 0) applyPrefs(newer);
         track.onConflict?.(current);
+        applyNewer(newerChoices(before, current));
       },
     }).catch(() => undefined);
-  }, [applyPrefs, cancelSave, track, withVersion]);
+  }, [applyNewer, cancelSave, track, withVersion]);
 
   const queue = useCallback(
     (patch: OnboardingStatePatch) => {
@@ -220,6 +244,7 @@ export function OnboardingFlow({
     },
     [firstRun, flush]
   );
+  queueRef.current = queue;
 
   useEffect(() => {
     mounted.current = true;
@@ -246,26 +271,28 @@ export function OnboardingFlow({
     },
     [queue]
   );
-  const next = useCallback(() => go(flowRef.current.step + 1), [go]);
-  // Leaving the import step by its button or Enter is the person's pick only while the plan's name and
-  // the sentence on what tidying sends are in the fixed foot by that button, which `planOnScreen`
-  // decides for both. The consent names that plan and the T3 profile the scan read it under. A plan
-  // that arrives later, or a scan still loading, records nothing, and Needs You asks after setup.
-  // With a plan on offer, leaving also needs the sentence and the Import button fully on screen at
-  // this moment. In a narrow window the whole page scrolls, so the first Enter may only bring the foot
-  // into view and focus Import; the next one imports. Nothing is recorded until then. Where the window
-  // can never show the sentence and Import together, as at a high zoom, the press after a reveal that
-  // could not fit them goes through, so the step never traps the person.
+  // A screen moves on or back from itself only. While it animates out it still takes clicks, and the
+  // second click of a double-click there must not skip the screen that is on its way in.
+  const next = useCallback((from: number) => void (flowRef.current.step === from && go(from + 1)), [go]);
+  const back = useCallback((from: number) => void (flowRef.current.step === from && go(from - 1)), [go]);
+  // Leaving the tidying step by its button or Enter is the person's answer: the plan the button names,
+  // or going on without one where there is none to pick. `tidyingAnswer` decides which, from the plans
+  // on screen, for the button and for this. The consent names that plan and the T3 profile it was
+  // listed under. It also needs the foot's sentence and the button fully on screen at this moment. In
+  // a narrow window the whole page scrolls, so the first Enter may only bring the foot into view and
+  // focus the button; the next one answers. Nothing is recorded until then. Where the window can never
+  // show both together, as at a high zoom, the press after a reveal that could not fit them goes
+  // through, so the step never traps the person.
   const footWontFit = useRef(false);
-  // The plan Enter would agree to on step 3 and since when it has been on screen, on a clock that
-  // cannot be set back. The key handler checks it against the current state, so a press that comes
-  // before this render's effect finds no record and is refused, which starts the clock.
+  // The answer Enter would give and since when it has been on screen, on a clock that cannot be set
+  // back. The key handler checks it against the current state, so a press that comes before this
+  // render's effect finds no record and is refused, which starts the clock.
   const seenPlan = useRef<SeenPlan>(null);
-  const planShownKey = flow.step === 3 ? planKey(flow.scan, flow.prefs.maintenanceModel) : null;
+  const planShownKey = flow.step === TIDYING_STEP ? tidyingAnswer(flow)?.key ?? null : null;
   // The clock starts once the foot is fully on screen, which can be a few frames after the render
   // while the step animates in. Frames check again for a short while; after that a scroll or a resize
-  // does, so a foot left off screen costs nothing. A plan that leaves the screen, by leaving the step
-  // or a rescan, loses its record, so the clock starts again when it comes back.
+  // does, so a foot left off screen costs nothing. An answer that leaves the screen, by leaving the
+  // step or a new read of the plans, loses its record, so the clock starts again when it comes back.
   useEffect(() => {
     if (planShownKey === null) {
       seenPlan.current = null;
@@ -284,7 +311,7 @@ export function OnboardingFlow({
     };
     function check() {
       if (seenPlan.current?.key === key) return stop();
-      const foot = importFootInView();
+      const foot = tidyingFootInView();
       if (!foot || foot.inView) {
         seenPlan.current = { key, since: performance.now() };
         return stop();
@@ -304,57 +331,57 @@ export function OnboardingFlow({
     check();
     return stop;
   }, [planShownKey]);
-  const leaveImport = useCallback(() => {
-    const { scan, prefs } = flowRef.current;
-    const consent = planOnScreen(scan, prefs.maintenanceModel)?.consent ?? null;
-    if (consent) {
-      const foot = importFootInView();
-      // Not on the page yet: nothing has been seen, so nothing is recorded and the step stays.
-      if (foot && !foot.mounted) return;
-      if (foot && !foot.inView && !footWontFit.current) {
-        footWontFit.current = !foot.reveal();
-        seenPlan.current = { key: JSON.stringify(consent), since: performance.now() };
-        return;
-      }
+  const pickPlan = useCallback((pick: MaintenanceModelConfig) => {
+    if (flowRef.current.step !== TIDYING_STEP) return;
+    // Recorded at once, so an Enter that comes before the next render never agrees to the card picked before.
+    flowRef.current = { ...flowRef.current, pick };
+    dispatch({ type: 'pick', pick });
+  }, []);
+  const leaveTidying = useCallback(() => {
+    const answer = flowRef.current.step === TIDYING_STEP ? tidyingAnswer(flowRef.current) : null;
+    if (!answer) return;
+    const foot = tidyingFootInView();
+    // Not on the page yet: nothing has been seen, so nothing is recorded and the step stays.
+    if (foot && !foot.mounted) return;
+    if (foot && !foot.inView && !footWontFit.current) {
+      footWontFit.current = !foot.reveal();
+      seenPlan.current = { key: answer.key, since: performance.now() };
+      return;
     }
     footWontFit.current = false;
     seenPlan.current = null;
-    // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
-    if (JSON.stringify(consent) !== JSON.stringify(prefs.maintenanceConsent)) updatePrefs({ maintenanceConsent: consent });
-    go(4);
+    if (answer.kind === 'agree') updatePrefs({ maintenanceModel: answer.consent.plan, maintenanceConsent: answer.consent });
+    else if (answer.kind === 'later') updatePrefs({ maintenanceModel: null, maintenanceConsent: null });
+    dispatch({ type: 'tidying-settled', later: answer.kind === 'later' });
+    go(TIDYING_STEP + 1);
   }, [go, updatePrefs]);
-  const back = useCallback(() => go(flowRef.current.step - 1), [go]);
 
   const loadScanRef = useRef<(refresh?: boolean, quiet?: boolean) => Promise<void>>(async () => undefined);
   const loadScan = useCallback(
-    async (refresh = false, quiet = false) => {
+    async (refresh = false, quiet = false, freshPlans = false) => {
       const id = ++scanSeq.current;
       if (!quiet) dispatch({ type: 'scan-start' });
       try {
         // Raw clusters: renames and merges apply here, so they show at once and can be undone.
-        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
+        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh, ...(freshPlans ? { freshPlans } : {}) });
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-done', result });
-        // Preselect the plan with the most room when none is picked, or when the one picked is no
-        // longer offered. A preselection is not agreed to: the edit clears any earlier consent.
-        const picked = flowRef.current.prefs.maintenanceModel;
-        const { candidates, smartDefault } = result.maintenance;
-        if (smartDefault && (picked === null || !candidates.some((c) => c.providerInstanceId === picked.providerInstanceId))) {
-          updatePrefs({ maintenanceModel: smartDefault });
-        }
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
       }
     },
-    [updatePrefs]
+    []
   );
   loadScanRef.current = loadScan;
-  // A paired machine is still sending its threads. Only while the import screen is open and waiting,
-  // setup reads again quietly, each read a second after the last answer, for one minute of waiting.
-  // Then the screen says so and offers the scan. Leaving the screen cancels the next read, and coming
-  // back to a scan still waiting starts a new minute.
-  const waitingScan = flow.step === 3 && flow.scan.status === 'ready' && Boolean(flow.scan.result?.connecting);
+  /** "Scan again" and "Check again": the person wants to see what is in T3 now, plans included. */
+  const readAgain = useCallback(() => void loadScan(true, false, true), [loadScan]);
+  // A paired machine is still sending its threads. Only while the import or the tidying screen is open
+  // and waiting, setup reads again quietly, each read a second after the last answer, for one minute of
+  // waiting. Then the import screen says so and offers the scan, and the plans read so far stand.
+  // Leaving the two screens cancels the next read, and coming back to a scan still waiting starts a
+  // new minute.
+  const waitingScan = (flow.step === 3 || flow.step === TIDYING_STEP) && flow.scan.status === 'ready' && Boolean(flow.scan.result?.connecting);
   useEffect(() => {
     if (!waitingScan) {
       waitingSince.current = 0;
@@ -363,7 +390,7 @@ export function OnboardingFlow({
     const now = Date.now();
     if (!waitingSince.current) waitingSince.current = now;
     if (now - waitingSince.current >= CONNECTING_RESCAN_FOR_MS) {
-      dispatch({ type: 'scan-failed', error: CONNECTING_GAVE_UP });
+      dispatch({ type: 'scan-failed', error: CONNECTING_GAVE_UP, threadsOnly: true });
       return;
     }
     const timer = setTimeout(() => void loadScanRef.current(true, true), CONNECTING_RESCAN_MS);
@@ -388,7 +415,7 @@ export function OnboardingFlow({
   connectInputs.current = { onConnectLocal, thisDevice, ready: t3Ready(environment) };
   const leaveConnect = useCallback(async (retry = false) => {
     const current = localConnectRef.current;
-    if (current.status === 'connecting') return;
+    if (flowRef.current.step !== 2 || current.status === 'connecting') return;
     const { onConnectLocal: connect, thisDevice: device, ready } = connectInputs.current;
     if (!firstRun || !connect || device || (!retry && (!ready || current.status === 'failed'))) {
       // Going on without this device. A later visit to this screen tries to pair it again.
@@ -434,6 +461,11 @@ export function OnboardingFlow({
     void loadScan();
   }, [flow.step, flow.scan.status, loadScan, unpaired]);
 
+  // A read that failed on an earlier screen is tried again as the tidying screen opens.
+  useEffect(() => {
+    if (flow.step === TIDYING_STEP && flowRef.current.scan.stale) void loadScan();
+  }, [flow.step, loadScan]);
+
   // A machine paired on the connect screen changes what the import screen should show.
   const directPair = useMemo(
     () =>
@@ -461,8 +493,8 @@ export function OnboardingFlow({
   const toolsSaver = useRef<Saver | null>(null);
   const leaveTools = useCallback(async () => {
     if (toolsSaver.current && !(await toolsSaver.current())) return;
-    if (flowRef.current.step === 4) go(5);
-  }, [go]);
+    next(TOOLS_STEP);
+  }, [next]);
 
   const finish = useCallback(async () => {
     if (done.current || finishing.current) return;
@@ -474,13 +506,16 @@ export function OnboardingFlow({
     cancelSave();
     finishing.current = true;
     dispatch({ type: 'finish-start' });
+    const from = flowRef.current.step;
     try {
       // Built as it leaves, behind any draft save still on its way, so a conflict that save met has
-      // already merged the other window's choices into what is committed.
-      const res = await onboardingApi.complete(
-        () => withVersion({ preferences: preferencesPatch(withTimeZone(flowRef.current.prefs, timeZone)) }),
-        track
-      );
+      // already merged the other window's choices into what is committed. When that took this window
+      // back to the tidying step, the plan the person agreed to here no longer counts: they are asked
+      // first, and nothing is finished.
+      const res = await onboardingApi.complete(() => {
+        if (flowRef.current.step !== from) throw new Error(CHANGED_ELSEWHERE);
+        return withVersion({ preferences: preferencesPatch(withTimeZone(flowRef.current.prefs, timeZone)) });
+      }, track);
       done.current = true;
       onDoneRef.current({ outcome: 'completed', state: res.state, applied: res.applied, applyError: res.applyError });
     } catch (err) {
@@ -488,18 +523,16 @@ export function OnboardingFlow({
       const conflict = err instanceof OnboardingConflictError;
       // As with a draft, the other window's newer choices show here and win, and this window's other
       // choices stay. The next try commits what the screen then shows, on top of that save.
+      const newer = conflict ? newerChoices(base.current, err.state) : {};
       if (conflict) {
-        const newer = newerChoices(base.current, err.state);
         base.current = err.state;
         version.current = err.state.version;
-        if (Object.keys(newer).length > 0) applyPrefs(newer);
       }
-      const message = conflict
-        ? 'Setup was changed in another window. Check your choices here, then finish again.'
-        : errorMessage(err, 'Setup was not saved. Try again.');
+      const message = conflict ? CHANGED_ELSEWHERE : errorMessage(err, 'Setup was not saved. Try again.');
       if (mounted.current) dispatch({ type: 'finish-failed', error: message });
+      applyNewer(newer);
     }
-  }, [applyPrefs, cancelSave, firstRun, state, timeZone, track, withVersion]);
+  }, [applyNewer, cancelSave, firstRun, state, timeZone, track, withVersion]);
 
   const skip = useCallback(() => {
     if (done.current || finishing.current) return;
@@ -513,7 +546,8 @@ export function OnboardingFlow({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const step = flowRef.current.step;
-      const { typing, onControl } = describeTarget(event.target);
+      const { typing, ...target } = describeTarget(event.target);
+      const onControl = target.onControl && !onPickedCard(event.target);
       const modifier = event.metaKey || event.ctrlKey || event.altKey;
       if (step === 1) {
         const sample = demoRef.current;
@@ -532,15 +566,15 @@ export function OnboardingFlow({
       } else if (intent === 'next') {
         event.preventDefault();
         if (step === 2) void leaveConnect();
-        else if (step === 3) leaveImport();
-        else if (step === 4) void leaveTools();
+        else if (step === TIDYING_STEP) leaveTidying();
+        else if (step === TOOLS_STEP) void leaveTools();
         else if (step < ONBOARDING_STEP_COUNT) go(step + 1);
         else void finish();
       }
     };
     // Runs before anything else sees the key, the focused button included. A held Enter repeats, and a
-    // repeat on a focused Import or Continue button would click it, so one press moves one step at
-    // most. Just after step 3 brought the plan into view, Enter waits until it has been seen.
+    // repeat on a focused main button would click it, so one press moves one step at most. Just after
+    // the tidying step brought its answer into view, Enter waits until it has been seen.
     const onEnterGuard = (event: KeyboardEvent) => {
       if (event.key !== 'Enter') return;
       const refuse = () => {
@@ -548,23 +582,26 @@ export function OnboardingFlow({
         event.stopPropagation?.();
       };
       if (event.repeat) return refuse();
-      if (flowRef.current.step !== 3 || done.current || finishing.current) return;
-      const key = planKey(flowRef.current.scan, flowRef.current.prefs.maintenanceModel);
+      if (flowRef.current.step !== TIDYING_STEP || done.current || finishing.current) return;
+      const key = tidyingAnswer(flowRef.current)?.key ?? null;
       if (key === null) return;
-      // Off screen: a press that would import only brings the plan into view, and the clock starts
-      // there. Enter in a field, on another control, with a modifier or mid-composition belongs to
-      // that control; Enter on Import itself reveals through its click.
-      const foot = importFootInView();
-      if (foot && (!foot.mounted || (!foot.inView && !footWontFit.current))) {
-        const { typing, onControl } = describeTarget(event.target);
-        const modifier = event.metaKey || event.ctrlKey || event.altKey;
-        if (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next') return;
-        // Not on the page yet, as while the last step animates out: refuse and record nothing, so the
-        // clock starts only once the plan is really on screen. Any press after that starts it too.
-        if (!foot.mounted) {
-          seenPlan.current = null;
-          return refuse();
-        }
+      // Only a press that would give the answer is held back: one on the step's own button, on the
+      // picked card, or on no control at all. Enter on another card, which picks it, in a list, with a
+      // modifier or mid-composition is left alone.
+      const onButton = Boolean((event.target as Partial<Element> | null)?.closest?.('[data-onb-continue]'));
+      const { typing, ...target } = describeTarget(event.target);
+      const onControl = target.onControl && !onPickedCard(event.target);
+      const modifier = event.metaKey || event.ctrlKey || event.altKey;
+      if (!onButton && (event.isComposing || flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false }) !== 'next')) return;
+      const foot = tidyingFootInView();
+      // Not on the page yet, as while the last step animates out: refuse and record nothing, so the
+      // clock starts only once the plan is really on screen. Any press after that starts it too.
+      if (foot && !foot.mounted) {
+        seenPlan.current = null;
+        return refuse();
+      }
+      // Off screen: the press only brings the foot into view, and the clock starts there.
+      if (foot && !foot.inView && !footWontFit.current) {
         footWontFit.current = !foot.reveal();
         seenPlan.current = { key, since: performance.now() };
         return refuse();
@@ -587,7 +624,7 @@ export function OnboardingFlow({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [go, skip, finish, leaveConnect, leaveImport, leaveTools]);
+  }, [go, skip, finish, leaveConnect, leaveTidying, leaveTools]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   // After the connect screen, a first run that went on without this device says so on every screen.
@@ -596,7 +633,7 @@ export function OnboardingFlow({
   let screen: ReactNode;
   switch (flow.step) {
     case 1:
-      screen = <SampleInboxStep demo={demo} touch={touch} onContinue={next} />;
+      screen = <SampleInboxStep demo={demo} touch={touch} onContinue={() => next(1)} />;
       break;
     case 2:
       screen = (
@@ -615,7 +652,7 @@ export function OnboardingFlow({
           touch={touch}
           onContinue={() => void leaveConnect()}
           onRetryConnect={() => void leaveConnect(true)}
-          onBack={back}
+          onBack={() => back(2)}
         />
       );
       break;
@@ -625,20 +662,32 @@ export function OnboardingFlow({
           scan={flow.scan}
           prefs={flow.prefs}
           onPrefsChange={updatePrefs}
-          onRescan={() => void loadScan(true)}
+          onRescan={readAgain}
           touch={touch}
-          onContinue={leaveImport}
-          onBack={back}
+          onContinue={() => next(3)}
+          onBack={() => back(3)}
         />
       );
       break;
-    case 4:
+    case TIDYING_STEP:
+      screen = (
+        <TidyingStep
+          flow={flow}
+          touch={touch}
+          onPick={pickPlan}
+          onCheckAgain={readAgain}
+          onContinue={leaveTidying}
+          onBack={() => back(TIDYING_STEP)}
+        />
+      );
+      break;
+    case TOOLS_STEP:
       screen = (
         <ConnectorsStep
           mode={mode}
           touch={touch}
           onContinue={() => void leaveTools()}
-          onBack={back}
+          onBack={() => back(TOOLS_STEP)}
           saver={toolsSaver}
         />
       );
@@ -652,8 +701,8 @@ export function OnboardingFlow({
           touch={touch}
           finishing={flow.finishing}
           finishError={flow.finishError}
-          onFinish={() => void finish()}
-          onBack={back}
+          onFinish={() => void (flowRef.current.step === ONBOARDING_STEP_COUNT && finish())}
+          onBack={() => back(6)}
         />
       );
   }
@@ -695,9 +744,9 @@ export function OnboardingFlow({
                       data-state={n === flow.step ? 'active' : n < flow.step ? 'done' : undefined}
                       aria-label={`Step ${n}: ${s.crumb}`}
                       aria-current={n === flow.step ? 'step' : undefined}
-                      disabled={n > flow.furthest || flow.finishing}
+                      disabled={!canOpen(flow, n) || flow.finishing}
                       // Leaving the connect screen for the import screen pairs this device first, as Scan T3 does.
-                      onClick={() => (flow.step === 2 && n === 3 ? void leaveConnect() : flow.step === 4 && n === 5 ? void leaveTools() : go(n))}
+                      onClick={() => (flow.step === 2 && n === 3 ? void leaveConnect() : flow.step === TOOLS_STEP && n === TOOLS_STEP + 1 ? void leaveTools() : go(n))}
                     >
                       <span />
                     </button>

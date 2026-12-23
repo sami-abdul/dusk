@@ -71,6 +71,9 @@ export function isValidGitRef(ref: string): boolean {
   return true;
 }
 
+/** The installed command does not take what it was called with, and would say the same again. */
+const isUsageError = (diagnostic: string) => /^\s*(?:(?:error|t3):\s*)?(?:invalid option\b|usage:\s*t3\b)/im.test(diagnostic);
+
 /** A nonzero exit alone cannot tell us whether T3 received a write. */
 function serverConnectionFailed(code: number | null, stdout: string, stderr: string): boolean {
   if (!code || code === 124) return false; // Success, signal, or CLI timeout.
@@ -89,22 +92,26 @@ function serverConnectionFailed(code: number | null, stdout: string, stderr: str
     return false;
   }
   return /\b(?:ECONNREFUSED|connection refused|server is not running|no running (?:T3 (?:Code )?)?server|failed to connect|cannot connect)\b/i.test(diagnostic) ||
-    /^\s*(?:(?:error|t3):\s*)?(?:invalid option\b|usage:\s*t3\b)/im.test(diagnostic) ||
+    isUsageError(diagnostic) ||
     (/\bENOENT\b/i.test(diagnostic) && /(?:\.sock\b|\bsocket\b|\bconnect ENOENT\b)/i.test(diagnostic));
 }
 
-export async function dispatchToT3Thread(
-  config: RuntimeConfig,
-  threadId: string,
-  message: string
-): Promise<{
+export interface T3Dispatch {
   ok: boolean;
   stdout: string;
   stderr: string;
   timedOut?: boolean;
   /** Only validation, spawn or definitive connection failures can safely release a reservation. */
   failedBeforeDelivery?: boolean;
-}> {
+  /** T3 could not be reached just now. The same message may go out later without anyone looking. */
+  repeat?: boolean;
+}
+
+export async function dispatchToT3Thread(
+  config: RuntimeConfig,
+  threadId: string,
+  message: string
+): Promise<T3Dispatch> {
   if (!isValidThreadId(threadId)) {
     return {
       ok: false,
@@ -127,13 +134,7 @@ export async function dispatchToT3Thread(
     let stderr = '';
     let killTimer: NodeJS.Timeout | null = null;
 
-    const finish = (result: {
-      ok: boolean;
-      stdout: string;
-      stderr: string;
-      timedOut?: boolean;
-      failedBeforeDelivery?: boolean;
-    }) => {
+    const finish = (result: T3Dispatch) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -194,11 +195,13 @@ export async function dispatchToT3Thread(
       finish({ ok: false, stdout, stderr: err.message, failedBeforeDelivery: preSpawn });
     });
     child.on('close', (code) => {
+      const unreached = serverConnectionFailed(code, stdout, stderr);
       finish({
         ok: code === 0,
         stdout: stdout.trim(),
         stderr: stderr.trim(),
-        failedBeforeDelivery: serverConnectionFailed(code, stdout, stderr),
+        failedBeforeDelivery: unreached,
+        repeat: unreached && !isUsageError(stderr + '\n' + stdout),
       });
     });
 

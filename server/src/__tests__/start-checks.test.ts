@@ -47,14 +47,14 @@ describe('what stands in the way of a start', () => {
   it('names a free port when another program holds the one in the settings', async () => {
     const port = await listening(health({ ok: true }));
     const line = await startProblem(at(port), dataDir);
-    const free = Number(/env COMMAND_INBOX_PORT=(\d+) pnpm start$/.exec(line!)?.[1]);
+    const free = Number(/env COMMAND_INBOX_PORT=(\d+) sh scripts\/start\.sh$/.exec(line!)?.[1]);
     expect(line).toMatch(new RegExp(`^Another program already uses port ${port}\\. `));
     expect(await startProblem(at(free), dataDir)).toBeNull();
   });
 
   it.each([80, 65_535])('names a port anyone can use when port %i is taken', async (port) => {
     const taken = Object.assign(new Error('taken'), { code: 'EADDRINUSE', syscall: 'listen' });
-    const free = Number(/env COMMAND_INBOX_PORT=(\d+) pnpm start$/.exec((await explainStartError(taken, at(port), dataDir))!)?.[1]);
+    const free = Number(/env COMMAND_INBOX_PORT=(\d+) sh scripts\/start\.sh$/.exec((await explainStartError(taken, at(port), dataDir))!)?.[1]);
     expect(free).toBeGreaterThan(1023);
     expect(free).toBeLessThan(65_536);
   });
@@ -129,7 +129,7 @@ describe('what stands in the way of a start', () => {
     }
   });
 
-  it('says that a damaged inbox can be moved aside', async () => {
+  it('names the command that puts another inbox in the place of a damaged one', async () => {
     fs.mkdirSync(dataDir);
     const file = path.join(dataDir, 'command-inbox.sqlite');
     fs.writeFileSync(file, 'not a database, only words'.repeat(100));
@@ -140,7 +140,7 @@ describe('what stands in the way of a start', () => {
         return err;
       }
     })();
-    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. /);
+    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. .+ run: sh scripts\/start-over\.sh$/);
   });
 
   it('keeps the words of a refusal, and leaves an unknown error to its stack trace', async () => {

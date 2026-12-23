@@ -1,13 +1,25 @@
+import { agreedPlan, LIST_NOT_READ_AGAIN, planOnScreen } from '../tidying/plans';
 import { idleScan, type ScanState } from './import-plan';
 import {
   mergePreferences,
+  onboardingStepNumber,
   ONBOARDING_STEP_COUNT,
+  samePlan,
+  type MaintenanceConsent,
+  type MaintenanceModelCandidate,
+  type MaintenanceModelConfig,
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
   type OnboardingStateDto,
   type OnboardingStatePatch,
   type ScanPreviewResult,
+  type TidyingPlans,
 } from './onboarding-types';
+
+/** The screen that asks which plan runs tidying. */
+export const TIDYING_STEP = onboardingStepNumber('tidying');
+/** The screen that connects tools. */
+export const TOOLS_STEP = onboardingStepNumber('connectors');
 
 /** The flow's state: where the operator is, the choices so far, the scan and the final save. */
 export interface FlowState {
@@ -16,6 +28,15 @@ export interface FlowState {
   /** The furthest screen reached; the step dashes jump back to any screen up to it. */
   furthest: number;
   prefs: OnboardingPreferences;
+  /** The card picked on the tidying step. It is saved, and agreed to, only by that step's button. */
+  pick: MaintenanceModelConfig | null;
+  /** The person went on without a plan, because there was none to pick. */
+  later: boolean;
+  /**
+   * What another window decided about the plan: the ID of the one it agreed to, or null for going on
+   * without one. The tidying step says so until this window gives its own answer.
+   */
+  elsewhere: { plan: string | null } | null;
   scan: ScanState;
   finishing: boolean;
   finishError: string | null;
@@ -24,9 +45,13 @@ export interface FlowState {
 export type FlowAction =
   | { type: 'go'; step: number }
   | { type: 'prefs'; patch: OnboardingPreferencesPatch }
+  | { type: 'newer'; patch: OnboardingPreferencesPatch }
+  | { type: 'pick'; pick: MaintenanceModelConfig }
+  | { type: 'tidying-settled'; later: boolean }
   | { type: 'scan-start' }
   | { type: 'scan-done'; result: ScanPreviewResult }
-  | { type: 'scan-failed'; error: string }
+  /** What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never came. */
+  | { type: 'scan-failed'; error: string; threadsOnly?: boolean }
   | { type: 'finish-start' }
   | { type: 'finish-failed'; error: string };
 
@@ -40,9 +65,94 @@ export function startStep(state: OnboardingStateDto | null, firstRun: boolean): 
   return firstRun && state?.status === 'in_progress' ? clampStep(state.currentStep) : 1;
 }
 
-export function initialFlowState(prefs: OnboardingPreferences, step = 1): FlowState {
+/**
+ * How setup opens. Only a setup picked up in the middle shows the plan the person agreed to in it as
+ * picked. A new run and a replay pick none, whatever plan is in use.
+ */
+export function initialFlowState(prefs: OnboardingPreferences, step = 1, resumed = false): FlowState {
   const start = clampStep(step);
-  return { step: start, direction: 1, furthest: start, prefs, scan: idleScan, finishing: false, finishError: null };
+  const pick = resumed ? agreedPlan(prefs) : null;
+  return {
+    step: start, direction: 1, furthest: start, prefs, pick, later: resumed && start > TIDYING_STEP && !pick, elsewhere: null,
+    scan: idleScan, finishing: false, finishError: null,
+  };
+}
+
+/**
+ * Brings in what another window saved. A plan it agreed to stays the recorded one, and shows as picked
+ * here unless this window has another card picked and not agreed to yet. A window that had agreed to a
+ * plan of its own goes back to the tidying step, so the person sees what counts now. When the other
+ * window went on without a plan, this one's stays picked there, and one press records it again.
+ */
+export function takeNewer(state: FlowState, patch: OnboardingPreferencesPatch): FlowState {
+  const ours = agreedPlan(state.prefs);
+  const prefs = mergePreferences(state.prefs, patch);
+  const theirs = agreedPlan(prefs);
+  if (samePlan(ours, theirs) || (!ours && !theirs)) return { ...state, prefs };
+  const pick = theirs && (state.pick === null || samePlan(state.pick, ours)) ? theirs : state.pick;
+  const back = ours !== null && state.step > TIDYING_STEP;
+  return {
+    ...state, prefs, pick, elsewhere: { plan: theirs?.providerInstanceId ?? null },
+    ...(back ? { step: TIDYING_STEP, direction: -1 as const } : {}),
+  };
+}
+
+/** What the tidying step has to offer: plans to pick from, or why there are none. */
+export type TidyingOffer =
+  | { kind: 'reading' }
+  | { kind: 'plans'; plans: TidyingPlans }
+  /** T3 answered, and has no plan that can run tidying. */
+  | { kind: 'none' }
+  /** The plans could not be read. `why` is the server's own word on it, when it gave one. */
+  | { kind: 'unread'; why: string | null };
+
+export function tidyingOffer(scan: ScanState): TidyingOffer {
+  if (scan.status !== 'ready' && scan.status !== 'error') return { kind: 'reading' };
+  // A read that failed takes no card away, and a scan that only gave up waiting for a machine's threads
+  // has the plans it read. That an earlier read found none says nothing once a later one failed.
+  const plans = scan.result?.maintenance;
+  if (plans?.candidates.length) return { kind: 'plans', plans: scan.stale ? { ...plans, notes: [LIST_NOT_READ_AGAIN] } : plans };
+  if (!plans || scan.stale) return { kind: 'unread', why: null };
+  return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none' };
+}
+
+/**
+ * What the tidying step's button does now, or null while it is off. `key` names the answer exactly, so
+ * Enter gives it only once this very answer has been on screen for a moment.
+ */
+export type TidyingAnswer =
+  | { kind: 'agree'; key: string; plan: MaintenanceModelCandidate; consent: MaintenanceConsent }
+  /** The person agreed to a plan before, and what can be read now neither shows it nor speaks against it. */
+  | { kind: 'keep'; key: string }
+  | { kind: 'later'; key: string }
+  | null;
+
+export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
+  const offer = tidyingOffer(state.scan);
+  if (offer.kind === 'reading') return null;
+  const agreed = agreedPlan(state.prefs);
+  if (offer.kind === 'plans') {
+    const on = planOnScreen(offer.plans, state.pick);
+    if (on) return { kind: 'agree', key: JSON.stringify(on.consent), ...on };
+    // A list with a note did not come from T3 just now, so it may lack the plan agreed to before.
+    const lacksAgreed = agreed !== null && offer.plans.notes.length > 0 && !planOnScreen(offer.plans, agreed);
+    return lacksAgreed && (!state.pick || samePlan(state.pick, agreed)) ? { kind: 'keep', key: 'keep' } : null;
+  }
+  return offer.kind === 'unread' && agreed ? { kind: 'keep', key: 'keep' } : { kind: 'later', key: 'later' };
+}
+
+/**
+ * Whether a step dash opens its screen: any screen reached before, except those past the tidying step
+ * while the person stands at or before it and the plan on it is not the one agreed to.
+ */
+export function canOpen(state: FlowState, step: number): boolean {
+  if (step > state.furthest) return false;
+  if (step <= TIDYING_STEP || state.step > TIDYING_STEP) return true;
+  const answer = tidyingAnswer(state);
+  if (answer?.kind === 'later') return state.later;
+  if (state.elsewhere !== null || !samePlan(agreedPlan(state.prefs), state.pick)) return false;
+  if (answer?.kind === 'agree') return answer.consent.profile === state.prefs.maintenanceConsent?.profile;
+  return answer?.kind === 'keep' || tidyingOffer(state.scan).kind === 'reading';
 }
 
 export function flowReducer(state: FlowState, action: FlowAction): FlowState {
@@ -60,12 +170,18 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     }
     case 'prefs':
       return { ...state, prefs: mergePreferences(state.prefs, action.patch) };
+    case 'newer':
+      return takeNewer(state, action.patch);
+    case 'pick':
+      return { ...state, pick: action.pick };
+    case 'tidying-settled':
+      return { ...state, later: action.later, elsewhere: null };
     case 'scan-start':
       return { ...state, scan: { status: 'loading', result: state.scan.result, error: null } };
     case 'scan-done':
       return { ...state, scan: { status: 'ready', result: action.result, error: null } };
     case 'scan-failed':
-      return { ...state, scan: { status: 'error', result: null, error: action.error } };
+      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, stale: !action.threadsOnly } };
     case 'finish-start':
       return { ...state, finishing: true, finishError: null };
     case 'finish-failed':
@@ -114,9 +230,9 @@ export function errorMessage(err: unknown, fallback: string): string {
 
 /** Choices kept as objects, which another window can change one key at a time. */
 const NESTED_CHOICES = new Set<string>(['quietHours', 'alerts']);
-const PREFERENCE_KEYS: readonly (keyof OnboardingPreferences)[] = [
-  'maintenanceModel', 'quietHours', 'alerts', 'workspaceOverrides',
-];
+const PREFERENCE_KEYS: readonly (keyof OnboardingPreferences)[] = ['quietHours', 'alerts', 'workspaceOverrides'];
+/** The tidying plan and the agreement to it. One without the other means nothing, so they travel as one. */
+const PLAN_KEYS = ['maintenanceModel', 'maintenanceConsent'] as const;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -138,6 +254,9 @@ export function newerChoices(base: OnboardingStateDto | undefined, current: Onbo
     } else {
       out[key] = now;
     }
+  }
+  if (PLAN_KEYS.some((key) => !same(base.preferences[key], current.preferences[key]))) {
+    for (const key of PLAN_KEYS) out[key] = current.preferences[key];
   }
   return out as OnboardingPreferencesPatch;
 }
@@ -172,17 +291,17 @@ export function rebasePatch(
   return out as OnboardingStatePatch;
 }
 
-/** How long a plan must have been on screen on step 3 before Enter may agree to it. */
+/** How long the tidying step's answer must have been on screen before Enter may give it. */
 export const PLAN_SEEN_MS = 600;
 
-/** The plan Enter would agree to, keyed as consent is, and since when it has been known on screen. */
+/** The answer Enter would give on the tidying step, and since when it has been known on screen. */
 export type SeenPlan = { key: string; since: number } | null;
 
 /**
- * What Enter on step 3 does, decided from the current state when the key arrives. With no plan on
- * offer (`key` null) it passes. Otherwise it passes only with a record that this exact plan has been
- * on screen for PLAN_SEEN_MS; no record, or one for another plan, refuses and starts the clock.
- * `now` must come from a clock that cannot be set back.
+ * What Enter on the tidying step does, decided from the current state when the key arrives. With no
+ * answer to give (`key` null) it passes, and nothing happens. Otherwise it passes only with a record
+ * that this exact answer has been on screen for PLAN_SEEN_MS; no record, or one for another, refuses
+ * and starts the clock. `now` must come from a clock that cannot be set back.
  */
 export function enterOnPlan(seen: SeenPlan, key: string | null, now: number): { pass: boolean; seen: SeenPlan } {
   if (key === null) return { pass: true, seen };

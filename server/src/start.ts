@@ -1,5 +1,5 @@
 /**
- * What `pnpm start` and a login service run. It says each known reason a start fails in one line. The
+ * What `scripts/start.sh` and a login service run. It says each known reason a start fails in one line. The
  * Node.js version comes first, because the server imports `node:sqlite`, and on an older Node.js that
  * import fails with a stack trace. `node server/dist/index.js` still starts the server unchecked.
  */
@@ -21,7 +21,7 @@ export function nodeVersionProblem(version: string): string | null {
   const major = Number.parseInt(version.replace(/^v/, ''), 10);
   if (Number.isInteger(major) && major >= MIN_NODE_MAJOR) return null;
   return `${BRAND.name} needs Node.js ${MIN_NODE_MAJOR} or newer, and this is Node.js ${version}. ` +
-    `Install Node.js ${MIN_NODE_MAJOR} or newer, then run pnpm start again.`;
+    `Install Node.js ${MIN_NODE_MAJOR} or newer, then start ${BRAND.name} again.`;
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

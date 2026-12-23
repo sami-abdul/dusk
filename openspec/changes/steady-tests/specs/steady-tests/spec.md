@@ -29,6 +29,13 @@ A test that guards speed SHALL count work, such as calls, rows read or steps tak
 - **WHEN** the slow code the test was written for is put back
 - **THEN** the test fails on every computer, fast or slow
 
+### Requirement: Any Hour, Any Date, Any Time Zone
+A test SHALL give the same answer at every hour, on every date and in every time zone. One whose data carries a date that the code compares with today SHALL set the clock itself.
+
+#### Scenario: A late run on the last day of the year
+- **WHEN** a person runs the suite a few minutes before midnight on 31 December, in any time zone
+- **THEN** every test gives the answer it gives at noon in June
+
 ### Requirement: One Test, One Promise
 Each test SHALL check one promise, and its name SHALL say what a person gets.
 

@@ -3,14 +3,15 @@ import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
 import type { T3HostAdapter } from './adapter.js';
-import type { EnvironmentSource } from '@dusk/shared/types';
+import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf, noteHuman,
-  noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, stands, time, LEFT_LIST,
+  noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, stands, time,
+  LEFT_LIST, NOT_PENDING,
   type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
-import type { Provider, ShellThread, StreamEvent } from './types.js';
+import type { Provider, Run, ShellThread, StreamEvent } from './types.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -25,6 +26,11 @@ type Thread = {
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
   runStarts: Map<string, string>;
+  /**
+   * T3's number of the last message in which the thread itself spoke of its latest run, and of its
+   * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
+   */
+  said: { run: number; requests: number };
 };
 /** How many runs' start times a thread keeps: the ones that started last, and always its latest and active runs. */
 const RUN_LIMIT = 100;
@@ -73,32 +79,62 @@ export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | '
 export interface MachineThreadList {
   environmentId: string;
   label: string;
-  /** The machine's stream is up, so an empty list means it has no threads. Otherwise they are on the way. */
-  connected: boolean;
-  /** The operator turned the machine off in Connections, so none of its threads are listed. */
-  off?: boolean;
+  /** How far its list is. Only with `read` does an empty list mean that it has no threads. */
+  state: ScanMachineState;
   /** This device's own T3, whose threads the history reader also reads. */
   thisDevice?: boolean;
   threads: { id: string; title: string }[];
+}
+const LIST_STATE: Record<HostStatus, ScanMachineState> = {
+  online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
+};
+/** How far a machine's list is. While another route to it is still being tried, one that refused its session says nothing yet. */
+export function listState({ host, status }: T3HostAdapter): ScanMachineState {
+  const trying = status === 'sign_in' && host.routes.some((r) => r.health === 'unknown' || r.health === 'healthy');
+  return trying ? 'sending' : LIST_STATE[status];
 }
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
 const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
 // A dashboard key cannot pass the local CLI's thread ID validator, even for an identical T3 ID.
 export const scoped = (env: string, id: string) => '@' + env + '/' + id;
 
-function thread(row: ShellThread, existing?: Thread): Thread {
-  const pending = row.pendingRuntimeRequest;
-  // The thread list names one pending request at most. Without one, T3 says none is pending.
-  const requests = pending ? new Map(existing?.requests ?? []) : new Map<string, Pending>();
+/** Puts in a thread's row what the thread itself says of its run, before T3's list does. */
+function setRun(row: ShellThread, run: Run) {
+  row.latestRunStartedAt = run.startedAt ?? (row.activeRunId === run.id || row.latestRunId === run.id ? row.latestRunStartedAt : null);
+  row.status = run.status;
+  row.activeRunId = active.has(run.status) ? run.id : null;
+  row.latestRunId = run.id;
+  row.latestRunCompletedAt = run.completedAt;
+}
+
+/** What a thread's row says of its latest run. */
+const runOf = ({ status, activeRunId, latestRunId, latestRunStartedAt, latestRunCompletedAt }: ShellThread) =>
+  ({ status, activeRunId, latestRunId, latestRunStartedAt, latestRunCompletedAt });
+
+/**
+ * A thread as a row of T3's list leaves it. `sequence` is T3's number of a single row. A full list, which
+ * starts every connection, comes without one and is the newest word on everything.
+ */
+function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Thread {
+  const said = sequence < Infinity && existing ? existing.said : { run: -Infinity, requests: -Infinity };
+  const row = existing && sequence < said.run ? { ...listed, ...runOf(existing.row) } : listed;
+  // A request T3 said is no longer pending does not come back with a row from before that.
+  const named = row.pendingRuntimeRequest;
+  const pending = named && !existing?.finished.has(named.id) ? named : null;
+  // The thread list names one pending request at most. Without one, T3 says none is pending, unless the
+  // thread itself has spoken of its requests since. A row that still names a finished one is older
+  // news too, also from a T3 that sends no numbers.
+  const older = sequence < said.requests || Boolean(named && !pending);
+  const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
+  const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
   if (pending) requests.set(pending.id, pending);
-  const requestsKnown = !pending || Boolean(existing?.requestsKnown && existing.requests.has(pending.id));
   const evidence = existing?.evidence ?? emptyEvidence();
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
+    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(), said,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt }]);
   return state;
@@ -121,14 +157,15 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   }
   if (event.type === 'thread.removed') { host.threads.delete(event.threadId); return touched([event.threadId]); }
   if (event.type === 'thread.updated') {
-    host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id)));
+    host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id), event.sequence));
     return touched([event.thread.id]);
   }
   const state = host.threads.get(event.threadId);
   if (!state) return touched([]);
-  const { row, queue } = state;
+  const { row, queue, said } = state;
   if (event.type === 'projection') {
     const { projection } = event;
+    said.requests = event.sequence ?? said.requests;
     const end = newestOf(projection.messages);
     // A read T3 answered before later news reached this inbox only adds to what is known: it never
     // drops a request, a queued run or a message that arrived since.
@@ -142,8 +179,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       // The run the row calls active has ended, which T3 may have said in a row that could not be read.
       const ended = projection.runs.find((r) => r.id === row.activeRunId && r.status !== 'queued' && !active.has(r.status));
       if (ended) {
-        row.activeRunId = null;
-        row.status = ended.status;
+        // Its latest run is the one that is active now, or else the one that started last.
+        const began = (r: Run) => (active.has(r.status) ? Infinity : r.status === 'queued' ? -Infinity : time(r.startedAt));
+        const latest = projection.runs.reduce((a, b) => (began(b) > began(a) ? b : a), ended);
+        setRun(row, latest);
+        // Only T3's list says whether a run that began since counts as the latest, so its next row does.
+        if (latest === ended) said.run = event.sequence ?? said.run;
       }
     }
     for (const request of projection.runtimeRequests) {
@@ -161,6 +202,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
     return { ids: [event.threadId], fresh: !late && projection.messages.length > 0, window: projection.messages.map(markOf) };
   } else if (event.type === 'runtime-request.updated') {
+    said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
     else {
       state.requests.delete(event.request.id);
@@ -177,13 +219,9 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
-    if (active.has(event.run.status)) {
-      row.activeRunId = event.run.id;
-      row.latestRunStartedAt = event.run.startedAt;
-      row.status = event.run.status;
-    } else if (row.activeRunId === event.run.id) {
-      row.activeRunId = null;
-      row.status = event.run.status;
+    if (active.has(event.run.status) || row.activeRunId === event.run.id) {
+      setRun(row, event.run);
+      said.run = event.sequence ?? said.run;
     }
     // Only once the row names its active run, so a full cache never drops that run's start.
     noteRuns(state, [event.run]);
@@ -249,7 +287,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
-      report ? report.updatedAt : row.updatedAt, {
+      report ? report.updatedAt : row.latestRunCompletedAt ?? row.updatedAt, {
         cardKind: 'failed_run', summary, body: words?.text ?? (otherReport ? null : latest?.text) ?? summary, items: [],
         priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
       }));
@@ -484,7 +522,7 @@ export class EnvironmentAggregator {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
           if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
-            this.asks.resolve(ask.id, 't3_request_completed');
+            this.asks.resolve(ask.id, NOT_PENDING);
           }
           continue;
         }
@@ -687,14 +725,13 @@ export class EnvironmentAggregator {
    * Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
-    return [...this.hosts.values()]
-      .map(({ adapter, threads }) => adapter.host.enabled ? {
-        environmentId: adapter.host.id,
-        ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
-        label: adapter.host.name,
-        connected: adapter.status === 'online',
-        threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),
-      } : { environmentId: adapter.host.id, label: adapter.host.name, connected: false, off: true, threads: [] });
+    return [...this.hosts.values()].map(({ adapter, threads }) => ({
+      environmentId: adapter.host.id,
+      ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
+      label: adapter.host.name,
+      state: listState(adapter),
+      threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
+    }));
   }
 
   /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
