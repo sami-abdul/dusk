@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BRAND } from '@dusk/shared/brand';
-import { defaultQuietHoursPkt } from './onboarding/quiet-hours.js';
+import { defaultOnboardingPreferences } from '@dusk/shared/types';
+import { quietHoursFromFile } from './onboarding/quiet-hours.js';
 import type { RuntimeConfig, WorkspaceDefinition } from './types.js';
 
 /** The vault updater writes this file, so a folder that has it really is the operator's vault. */
@@ -330,6 +331,9 @@ export function resolveVaultDir(homeDir: string, configured?: string | null): st
   return fs.existsSync(path.join(fallback, VAULT_MARKER)) ? fallback : '';
 }
 
+/** What a settings file may hold. Its quiet hours are hours of Pakistan time, as in earlier versions. */
+type SettingsFile = Partial<Omit<RuntimeConfig, 'quietHours'>> & { quietHoursPkt?: { start: number; end: number } };
+
 /**
  * The server's settings: the environment, then the settings file, then defaults. Fields in `given`
  * win over all three. This device's identity is settled last, from the folder the result reads.
@@ -343,10 +347,10 @@ export function loadConfig(
   const configPath =
     env.COMMAND_INBOX_CONFIG ?? settingsFile(homeDir, 'workspaces.json');
 
-  let userOverrides: Partial<RuntimeConfig> = {};
+  let userOverrides: SettingsFile = {};
   try {
     if (fs.existsSync(configPath)) {
-      userOverrides = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Partial<RuntimeConfig>;
+      userOverrides = JSON.parse(fs.readFileSync(configPath, 'utf8')) as SettingsFile;
     }
   } catch (err) {
     console.warn(`[config] failed to load ${configPath}:`, err);
@@ -396,8 +400,9 @@ export function loadConfig(
         ? userOverrides.metaThreadTitlePatterns
         : DEFAULT_META_PATTERNS,
     prReviewerRules: userOverrides.prReviewerRules ?? [],
-    // Before setup, setup's default night in this server's own zone.
-    quietHoursPkt: userOverrides.quietHoursPkt ?? defaultQuietHoursPkt(),
+    // Until the person saves their own: setup's default night, on this server's own clock.
+    quietHours: userOverrides.quietHoursPkt
+      ? quietHoursFromFile(userOverrides.quietHoursPkt) : defaultOnboardingPreferences().quietHours,
     mediaRoots:
       userOverrides.mediaRoots && userOverrides.mediaRoots.length > 0
         ? userOverrides.mediaRoots

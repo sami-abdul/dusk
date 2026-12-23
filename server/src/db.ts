@@ -3757,13 +3757,17 @@ export class Store {
   }
 
   /** Every subscription. `letInAs` is null for one from before that was kept. */
-  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; letInAs: LetInAs | null }[] {
+  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth, let_in_kind, let_in_value FROM push_subscriptions')
-      .all() as { endpoint: string; p256dh: string; auth: string; let_in_kind: LetInAs['kind'] | null; let_in_value: string | null }[];
+      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value FROM push_subscriptions')
+      .all() as {
+        endpoint: string; p256dh: string; auth: string; created_at: string;
+        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null;
+      }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
       keys: { p256dh: r.p256dh, auth: r.auth },
+      createdAt: r.created_at,
       letInAs: r.let_in_kind && { kind: r.let_in_kind, value: r.let_in_value ?? '' },
     }));
   }

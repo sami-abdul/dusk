@@ -8,7 +8,7 @@ import { collectLinearTrackers, collectPlaneTrackers } from '../collectors/track
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
 import { readJira } from '../linked-accounts/readers.js';
-import { applyQuietHours } from '../onboarding/apply.js';
+import { applyPersonZone } from '../onboarding/apply.js';
 import { serverTimeZone, timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
 import { endOfPersonDay, personToday, setPersonTimeZone } from '../person-time.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
@@ -42,18 +42,17 @@ const EVENING_IN_BERLIN = '2026-12-23T20:00:00.000Z';
 
 describe('the day where the person is', () => {
   it('follows the zone saved with the quiet hours, and the server\'s own zone until one is saved', () => {
-    const config = { quietHoursPkt: { start: 0, end: 0 } } as RuntimeConfig;
     const now = new Date(EVENING_IN_BERLIN);
-    applyQuietHours(config, livesIn('Europe/Berlin'));
+    applyPersonZone(livesIn('Europe/Berlin'));
     expect(personToday(now)).toBe('2026-12-23');
-    applyQuietHours(config, livesIn('Pacific/Auckland'));
+    applyPersonZone(livesIn('Pacific/Auckland'));
     expect(personToday(now)).toBe('2026-12-24');
 
     const serverDay = new Date(now.getTime() + timeZoneOffsetMinutes(serverTimeZone()!, now) * 60_000).toISOString().slice(0, 10);
-    applyQuietHours(config, livesIn(null));
+    applyPersonZone(livesIn(null));
     expect(personToday(now)).toBe(serverDay);
-    applyQuietHours(config, livesIn('Pacific/Auckland'));
-    applyQuietHours(config, null);
+    applyPersonZone(livesIn('Pacific/Auckland'));
+    applyPersonZone(null);
     expect(personToday(now)).toBe(serverDay);
     setPersonTimeZone('Not/AZone');
     expect(personToday(now)).toBe(serverDay);
@@ -158,7 +157,7 @@ describe('due today and overdue', () => {
   it('an item due today is due today until the day ends where the person is', async () => {
     const config = runtime();
     trackersWith('2026-12-23');
-    applyQuietHours(config, livesIn('Europe/Berlin'));
+    applyPersonZone(livesIn('Europe/Berlin'));
     at(EVENING_IN_BERLIN);
     expect(await marks(config)).toEqual([['WEB-1', true, false], ['OPS-7', true, false]]);
     at('2026-12-23T23:01:00.000Z');
@@ -168,11 +167,11 @@ describe('due today and overdue', () => {
   it('an item is due from the start of its day where the person is', async () => {
     const config = runtime();
     trackersWith('2026-12-24');
-    applyQuietHours(config, livesIn('Pacific/Auckland'));
+    applyPersonZone(livesIn('Pacific/Auckland'));
     at('2026-12-23T18:00:00.000Z');
     expect(await marks(config)).toEqual([['WEB-1', true, false], ['OPS-7', true, false]]);
     // Someone moves to New York and saves their quiet hours there. The next read follows them.
-    applyQuietHours(config, livesIn('America/New_York'));
+    applyPersonZone(livesIn('America/New_York'));
     expect(await marks(config)).toEqual([['WEB-1', false, false], ['OPS-7', false, false]]);
   });
 

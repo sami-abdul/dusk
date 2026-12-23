@@ -19,10 +19,10 @@
 
 ## 3. Machines on the import step
 
-- [ ] 3.1 One line per machine with its threads or why none came in, shown with more than one machine
+- [x] 3.1 One line per machine with its threads or why none came in, shown with more than one machine
 
 ## 4. Checks
 
 - [x] 4.1 Browser scripts for the Enter rules and the screenshots follow the new step
 - [x] 4.2 Every way through setup in a browser at three sizes, light and dark, with the keyboard only, and with slow and failing answers
-- [ ] 4.3 Plans, sign-in state and room against a real T3
+- [x] 4.3 Plans, sign-in state and room against a real T3
