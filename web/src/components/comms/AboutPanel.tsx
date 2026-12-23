@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
 import type { CommsPerson } from '@/lib/comms-people';
-import { capital, fullMoment, momentWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
+import { capital, fullMoment, momentWords, plainLine, shortName, sinceWords, whenWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 
 const WORK_ICON: Record<CommsAbout['work'][number]['kind'], LucideIcon> = {
@@ -101,7 +101,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
       register={hover.registerItem}
       data-about-point={side}
       data-message={entry.messageId ?? undefined}
-      text={entry.text}
+      text={plainLine(entry.text)}
       meta={capital(momentWords(entry.at, nowMs))}
       metaTitle={fullMoment(entry.at)}
       onPress={() => onOpen(entry.itemId, entry.messageId)}
@@ -140,14 +140,14 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
       </div>
 
       {about.facts.length > 0 && (
-        <dl className="grid grid-cols-[minmax(84px,auto)_minmax(0,1fr)] gap-x-4 gap-y-1 px-2 pt-3">
+        <dl className="flex flex-col gap-1 px-2 pt-3">
           {about.facts.map((fact) => {
             const href = safeAboutLink(fact.href);
             // An address or a link is one word: it stays on one line, cut with dots. Copying it gives all of it.
             const oneWord = !/\s/.test(fact.value);
             return (
-              <div key={`${fact.label}:${fact.value}`} className="contents">
-                <dt className="text-[12.5px] leading-[19px] text-[var(--ink-tertiary)]">{fact.label}</dt>
+              <div key={`${fact.label}:${fact.value}`} className="flex items-baseline justify-between gap-4">
+                <dt className="shrink-0 text-[12.5px] leading-[19px] text-[var(--ink-tertiary)]">{fact.label}</dt>
                 <dd
                   data-tone={fact.tone}
                   title={oneWord ? fact.value : undefined}

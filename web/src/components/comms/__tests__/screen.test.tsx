@@ -1,0 +1,133 @@
+import type { ComponentProps } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CommsView } from '@/components/CommsView';
+import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
+import { computeRailBadges } from '@/lib/badges';
+import type { CommsItem } from '@/lib/types';
+import { ago, chat, DAY, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { installBrowser } from './harness';
+
+const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Does Thursday work?']] });
+const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Outlook', lines: [[HOUR, 'them', 'The invoice is attached.']] });
+const mira = chat({ id: 'mira', contact: 'Mira Holt', lines: [[2 * HOUR, 'me', 'I will send the plan tonight.']] });
+const tom = draft({ id: 'tom', contact: 'Tom Becker' });
+const eli = draft({ id: 'eli', contact: 'Eli Novak' });
+
+afterEach(() => void vi.unstubAllGlobals());
+
+function drawn(items: CommsItem[], { phone = false, more = {}, ...props }: Partial<ComponentProps<typeof CommsView>> & {
+  phone?: boolean;
+  more?: Parameters<typeof snapshotOf>[1];
+} = {}) {
+  installBrowser({ wide: !phone });
+  const snapshot = snapshotOf(items, more);
+  const markup = renderToStaticMarkup(
+    <CommsView snapshot={snapshot} workspaceFilter="all" onSnapshot={() => {}} nowMs={NOW} {...props} />
+  );
+  const rows = markup.match(/<button[^>]*data-comms-row[\s\S]*?<\/button>/g) ?? [];
+  return { snapshot, markup, rows, count: (tab: string) => Number(markup.match(new RegExp(`data-tab="${tab}" data-count="(\\d+)"`))?.[1]) };
+}
+
+describe('the Comms screen', () => {
+  it('counts people, and the badge says the same', () => {
+    const more = { cards: [draftCard(eli)] };
+    const screen = drawn([dana, danaMail, mira, tom, eli], { more });
+    expect([screen.count('waiting_on_you'), screen.count('drafts'), screen.count('all')]).toEqual([1, 1, 4]);
+    expect(computeRailBadges(screen.snapshot, 'all', NOW).comms.count).toBe(1);
+    // A server from before people were grouped
+    const older = { ...screen.snapshot, people: undefined };
+    expect(computeRailBadges(older, 'all', NOW).comms.count).toBe(1);
+  });
+
+  it('shows one row per person, over all their channels, and says whose turn it is', () => {
+    const { rows } = drawn([dana, danaMail, mira, tom, eli], { initialTab: 'all', more: { cards: [draftCard(eli)] } });
+    const turnOf = (name: string) => rows.find((row) => row.includes(name))?.match(/data-turn="\w+"[^>]*>([^<]+)</)?.[1];
+    expect(rows).toHaveLength(4);
+    expect(['Dana Reyes', 'Mira Holt', 'Tom Becker', 'Eli Novak'].map(turnOf)).toEqual(['Your turn', 'Their turn', 'Draft', 'In Needs you']);
+  });
+
+  it('opens the first person beside the list, and on a phone only the list', () => {
+    expect(drawn([dana, mira]).markup).toContain('data-comms-detail="true" data-comms-id="dana"');
+    const phone = drawn([dana, mira], { phone: true });
+    expect(phone.rows).toHaveLength(1);
+    expect(phone.markup).not.toContain('data-comms-detail');
+  });
+
+  it('starts on the conversation that a card names', () => {
+    const { markup } = drawn([dana, mira], { jumpRequest: { commsId: 'mira', nonce: 1 }, selectedId: 'mira' });
+    expect(markup).toContain('data-comms-tab="all"');
+    expect(markup).toContain('data-comms-id="mira"');
+  });
+
+  it('says when the messages were last checked, and when the server is away', () => {
+    expect(drawn([dana], { more: { syncedAt: ago(5) } }).markup).toMatch(/Last checked [^<]*5/);
+    const away = drawn([dana], { offline: true, more: { syncedAt: ago(5) } }).markup;
+    expect(away).toContain('data-comms-offline');
+    expect(away).not.toContain('Last checked');
+  });
+
+  it('never says that nobody is there while people are', () => {
+    const quiet = drawn([mira]);
+    expect(quiet.markup).toContain('data-comms-empty="waiting"');
+    expect(quiet.markup).toContain('See everyone (1)');
+    // Before it is known whether an account is connected it claims nothing
+    expect(drawn([]).markup).toContain('data-comms-empty="asking"');
+  });
+
+  it('draws three hundred people at once in little markup', () => {
+    const firsts = ['Ana', 'Bo', 'Cleo', 'Dara', 'Emil', 'Finn', 'Gita', 'Hugo', 'Ines', 'Jon', 'Kim', 'Lea', 'Milo', 'Nora', 'Otto'];
+    const lasts = ['Abel', 'Berg', 'Cole', 'Diaz', 'Eker', 'Ford', 'Gale', 'Hahn', 'Ivers', 'Jung', 'Kane', 'Lund', 'Moss', 'Nash', 'Ode', 'Pohl', 'Rowe', 'Sato', 'Thorn', 'Unger'];
+    const many = firsts.flatMap((first, i) => lasts.map((last, k) =>
+      chat({ id: `p${i}-${k}`, contact: `${first} ${last}`, lines: [[i * 20 + k, 'them', 'Hello there '.repeat(20)]], createdAt: ago(DAY) })));
+    const { rows, markup } = drawn(many);
+    expect(rows).toHaveLength(300);
+    expect(rows.join('').length / 300).toBeLessThan(2_600);
+    expect(markup.match(/data-comms-detail="true"/g)).toHaveLength(1);
+  });
+});
+
+describe('what an empty place says', () => {
+  const nobody = (props: Partial<ComponentProps<typeof Nobody>>) => {
+    installBrowser();
+    return renderToStaticMarkup(
+      <Nobody tab="waiting_on_you" counts={{ waiting_on_you: 0, drafts: 0, all: 3 }} anyone workspaceLabel={null} inNeedsYou={0}
+        syncing={false} onTab={() => {}} onOpenNeedsYou={() => {}} {...props} />
+    );
+  };
+
+  it('leads to the drafts when nobody waits and an agent wrote some', () => {
+    expect(nobody({ counts: { waiting_on_you: 0, drafts: 2, all: 3 } })).toContain('Check 2 drafts');
+    expect(nobody({})).not.toContain('data-show-drafts');
+    expect(nobody({ workspaceLabel: 'Studio' })).toContain('Nobody waits on you in Studio');
+  });
+
+  it('says where the drafts are when they are cards', () => {
+    const drafts = nobody({ tab: 'drafts', inNeedsYou: 1 });
+    expect(drafts).toContain('One draft is a card in Needs you. Answer it there.');
+    expect(drafts).toContain('Open Needs you');
+  });
+
+  it('names the search and the filter that leave nobody', () => {
+    installBrowser();
+    const rows = (props: Partial<ComponentProps<typeof NoRows>>) => renderToStaticMarkup(
+      <NoRows query="" filter={null} tab="waiting_on_you" onClearQuery={() => {}} onClearFilter={() => {}} onTab={() => {}} {...props} />
+    );
+    expect(rows({ query: ' ports ', filter: 'Slack' })).toContain('Nobody matches “ports” in Slack.');
+    expect(rows({ query: 'ports' })).toContain('Search everyone');
+    expect(rows({ query: 'ports', tab: 'all' })).not.toContain('Search everyone');
+    expect(rows({ filter: 'Slack' })).toContain('Nobody here in Slack.');
+  });
+
+  it('says why a named conversation is not there, and offers their other ones', () => {
+    installBrowser();
+    const lost = (why: ComponentProps<typeof LostConversationPane>['lost']['why'], name: string | null) => renderToStaticMarkup(
+      <LostConversationPane lost={{ itemId: 'x', why, person: null }} name={name} onOpenPerson={() => {}} onEveryone={() => {}} onTryAgain={() => {}} />
+    );
+    expect(lost('archived', 'Dana')).toContain('It comes back with the next message. Dana has other conversations here.');
+    expect(lost('archived', 'Dana')).toContain('Open Dana');
+    expect(lost('unread', null)).toContain('Try again');
+    expect(lost('gone', null)).not.toContain('Try again');
+    expect(lost('asking', null)).not.toContain('gone');
+  });
+});

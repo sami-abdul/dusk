@@ -277,8 +277,8 @@ export function StatusLine({ standing, action, compact }: { standing: Standing; 
         compact ? 'px-3 pt-1 pb-2' : 'px-4 pt-1.5 pb-3 sm:px-5'
       )}
     >
-      <p className="flex min-w-0 flex-1 items-baseline gap-2 text-[var(--ink-secondary)]">
-        <span aria-hidden className={cn('size-[7px] shrink-0 -translate-y-px self-center rounded-full', DOT[standing.turn])} />
+      <p className="flex min-w-0 flex-1 items-start gap-2 text-[var(--ink-secondary)]">
+        <span aria-hidden className={cn('mt-[5px] size-[7px] shrink-0 rounded-full', DOT[standing.turn])} />
         <span className="min-w-0">
           <span className="text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>{standing.lead}.</span> {standing.detail}
         </span>

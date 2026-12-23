@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { AlertTriangle, CloudOff, Mail, Reply } from 'lucide-react';
+import { AlertTriangle, Check, CloudOff, Mail, Reply } from 'lucide-react';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
@@ -168,10 +168,16 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
       <ComposerFrame
         data-linked-reply
         data-reply-review
-        chip={offline ? { tone: 'high', icon: CloudOff, label: 'Offline' } : { tone: 'brand', icon: Reply, label: savesDraft ? 'Ready to save' : 'Ready to send' }}
+        chip={done
+          ? { tone: 'ok', icon: Check, label: savesDraft ? 'Saved in Outlook' : 'Sent' }
+          : offline
+            ? { tone: 'high', icon: CloudOff, label: 'Offline' }
+            : { tone: 'brand', icon: Reply, label: savesDraft ? 'Ready to save' : 'Ready to send' }}
         to={to}
-        hint={offline ? 'You are offline. Your reply is kept, and you can send it when the connection is back.' : what}
-        then={savesDraft ? null : then}
+        hint={done
+          ? savesDraft ? 'Open Outlook and send it there.' : 'It stands in the conversation now.'
+          : offline ? 'You are offline. Your reply is kept, and you can send it when the connection is back.' : what}
+        then={savesDraft || done ? null : then}
         left={<Button type="button" size="compact" variant="ghost" data-edit-reply disabled={busy || done} onClick={() => setToken('')}>Change it</Button>}
         right={
           <div className="w-[200px] max-w-full shrink-0" data-reply-slider>

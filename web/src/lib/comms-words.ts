@@ -60,6 +60,21 @@ export const momentWords = (iso: string | null | undefined, nowMs: number) => wh
 
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
+/** How a photo, a voice note or a file stands in a stored message: `[Photo] The room before the move`. */
+const MEDIA_RE = /^\[(Photo|Video|Voice note|Contact|Location|Document|Sticker)\]\s*/;
+
+/** A photo or a file in a message, and the words that came with it. */
+export function mediaIn(text: string): { label: string; caption: string } | null {
+  const match = MEDIA_RE.exec(text);
+  return match && { label: match[1], caption: text.slice(match[0].length).trim() };
+}
+
+/** A message where only one line shows: "Photo: The room before the move". */
+export function plainLine(text: string): string {
+  const media = mediaIn(text);
+  return !media ? text : media.caption ? `${media.label}: ${media.caption}` : media.label;
+}
+
 /** The start of a stretch of time: "since 09:12", "since yesterday", "since Monday", "since 12 Dec". */
 export function sinceWords(iso: string | null | undefined, nowMs: number): string {
   const ms = timeOf(iso);

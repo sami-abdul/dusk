@@ -6,7 +6,7 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { readReplyLock } from '@/lib/comms-reply-lock';
 import { composerChoices, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
 import { readReply } from '@/lib/comms-typed';
-import { onChannel, shortName, whenWords } from '@/lib/comms-words';
+import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame } from './ComposerFrame';
 import { DraftComposer } from './DraftComposer';
@@ -19,7 +19,8 @@ import { WhatsAppComposer } from './WhatsAppComposer';
 export const choiceKey = ({ kind, item }: ComposerChoice) => `${kind}:${item.id}`;
 
 /** What the person wrote last in this conversation. */
-const lastWords = (item: CommsItem) => item.messages?.filter((message) => !message.isOperator).at(-1)?.text ?? item.preview;
+const lastWords = (item: CommsItem) =>
+  plainLine(item.messages?.filter((message) => !message.isOperator).at(-1)?.text ?? item.preview);
 
 /** Whether the operator began an answer of their own there, or one is on its way. */
 const isStarted = (choice: ComposerChoice) =>

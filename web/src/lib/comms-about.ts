@@ -1,5 +1,6 @@
-import { isWaitingOnOperator, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
-import { CHANNEL_ORDER, timeOf, type CommsPerson, type CommsThread } from './comms-people';
+import type { CommsAbout, CommsOpenPoint } from '@dusk/shared';
+import { buildCommsChat, CHANNEL_ORDER, timeOf, type CommsPerson, type CommsThread } from './comms-people';
+import { plainLine } from './comms-words';
 import type { CommsMessage } from './types';
 
 /**
@@ -10,7 +11,7 @@ import type { CommsMessage } from './types';
 const LINE_CHARS = 140;
 
 function line(text: string): string {
-  const flat = text.trim().replace(/\s+/g, ' ');
+  const flat = plainLine(text.trim()).replace(/\s+/g, ' ');
   const chars = Array.from(flat);
   return chars.length > LINE_CHARS ? `${chars.slice(0, LINE_CHARS - 1).join('').trimEnd()}…` : flat;
 }
@@ -34,11 +35,16 @@ export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread
   const waitingOnYou: CommsOpenPoint[] = [];
   const waitingOnThem: CommsOpenPoint[] = [];
   for (const thread of threads) {
-    for (const { item } of thread.entries) {
+    for (const { conversation, item } of thread.entries) {
       if (!item?.messages) continue;
-      if (isWaitingOnOperator(item)) waitingOnYou.push(...openEnd(item.messages, false).map((message) => point(item.id, message)));
+      if (conversation.next === 'you') waitingOnYou.push(...openEnd(item.messages, false).map((message) => point(item.id, message)));
       else if (thread.next === 'them') waitingOnThem.push(...openEnd(item.messages, true).slice(-1).map((message) => point(item.id, message)));
     }
+    // A draft that was sent waits for their answer until the conversation shows it as a message
+    const sent = thread.next === 'them' ? thread.sent?.item : null;
+    const shown = sent && thread.entries.some(({ item }) => item?.messages?.some((message) => message.isOperator && timeOf(message.sentAt) >= timeOf(sent.updatedAt)));
+    const [words] = sent && !shown ? buildCommsChat(sent) : [];
+    if (sent && words) waitingOnThem.push({ id: words.id, text: line(words.text), at: sent.updatedAt, itemId: sent.id, messageId: words.id });
   }
   const newestFirst = (a: { at: string | null }, b: { at: string | null }) => timeOf(b.at) - timeOf(a.at);
   const drafts = threads.flatMap(({ drafts: list }) => list).flatMap(({ item }) => (item ? [item] : []))

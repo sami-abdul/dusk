@@ -7,6 +7,7 @@ import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { RichContent } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
 import { MessageScroller, MessageScrollerContent, useMessageScroller } from '@/components/ui/message-scroller';
+import { mediaIn } from '@/lib/comms-words';
 import { spring } from '@/lib/springs';
 
 /** How many messages stand on the page when a conversation opens, and how many join per step up. */
@@ -18,32 +19,31 @@ const MARK_MS = 2600;
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-const MEDIA: Record<string, { icon: LucideIcon; label: string }> = {
-  '[Photo]': { icon: Image, label: 'Photo' },
-  '[Video]': { icon: Video, label: 'Video' },
-  '[Voice note]': { icon: Mic, label: 'Voice note' },
-  '[Contact]': { icon: UserRound, label: 'Contact' },
-  '[Location]': { icon: MapPin, label: 'Location' },
-  '[Document]': { icon: FileText, label: 'Document' },
-  '[Sticker]': { icon: Sticker, label: 'Sticker' },
+const MEDIA_ICON: Record<string, LucideIcon> = {
+  Photo: Image,
+  Video,
+  'Voice note': Mic,
+  Contact: UserRound,
+  Location: MapPin,
+  Document: FileText,
+  Sticker,
 };
-const MEDIA_RE = /^(\[(?:Photo|Video|Voice note|Contact|Location|Document|Sticker)\])(?:\s+([\s\S]+))?$/;
 
 /** A photo or a file is not stored here. The bubble says what it was, and its caption. */
 function mediaBody(message: ChatMessage, channel: string): ReactNode {
-  const match = MEDIA_RE.exec(message.text);
-  if (!match) return undefined;
-  const { icon: Icon, label } = MEDIA[match[1]];
+  const media = mediaIn(message.text);
+  if (!media) return undefined;
+  const Icon = MEDIA_ICON[media.label] ?? FileText;
   return (
     <div className="flex flex-col gap-1.5">
       <span data-media-note className="inline-flex items-center gap-2 self-start rounded-lg bg-[var(--surface-raised)] py-1.5 pr-3 pl-2 text-[12px] leading-[16px] text-[var(--ink-secondary)] shadow-[0_0_0_1px_var(--hairline)]">
         <Icon className="size-4 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={1.7} aria-hidden />
         <span>
-          <span className="text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 540' }}>{label}</span>
+          <span className="text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 540' }}>{media.label}</span>
           {` · open it in ${channel}`}
         </span>
       </span>
-      {match[2] && <RichContent content={match[2]} />}
+      {media.caption && <RichContent content={media.caption} />}
     </div>
   );
 }

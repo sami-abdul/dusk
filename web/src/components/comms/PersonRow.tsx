@@ -2,7 +2,7 @@ import { memo, useRef } from 'react';
 import { motion } from 'motion/react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { rowTimes, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
-import { fullMoment, shortAge, shortName, TURN_WORDS, type Turn } from '@/lib/comms-words';
+import { fullMoment, plainLine, shortAge, shortName, TURN_WORDS, type Turn } from '@/lib/comms-words';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { channelIcon } from './channels';
@@ -116,7 +116,7 @@ export const PersonRow = memo(function PersonRow({
             {line ? (
               <>
                 {unsent ? 'Not sent: ' : line.fromYou ? 'You: ' : sender}
-                <Marked text={line.text} query={query} />
+                <Marked text={plainLine(line.text)} query={query} />
               </>
             ) : (
               'No messages yet'
