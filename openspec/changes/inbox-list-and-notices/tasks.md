@@ -1,10 +1,10 @@
 ## 1. The list
 
-- [ ] 1.1 One rule for the card that opens next, with a place for each tab and workspace
-- [ ] 1.2 Scroll the open row into view when the open card changes, and keep each list's scroll position
-- [ ] 1.3 Reopen shows Open with the card open, and a reload brings back the tab, the workspace and the card
-- [ ] 1.4 One flat list: leaving rows and headings give up their place at once, and another list appears without moving rows
-- [ ] 1.5 Choosing a row does not change its height
+- [x] 1.1 One rule for the card that opens next, with a place for each tab and workspace
+- [x] 1.2 Scroll the open row into view when the open card changes, and keep each list's scroll position
+- [x] 1.3 Reopen shows Open with the card open, and a reload brings back the tab, the workspace and the card
+- [x] 1.4 One flat list: leaving rows and headings give up their place at once, and another list appears without moving rows
+- [x] 1.5 Choosing a row does not change its height
 
 ## 2. Notices
 
