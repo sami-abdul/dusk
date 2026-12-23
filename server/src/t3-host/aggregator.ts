@@ -295,15 +295,23 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   return asks;
 }
 
+/**
+ * How long ago T3 must have last taken a machine's pairing for its end to alert. Sooner, another address of
+ * the machine may still be tried, and this device's own pairing is renewed without the operator.
+ */
+const SIGNED_OUT_MS = 60_000;
+
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
   const summary = 'Pair ' + adapter.host.name + ' again';
   const id = '@signin/' + adapter.host.id;
+  // T3 last took the pairing then. So each pairing that ends is news of its own, also after a restart.
+  const since = adapter.host.routes.map((r) => r.lastSuccessAt ?? '').sort().at(-1) || adapter.host.addedAt;
   return {
     ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,
     source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread', kind: 'auth_grant',
     title: summary, summary, body: summary, workspace: classifyWorkspace(config, ''), priority: 'urgent',
     basePriority: 'urgent', score: 116, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
-    reversibleDefault: false, items: [], askCreatedAt: adapter.host.addedAt, updatedAt: adapter.host.addedAt,
+    reversibleDefault: false, items: [], askCreatedAt: since, updatedAt: since,
     buriedTurns: 0, appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null,
     metadata: { environment: { ...tags(adapter), request: false, signIn: true } },
   };
@@ -676,9 +684,12 @@ export class EnvironmentAggregator {
     for (const other of same) this.asks.answer(other.id, { answered: true, report: isPlaceholder(other) ? report : other.askId });
   }
 
-  /** Open asks of enabled machines that may alert the operator: shown, so not snoozed in T3 and not waiting. */
+  /**
+   * What may alert the operator of enabled machines: their open asks, neither snoozed in T3 nor waiting, and a
+   * machine that must be connected again, since nothing it asks arrives until then.
+   */
   pushable(): InboxCard[] {
-    return this.feed().cards.filter((card) => !isHostAlert(card));
+    return this.feed().cards.filter((card) => !isHostAlert(card) || Date.now() - Date.parse(card.askCreatedAt) > SIGNED_OUT_MS);
   }
 
   /**

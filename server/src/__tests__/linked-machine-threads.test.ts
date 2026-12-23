@@ -201,7 +201,8 @@ async function dusk(t3: Machine, dbPath = database()) {
     linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
     routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
   };
-  new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', t3.session);
+  const machines = new EnvironmentStore(seed.db, dbPath);
+  if (!machines.list().length) machines.pair(machine, 'local', t3.session);
   seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
   seed.close();
   const alerts: string[] = [];
@@ -888,6 +889,50 @@ describe('A question or an approval on another machine', () => {
     t3.send(unnumbered);
     await inbox.shows('Nightly import, no number');
     expect(inbox.asks()).toEqual({ 'import/request-1': 't3_request_completed', 'import/request-2': 'open' });
+  }, 20_000);
+});
+
+describe('A machine that ended its pairing', () => {
+  it('alerts once when T3 has refused it for a minute, and again when a later pairing ends', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'));
+    let inbox = await dusk(t3);
+    await inbox.shows('Header colour');
+    const status = async (wanted: string) => vi.waitFor(async () => {
+      await inbox.app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+      expect((await inbox.feed()).environments).toMatchObject([{ status: wanted }]);
+    }, { timeout: 5000 });
+    const sync = async () => { await inbox.sync.syncNow(true); await new Promise((resolve) => setTimeout(resolve, 100)); };
+    const end = async () => { t3.state.signedOut = true; t3.drop(); await status('sign_in'); };
+
+    const before = Date.now();
+    await end();
+    const [card] = (await inbox.feed()).cards;
+    expect(card.id).toBe('@signin/studio');
+    // The card is as old as the end of the pairing, not as the machine.
+    expect(Math.abs(Date.parse(card.askCreatedAt) - before)).toBeLessThan(60_000);
+    await sync();
+    expect(inbox.alerts).toEqual([]);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + 120_000);
+    await sync();
+    await sync();
+    expect(inbox.alerts).toEqual(['@signin/studio']);
+    await inbox.close();
+    inbox = await dusk(t3, inbox.dbPath);
+    await status('sign_in');
+    await sync();
+    expect(inbox.alerts).toEqual([]);
+
+    // The person connected it again, and that pairing ended too.
+    clock.mockRestore();
+    t3.state.signedOut = false;
+    await status('online');
+    await end();
+    await sync();
+    expect(inbox.alerts).toEqual([]);
+    vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + 120_000);
+    await sync();
+    expect(inbox.alerts).toEqual(['@signin/studio']);
   }, 20_000);
 });
 

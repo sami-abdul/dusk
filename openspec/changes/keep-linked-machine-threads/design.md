@@ -33,6 +33,8 @@ T3's own web client tells the two `snapshot` messages apart by the same field.
 - **The thread's own messages say which run it is and when it ended.** Dusk took only the state from them. When a run failed right after the run before it, its card stood for that earlier run until the next row came.
 - **A failure is as old as the end of its run.** It was as old as the thread's last change, so a new title after the update made an old failure look new, and it alerted. A T3 that does not say when a run ended still gives the last change.
 - **Three tries for a failed read.** After five and fifteen seconds. A thread that is gone fails each time and is then left alone.
+- **A machine that must be connected again alerts, as other services do.** Nothing it asks reaches the inbox until then, and only a card said so. That card was as old as the machine, so every end of a pairing had the same key in the push log and only the first could have alerted. It is now as old as the last time T3 took the pairing. That time is stored with the machine, so it is the same after a restart. Rejected: the time of the first refusal, which a restart would set anew.
+- **The alert waits until T3 last took the pairing over a minute ago.** One address of a machine can refuse the pairing while another is still tried, and Dusk renews this device's own pairing by itself. In both cases the machine counts as signed out for a moment.
 
 ## Risks
 

@@ -40,3 +40,8 @@
 - [x] 6.5 Runs that fail, questions and approvals against a real T3, on main and with this change
 - [x] 6.6 The checks of 5.2 once more with this change, against the other T3 version
 - [x] 6.7 The message that opens a thread's stream can name a newer run than the one that failed, or one that waits
+
+## 7. A machine that must be connected again
+
+- [x] 7.1 It alerts once each time T3 ends the pairing, also over a restart
+- [ ] 7.2 The same against a real T3

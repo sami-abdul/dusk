@@ -130,3 +130,22 @@ The card of a failed run that closed because T3 no longer said that the run fail
 #### Scenario: Old failure in a renamed thread
 - **WHEN** a run failed before the update and its thread is renamed after it
 - **THEN** its card is shown without an alert
+
+### Requirement: A Machine That Ended Its Pairing Alerts Once
+The card of a machine whose T3 no longer takes the pairing SHALL be as old as the last time T3 took it. It SHALL raise one alert once that is more than a minute ago, also when the server restarts in between. When the person connected the machine again and T3 ends that pairing too, the card SHALL alert once more. A machine that does not answer SHALL raise no such alert.
+
+#### Scenario: Pairing ended in T3
+- **WHEN** the person ends the pairing in that machine's T3, or it runs out
+- **THEN** the machine's card is shown, and one alert goes out a minute later
+
+#### Scenario: Restart after the alert
+- **WHEN** the server restarts while T3 still refuses the pairing
+- **THEN** the card is shown and no second alert goes out
+
+#### Scenario: Ended again
+- **WHEN** the person connected the machine again and T3 ends that pairing weeks later
+- **THEN** one new alert goes out
+
+#### Scenario: One address refuses
+- **WHEN** a machine refuses the pairing on one address and takes it on another within a minute
+- **THEN** no alert goes out
