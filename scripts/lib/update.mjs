@@ -276,7 +276,7 @@ async function returnToPrevious(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const pending = { from: previous.version, to, copy: previous.copy, runner, reason: 'before-going-back' };
   const at = await toTheEnd(() => goBack(p, pending, 60));
-  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : ''}`, RELOAD] : ['The version before is back. Start it with: sh scripts/start.sh']));
+  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : ['The version before is back. Start it with: sh scripts/start.sh']));
 }
 
 await main(async () => {
