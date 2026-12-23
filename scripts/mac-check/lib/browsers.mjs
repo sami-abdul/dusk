@@ -73,21 +73,28 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
     if (at[title]) await at[title](page);
     await shot(`setup-${step}`);
     const button = page.locator(MAIN_BUTTON);
-    const label = (await button.innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
-    seen.push({ step, title, button: label, words: await words() });
-    try {
-      await button.click({ timeout: 30_000 });
-      await page.waitForFunction(
-        (from) => {
-          const now = document.querySelector('[data-onb-step]');
-          return !now || now.getAttribute('data-onb-step') !== from;
-        },
-        step,
-        { timeout: 30_000 },
-      );
-    } catch {
-      await shot(`setup-${step}-stuck`);
-      throw new Error(`Step ${step}, "${title}", did not move on after "${label}". On the screen:\n${await words()}`);
+    const label = async () => (await button.innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
+    seen.push({ step, title, button: await label(), words: await words() });
+    // A step can take two presses: one that does its work, such as a scan, and one that goes on.
+    for (let press = 1, now = step; now === step; press++) {
+      const text = await button.innerText();
+      try {
+        if (press > 3) throw new Error('three presses');
+        await button.click({ timeout: 30_000 });
+        now = await page.waitForFunction(
+          ([from, before, main]) => {
+            const at = document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none';
+            const next = document.querySelector(main);
+            return at !== from || (next && next.innerText !== before && !next.disabled) ? at : null;
+          },
+          [step, text, MAIN_BUTTON],
+          { timeout: 30_000 },
+        ).then((found) => found.jsonValue());
+      } catch {
+        await shot(`setup-${step}-stuck`);
+        throw new Error(`Step ${step}, "${title}", did not move on after "${text.trim()}". On the screen:\n${await words()}`);
+      }
+      if (now === step) seen.at(-1).button += `, then "${await label()}"`;
     }
     if ((await page.locator('[data-onboarding]').count()) === 0) return seen;
   }

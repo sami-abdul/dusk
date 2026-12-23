@@ -1,29 +1,26 @@
 /**
- * Install, update and go back with the commands a person types, while launchd runs the product. First the
- * trial that also runs on Linux for each change to a command, then what only a Mac and a Terminal show.
+ * The commands that install and update, where the newcomer's part does not go: first the trial that also
+ * runs on Linux for each change to a command, then what Safari leaves in Downloads, an install from there,
+ * and an update while the product runs in a Terminal window.
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { ADDRESS, answers, api, job, listener, SERVICE, waitFor } from '../lib/app.mjs';
+import { ADDRESS, answers, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
+import { agree, build, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
-export const title = `Install and update ${APP}`;
+export const title = `More ways to install and update ${APP}`;
 
-/** A build here takes three to five minutes with its packages. */
-const BUILD_MS = 15 * 60_000;
-const ASKS = /Go on\? \[Y\/n\]/;
 const NODE = 'Node.js from the installer on its site';
 
 export default async function run(report, { repo, out, home, temp }) {
   const downloads = path.join(home, 'Downloads');
-  const plist = path.join(home, 'Library', 'LaunchAgents', `${SERVICE}.plist`);
-  const said = ({ status, output }) => `${output}\nended with ${status}`;
   let windows = 0;
   const openWindow = async (name, folder) => {
     windows += 1;
@@ -31,24 +28,7 @@ export default async function run(report, { repo, out, home, temp }) {
     if (folder) await terminal.run(`cd ${JSON.stringify(folder)}`);
     return terminal;
   };
-  /** Types a command that asks before it changes anything, and answers with Return. */
-  const agree = async (terminal, command) => {
-    const asked = await terminal.start(command, ASKS, { timeoutMs: 180_000 });
-    check(asked.ready, `It did not ask.\n${said(asked)}`);
-    const done = await terminal.answer('', { timeoutMs: BUILD_MS });
-    return { ...done, output: `${asked.output}\n${done.output}` };
-  };
-  /** Leaves nothing behind that would answer in place of the next copy. */
-  const clear = async () => {
-    spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${SERVICE}`]);
-    fs.rmSync(plist, { force: true });
-    for (let pid = listener(); pid; pid = listener()) {
-      process.kill(pid, 'SIGKILL');
-      await sleep(500);
-    }
-  };
-
-  await clear();
+  await takeAway(home);
   await report.point(NODE, () => installNodeFromItsSite(temp));
 
   // ---- The trial of the repository, next to this Mac's launchd ----
@@ -73,7 +53,7 @@ export default async function run(report, { repo, out, home, temp }) {
       throw new Error(`${message}\nlaunchd: ${JSON.stringify(job())}\nThe log:\n${fs.existsSync(log) ? fs.readFileSync(log, 'utf8').slice(-2500) : 'none'}`);
     });
   }
-  await clear();
+  await takeAway(home);
 
   // ---- Two versions, offered the way the page of the repository offers them ----
 
@@ -156,50 +136,9 @@ export default async function run(report, { repo, out, home, temp }) {
     return `${said(answer)}\nafter ${answer.seconds.toFixed(0)} s. launchd: ${JSON.stringify(job())}`;
   }, { needs: refused });
 
-  const build = async () => (await api('/api/health')).build;
-  const addRule = (matchValue) => api('/api/rules', { method: 'POST', body: { ruleType: 'boost', matchField: 'keyword', matchValue, reason: 'It must survive.' } });
-  const rules = async () => (await api('/api/snapshot')).rules.map((rule) => rule.matchValue).sort().join(', ');
-  let first;
-  const updated = `Update with a file from Downloads, while launchd runs ${APP}`;
-  await report.point(updated, async () => {
-    first = await build();
-    await addRule('from before');
-    // What Finder leaves in a folder that a person looked into. It is no change of theirs.
-    for (const at of ['', 'scripts', 'server/src']) fs.writeFileSync(path.join(folder, at, '.DS_Store'), 'made up');
-    fs.copyFileSync(path.join(files, 'dusk-new.tar.gz'), path.join(downloads, 'dusk-new.tar.gz'));
-    let away = 0;
-    let watching = true;
-    const watch = (async () => {
-      while (watching) {
-        const from = Date.now();
-        const there = await answers();
-        await sleep(100);
-        if (!there) away += Date.now() - from;
-      }
-    })();
-    const answer = await agree(terminal, 'sh scripts/update.sh ~/Downloads/dusk-new.tar.gz');
-    watching = false;
-    await watch;
-    check(answer.status === 0, said(answer));
-    check((await build()) !== first, `The same version still runs.\n${said(answer)}`);
-    check((await rules()) === 'from before', `In the inbox: ${await rules()}`);
-    check(job()?.pid === listener(), `launchd does not run it: ${JSON.stringify(job())}`);
-    check(fs.readFileSync(path.join(folder, 'README.md'), 'utf8').endsWith('The second version.\n'), 'The files in the folder are still the old ones.');
-    return `${said(answer)}\nafter ${answer.seconds.toFixed(0)} s, of which ${APP} did not answer for ${(away / 1000).toFixed(1)} s`;
-  }, { needs: installed });
-
-  const back = 'Go back to the version before';
-  await report.point(back, async () => {
-    await addRule('from after');
-    const answer = await agree(terminal, 'sh scripts/update.sh --back');
-    check(answer.status === 0, said(answer));
-    check((await build()) === first, `Another version runs.\n${said(answer)}`);
-    check((await rules()) === 'from before', `In the inbox: ${await rules()}`);
-    return said(answer);
-  }, { needs: updated });
-
   await report.point(`${APP} runs in one window, and goes on there after an update in another`, async () => {
-    const removed = await terminal.run('scripts/keep-running.sh uninstall', { timeoutMs: 90_000 });
+    const first = await build();
+    const removed = await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
     check(removed.status === 0 && !(await answers()), said(removed));
     const window = await openWindow('it-runs-here', folder);
     try {
@@ -216,9 +155,9 @@ export default async function run(report, { repo, out, home, temp }) {
     } finally {
       await window.close();
     }
-  }, { needs: back });
+  }, { needs: installed });
 
   await terminal?.close();
-  await clear();
+  await takeAway(home);
   page.close();
 }

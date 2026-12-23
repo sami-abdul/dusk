@@ -1,7 +1,7 @@
-// Reads a picture of the screen: prints its words, and covers each code in it before the picture is
-// kept, since the pictures are public and a code to scan signs somebody in.
+// Reads a picture of the screen: writes its words to a file, and covers each code in it before the picture
+// is kept, since the pictures are public and a code to scan signs somebody in.
 //
-//   swift screen.swift <picture.jpg>
+//   swift screen.swift <picture.jpg> <answer.json>
 import AppKit
 import Vision
 
@@ -34,4 +34,4 @@ if !found.isEmpty {
 }
 let words = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
 let answer: [String: Any] = ["codes": found.count, "words": words]
-print(String(data: try JSONSerialization.data(withJSONObject: answer), encoding: .utf8)!)
+try JSONSerialization.data(withJSONObject: answer).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))

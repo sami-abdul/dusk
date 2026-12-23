@@ -25,6 +25,15 @@ describe('the README the Mac check types', () => {
     expect(tools).toEqual(['node --version', 'pnpm --version']);
     expect(pnpm.at(-1)).toBe('pnpm --version');
     expect(unpack).toHaveLength(1);
+    const [, back] = text.commandsOf(`Update ${BRAND.name}`);
+    expect(back).toEqual(['sh scripts/update.sh --back']);
+    expect(text.commandsOf('A copy from before this command')[0]).toHaveLength(2);
+  });
+
+  it('names the two commands the check looks for in its text', () => {
+    const says = (title: string) => text.all.find((section: { title: string }) => section.title === title).text;
+    expect(says(`Update ${BRAND.name}`)).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
+    expect(says('A copy from before this command')).toMatch(/`git pull[^`]+`/);
   });
 
   it('names what is gone when a section was renamed', () => {
