@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { safeLookup, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, dispatchPayload, message, projection, provider, run, runtimeRequest, shellThread,
+  AuthError, HostError, dispatchPayload, message, projection, provider, run, runtimeRequest, sequence, shellThread,
   threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
 } from './types.js';
 
@@ -33,7 +33,7 @@ const envelope = z.object({
 const shell = z.object({
   kind: z.string(), location: z.string().optional(), threadId: threadId.optional(),
   thread: z.unknown(), snapshot: z.object({ threads: z.array(z.unknown()) }).optional(),
-  resolvedRepositoryIdentityRoots: z.unknown(),
+  resolvedRepositoryIdentityRoots: z.unknown(), sequence,
 });
 // What a thread row says when it cannot be read as a whole: which thread it is, and whether it has left.
 const rowPart = z.object({ id: threadId, archivedAt: z.unknown(), settledAt: z.unknown(), deletedAt: z.unknown() });
@@ -43,8 +43,8 @@ const config = z.object({
   directEndpoints: z.array(z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() })).optional(),
 });
 const detail = z.object({
-  kind: z.string(), projection: projection.optional(),
-  event: z.object({ type: z.string(), payload: z.unknown() }).optional(),
+  kind: z.string(), projection: projection.optional(), snapshotSequence: sequence,
+  event: z.object({ type: z.string(), payload: z.unknown() }).optional(), sequence,
 });
 const offline = () => new HostError('The T3 connection closed. Check the thread before retrying.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
@@ -277,7 +277,7 @@ export class RpcClient {
         if (!id) return;
         if (left || item.location === 'archive') return this.remove(id);
         if (!thread) return this.follow(id, true);
-        this.options.onEvent({ type: 'thread.updated', thread });
+        this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });
         return this.track(thread);
       }
       case 'thread.removed':
@@ -420,20 +420,20 @@ export class RpcClient {
     if (!enabled || current) return;
     const request = this.subscribe('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true }, (raw) => {
       // As on the thread list, a message that cannot be read changes nothing and never ends the connection.
-      const { projection, event } = detail.safeParse(raw).data ?? {};
+      const { projection, event, sequence, snapshotSequence } = detail.safeParse(raw).data ?? {};
       const emit = this.options.onEvent;
-      if (projection) emit({ type: 'projection', threadId: id, projection });
+      if (projection) emit({ type: 'projection', threadId: id, projection, sequence: snapshotSequence });
       if (event?.type === 'message.updated') {
         const update = message.safeParse(event.payload).data;
         if (update) emit({ type: 'message.updated', threadId: id, message: update });
       }
       if (event?.type === 'runtime-request.updated') {
         const update = runtimeRequest.safeParse(event.payload).data;
-        if (update) emit({ type: 'runtime-request.updated', threadId: id, request: update });
+        if (update) emit({ type: 'runtime-request.updated', threadId: id, request: update, sequence });
       }
       if (event?.type === 'run.updated' || event?.type === 'run.created') {
         const update = run.safeParse(event.payload).data;
-        if (update) emit({ type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update });
+        if (update) emit({ type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update, sequence });
       }
     });
     this.watching.set(id, request);

@@ -31,9 +31,11 @@
 - [ ] 5.2 A snooze with the machine offline, and a failed run with the agent's report, against a real T3
 - [ ] 5.3 Typecheck, tests and build
 
-## 6. A failed run keeps its card
+## 6. A list row that is a moment behind
 
-- [x] 6.1 Failing tests: a row a moment behind, the same run tried again, two runs in a row, an old failure in a renamed thread
-- [x] 6.2 A run that closed as recovered opens again when T3 says it failed
-- [x] 6.3 The thread's own messages name the run and when it ended
-- [ ] 6.4 The checks of 5.2 once more with this change, against the other T3 version
+- [x] 6.1 Failing tests: a failed run, a question, two runs in a row, the same run tried again, an old failure in a renamed thread
+- [x] 6.2 T3's numbers decide whether a row may change a thread's run and its requests
+- [x] 6.3 A card opens again when T3 names its ask again, and a failure is as old as the end of its run
+- [x] 6.4 The thread's own messages name the run and when it ended
+- [ ] 6.5 Runs that fail, questions and approvals against a real T3, on main and with this change
+- [ ] 6.6 The checks of 5.2 once more with this change, against the other T3 version

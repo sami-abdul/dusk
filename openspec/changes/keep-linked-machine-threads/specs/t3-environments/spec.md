@@ -89,20 +89,35 @@ A failed run of a paired machine SHALL raise one alert, whether T3's list names 
 - **WHEN** the person opens the alert after the report took the place of the run's card
 - **THEN** the report's card opens
 
-### Requirement: A Failed Run Keeps Its Card
-A failed run of a paired machine SHALL have its card while T3 says that this run failed, also when a row of T3's thread list that still calls the run active arrives after the thread's own message that it failed. When T3 runs the same run again and it fails again, its card SHALL open again. What the thread itself sends SHALL say which run failed and when, before T3's list does. A failure SHALL count as being from when its run ended, so a later change of the thread, such as a new title, raises no alert for a run that failed before the first start of the updated server.
+### Requirement: An Older List Row Takes Nothing Back
+T3 numbers the rows of its thread list and the messages of a single thread alike. A row with a lower number than the last message in which the thread itself spoke of its latest run SHALL NOT change which run that is, how it stands or when it started and ended. A row with a lower number than the last message in which the thread itself spoke of its requests SHALL NOT take a pending request away. A request that T3 said is no longer pending SHALL NOT come back with a row. The rest of such a row SHALL apply. A full list SHALL count as newer than everything before it, and a row without a number SHALL apply as a whole.
 
-#### Scenario: The list is a moment behind
-- **WHEN** a thread's own message says that its run failed, a list row that still calls the run active comes after it, and the next row says that the run failed
-- **THEN** the run has one card and has raised one alert
+#### Scenario: Failed run
+- **WHEN** a thread's own message says that its run failed and a list row from before that comes after it
+- **THEN** the run's card stays, and the run has raised one alert
+
+#### Scenario: Question or approval
+- **WHEN** a thread's own message says that it asks a question or for an approval, and a list row from before that comes after it
+- **THEN** the card stays, and it has raised one alert
+
+#### Scenario: Answered in T3
+- **WHEN** a thread's own message says that a request is no longer pending, and a list row from before that still names it
+- **THEN** its card stays closed
+
+#### Scenario: Row that names the run before
+- **WHEN** two runs of a thread fail one right after the other, and the list row from when only the first had failed comes last
+- **THEN** the card of the second run stays
+
+### Requirement: A Card Opens Again When T3 Names Its Ask Again
+The card of a failed run that closed because T3 no longer said that the run failed SHALL open again when T3 says so again. The card of a question or an approval that closed because T3 no longer said that it waits SHALL open again when T3 names it as pending again. Neither SHALL raise a second alert. A failure SHALL count as being from when its run ended: what the person wrote before that end does not answer it, and a later change of the thread, such as a new title, raises no alert for a run that failed before the first start of the updated server.
 
 #### Scenario: The same run tried again
-- **WHEN** T3 starts a failed run again under the same ID and it fails again
-- **THEN** the run's card is open again
+- **WHEN** T3 starts a failed run again under the same ID, the person writes in the thread meanwhile, and the run fails again
+- **THEN** the run's card is open again and takes an answer
 
-#### Scenario: Right after the run before it
-- **WHEN** a run fails before T3's list has named it
-- **THEN** its card stands for that run, and no second card or alert follows with the list
+#### Scenario: Closed over such a row before the update
+- **WHEN** the server starts with a card that an earlier version closed over an older list row, and T3 still lists the run as failed or the request as pending
+- **THEN** the card is open again, without an alert
 
 #### Scenario: Old failure in a renamed thread
 - **WHEN** a run failed before the update and its thread is renamed after it

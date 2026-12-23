@@ -10,7 +10,8 @@ T3 sends two messages of the kind `snapshot` on its thread list stream. The firs
 - Cards that come back after the update, and cards for asks the fault kept out of the inbox, raise no alert.
 - The cards of a thread snoozed in T3 stay hidden after a restart too, while its machine cannot be reached.
 - A failed run alerts once. Before, the card for the run and the card for the agent's own report on it each sent an alert. The link of that alert opens the card the run has now.
-- A failed run keeps its card when T3's list is a moment behind the thread's own messages. Before, such a row closed the card for good.
+- A failed run, a question and an approval keep their card when a row of T3's list is a moment behind the thread's own messages. Before, such a row closed the card for good. Cards closed that way come back after the update, without an alert.
+- A run that T3 tries again and that fails again has its card back.
 - A failed run counts as being from when it ended, so an old one does not alert because its thread got a new title.
 - A read of an idle thread that fails is tried again, so one slow answer does not keep a card away until the next reconnect.
 

@@ -96,11 +96,16 @@ const ANSWERED = ['answered_in_t3', 'answered_in_dusk'];
  * version took T3's repository details for a list with no threads, and closed every ask this way.
  */
 export const LEFT_LIST = 'archived_or_deleted';
-/**
- * How a failed run closes when T3 no longer says its thread failed. T3's list can be a moment behind the
- * thread's own messages and still call the run active, and T3 can try the same run again.
- */
+/** How a failed run closes when T3 no longer says that its thread failed. */
 const RECOVERED = 'run_recovered';
+/** How a question or an approval closes when T3 no longer says that it waits. */
+export const NOT_PENDING = 't3_request_completed';
+/**
+ * Closures drawn only from what T3 said at that moment. T3 can try the same run again, and an earlier
+ * version closed asks this way over a list row older than the thread's own messages. So such an ask opens
+ * again as soon as T3 names it once more.
+ */
+const UNTIL_NAMED = new Set([LEFT_LIST, RECOVERED, NOT_PENDING]);
 
 function readClosure(value: unknown): Closure | null {
   if (typeof value !== 'string') return null;
@@ -213,11 +218,11 @@ export class EnvironmentAskStore {
   /**
    * Records an ask the first time it is seen, and keeps an open one's text current. A resolved ask
    * stays resolved: a new message or request is a new ask with its own ID. One that closed only with
-   * its thread opens again, since T3 shows that the thread is back and waits on it. So does a failed run
-   * that had recovered, since T3 shows that this very run is the thread's failure now. With `reopen`,
-   * given only for a full read from T3 that shows the ask still open, an ask closed by inference opens
-   * again, and so does one whose only answer was a person's message in `listedFirst`: messages of the
-   * ask's own moment that the read lists before it.
+   * its thread opens again, since T3 shows that the thread is back and waits on it. So does a request
+   * that T3 names as pending again, and a failed run that had recovered, which then counts as failing now.
+   * With `reopen`, given only for a full read from T3 that shows the ask still open, an ask closed by
+   * inference opens again, and so does one whose only answer was a person's message in `listedFirst`:
+   * messages of the ask's own moment that the read lists before it.
    */
   record(ask: AskInput, reopen = false, listedFirst: ReadonlySet<string> = new Set()):
     'created' | 'updated' | 'unchanged' | 'resolved' | 'reopened' {
@@ -232,12 +237,11 @@ export class EnvironmentAskStore {
       return 'created';
     }
     if (existing.status === 'done') {
-      const back = stands(existing) || existing.resolutionNote === RECOVERED;
-      if (!back && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
+      if (!UNTIL_NAMED.has(existing.resolutionNote ?? '') && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
       this.db.prepare(
         `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, closure_json = NULL,
-           content_json = ?, updated_at = ? WHERE id = ? AND status = 'done'`
-      ).run(content, now, ask.id);
+           ask_at = ?, content_json = ?, updated_at = ? WHERE id = ? AND status = 'done'`
+      ).run(existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content, now, ask.id);
       return 'reopened';
     }
     if (JSON.stringify(existing.content) === content) return 'unchanged';

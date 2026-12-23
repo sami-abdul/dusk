@@ -98,18 +98,23 @@ export const projection = z.object({
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
 });
+/**
+ * T3's number of a message. It counts everything that happens on a machine, so of a row of T3's list and
+ * a message of the thread itself it says which one is older. A T3 that sends no number is taken at its word.
+ */
+export const sequence = z.number().optional().catch(undefined);
 export const streamEvent = z.discriminatedUnion('type', [
   // T3's full thread list. `unread` names the threads it holds in a row that could not be read: they
   // did not leave the list, so what is known of them stays.
   z.object({ type: z.literal('snapshot'), threads: z.array(shellThread), unread: z.array(threadId).optional() }),
-  z.object({ type: z.literal('thread.updated'), thread: shellThread }),
+  z.object({ type: z.literal('thread.updated'), thread: shellThread, sequence }),
   z.object({ type: z.literal('thread.removed'), threadId }),
   z.object({ type: z.literal('catalog'), providers: z.array(provider) }),
   z.object({ type: z.literal('message.updated'), threadId, message }),
-  z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest }),
-  z.object({ type: z.literal('run.updated'), threadId, run }),
+  z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
+  z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
-  z.object({ type: z.literal('projection'), threadId, projection }),
+  z.object({ type: z.literal('projection'), threadId, projection, sequence }),
 ]);
 export type StreamEvent = z.infer<typeof streamEvent>;
 export class HostError extends Error {
