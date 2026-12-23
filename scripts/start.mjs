@@ -25,7 +25,7 @@ function buildProblem() {
 const problem = systemProblem() ?? nodeProblem('it') ?? buildProblem();
 if (problem) stop(problem);
 
-/** What an update in another terminal wants. `run` goes up by one each time it wants a start. */
+/** What a command in another terminal wants, such as an update. `run` goes up by one each time it wants a start. */
 const hold = () => {
   const held = readJson(p.hold);
   return held && isAlive(held.pid) ? held : null;
@@ -33,7 +33,7 @@ const hold = () => {
 
 let server = null;
 let stopping = false;
-/** The update that was heard last, and the last start it asked for that was done. */
+/** The command that was heard last, and the last start it asked for that was done. */
 let heard = { pid: 0, run: 0 };
 
 function start() {
@@ -45,7 +45,7 @@ function start() {
     if (stopping || !held) process.exit(signal ? 128 + os.constants.signals[signal] : code);
     if (held.pid !== heard.pid) {
       heard = { pid: held.pid, run: 0 };
-      console.log(`An update stopped ${APP}. It goes on here by itself.`);
+      console.log(`${APP} was stopped for a moment. It goes on here by itself.`);
     }
     writeWhole(p.ended, JSON.stringify({ run: heard.run }));
     const watch = setInterval(() => {

@@ -7,7 +7,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 const REPO = path.resolve(import.meta.dirname, '../../..');
 const git = (...args: string[]) => execFileSync('git', ['-C', REPO, ...args], { maxBuffer: 1e9 });
 const lines = (out: Buffer) => out.toString().split('\n').filter(Boolean);
-const { PARTS, sourceFiles, treeHash, versionOf } = await import(path.join(REPO, 'scripts/lib/code.mjs'));
+const { MADE, PARTS, sourceFiles, treeHash, versionOf } = await import(path.join(REPO, 'scripts/lib/code.mjs'));
 
 /** About the repository itself, so an unpacked archive, which has no history, skips them. */
 describe.skipIf(!fs.existsSync(path.join(REPO, '.git')))('An archive of this repository', () => {
@@ -30,6 +30,12 @@ describe.skipIf(!fs.existsSync(path.join(REPO, '.git')))('An archive of this rep
 
   it('holds nothing at its top that the update command does not know', () => {
     expect(PARTS).toEqual([...new Set(lines(git('ls-files')).map((name) => name.split('/')[0]))].sort((a, b) => PARTS.indexOf(a!) - PARTS.indexOf(b!)));
+  });
+
+  it('knows what a build makes in every package', () => {
+    const packages = lines(git('ls-files')).filter((name) => /^(packages\/[^/]+|server|web)\/package\.json$/.test(name)).map((name) => path.dirname(name));
+    expect(packages.length).toBeGreaterThan(2);
+    expect(MADE).toEqual(expect.arrayContaining(packages.flatMap((name) => [`${name}/node_modules`, `${name}/dist`])));
   });
 
   // An update takes them for changed files otherwise. To mark one: git update-index --chmod=+x <file>

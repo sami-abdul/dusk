@@ -1,6 +1,6 @@
 import type { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
-import { PushService } from '../services/push.js';
+import { PushService, type AlertAccess } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import type { MaintenanceModelConfig, OnboardingPreferences } from './types.js';
 import { alertAllows, type OnboardingStore } from './store.js';
@@ -39,9 +39,10 @@ export class OnboardingAwarePushService extends PushService {
     store: Store,
     private readonly runtimeConfig: RuntimeConfig,
     dataDir: string | null,
+    access: AlertAccess,
     private readonly onboarding: Pick<OnboardingStore, 'committedPreferences'>
   ) {
-    super(store, runtimeConfig, dataDir);
+    super(store, runtimeConfig, dataDir, access);
   }
 
   override wouldNotify(card: InboxCard, nowDate = new Date()): boolean {

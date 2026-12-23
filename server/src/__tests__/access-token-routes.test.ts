@@ -4,10 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
+import { apiRoutes, OPEN } from './api-routes.js';
 
 const TOKEN = 'a-made-up-access-token';
-/** The routes that answer without the token. Adding one here is a decision, never a side effect. */
-const OPEN = ['GET /api/health', 'HEAD /api/health', 'POST /api/auth/session', 'POST /api/onboarding/mobile-pair-redeem'];
 
 let dir = '';
 let app: Awaited<ReturnType<typeof createApp>>['app'];
@@ -41,26 +40,10 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** Every API route the server registers, read from the server itself so a new one is covered too. */
-function apiRoutes(): Array<{ method: string; url: string }> {
-  const parents: string[] = [];
-  const routes: Array<{ method: string; url: string }> = [];
-  for (const line of app.printRoutes({ commonPrefix: false }).split('\n')) {
-    const match = /^((?:│ {3}| {4})*)(?:├── |└── )(.*?)(?: \(([A-Z, ]+)\))?$/.exec(line);
-    if (!match) continue;
-    const depth = match[1].length / 4;
-    const url = (depth ? parents[depth - 1] : '') + match[2];
-    parents[depth] = url;
-    if (!url.startsWith('/api/')) continue;
-    for (const method of match[3]?.split(', ') ?? []) routes.push({ method, url });
-  }
-  return routes;
-}
-
 describe('The token check follows the matched route', () => {
   it('runs no route without the token, except the short list', async () => {
     await app.ready();
-    const routes = apiRoutes();
+    const routes = apiRoutes(app);
     expect(routes.length).toBeGreaterThan(100);
     for (const { method, url } of routes) {
       const target = url.replace(/:\w+/g, 'x');
@@ -84,7 +67,7 @@ describe('The token check follows the matched route', () => {
   it('runs every route with the token', async () => {
     await app.ready();
     const headers = { authorization: `Bearer ${TOKEN}` };
-    for (const { method, url } of apiRoutes()) {
+    for (const { method, url } of apiRoutes(app)) {
       const res = await app.inject({ method: method as 'GET', url: url.replace(/:\w+/g, 'x'), headers });
       expect(res.statusCode, `${method} ${url}`).toBe(204);
     }
