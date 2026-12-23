@@ -88,7 +88,7 @@ Before a draft goes to the clipboard, the screen SHALL ask when something came a
 - **THEN** nothing is copied and the question names the newer draft
 
 ### Requirement: The Note Names The Draft
-After a confirmation or a request for changes, the note SHALL show the words that went to the agent, which name the draft.
+After a confirmation the note SHALL quote the start of the draft, or the words that went to the agent when the server gives them. After a request for changes it SHALL say that the agent has the note, and that the new draft shows up here.
 
 #### Scenario: Two drafts for one person
 - **WHEN** the operator confirms one of two drafts for the same person

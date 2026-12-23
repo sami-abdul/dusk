@@ -54,11 +54,11 @@ export function excerptOf(text: string, max = 90): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
 }
 
-/** What the note says after a confirmation: the words the agent got, or else the draft's own first words. */
+/** What the note says after a confirmation: the words the agent got, or else which draft it was. */
 export function sentNote(item: Pick<CommsItem, 'fullText' | 'threadId'>, dispatched: unknown): string {
   if (typeof dispatched === 'string' && dispatched.trim()) return `The agent got: ${dispatched.trim()}`;
   const words = `“${excerptOf(item.fullText)}”`;
-  return item.threadId ? `The agent knows: ${words}` : words;
+  return item.threadId ? `${words} The agent was told.` : words;
 }
 
 /**

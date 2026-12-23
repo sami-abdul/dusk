@@ -127,7 +127,7 @@ describe('a draft in the composer', () => {
   it('says after a confirmation which draft it was', async () => {
     const { now, item, onConfirmed } = await open();
     await act(() => now().confirm());
-    expect(toast.success).toHaveBeenCalledWith('Marked sent for Dana Reyes', { description: 'The agent knows: “Hi Dana, Thursday works for us. We keep Friday free.”' });
+    expect(toast.success).toHaveBeenCalledWith('Marked sent for Dana Reyes', { description: '“Hi Dana, Thursday works for us. We keep Friday free.” The agent was told.' });
     expect(onConfirmed).toHaveBeenCalledTimes(1);
     expect(confirm).toHaveBeenCalledWith(item.id, 'approved_sent', undefined, confirmation(item));
     expect(sentNote(item, 'Sent message to Dana: “Hi Dana, Thursday”')).toBe('The agent got: Sent message to Dana: “Hi Dana, Thursday”');
