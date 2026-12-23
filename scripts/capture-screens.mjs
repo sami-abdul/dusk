@@ -135,7 +135,8 @@ async function main() {
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
     await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '5'`, 'setup step 5');
-    // The scan runs by itself. The picture holds what it found.
+    // The scan waits for a yes. The picture holds what it found.
+    await cdp.click('[data-onb-run-check]', 'look for tools');
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');
     await shot('setup-tools-light');
     await cdp.click('[data-onb-close]', 'close the replay');

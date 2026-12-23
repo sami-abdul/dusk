@@ -27,7 +27,7 @@ import * as transport from '../t3-host/transport.js';
 import { AuthError, routeOrder, type Environment, type Route, type ShellThread } from '../t3-host/types.js';
 import type { DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { linkedEnvironmentSchema } from '@dusk/shared/schemas';
-import type { EnvironmentView } from '@dusk/shared/types';
+import type { EnvironmentSource, EnvironmentView } from '@dusk/shared/types';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -832,10 +832,10 @@ describe('Paired-machine asks are stored and reconciled', () => {
     ] as const) {
       store.updateCardStatus(local.id, status, opts);
       const snapshot = sync.buildSnapshot();
-      expect(snapshot.cards.map((c) => c.id)).not.toContain(askCardId('ask-id'));
+      expect(snapshot.cards.filter((c) => c.status === 'open')).toEqual([]);
       expect(snapshot.counts.needsYou).toBe(0);
       // The machine's own feed leaves it out too, so no client shows it as open.
-      expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).not.toContain(askCardId('ask-id'));
+      expect((await call('GET', '/feed')).body.cards).toEqual([]);
       expect((await reply(askCardId('ask-id'))).status).toBe(409);
     }
     // Seventy newer resolved cards push the local one past the snapshot's 60-row archive.
@@ -846,7 +846,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     }
     const snapshot = sync.buildSnapshot();
     expect(snapshot.cards.some((c) => c.id === local.id)).toBe(false);
-    expect(snapshot.cards.map((c) => c.id)).not.toContain(askCardId('ask-id'));
+    expect(snapshot.cards.filter((c) => c.status === 'open')).toEqual([]);
     expect(host.state.sent).toEqual([]);
   });
 
@@ -860,15 +860,17 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect(preview.clusters).toMatchObject([{ label: host.id, threadCount: 1 }]);
   });
 
-  it('shows and accepts a reply to a newer ask on a thread whose older ask is open locally', async () => {
-    const { sync, keep, reply, host, call } = await selfPaired();
-    keep('local-q1');
+  it('shows and accepts a reply to a newer ask on a thread whose older ask this device\'s store holds', async () => {
+    const { sync, store, keep, reply, host, call } = await selfPaired();
+    const older = keep('local-q1');
     const q2 = said('q2', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: medium', 5);
     host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: q2, updatedAt: at(5) }));
     await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('q2')]));
     const snapshot = sync.buildSnapshot();
-    expect(shown(snapshot)).toEqual([askCardId('q2'), 'local-q1']);
-    expect(snapshot.counts.needsYou).toBe(2);
+    // The history reader is away, so the link itself closes the card of the ask that the newer one replaced.
+    expect(shown(snapshot)).toEqual([older.id, askCardId('q2')].sort());
+    expect(store.getCardById(older.id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+    expect(snapshot.counts.needsYou).toBe(1);
     host.state.messages = [ask, q2];
     expect((await reply(askCardId('ask-id'))).status).toBe(409);
     expect((await reply(askCardId('q2'))).status).toBe(200);
@@ -961,7 +963,9 @@ describe('Paired-machine asks are stored and reconciled', () => {
     // An earlier build closed the ask on a partial read.
     store.db.prepare(`UPDATE environment_asks SET status = 'done', resolution_note = 'superseded_in_t3', resolved_at = ?
       WHERE id = ?`).run(at(1), askCardId('ask-id'));
-    expect(await ids()).toEqual([]);
+    // Its card closes with the next news of the machine.
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: ask, updatedAt: at(0) }));
+    await vi.waitFor(async () => expect(await ids()).toEqual([]));
     // T3's own read still ends on that ask, with nothing after it.
     host.update('orchestration.subscribeShell', shell({ status: 'running', activeRunId: 'run-1', updatedAt: at(1) }));
     await vi.waitFor(async () => expect(await ids()).toEqual([askCardId('ask-id')]));
@@ -979,7 +983,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     const { host, call, keep, store, sync } = await selfPaired();
     const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
     // This device's reader filed the agent's FAILED report, and the operator closed it.
-    const local = keep('local-failed', { kind: 'failed_run', askMessageId: 'failed-report' });
+    const local = keep('local-failed', { kind: 'failed_run', askMessageId: 'failed-report', summary: 'Check the build', askCreatedAt: at(3) });
     store.updateCardStatus(local.id, 'done', { resolutionNote: 'manual_done' });
     notified.mockClear();
     host.update('orchestration.subscribeShell', shell({
@@ -990,10 +994,10 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect((await call('GET', '/feed')).body.cards).toEqual([]);
     // The snapshot keeps the closed local card in its archive, and adds no open one beside it.
     expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'failed_run').map((c) => [c.id, c.status]))
-      .toEqual([['local-failed', 'done']]);
+      .toEqual([[local.id, 'done']]);
     // Nothing alerted when the stream filed it, and the sync's alert pass finds nothing to push.
     expect(notified.mock.calls.filter(([card]) => card.kind === 'failed_run')).toEqual([]);
-    expect(sync.environmentPushCards?.() ?? []).toEqual([]);
+    expect(store.listCards('open')).toEqual([]);
   });
 
   it('keeps an unanswered ask and its hidden context count through more progress than one window holds', async () => {
@@ -1182,7 +1186,11 @@ describe('Paired-machine asks are stored and reconciled', () => {
 
   type Host = Awaited<ReturnType<typeof mockServer>>;
   type Call = Awaited<ReturnType<typeof fixture>>['call'];
-  const cards = async (call: Call) => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
+  /** The asks the list shows now, by the ID each has. A run's report takes over the card of the run seen without one. */
+  const cards = async (call: Call) => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => {
+    const from = c.metadata.environment as Partial<EnvironmentSource>;
+    return from.askId ? '@' + from.environmentId + '/' + from.threadId + '/' + from.askId : c.id;
+  });
   /** Sends a bodyless thread list row and waits for the full read it starts. */
   async function list(host: Host, thread: object) {
     const reads = host.state.reads;
@@ -2236,9 +2244,12 @@ describe('This device joins Connections on its own', () => {
       const host = await mockServer('dev-laptop');
       const t3 = localT3(host);
       const dbPath = existingDatabase(t3.root);
+      // The agent asks only once the inbox is closed: an ask that has a card already keeps it through a restart.
+      host.state.messages = [];
       const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
       await vi.waitFor(async () => expect((await first.machines())[0]?.status).toBe('online'), { timeout: 5000 });
       await first.close();
+      host.state.messages = null;
 
       const gate = path.join(t3.root, 'reader-gate');
       writeFileSync(t3.reader, gated(gate, reads), { mode: 0o755 });
@@ -2260,7 +2271,7 @@ describe('This device joins Connections on its own', () => {
       await vi.waitFor(() => expect(localHistoryState({ t3HistoryBin: t3.reader, t3DataDir: t3.dir }))
         .toBe(reads ? 'readable' : 'unreadable'), { timeout: 5000 });
       if (reads) {
-        // The reader owns this device's asks: the stream's never shows.
+        // The reader files this device's asks: the stream's shows only when that takes too long.
         await new Promise((resolve) => setTimeout(resolve, 200));
         expect(await cards()).toEqual([]);
         expect(streamed()).toEqual([]);
@@ -3217,7 +3228,8 @@ describe('Upgrade from main', () => {
     await inject('PATCH', '/api/onboarding/state', { currentStep: 2, expectedVersion: 0, quietHours: { start: '21:30', end: '06:15' } });
     // A draft reply to a person, waiting for the operator to approve it.
     const { card } = first.store.upsertCard({ ...localCard(host.id), fingerprint: 'draft-to-a-person', kind: 'outbound_draft',
-      title: 'Reply to the studio', summary: 'Reply to the studio', body: 'Thanks, Tuesday works.' } as never);
+      threadId: 'studio-chat', askMessageId: 'draft', title: 'Reply to the studio', summary: 'Reply to the studio',
+      body: 'Thanks, Tuesday works.' } as never);
     await first.close();
     // main kept no binding: the rest of its database is what this build wrote.
     const db = new DatabaseSync(dbPath);
@@ -3325,7 +3337,7 @@ describe('Upgrade from main', () => {
       await new Promise((resolve) => setTimeout(resolve, 900));
       const shown = app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && onThread(c));
       expect(shown.map((c) => c.id), start).toEqual([card.id]);
-      expect((app.sync.environmentPushCards?.() ?? []).filter(onThread), start).toEqual([]);
+      expect(app.store.listCards('open').filter(onThread).map((c) => c.id), start).toEqual([card.id]);
       await app.close();
     }
     expect(notify.mock.calls.flatMap(([cards]) => cards).filter(onThread)).toEqual([]);
@@ -3575,8 +3587,10 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     expect((await second.call('DELETE', '/' + a.id)).status).toBe(200);
     await second.environments.registerLocal();
     expect(await second.machines()).toEqual([]);
-    // A's card stays A's, and nothing acts on it while the T3 here is B.
-    expect(asksOn(second.sync.buildSnapshot()).map((c) => [c.id, c.threadLink])).toEqual([[card.id, 't3-thread://v2/' + a.id + '/' + row.id]]);
+    // A's card left the list with A. Closed says why, and nothing acts on it while the T3 here is B.
+    expect(asksOn(second.sync.buildSnapshot())).toEqual([]);
+    expect(second.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 'machine_removed',
+      threadLink: 't3-thread://v2/' + a.id + '/' + row.id });
     const reply = await second.app.inject({ method: 'POST', url: '/api/cards/' + card.id + '/reply',
       payload: { message: 'Use blue', expectedAskMessageId: 'ask-id' } });
     expect(reply.statusCode, reply.body).not.toBe(200);

@@ -17,8 +17,15 @@
 - [x] 2.4 Look at every logo large and at its real size, in light and dark
 - [x] 2.5 The plan and model list names each plan next to its logo, and says when one cannot serve
 
-## 3. Settings
+## 3. The yes before the scan
 
-- [ ] 3.1 The same rows, states and logos in Settings, Connectors
-- [ ] 3.2 Only true and plain words on that page
-- [ ] 3.3 Browser checks as in 1.8
+- [x] 3.1 The server refuses a scan until the person said yes, keeps the yes, and reads nothing before it
+- [x] 3.2 The scan reads the GitHub CLI's own settings, and GitHub is asked only when the sign-in is used
+- [x] 3.3 One button and one line on the tools step, and after the yes the scan runs by itself
+- [x] 3.4 Browser checks as in 1.8, with a reload after the yes
+
+## 4. Settings
+
+- [ ] 4.1 The same rows, states and logos in Settings, Connectors
+- [ ] 4.2 Only true and plain words on that page
+- [ ] 4.3 Browser checks as in 1.8
