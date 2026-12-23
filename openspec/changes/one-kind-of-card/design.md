@@ -25,6 +25,7 @@ Rejected: a second table for what a person did to a linked ask. Every route, lis
 - A row found by the message it came from is the same ask. What the person did stays: done, snoozed, hidden, priority. It opens again only when the thread had closed it, never when the person had.
 - A row found by its words, with another message, is a question asked again. It stays one card. It opens as a new ask when the person had finished the earlier one, and stays as it is while it is open, snoozed or hidden. It always names the message that is open now, so a hidden card that a person opens again takes an answer.
 - Clocks of two machines are never compared to decide this.
+- An answered card counts as finished since its answer went out, by this computer's clock, and for a repeated try since the first one. The agent may ask the same again before Dusk has written the answer down.
 - A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it.
 - One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run failed.
 
@@ -36,6 +37,7 @@ The reader can be absent, fail for an hour and come back. Both readers name a th
 - Once it has failed for ten seconds, the link keeps them all, so a person can answer them over the link. A single failed check moves nothing, since it is often only a busy moment.
 - An ask that alerted by one way does not alert again by the other.
 - An ask that the link closed by inference opens again, without an alert, when the reader still lists it.
+- A newer run that failed in the same words, and that the reader has not brought yet, is not tied to the reader's card. It is still news when the link takes that card over.
 
 Threads of other machines are named `@machine/thread`, as today.
 
@@ -53,7 +55,7 @@ Rows are named by the machine and not by the route, so two routes give one card.
 
 ## When an answer leaves over a link
 
-The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
+The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. A card has one answer on its way at a time, whichever way it goes. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
 
 ## What a link cannot do
 

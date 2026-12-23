@@ -1385,6 +1385,7 @@ export async function createApp(opts?: {
     }
   };
   pages.onCount = updateFastWatchLoop;
+  /** The cards with an answer on its way. A card takes one at a time, whichever way it goes. */
   const inFlightCardMutations = new Set<string>();
   const inFlightCommsMutations = new Set<string>();
   const inFlightDraftConfirmKeys = new Set<string>();
@@ -1529,7 +1530,7 @@ export async function createApp(opts?: {
     const key = clientRequestKey(clientRequestId, kind, cardId);
     const before = store.getCardById(cardId);
     if (sent && closes && before && linkedSource(before)) {
-      if ((before.askMessageId ?? null) === sent.askMessageId) finishLinked(before, note, confirmSent);
+      if ((before.askMessageId ?? null) === sent.askMessageId) finishLinked(before, note, sent.sentAt, confirmSent);
     } else if (sent) {
       store.finalizeDispatchedReply(sent.id, null, closes);
       store.resolveDispatchedReply(sent.id);
@@ -1586,13 +1587,13 @@ export async function createApp(opts?: {
 
   /**
    * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
-   * however often it goes out. `leavesOpen`: its ask still waits after it. Returns the words T3 has now, or
-   * null once `reply` says why they did not go out.
+   * however often it goes out. `leavesOpen`: its ask still waits after it. Returns the words T3 has now and
+   * when they first went out, or null once `reply` says why they did not.
    */
   async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, text, selected, leavesOpen }: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
     earlier: { sent: SentReply | null } | null; text: string; selected?: number[]; leavesOpen: boolean;
-  }): Promise<string | null> {
+  }): Promise<{ words: string; sentAt: string } | null> {
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
       reply.code(error.status).send({ error: error.message, dispatchFailedBeforeDelivery });
@@ -1603,18 +1604,19 @@ export async function createApp(opts?: {
     if (refused) return fail(refused);
     const { kind, cardId, clientRequestId, looked } = attempt;
     const key = clientRequestKey(clientRequestId, kind, cardId);
-    let record: string | null;
+    let record: { id: string; sentAt: string } | null;
     try {
       // The record says what the message is before T3 has it. Without one it does not go out.
       record = store.transaction(() => {
         if (!reserveRequest(key, { retryUncertain: earlier !== null || looked })) return null;
         const prior = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId) : null;
-        const same = prior?.replyId === ids.messageId ? prior.id : null;
-        if (same) store.repeatDispatchedReply(same, ids.messageId, ids.messageId);
-        const id = same ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), new Date().toISOString(),
+        const same = prior?.replyId === ids.messageId ? prior : null;
+        if (same) store.repeatDispatchedReply(same.id, ids.messageId, ids.messageId);
+        const sentAt = same?.sentAt ?? new Date().toISOString();
+        const id = same?.id ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), sentAt,
           ids.messageId, card.askMessageId ?? null, clientRequestId, ids.messageId);
         store.leavesAskOpen(id, leavesOpen);
-        return id;
+        return { id, sentAt };
       });
     } catch {
       throw new ClientRequestStorageError();
@@ -1628,21 +1630,23 @@ export async function createApp(opts?: {
       if (!(error instanceof HostError)) throw error;
       // The next try still looks for one that went out.
       const forget = !(error instanceof UnknownOutcome) && !earlier;
-      if (forget) store.deleteDispatchedReply(record);
+      if (forget) store.deleteDispatchedReply(record.id);
       recordFailedAttempt(key, forget);
       return fail(error);
     }
     recordOutcome(key, 'confirmed');
-    return words;
+    return { words, sentAt: record.sentAt };
   }
 
   /** Closes a card of a paired link with what its thread was sent. Returns whether it still showed that ask. */
-  function finishLinked(asked: InboxCard, note: string, confirmSent = false): boolean {
+  function finishLinked(asked: InboxCard, note: string, resolvedAt: string, confirmSent = false): boolean {
     const fresh = store.getCardById(asked.id);
     const shows = stillShows(fresh, asked);
     if (shows) {
       store.transaction(() => {
-        store.updateCardStatus(asked.id, 'done', { resolutionNote: asked.kind === 'auth_grant' ? 'operator_confirmed' : note.slice(0, 140) });
+        store.updateCardStatus(asked.id, 'done', {
+          resolutionNote: asked.kind === 'auth_grant' ? 'operator_confirmed' : note.slice(0, 140), resolvedAt,
+        });
         if (confirmSent && asked.kind === 'outbound_draft') {
           const draft = cardDraft(asked);
           store.approvePendingDraftCommsForThread(asked.threadId!, draft.contact, { draftId: draft.id, channel: draft.channel,
@@ -1679,7 +1683,7 @@ export async function createApp(opts?: {
     (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
     (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
 
-  type CardRetry = { id: string; message: string; messageId: string | null };
+  type CardRetry = { id: string; message: string; messageId: string | null; sentAt: string };
 
   // Verification in the composer can race a late CLI echo. Inspect the original
   // dispatch again before claiming its reservation, including after a restart.
@@ -1735,12 +1739,13 @@ export async function createApp(opts?: {
     );
     // An ID of ours was written down before the send, so it says nothing about whether T3 has the message.
     const known = prior.messageId !== null && prior.messageId !== prior.replyId;
-    if (!echoes.length && !known) return { id: prior.id, message: original, messageId: null };
+    const sentAt = new Date(prior.createdAtMs).toISOString();
+    if (!echoes.length && !known) return { id: prior.id, message: original, messageId: null, sentAt };
     const [echo] = echoes;
     if (echoes.length !== 1 || !echo.id || !echo.sentByOperator || echo.dispatchedCardId !== card.id ||
         echo.dispatchedAskMessageId !== prior.askMessageId || echo.dispatchedRequestId !== prior.clientRequestId ||
         (prior.messageId && prior.messageId !== echo.id)) return block();
-    return { id: prior.id, message: original, messageId: echo.id };
+    return { id: prior.id, message: original, messageId: echo.id, sentAt };
   }
 
   function reserveCardRequest(
@@ -2459,15 +2464,15 @@ export async function createApp(opts?: {
       if (source) {
         const keptOpen = leavesOpen(card, body);
         const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, text: finalMessage, leavesOpen: keptOpen });
-        if (sent === null) return reply;
-        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finishLinked(card, sent, body.confirmSent);
+        if (!sent) return reply;
+        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finishLinked(card, sent.words, sent.sentAt, body.confirmSent);
         store.recordAudit({
           action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
-          detail: card.kind === 'auth_grant' ? null : sent.slice(0, 240),
+          detail: card.kind === 'auth_grant' ? null : sent.words.slice(0, 240),
         });
         const snapshot = sync.emitSnapshot();
         sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
-        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: sent, messageId: ids.messageId, snapshot };
+        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: sent.words, messageId: ids.messageId, snapshot };
       }
 
       const requestKey = clientRequestKey(body.clientRequestId, 'reply', id);
@@ -2539,7 +2544,7 @@ export async function createApp(opts?: {
       const prior = aboutSent && confirmReceiptInfo?.status !== 'confirmed'
         ? await earlierNote(card.threadId, aboutSent, finalMessage) : null;
       if (prior?.state === 'unreadable') return reply.code(503).send(unreadableT3);
-      const retry = earlier ? { id: earlier.sent.id, message: finalMessage, messageId: null }
+      const retry = earlier ? { id: earlier.sent.id, message: finalMessage, messageId: null, sentAt: earlier.sent.sentAt }
         : !prior && body.confirmNotDelivered && (!body.confirmSent || confirmReceiptInfo?.status === 'uncertain')
           ? await checkCardRetry(reply, card, body.clientRequestId, finalMessage, unquotedMessage)
           : undefined;
@@ -2608,6 +2613,7 @@ export async function createApp(opts?: {
         }
       }
       const alreadyNotifiedT3 = confirmReceiptInfo?.status === 'confirmed';
+      let sentAt = alreadyNotifiedT3 ? new Date(confirmReceiptInfo!.createdAtMs).toISOString() : retry?.sentAt;
       const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
       const keptOpen = leavesOpen(card, body);
       let messageId = retry?.messageId ?? null;
@@ -2667,7 +2673,7 @@ export async function createApp(opts?: {
       if (!alreadyNotifiedT3 && !messageId) {
         const nativePromptLock = nativeLockState.lock;
         const named = goesByName(earlier, attempt);
-        const dispatchedAt = new Date().toISOString();
+        sentAt ??= new Date().toISOString();
         // Reserve BOTH dispatch echo AND (for confirmSent / native prompts) a durable pre-dispatch
         // 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage failures or crashes never
         // lose restart protection across views or between /reply and /respond.
@@ -2693,7 +2699,7 @@ export async function createApp(opts?: {
             card.threadId,
             card.id,
             hashReplyText(finalMessage),
-            dispatchedAt,
+            sentAt,
             aboutSent ? null : messageName,
             expectedAskMsgId,
             body.clientRequestId,
@@ -2829,6 +2835,7 @@ export async function createApp(opts?: {
             if (stillSameAsk) {
               store.updateCardStatus(card.id, 'done', {
                 resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : finalMessage.slice(0, 140),
+                resolvedAt: sentAt,
               });
             }
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
@@ -2952,8 +2959,9 @@ export async function createApp(opts?: {
       };
 
       let messageId: string | null = null;
+      let sentAt: string | undefined;
       let retry: CardRetry | undefined = earlier
-        ? { id: earlier.sent.id, message: composed.message, messageId: arrived ? ids.messageId : null } : undefined;
+        ? { id: earlier.sent.id, message: composed.message, messageId: arrived ? ids.messageId : null, sentAt: earlier.sent.sentAt } : undefined;
       if (card.threadId && !arrived && !source) {
         const decideExclusion = await checkThreadExclusionStatus(config, card.threadId);
         if (decideExclusion === 'unavailable') {
@@ -3005,18 +3013,20 @@ export async function createApp(opts?: {
       if (source && !arrived) {
         const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, text: composed.message,
           selected: body.decisions.map(({ index }) => index), leavesOpen: !composed.allResolved });
-        if (sent === null) return reply;
-        composed.message = sent;
+        if (!sent) return reply;
+        composed.message = sent.words;
+        sentAt = sent.sentAt;
         messageId = ids.messageId;
       } else {
         if (!reserveCardRequest(decideRequestKey, body.confirmNotDelivered, retry)) {
           return reply.code(409).send({ error: 'This decision was already dispatched. Check the thread before retrying.' });
         }
         messageId = retry?.messageId ?? null;
+        sentAt = retry?.sentAt;
       }
       if (card.threadId && !messageId) {
         const named = goesByName(earlier, attempt);
-        const dispatchedAt = new Date().toISOString();
+        sentAt ??= new Date().toISOString();
         let dispatchId: string;
         try {
           const messageName = named ? ids.messageId : null;
@@ -3025,7 +3035,7 @@ export async function createApp(opts?: {
             card.threadId,
             card.id,
             hashReplyText(composed.message),
-            dispatchedAt,
+            sentAt,
             messageName,
             expectedAskMsgId,
             body.clientRequestId,
@@ -3082,6 +3092,7 @@ export async function createApp(opts?: {
         if (progress.allResolved) {
           store.updateCardStatus(card.id, 'done', {
             resolutionNote: composed.message.slice(0, 140),
+            resolvedAt: sentAt,
           });
           resolvedNow = true;
         }
@@ -3167,6 +3178,7 @@ export async function createApp(opts?: {
       }
 
       let dispatchMsg: string;
+      let sentAt: string | undefined;
       let nextAnswered: unknown = null;
       const initialProgress = extractDecisionProgress(card);
       const sameRevisions = (latest: InboxCard) => {
@@ -3270,8 +3282,9 @@ export async function createApp(opts?: {
 
       if (source) {
         const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, text: dispatchMsg, leavesOpen: false });
-        if (sent === null) return reply;
-        dispatchMsg = sent;
+        if (!sent) return reply;
+        dispatchMsg = sent.words;
+        sentAt = sent.sentAt;
       } else if (card.threadId) {
         const defaultExclusion = await checkThreadExclusionStatus(config, card.threadId);
         if (defaultExclusion === 'unavailable') {
@@ -3310,6 +3323,7 @@ export async function createApp(opts?: {
         }
         const named = goesByName(earlier, attempt);
         const messageName = named ? ids.messageId : null;
+        sentAt = earlier?.sent.sentAt ?? new Date().toISOString();
         let dispatchId: string;
         try {
           if (earlier) store.repeatDispatchedReply(earlier.sent.id, ids.messageId, messageName);
@@ -3317,7 +3331,7 @@ export async function createApp(opts?: {
             card.threadId,
             card.id,
             hashReplyText(dispatchMsg),
-            new Date().toISOString(),
+            sentAt,
             messageName,
             expectedAskMsgId,
             ids.messageId,
@@ -3366,6 +3380,7 @@ export async function createApp(opts?: {
         }
         store.updateCardStatus(card.id, 'done', {
           resolutionNote: `default: ${(card.recommendedDefault ?? dispatchMsg).slice(0, 140)}`,
+          resolvedAt: sentAt,
         });
         store.reconcileWorkstreamsFromOpenCards();
       }

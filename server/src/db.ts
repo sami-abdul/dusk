@@ -999,10 +999,10 @@ export class Store {
 
   /** The newest try of the reply that a browser gave this ID. */
   getDispatchedReply(cardId: string, clientRequestId: string): {
-    id: string; threadId: string; messageId: string | null; replyId: string | null; askMessageId: string | null;
+    id: string; threadId: string; messageId: string | null; replyId: string | null; askMessageId: string | null; sentAt: string;
   } | null {
     return (this.db.prepare(
-      `SELECT id, thread_id AS threadId, message_id AS messageId, reply_id AS replyId, ask_message_id AS askMessageId
+      `SELECT id, thread_id AS threadId, message_id AS messageId, reply_id AS replyId, ask_message_id AS askMessageId, created_at AS sentAt
        FROM dispatched_replies WHERE card_id = ? AND client_request_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
     ).get(cardId, clientRequestId) ?? null) as ReturnType<Store['getDispatchedReply']>;
   }
@@ -1018,13 +1018,13 @@ export class Store {
     this.runInTransaction(() => {
       const row = this.db.prepare(
         `UPDATE dispatched_replies SET resolve_on_echo = 0 WHERE id = ? AND resolve_on_echo = 1
-         RETURNING card_id, thread_id, ask_message_id`
-      ).get(id) as { card_id: string; thread_id: string; ask_message_id: string | null } | undefined;
+         RETURNING card_id, thread_id, ask_message_id, created_at`
+      ).get(id) as { card_id: string; thread_id: string; ask_message_id: string | null; created_at: string } | undefined;
       if (!row?.card_id || !row.ask_message_id) return;
       const card = this.getCardById(row.card_id);
       if (card?.status === 'open' && card.threadId === row.thread_id &&
           card.askMessageId === row.ask_message_id && !card.metadata.t3RuntimeRequest) {
-        this.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3' });
+        this.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt: row.created_at });
       }
     });
   }
@@ -1590,13 +1590,17 @@ export class Store {
     return { card: this.getCardById(id)!, isNew, changed: true };
   }
 
+  /**
+   * `resolvedAt` is when a card was dealt with, if that was before now: for an answered one, when its
+   * answer went out. The agent may ask the same again before the answer is written down, and that is new.
+   */
   updateCardStatus(
     id: string,
     status: CardStatus,
-    opts?: { resolutionNote?: string | null; snoozedUntil?: string | null }
+    opts?: { resolutionNote?: string | null; snoozedUntil?: string | null; resolvedAt?: string }
   ): InboxCard | null {
     const now = new Date().toISOString();
-    const resolvedAt = status === 'done' ? now : null;
+    const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : null;
     this.db
       .prepare(
         `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
