@@ -13,7 +13,7 @@ Two causes cover almost all of the slow ones:
 
 `readFixturesInProcess()` already did this for two files. It now runs before every server test, from `server/test/in-process-history.ts`. The stand-in script gets the same arguments, files and exit code as a process would.
 
-Only a plain node script runs this way. Everything else starts as a process, as it did: a shell script, a missing file, a folder, a file that may not be run, a script that waits for something, and a query too long for a program's argument list. A test about the process itself calls `readFixturesAsProcesses()`, and `in-process-reader.test.ts` compares the two ways of reading.
+Only a plain node script runs this way, one that reads files and a database, writes its answer and ends. Everything else starts as a process, as it did: a shell script, a missing file, a folder, a file that may not be run, a query no program can be given, and a script that waits, starts a program or requires anything else. The list says what may run inside, not what may not, so a new kind of script gets a process. A test about the process itself calls `readFixturesAsProcesses()`, and `in-process-reader.test.ts` compares the two ways of reading. A test file that answers the reads with a spy of its own keeps it.
 
 Rejected: a small compiled stand-in. It would need building on every computer, and the tests' scripts differ.
 

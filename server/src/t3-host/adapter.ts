@@ -21,7 +21,7 @@ import type { EnvironmentView, LinkedEnvironment } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential,
   type Descriptor, type Dispatch, type Environment, type HostStatus, type Message, type Patch, type Route,
-  type StreamEvent } from './types.js';
+  type ShellThread, type StreamEvent } from './types.js';
 
 /** A message from the local history reader, in the shape T3's stream uses. */
 function asMessage(m: { id: string; role: string; text: string; createdAt: string; createdBy?: string | null }): Message {
@@ -134,7 +134,9 @@ export class T3HostAdapter {
   private linksLoading?: { generation: number; done: Promise<void> };
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
-    private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void) {
+    private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
+    /** The threads of this machine the inbox holds, each with its last row. */
+    private readonly held: () => ReadonlyMap<string, { row: ShellThread }> = () => new Map()) {
     this.manager = new RouteManager(host, async (route, signal) => {
       // A route to this device reaches the T3 on this computer. It is not used while that T3 is another
       // profile than this inbox's, or one whose profile cannot be read: the machine is offline.
@@ -261,6 +263,7 @@ export class T3HostAdapter {
     const client: RpcClient = new RpcClient({
       environmentId: this.host.id, target: this.address(route), session: this.store.session(this.host, route.kind),
       accepts: (thread) => isOperatorRootThread(this.config, thread),
+      held: this.held,
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
         this.connected = connected;
