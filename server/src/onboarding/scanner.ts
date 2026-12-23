@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { applyClusterOverrides, machineClusterId } from '@dusk/shared/types';
 import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
@@ -9,6 +10,7 @@ import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type {
+  ScanMachine,
   ScanPreviewResult,
   WorkspaceCluster,
   WorkspaceClusterOverride,
@@ -93,9 +95,10 @@ interface BaseScan {
   t3Connected: boolean;
   totals: ScanPreviewResult['totals'];
   clusters: WorkspaceCluster[];
+  machines: ScanMachine[];
   maintenance: ScanPreviewResult['maintenance'];
   notes: string[];
-  /** A paired machine was still sending its threads, so this scan is not reused. */
+  /** No paired machine has sent its threads yet, so this scan is not reused. */
   connecting?: boolean;
 }
 
@@ -174,9 +177,9 @@ export class OnboardingScanner {
 
   async preview(options: { overrides?: readonly WorkspaceClusterOverride[]; refresh?: boolean } = {}): Promise<ScanPreviewResult> {
     const nowMs = this.now().getTime();
-    // A scan answers only for the machines paired, and on or off, when it started. A read after a
-    // pairing or a change in Connections never joins or reuses one from before.
-    const machines = (this.deps.machineThreads?.() ?? []).map((m) => m.environmentId + (m.off ? ' off' : '')).sort().join('\n');
+    // A scan answers only for the machines paired, and the state each was in, when it started. A read
+    // after a pairing, a change in Connections or a list that arrived never joins or reuses one from before.
+    const machines = (this.deps.machineThreads?.() ?? []).map((m) => m.environmentId + ' ' + m.state).sort().join('\n');
     let scan: BaseScan;
     let cached = false;
     if (!options.refresh && this.cache?.machines === machines && nowMs - this.cache.at < this.ttl) {
@@ -189,9 +192,10 @@ export class OnboardingScanner {
         const seq = ++this.started;
         const running = this.scan().then((result) => {
           // Only the newest live scan is kept. The sample and a scan taken while a paired machine was
-          // connecting never are, and the older answer either replaces goes too, so no read reuses them.
+          // sending its list never are, and the older answer either replaces goes too, so no read reuses them.
           if (seq === this.started) {
-            this.cache = result.connecting || result.source === 'synthetic' ? null : { at: this.now().getTime(), machines, scan: result };
+            const final = result.source === 'live' && !result.connecting && !result.machines.some((m) => m.state === 'sending');
+            this.cache = final ? { at: this.now().getTime(), machines, scan: result } : null;
           }
           return result;
         }).finally(() => {
@@ -208,6 +212,7 @@ export class OnboardingScanner {
       t3Connected: scan.t3Connected,
       totals: structuredClone(scan.totals),
       clusters: applyClusterOverrides(scan.clusters, options.overrides ?? []),
+      machines: structuredClone(scan.machines),
       maintenance: structuredClone(scan.maintenance),
       notes: [...scan.notes],
       ...(scan.connecting ? { connecting: true } : {}),
@@ -345,7 +350,8 @@ export class OnboardingScanner {
     }
     // The reader reads this device. Every other paired machine adds its live list, one workspace each.
     await this.deps.machinesSettled?.();
-    const others = (this.deps.machineThreads?.() ?? []).filter((m) => !m.off && !m.thisDevice && m.threads.length > 0);
+    const paired = this.deps.machineThreads?.() ?? [];
+    const others = paired.filter((m) => !m.thisDevice);
     const machineClusters = this.machineClusters(others);
     filtered += machineClusters.filtered;
     for (const cluster of machineClusters.clusters) {
@@ -356,15 +362,10 @@ export class OnboardingScanner {
         : cluster;
       clusters.set(own.id, { ...own, projects: new Set<string>() });
     }
-    if (machineClusters.clusters.length) {
-      const shown = new Set(machineClusters.clusters.map((c) => c.id));
-      const names = others.filter((m) => shown.has(machineClusterId(clusterIdFor(m.label.trim() || UNSORTED_LABEL))))
-        .map((m) => m.label.trim() || 'A paired machine');
-      notes.push(`Includes the threads of ${names.join(', ')}, one workspace per machine.`);
-    }
+    const names = machineClusters.machines.filter((m) => m.threads > 0).map((m) => m.name);
+    if (names.length) notes.push(`Includes the threads of ${names.join(', ')}, one workspace per machine.`);
     // A paired machine still connecting has sent no threads yet: say so, as the scan without the reader does.
-    const waiting = (this.deps.machineThreads?.() ?? [])
-      .filter((m) => !m.off && !m.thisDevice && !m.connected && m.threads.length === 0)
+    const waiting = others.filter((m) => m.state !== 'read' && m.state !== 'off' && m.threads.length === 0)
       .map((m) => m.label.trim() || 'A paired machine');
     if (waiting.length) {
       notes.push(`${waiting.join(', ')} ${waiting.length === 1 ? 'has' : 'have'} not sent ${waiting.length === 1 ? 'its' : 'their'} threads yet. Scan again to include them.`);
@@ -377,18 +378,31 @@ export class OnboardingScanner {
     const settled = count('settled');
     const archived = count('archived');
     const fromMachines = machineClusters.clusters.reduce((sum, c) => sum + c.threadCount, 0);
-    const userThreads = Math.max(kept.length, active - filtered + machineClusters.filtered) + fromMachines;
+    const ownThreads = Math.max(kept.length, active - filtered + machineClusters.filtered);
+    const device = paired.find((m) => m.thisDevice);
     return {
       source: 'live',
       t3Connected: true,
+      machines: [
+        {
+          id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || os.hostname() || 'This device',
+          thisDevice: true, threads: ownThreads, state: 'read',
+        },
+        ...machineClusters.machines,
+      ],
       totals: {
-        userThreads,
+        userThreads: ownThreads + fromMachines,
         buriedAsks: list.reduce((sum, c) => sum + c.buriedAskCount, 0),
         excluded: { subagents, settled, archived, filtered, total: subagents + settled + archived + filtered },
       },
       clusters: list,
       notes,
     };
+  }
+
+  /** What the scan shows when the reader cannot answer: the paired machines' lists, or the sample only when none is paired. */
+  private async withoutReader(): Promise<Omit<BaseScan, 'scannedAt' | 'maintenance'>> {
+    return (await this.pairedThreads()) ?? this.syntheticThreads();
   }
 
   /**
@@ -401,41 +415,38 @@ export class OnboardingScanner {
    * machine that stays offline never hides another's threads. A connected machine with no threads is
    * a real, empty T3. Null only when no machine is paired.
    */
-  /** What the scan shows when the reader cannot answer: the paired machines' lists, or the sample only when none is paired. */
-  private async withoutReader(): Promise<Omit<BaseScan, 'scannedAt' | 'maintenance'>> {
-    return (await this.pairedThreads()) ?? this.syntheticThreads();
-  }
-
   private async pairedThreads(): Promise<Omit<BaseScan, 'scannedAt' | 'maintenance'> | null> {
     await this.deps.machinesSettled?.();
     const paired = this.deps.machineThreads?.() ?? [];
     if (!paired.length) return null;
     // A machine turned off in Connections is still paired, so it never brings the sample back. Its
     // threads are not read, and the scan says it is off.
-    const off = paired.filter((machine) => machine.off).map((machine) => machine.label.trim() || 'A paired machine');
+    const off = paired.filter((machine) => machine.state === 'off').map((machine) => machine.label.trim() || 'A paired machine');
     const offNotes = off.length
       ? [`${off.join(', ')} ${off.length === 1 ? 'is' : 'are'} turned off in Connections. Turn ${off.length === 1 ? 'it' : 'them'} on to include ${off.length === 1 ? 'its' : 'their'} threads.`]
       : [];
-    const machines = paired.filter((machine) => !machine.off);
-    if (!machines.length) {
+    const { clusters, filtered, machines } = this.machineClusters(paired);
+    const on = paired.filter((machine) => machine.state !== 'off');
+    if (!on.length) {
       return {
         source: 'live',
         t3Connected: false,
         totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
         clusters: [],
+        machines,
         notes: offNotes,
       };
     }
-    const lists = machines.filter((list) => list.threads.length > 0);
-    const waiting = machines.filter((machine) => !machine.connected && machine.threads.length === 0);
-    if (!lists.length) {
+    const waiting = on.filter((machine) => machine.state !== 'read' && machine.threads.length === 0);
+    if (on.every((machine) => machine.threads.length === 0)) {
       if (waiting.length) {
         return {
           source: 'live',
-          t3Connected: machines.some((machine) => machine.connected),
+          t3Connected: on.some((machine) => machine.state === 'read'),
           connecting: true,
           totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
           clusters: [],
+          machines,
           notes: ['T3 is paired and still sending its threads.', ...offNotes],
         };
       }
@@ -444,10 +455,10 @@ export class OnboardingScanner {
         t3Connected: true,
         totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
         clusters: [],
+        machines,
         notes: ['T3 is connected and has no threads yet. Workspaces appear here once you start threads in T3.', ...offNotes],
       };
     }
-    const { clusters, filtered } = this.machineClusters(lists);
     const list = sortClusters(clusters);
     const names = waiting.map((machine) => machine.label.trim() || 'A paired machine');
     return {
@@ -459,6 +470,7 @@ export class OnboardingScanner {
         excluded: { subagents: 0, settled: 0, archived: 0, filtered, total: filtered },
       },
       clusters: list,
+      machines,
       notes: [
         'Read from the live thread lists of paired machines, one workspace per machine. Buried asks are not counted here.',
         ...(names.length
@@ -469,10 +481,14 @@ export class OnboardingScanner {
     };
   }
 
-  /** One workspace per machine from paired machines' live lists, and how many threads were filtered out. */
-  private machineClusters(lists: readonly MachineThreadList[]): { clusters: WorkspaceCluster[]; filtered: number } {
+  /**
+   * One workspace per machine from paired machines' live lists, how many threads were filtered out, and
+   * each machine with the threads that count.
+   */
+  private machineClusters(lists: readonly MachineThreadList[]): { clusters: WorkspaceCluster[]; filtered: number; machines: ScanMachine[] } {
     let filtered = 0;
     const clusters = new Map<string, WorkspaceCluster>();
+    const machines: ScanMachine[] = [];
     for (const list of lists) {
       const label = list.label.trim() || UNSORTED_LABEL;
       // Its own ID in every scan, with or without the history reader, so a saved choice stays with it.
@@ -481,12 +497,16 @@ export class OnboardingScanner {
         id, label, suggestedLabel: label, threadCount: 0, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
       };
       clusters.set(id, cluster);
-      for (const thread of list.threads) {
-        if (isExcludedThreadTitle(this.deps.config, thread.title) || isMetaThreadTitle(this.deps.config, thread.title)) filtered++;
-        else cluster.threadCount++;
-      }
+      const threads = list.threads.filter(({ title }) =>
+        !isExcludedThreadTitle(this.deps.config, title) && !isMetaThreadTitle(this.deps.config, title)).length;
+      filtered += list.threads.length - threads;
+      cluster.threadCount += threads;
+      machines.push({
+        id: list.environmentId, name: list.label.trim() || 'A paired machine', thisDevice: Boolean(list.thisDevice), threads, state: list.state,
+      });
     }
-    return { clusters: [...clusters.values()].filter((cluster) => cluster.threadCount > 0), filtered };
+    machines.sort((a, b) => Number(b.thisDevice) - Number(a.thisDevice) || a.name.localeCompare(b.name));
+    return { clusters: [...clusters.values()].filter((cluster) => cluster.threadCount > 0), filtered, machines };
   }
 
   private syntheticThreads(): Omit<BaseScan, 'scannedAt' | 'maintenance'> {
@@ -501,6 +521,7 @@ export class OnboardingScanner {
         excluded: { ...excluded, total: excluded.subagents + excluded.settled + excluded.archived },
       },
       clusters,
+      machines: [],
       notes: ['T3 is not connected on this host, so this preview shows a sample.'],
     };
   }

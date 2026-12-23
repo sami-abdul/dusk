@@ -3,7 +3,7 @@ import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
 import type { T3HostAdapter } from './adapter.js';
-import type { EnvironmentSource } from '@dusk/shared/types';
+import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf, noteHuman,
   noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, stands, time, LEFT_LIST,
@@ -59,14 +59,15 @@ type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: P
 export interface MachineThreadList {
   environmentId: string;
   label: string;
-  /** The machine's stream is up, so an empty list means it has no threads. Otherwise they are on the way. */
-  connected: boolean;
-  /** The operator turned the machine off in Connections, so none of its threads are listed. */
-  off?: boolean;
+  /** How far its list is. Only with `read` does an empty list mean that it has no threads. */
+  state: ScanMachineState;
   /** This device's own T3, whose threads the history reader also reads. */
   thisDevice?: boolean;
   threads: { id: string; title: string }[];
 }
+const LIST_STATE: Record<HostStatus, ScanMachineState> = {
+  online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
+};
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
 const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
 // A dashboard key cannot pass the local CLI's thread ID validator, even for an identical T3 ID.
@@ -672,14 +673,13 @@ export class EnvironmentAggregator {
    * Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
-    return [...this.hosts.values()]
-      .map(({ adapter, threads }) => adapter.host.enabled ? {
-        environmentId: adapter.host.id,
-        ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
-        label: adapter.host.name,
-        connected: adapter.status === 'online',
-        threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),
-      } : { environmentId: adapter.host.id, label: adapter.host.name, connected: false, off: true, threads: [] });
+    return [...this.hosts.values()].map(({ adapter, threads }) => ({
+      environmentId: adapter.host.id,
+      ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
+      label: adapter.host.name,
+      state: LIST_STATE[adapter.status],
+      threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
+    }));
   }
 
   feed() {

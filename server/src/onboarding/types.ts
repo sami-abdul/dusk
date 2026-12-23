@@ -20,7 +20,7 @@ export type {
   AlertPreferences, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
   MobilePairRedeemRequest, MobilePairSession, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
   OnboardingStateDto, OnboardingStatePatch, OnboardingStatus, OnboardingStepId, QuietHoursConfig,
-  ScanPreviewRequest, ScanPreviewResult, WorkspaceCluster, WorkspaceClusterOverride,
+  ScanMachine, ScanPreviewRequest, ScanPreviewResult, WorkspaceCluster, WorkspaceClusterOverride,
 } from '@dusk/shared/types';
 
 export const onboardingStatusSchema = z.enum(ONBOARDING_STATUSES);

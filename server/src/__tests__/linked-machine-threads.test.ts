@@ -70,6 +70,8 @@ async function anotherMachine(id = 'studio') {
     runs: new Map<string, string>(),
     /** Turned off: nothing answers at its address. */
     away: false,
+    /** The person ended Dusk's session in T3. */
+    signedOut: false,
     /** The answers T3 was given, in order. */
     answers: [] as string[],
   };
@@ -82,7 +84,7 @@ async function anotherMachine(id = 'studio') {
     if (req.url === '/.well-known/t3/environment') {
       return respond({ environmentId: id, label: 'Studio', platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
-    if (req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
+    if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
     if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
     respond({}, 404);
@@ -197,7 +199,7 @@ async function dusk(t3: Machine, dbPath = database()) {
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
+  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHoursPkt: { start: 0, end: 0 },
   } });
@@ -222,7 +224,7 @@ async function dusk(t3: Machine, dbPath = database()) {
       environmentId: t3.id, threadId, cardId: card.id, text, requestId: randomUUID(), confirmed: true } });
     return [sent.statusCode, sent.json().error];
   };
-  return { app, store, sync, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
+  return { app, store, sync, environments, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
 }
 
 describe('Repository details on T3\'s thread list stream', () => {
@@ -682,4 +684,37 @@ describe('Reads of idle threads', () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(t3.state.reads).toHaveLength(3);
   }, 20_000);
+});
+
+describe('The scan in setup', () => {
+  it('names each machine, how many threads came from it and how far it is', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('u1', 'user', 'Pick one', 0)]);
+    t3.hold(listed('totals', 'Order totals'), [said('u2', 'user', 'Check them', 0)]);
+    // Connected, and its list has not come yet.
+    t3.state.firstMessage = { kind: 'synchronized' };
+    t3.state.detailsAfterList = false;
+    const inbox = await dusk(t3);
+    vi.spyOn(inbox.environments, 'settled').mockResolvedValue(undefined);
+    const says = (threads: number, state: string) => vi.waitFor(async () => {
+      const { preview } = (await inbox.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: {} })).json();
+      expect(preview.machines).toEqual([{ id: 'studio', name: 'Studio', thisDevice: false, threads, state }]);
+      expect(preview.totals.userThreads).toBe(threads);
+    }, { timeout: 8000 });
+    await vi.waitFor(() => expect(t3.state.acks).toBeGreaterThan(0));
+    await says(0, 'sending');
+    t3.state.firstMessage = null;
+    t3.drop();
+    await says(2, 'read');
+    t3.state.away = true;
+    t3.drop();
+    await says(2, 'offline');
+    t3.state.away = false;
+    await says(2, 'read');
+    t3.state.signedOut = true;
+    t3.drop();
+    await says(2, 'signed_out');
+    await inbox.app.inject({ method: 'PATCH', url: '/api/environments/studio', payload: { enabled: false } });
+    await says(0, 'off');
+  }, 30_000);
 });

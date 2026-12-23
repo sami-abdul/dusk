@@ -56,6 +56,7 @@ export function scanResult(overrides: Partial<ScanPreviewResult> = {}): ScanPrev
       { id: 'ws:mobile-checkout', label: 'Mobile Checkout', suggestedLabel: 'Mobile Checkout', threadCount: 5, buriedAskCount: 1, projectCount: 1, mergedFrom: [] },
       { id: 'ws:design-system', label: 'Design System', suggestedLabel: 'Design System', threadCount: 4, buriedAskCount: 1, projectCount: 1, mergedFrom: [] },
     ],
+    machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 15, state: 'read' }],
     maintenance: {
       candidates,
       smartDefault: { providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' },
