@@ -11,7 +11,8 @@ import type { ConnectValues } from './ConnectPanel';
 /** The calls the list of tools makes. Tests pass their own. */
 export interface ToolsApi {
   getSetup: () => Promise<ConnectorSetupResponse>;
-  runMachineCheck: () => Promise<ConnectorSetupResponse>;
+  /** `yes` when the person pressed the button, not when the page looks again by itself. */
+  runMachineCheck: (yes: boolean) => Promise<ConnectorSetupResponse>;
   connect: (id: string, request: ConnectRequest) => Promise<ConnectResponse>;
   revoke: (id: string) => Promise<unknown>;
   startOAuth: (id: string) => Promise<OAuthStartResponse>;
@@ -67,6 +68,7 @@ export interface Tools {
   scanError: string | null;
   row: (id: string) => ToolRowState;
   start: () => Promise<void>;
+  /** The person pressed the button that looks for tools. The first press is the yes to every later scan. */
   scan: () => Promise<void>;
   connect: (service: ConnectorSetupService, request: ConnectRequest) => Promise<void>;
   signIn: (service: ConnectorSetupService) => Promise<void>;
@@ -92,11 +94,12 @@ function without<T>(record: Record<string, T>, id: string): Record<string, T> {
 }
 
 /**
- * The list of tools with its scan, for setup and for Settings. The page asks for the list, and for
- * a scan when the last one is missing or old. The order is set when the first scan ends and on
- * Scan again. In between, and while the person is at the list, every row keeps its place. While a
- * connected tool is being read, or a sign-in page is open, the list is asked for again every
- * moment, so a row changes by itself.
+ * The list of tools with its scan, for setup and for Settings. The page asks for the list. The
+ * first scan waits for the person's yes. After it the page scans by itself when the last scan is
+ * missing or old. The order is set when the first scan ends and when the person presses the button.
+ * In between, and while the person is at the list, every row keeps its place. While a connected
+ * tool is being read, or a sign-in page is open, the list is asked for again every moment, so a row
+ * changes by itself.
  *
  * With `preview`, as in a replay of setup, nothing is connected or disconnected: the row shows
  * that text instead.
@@ -161,16 +164,16 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   );
 
   const look = useCallback(
-    async (again: boolean) => {
+    async (pressed: boolean) => {
       if (scanRunning.current) return;
       scanRunning.current = true;
       setScanning(true);
       setScanError(null);
       try {
-        const next = await latest(api.runMachineCheck);
+        const next = await latest(() => api.runMachineCheck(pressed));
         if (!alive.current) return;
         take(next);
-        setPlaces((prev) => (again || !prev || !listInUse() ? placesOf(next) : prev));
+        setPlaces((prev) => (pressed || !prev || !listInUse() ? placesOf(next) : prev));
       } catch (err) {
         if (alive.current) setScanError(`Could not look for tools. ${words(err)}`);
       } finally {
