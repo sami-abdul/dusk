@@ -3,9 +3,10 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BRAND } from '@dusk/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/keep-running.sh');
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -20,8 +21,10 @@ function scratch(built = true, waitSeconds = 30) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'keep-running-'));
   cleanup.push(dir);
   const checkout = path.join(dir, 'check out');
-  mkdirSync(path.join(checkout, 'scripts'), { recursive: true });
-  copyFileSync(SCRIPT, path.join(checkout, 'scripts', 'keep-running.sh'));
+  for (const file of ['scripts/keep-running.sh', 'packages/shared/src/brand.ts']) {
+    mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
+    copyFileSync(path.join(REPO, file), path.join(checkout, file));
+  }
   if (built) {
     mkdirSync(path.join(checkout, 'server', 'dist'), { recursive: true });
     writeFileSync(path.join(checkout, 'server', 'dist', 'start.js'), '');
@@ -44,6 +47,8 @@ function scratch(built = true, waitSeconds = 30) {
   const bootoutCode = path.join(dir, 'bootout-code');
   const lingers = path.join(dir, 'lingers');
   const notReady = path.join(dir, 'not-ready');
+  // What launchd says the job does. Without it the job runs.
+  const state = path.join(dir, 'state');
   // What `print` answers after the path line.
   const more = path.join(dir, 'more');
   writeFileSync(more, '}\n');
@@ -58,7 +63,7 @@ function scratch(built = true, waitSeconds = 30) {
       `leaving='${path.join(dir, 'leaving')}'`,
       `[ -e "$leaving" ] && ! left '${lingers}' && rm -f '${loaded}' "$leaving"`,
       'case "$1" in',
-      `  print) [ -e '${printFails}' ] && exit 5; [ -e '${loaded}' ] || exit 113; printf 'gui/501/x = {\\n\\tactive count = 1\\n\\tpath = %s\\n\\tstate = running\\n' "$(cat '${loaded}')"; cat '${more}'; exit 0 ;;`,
+      `  print) [ -e '${printFails}' ] && exit 5; [ -e '${loaded}' ] || exit 113; printf 'gui/501/x = {\\n\\tactive count = 1\\n\\tpath = %s\\n\\tstate = %s\\n' "$(cat '${loaded}')" "$(cat '${state}' 2>/dev/null || echo running)"; cat '${more}'; exit 0 ;;`,
       `  bootout) [ -e '${bootoutFails}' ] && { echo 'Boot-out failed: 5: Input/output error' >&2; exit 5; }; if [ -s '${lingers}' ]; then : > "$leaving"; else rm -f '${loaded}'; fi; exit "$(cat '${bootoutCode}' 2>/dev/null || echo 0)" ;;`,
       `  bootstrap) left '${notReady}' && { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }; printf '%s' "$3" > '${loaded}'; exit 0 ;;`,
       'esac',
@@ -70,7 +75,7 @@ function scratch(built = true, waitSeconds = 30) {
   const run = (os: 'Linux' | 'Darwin', ...args: string[]) => runIn(home, os, ...args);
   const runIn = (homeDir: string, os: 'Linux' | 'Darwin', ...args: string[]) => {
     try {
-      const out = execFileSync('bash', [path.join(checkout, 'scripts', 'keep-running.sh'), ...args], {
+      const out = execFileSync('sh', [path.join(checkout, 'scripts', 'keep-running.sh'), ...args], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
@@ -89,7 +94,7 @@ function scratch(built = true, waitSeconds = 30) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady };
+  return { checkout, home, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state };
 }
 
 describe('Keeping Dusk running', () => {
@@ -109,8 +114,7 @@ describe('Keeping Dusk running', () => {
       'systemctl --user enable command-inbox.service',
       'systemctl --user restart command-inbox.service',
     ]);
-    // Without the built brand file the script names the app plainly.
-    expect(installed.out).toContain('The app now runs as the systemd user service command-inbox');
+    expect(installed.out).toContain(`${BRAND.name} now runs as the systemd user service command-inbox`);
     expect(installed.out).toContain('loginctl enable-linger');
 
     s.run('Linux', 'status');
@@ -134,6 +138,34 @@ describe('Keeping Dusk running', () => {
     expect(s.calls().at(-1)).toMatch(/^launchctl bootstrap gui\/\d+ .*dusk-test\.plist$/);
     expect(s.run('Darwin', 'uninstall', '--name', 'dusk-test').code).toBe(0);
     expect(existsSync(plist)).toBe(false);
+  });
+
+  it('says on macOS when the Node.js the service starts with is gone', () => {
+    const s = scratch();
+    const status = () => s.run('Darwin', 'status', '--name', 'second-copy').out;
+    expect(s.run('Darwin', 'install', '--name', 'second-copy').code).toBe(0);
+    expect(status()).toContain('The second-copy service is loaded');
+    const plist = path.join(s.home, 'Library', 'LaunchAgents', 'second-copy.plist');
+    const body = readFileSync(plist, 'utf8').replace(process.execPath, '/gone/R&amp;D/node');
+    writeFileSync(plist, body);
+    const again = 'the Node.js of the second-copy service is gone from /gone/R&D/node. Run: scripts/keep-running.sh install --name second-copy';
+    // The process goes on without the file it was started from.
+    expect(status()).toMatch(/ still runs, but it cannot start again: /);
+    expect(status()).toContain(again);
+    writeFileSync(s.state, 'spawn scheduled');
+    expect(status()).toMatch(/ cannot start: /);
+    expect(status()).toContain(again);
+    // Without an answer from launchd nobody knows whether it runs.
+    writeFileSync(s.printFails, '');
+    expect(status()).toMatch(/could not say whether .* still runs \(exit 5\), and it cannot start again: /);
+    expect(status()).toContain(again);
+    rmSync(s.printFails);
+    // Only launchd knows the folder that a path without its start is in.
+    writeFileSync(plist, body.replace('/gone/R&amp;D/node', 'tools/node'));
+    expect(status()).toContain('The second-copy service is loaded');
+    // In a file someone else wrote the program can be anything, and install would refuse it.
+    writeFileSync(plist, body.replace('Written by scripts/keep-running.sh', 'Written by hand'));
+    expect(status()).toContain('The second-copy service is loaded');
   });
 
   it('never stops a launchd job it did not load, even when its own plist does not exist', () => {
@@ -265,11 +297,10 @@ describe('Keeping Dusk running', () => {
     expect(s.calls().filter((c) => c.startsWith('launchctl bootout'))).toEqual([]);
   });
 
-  it('names the app from the built brand file, and keeps systemd from expanding $ and % in paths', () => {
+  it('names the app from the brand file, and keeps systemd from expanding $ and % in paths', () => {
     const s = scratch();
-    const brand = path.join(s.checkout, 'packages', 'shared', 'dist', 'brand.js');
-    mkdirSync(path.dirname(brand), { recursive: true });
-    writeFileSync(brand, "export const BRAND = { name: 'Lantern' };\n");
+    const brand = path.join(s.checkout, 'packages', 'shared', 'src', 'brand.ts');
+    writeFileSync(brand, readFileSync(brand, 'utf8').replace(`name: '${BRAND.name}'`, "name: 'Lantern'"));
     const installed = s.run('Linux', 'install');
     expect(installed.out).toContain('Lantern now runs as the systemd user service');
     const body = readFileSync(path.join(s.home, '.config', 'systemd', 'user', 'command-inbox.service'), 'utf8');
@@ -295,7 +326,7 @@ describe('Keeping Dusk running', () => {
     const s = scratch(false);
     const result = s.run('Linux', 'install');
     expect(result.code).toBe(1);
-    expect(result.out).toContain('Run pnpm install and pnpm build');
+    expect(result.out).toBe(`${BRAND.name} is not built yet. Run: sh scripts/install.sh\n`);
     expect(s.run('Linux', 'install', '--name', '../evil').code).toBe(2);
     expect(s.run('Linux', 'install', '--name', '-evil').code).toBe(2);
     expect(s.calls()).toEqual([]);
