@@ -457,20 +457,20 @@ describe('A machine that was paired before', () => {
     const studio = await standInT3('studio', cleanup);
     d.laptop.linkTo(studio, [TAILSCALE]);
     stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate'], { tailscale: 'https://earlier-name.example.ts.net' });
-    // Nothing answers at the new address yet.
-    await d.net.lead(TAILSCALE, { port: 1 });
     const dusk = await d.open();
-    await vi.waitFor(() => expect(d.net.tried(TAILSCALE)).toBeGreaterThan(0), PATIENT);
+    // The earlier address is gone, and nothing answers yet at the one T3 names now.
+    await vi.waitFor(async () => {
+      expect((await dusk.map()).looking).toBe(false);
+      expect((await dusk.environment('studio'))?.routes.map((r) => r.health)).toEqual(['offline']);
+    }, PATIENT);
     await d.net.lead(TAILSCALE, studio);
     studio.state.sessionDelayMs = 150;
-    const atNewAddress = async () => ((await dusk.call('POST', '/studio/probe')).body.environment as EnvironmentView)
-      .routes.find((r) => r.origin === TAILSCALE);
     const route = await vi.waitFor(async () => {
-      const found = await atNewAddress();
-      expect(found).toBeDefined();
-      return found;
+      const { environment } = (await dusk.call('POST', '/studio/probe')).body as { environment: EnvironmentView };
+      expect(environment.routes.map((r) => r.origin)).toEqual([TAILSCALE]);
+      return environment.routes[0];
     }, PATIENT);
-    expect(route?.health).toBe('healthy');
+    expect(route.health).toBe('healthy');
   });
 
   it('takes a pairing link when this device\'s T3 does not link to it', async () => {
