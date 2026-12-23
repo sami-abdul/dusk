@@ -500,8 +500,10 @@ describe('the list of machines', () => {
     expect(list.connect).not.toHaveBeenCalled();
     expect(hasAttr(screen.view(), 'data-onb-machine-button', 'env-found')).toBe(false);
     expect(byType(screen.view(), PairMachine).machine).toBe(found);
-    await call(byType(screen.view(), PairMachine).onClose);
+    focus.mockClear();
+    await call(byType(screen.view(), PairMachine).onClose, { closest: () => ({ focus }) });
     expect(hasAttr(screen.view(), 'data-onb-machine-button', 'env-found')).toBe(true);
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 
   it('says it is looking, and what went wrong', async () => {

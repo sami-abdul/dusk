@@ -50,7 +50,7 @@ export function T3SetupMap({ machines, examples = [], live }: {
               </button>
             ) : state === 'connected' ? <Check className="onb-machine-check" aria-hidden="true" /> : null}
         </div>
-        {pairing && <PairMachine machine={machine} onPair={pair} onClose={() => setLinkFor(null)} />}
+        {pairing && <PairMachine machine={machine} onPair={pair} onClose={(field) => { field.closest('li')?.focus(); setLinkFor(null); }} />}
       </li>
     );
   };

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import { useMachines } from '@/hooks/use-machines';
 import { environmentsApi as api, saidByServer, type MachineList, type RouteKind } from '@/lib/environments-api';
-import { connectedCount, findMachines, isConnected } from '@/lib/machines';
+import { connectedCount, findMachines, isConnected, machineText } from '@/lib/machines';
 import { EnvironmentsListView, MachineButton, MachineName, type Controls, type Row } from './EnvironmentsListView';
 import { AddEnvironmentModal, type PairOptions } from './AddEnvironmentModal';
 import './environments.css';
@@ -16,6 +16,8 @@ const curve = (x1: number, y1: number, x2: number, y2: number) =>
 
 /** The room each machine takes in the map, in a wide and in a narrow window. The stylesheet has the same two numbers. */
 const ROW_HEIGHT = { wide: 104, narrow: 136 };
+/** A machine whose line is longer than this takes half a row more, so all of its reason can be read. */
+const LONG_TEXT = 45;
 const ROUTE_HEIGHT = 76;
 
 /** This device, the routes its machines have, and the machines. One that is not connected has no line. */
@@ -23,20 +25,23 @@ function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls
   const kinds = ROUTE_KINDS.filter((kind) => rows.some(({ view }) => view?.routes.some((route) => route.kind === kind)));
   const inUse = ({ machine, view }: Row) => (isConnected(machine) ? view?.activeRoute : null);
   const active = new Set(rows.map(inUse));
-  /** How far from the middle a node sits, in rows. */
-  const offset = (index: number, count: number) => index - (count - 1) / 2;
-  const at = (index: number, count: number) => ({ '--at': offset(index, count) }) as CSSProperties;
+  const room = rows.map(({ machine }) => (machineText(machine).length > LONG_TEXT ? 1.5 : 1));
+  const total = room.reduce((sum, own) => sum + own, 0);
+  /** How far from the middle a route and a machine sit, in rows. */
+  const routeAt = (index: number) => index - (kinds.length - 1) / 2;
+  const machineAt = (index: number) => room.slice(0, index).reduce((sum, own) => sum + own, room[index] / 2) - total / 2;
+  const at = (offset: number) => ({ '--at': offset }) as CSSProperties;
   const lines = (size: keyof typeof ROW_HEIGHT) => {
-    const height = Math.max(350, rows.length * ROW_HEIGHT[size] + 32);
+    const height = Math.max(350, total * ROW_HEIGHT[size] + 32);
     const mid = height / 2;
-    const routeY = (kind: RouteKind) => mid + offset(kinds.indexOf(kind), kinds.length) * ROUTE_HEIGHT;
+    const routeY = (kind: RouteKind) => mid + routeAt(kinds.indexOf(kind)) * ROUTE_HEIGHT;
     const [from, to] = size === 'narrow' ? [180, 555] : [415, 715];
     const drawn: { key: string; active: boolean; d: string }[] = kinds.map((kind) => ({
       key: kind, active: active.has(kind), d: size === 'narrow' ? 'M180 0 V' + routeY(kind) : curve(105, mid, from, routeY(kind)),
     }));
     rows.forEach((row, index) => row.view?.routes.forEach(({ kind }) => drawn.push({
       key: row.machine.environmentId + ':' + kind, active: inUse(row) === kind,
-      d: curve(from, routeY(kind), to, mid + offset(index, rows.length) * ROW_HEIGHT[size]),
+      d: curve(from, routeY(kind), to, mid + machineAt(index) * ROW_HEIGHT[size]),
     })));
     return <svg className={'env-' + size} aria-hidden viewBox={'0 0 1000 ' + height} preserveAspectRatio="none">
       {drawn.sort((a, b) => Number(a.active) - Number(b.active)).map((line) =>
@@ -45,15 +50,15 @@ function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls
   };
   return <div className="env-plot" data-environments-map>
     <div className="env-source"><span>{BRAND.name} runs here</span><strong><Laptop size={17} />This device</strong></div>
-    <div className="env-graph" style={{ '--rows': rows.length } as CSSProperties}>
+    <div className="env-graph" style={{ '--rows': total } as CSSProperties}>
       {lines('wide')}{lines('narrow')}
       {kinds.map((kind, index) => {
         const Icon = icons[kind];
-        return <div className="env-route" data-active={active.has(kind)} key={kind} style={at(index, kinds.length)}>
+        return <div className="env-route" data-active={active.has(kind)} key={kind} style={at(routeAt(index))}>
           <Icon size={16} />{ROUTE_LABELS[kind]}
         </div>;
       })}
-      {rows.map((row, index) => <div key={row.machine.environmentId} className="env-machine" style={at(index, rows.length)}
+      {rows.map((row, index) => <div key={row.machine.environmentId} className="env-machine" style={at(machineAt(index))}
         data-loose={!isConnected(row.machine) || undefined} tabIndex={-1}>
         {row.view ? <button type="button" className="env-detail" aria-label={'Settings of ' + row.machine.label} onClick={() => details(row)}>
           <MachineName row={row} />

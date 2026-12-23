@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, Plus } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import type { Machines } from '@/hooks/use-machines';
@@ -29,6 +29,7 @@ export function ConnectT3Step({ live, machines, plan, touch, onContinue, onWitho
   onBack: () => void;
 }) {
   const [pairing, setPairing] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
   const { main, without } = plan;
   const waiting = main.kind === 'wait';
   return (
@@ -39,6 +40,7 @@ export function ConnectT3Step({ live, machines, plan, touch, onContinue, onWitho
       extra={live && (
         <>
           <button
+            ref={toggle}
             type="button"
             className="onb-link"
             data-onb-pair-toggle
@@ -47,7 +49,7 @@ export function ConnectT3Step({ live, machines, plan, touch, onContinue, onWitho
           >
             <Plus className="size-3" aria-hidden="true" /> Add a machine with a pairing link
           </button>
-          {pairing && <PairMachine onPair={machines.pair} onClose={() => setPairing(false)} />}
+          {pairing && <PairMachine onPair={machines.pair} onClose={() => { setPairing(false); toggle.current?.focus(); }} />}
         </>
       )}
       foot={

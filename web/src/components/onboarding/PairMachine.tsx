@@ -13,7 +13,8 @@ export function PairMachine({ machine, onPair, onClose }: {
   machine?: Pick<SetupMapMachine, 'environmentId' | 'label'>;
   /** Resolves with what happened, and fails with the reason. */
   onPair: (request: PairRequest) => Promise<string>;
-  onClose: () => void;
+  /** Closes the form. Its field, which goes away with it, had the keyboard's place. */
+  onClose: (field: HTMLElement) => void;
 }) {
   const [kind, setKind] = useState<'link' | 'code'>('link');
   const [value, setValue] = useState('');
@@ -58,7 +59,7 @@ export function PairMachine({ machine, onPair, onClose }: {
       // Closes the panel, not the whole setup.
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      onClose(event.currentTarget);
     }
   };
 

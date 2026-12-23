@@ -71,8 +71,6 @@ button.env-detail:hover strong { color: var(--brand-ink); }
 .env-machine-icon i:is([data-state="read_only"], [data-state="refused"]) { background: var(--u-high); }
 .env-tag { flex: none; border-radius: 999px; padding: 0 7px; background: var(--surface-subtle); color: var(--ink-secondary); font-size: 11px; font-weight: 550; line-height: 18px; }
 .env-state { display: block; font-size: 12px; line-height: 1.35; color: var(--ink-secondary); overflow-wrap: anywhere; }
-/* In the map a long reason stops after three lines. The list has all of it. */
-.env-machine .env-state { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .env-check { display: flex; align-items: flex-start; gap: 8px; }
 .env-check input { margin-top: 2px; }
 .env-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--ink-secondary); }
