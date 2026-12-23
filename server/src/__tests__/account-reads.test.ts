@@ -280,7 +280,7 @@ describe('what else a round of reads keeps right', () => {
     const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent('linear:linear-issue-1')}/mutate`, payload: { close: true } });
     expect(res.statusCode).toBe(200);
     expect(triage()).toEqual([]);
-    expect((res.json().snapshot.cards as { kind: string }[]).filter((card) => card.kind === 'tracker_triage')).toEqual([]);
+    expect((res.json().snapshot.cards as { kind: string; status: string }[]).filter((card) => card.kind === 'tracker_triage').map((card) => card.status)).toEqual(['done']);
     await bench.sync.syncNow(false, { accounts: false });
     expect(triage()).toEqual([]);
   });
