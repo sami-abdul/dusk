@@ -1120,6 +1120,11 @@ export function CardDetail({
   const showDecisions =
     open && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && card.kind !== 'linked_item' && decision.rows.length > 0;
 
+  // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
+  const unchosen = decision.pending.filter(
+    ({ index }) => !decision.selections.some((s) => s.index === index) || decision.staleRows.some((row) => row.index === index)
+  ).length;
+
   const submitNativeUserInput = useCallback(
     async (answers: Record<string, string>, expectedQuestionsHash: string) => {
       if (!card.threadId || !runtimeRequest || runtimeRequest.kind !== 'user_input_request') {
@@ -1628,7 +1633,8 @@ export function CardDetail({
             onCancelQueued={messageQueue.cancelQueued}
           />
           {phone && (decisionPanel || draftBar) && (
-            <div ref={answersRef} data-card-answers className="mt-4 scroll-mt-2">
+            // Off, because the log around it would read out every change a choice makes to its rows
+            <div ref={answersRef} data-card-answers aria-live="off" className="mt-4 scroll-mt-2">
               {decisionPanel}
               {draftBar}
             </div>
@@ -1667,7 +1673,7 @@ export function CardDetail({
         </MessageScrollerContent>
         {phone ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? decision.pending.length : 0, draft: open && isDraftCard })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard })}
             target={answersRef}
           />
         ) : (
@@ -1700,7 +1706,8 @@ export function CardDetail({
             : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible'
         }
       >
-        <div className="mx-auto flex min-h-0 w-full max-w-[820px] flex-col gap-2.5">
+        {/* On a phone the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
+        <div className={cn('mx-auto flex w-full max-w-[820px] flex-col gap-2.5', phone ? 'shrink-0' : 'min-h-0')}>
           {!phone && nudgeChip}
           {!open && (
             <div

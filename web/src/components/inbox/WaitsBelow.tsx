@@ -63,6 +63,8 @@ export function WaitsBelow({ label, target }: { label: string | null; target: Re
             trailingIcon={ArrowDown}
             data-go-below
             className="pointer-events-auto h-11 px-4"
+            // Taking the focus would close the keyboard, and the change of height would stop the scroll halfway
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => target.current?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' })}
           >
             {label}
