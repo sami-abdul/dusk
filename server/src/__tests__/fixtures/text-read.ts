@@ -1,5 +1,7 @@
 import { onTestFinished } from 'vitest';
 
+const exec = RegExp.prototype.exec;
+
 /**
  * Runs `work` and counts the characters its patterns went through. Work that runs its patterns over
  * the same text again and again gives a high count on every computer, where a stopwatch would
@@ -35,32 +37,35 @@ export async function textReadInTurns<T>(
   work: () => Promise<T>
 ): Promise<{ result: T; characters: number; mostAtOnce: number }> {
   const count = countPatterns();
-  // A test that ran out of time leaves its work running, and the next test counts from the start.
-  onTestFinished(count.stop);
   let before = 0;
   let mostAtOnce = 0;
-  let working = true;
+  let counting = true;
   const turn = () => {
     mostAtOnce = Math.max(mostAtOnce, count.characters - before);
     before = count.characters;
-    if (working) setImmediate(turn);
+    if (counting) setImmediate(turn);
   };
+  const end = () => {
+    counting = false;
+    count.stop();
+  };
+  // A test that runs out of time leaves its work running. The count ends with the test all the same.
+  onTestFinished(end);
   setImmediate(turn);
   try {
     const result = await work();
-    working = false;
+    end();
     turn();
     return { result, characters: count.characters, mostAtOnce };
   } finally {
-    working = false;
-    count.stop();
+    end();
   }
 }
 
+/** Counts until `stop`, or until another count starts. */
 function countPatterns() {
-  const exec = RegExp.prototype.exec;
-  const count = { characters: 0, stop: () => { if (RegExp.prototype.exec === counting) RegExp.prototype.exec = exec; } };
-  const counting = function (this: RegExp, text: string) {
+  const count = { characters: 0, stop: () => { if (RegExp.prototype.exec === counted) RegExp.prototype.exec = exec; } };
+  const counted = function (this: RegExp, text: string) {
     const from = this.global || this.sticky ? this.lastIndex : 0;
     const match = exec.call(this, text);
     if (match) count.characters += match.index + match[0].length - from;
@@ -70,7 +75,7 @@ function countPatterns() {
     else count.characters += this.sticky || matchesOnlyAtStart(this) ? 1 : Math.max(0, String(text).length - from);
     return match;
   };
-  RegExp.prototype.exec = counting;
+  RegExp.prototype.exec = counted;
   return count;
 }
 

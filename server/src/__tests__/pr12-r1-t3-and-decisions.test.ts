@@ -1837,9 +1837,9 @@ if (args[0] === 'sql') {
     let oneChanged: Read;
     const open = (snapshot: Snapshot) => snapshot.cards.filter((c) => c.status === 'open');
     const reading = async (sync: () => Promise<unknown>): Promise<Read> => {
-      fs.rmSync(h.file('sql-log.jsonl'), { force: true });
+      fs.writeFileSync(h.file('sql-log.jsonl'), '');
       await sync();
-      const log = fs.readFileSync(h.file('sql-log.jsonl'), 'utf8').trim().split('\n')
+      const log = fs.readFileSync(h.file('sql-log.jsonl'), 'utf8').split('\n').filter(Boolean)
         .map((line) => JSON.parse(line) as { sql: string; rows: number });
       const queries = log.map((q) => q.sql);
       return {
