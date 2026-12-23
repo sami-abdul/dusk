@@ -76,7 +76,7 @@ describe('the order of the list', () => {
   const people = [
     // Wrote again just now, and waits since two days
     chat({ id: 'long', contact: 'Ana Long', lines: [[2 * DAY, 'them', 'First'], [9 * HOUR, 'them', 'Again']] }),
-    chat({ id: 'day', contact: 'Ben Day', lines: [[DAY, 'them', 'Hello']] }),
+    chat({ id: 'day', contact: 'Bo Day', lines: [[DAY, 'them', 'Hello']] }),
     chat({ id: 'new', contact: 'Cem New', lines: [[20, 'me', 'Done']] }),
   ];
 
@@ -86,8 +86,8 @@ describe('the order of the list', () => {
       const waiting = hits.filter(({ person }) => person.next === 'you').map(({ person }) => Date.parse(rowTimes(person, sort).at!));
       expect(waiting).toEqual([...waiting].sort((a, b) => (sort === 'newest' ? b - a : a - b)));
     }
-    expect(names(listPeople(directoryOf(people), ALL))).toEqual(['Cem New', 'Ana Long', 'Ben Day']);
-    expect(names(listPeople(directoryOf(people), { ...ALL, sort: 'longest_wait' }))).toEqual(['Ben Day', 'Ana Long', 'Cem New']);
+    expect(names(listPeople(directoryOf(people), ALL))).toEqual(['Cem New', 'Ana Long', 'Bo Day']);
+    expect(names(listPeople(directoryOf(people), { ...ALL, sort: 'longest_wait' }))).toEqual(['Bo Day', 'Ana Long', 'Cem New']);
   });
 
   it('names the start of a wait only when it lies well before the last line', () => {
@@ -226,14 +226,14 @@ describe('a conversation that was asked for', () => {
 describe('who comes next', () => {
   const hits = listPeople(directoryOf([
     chat({ id: 'a', contact: 'Ana One', lines: [[10, 'them', 'Hi']] }),
-    chat({ id: 'b', contact: 'Ben Two', lines: [[20, 'me', 'Hi']] }),
+    chat({ id: 'b', contact: 'Bo Two', lines: [[20, 'me', 'Hi']] }),
     draft({ id: 'c', contact: 'Cem Three', minutesAgo: 30 }),
     chat({ id: 'd', contact: 'Dee Four', lines: [[40, 'them', 'Hi']] }),
   ]), ALL);
   const none = new Set<string>();
 
   it('is the next one who waits, from the top after the end, then someone with a draft', () => {
-    expect(names(hits)).toEqual(['Ana One', 'Ben Two', 'Cem Three', 'Dee Four']);
+    expect(names(hits)).toEqual(['Ana One', 'Bo Two', 'Cem Three', 'Dee Four']);
     expect(nextToAnswer(hits, hits[0]!.person.id, 0, none)?.name).toBe('Dee Four');
     expect(nextToAnswer(hits, hits[3]!.person.id, 3, none)?.name).toBe('Ana One');
     // The open person was answered and left the list: the walk goes on from their place

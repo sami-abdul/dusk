@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildThreads, threadToOpen } from '@/lib/comms-people';
-import { momentWords, onChannel, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
+import { momentWords, onChannel, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, DAY, directoryOf, draft, HOUR, NOW } from './comms-builders';
 
@@ -77,6 +77,9 @@ describe('moments', () => {
       'just now', '1 minute ago', '59 minutes ago', '3 hours ago', 'on Sunday', 'on 16 Nov',
     ]);
     expect(whenWords(ago(-DAY), NOW)).toMatch(/^tomorrow at \d\d:\d\d$/);
+    // The page's clock is a little behind what just came in. A call that starts now keeps its time
+    expect([whenWords(ago(-1), NOW), momentWords(ago(-1), NOW)]).toEqual(['just now', 'just now']);
+    expect(plannedWords(ago(-1), NOW)).toMatch(/^today at \d\d:\d\d$/);
     expect(momentWords(ago(3 * DAY), NOW)).toBe('Sunday');
     expect(sinceWords(ago(DAY), NOW)).toBe('since yesterday');
     expect([ago(0), ago(12), ago(3 * HOUR), ago(2 * DAY), ago(30 * DAY)].map((at) => shortAge(at, NOW))).toEqual(['now', '12m', '3h', '2d', '16 Nov']);

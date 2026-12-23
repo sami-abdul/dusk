@@ -31,12 +31,15 @@ const dateOf = (ms: number, nowMs: number) => {
   return at.getFullYear() === new Date(nowMs).getFullYear() ? label : `${label} ${at.getFullYear()}`;
 };
 
+/** The page's clock moves twice a minute, so what just came in can lie a moment ahead of it. */
+const CLOCK_LAG_MS = 2 * MINUTE;
+
 /** A moment inside a sentence: "3 hours ago", "yesterday at 14:05", "on Monday", "on 12 Dec". */
 export function whenWords(iso: string | null | undefined, nowMs: number): string {
   const ms = timeOf(iso);
   if (ms === null) return '';
   const ago = nowMs - ms;
-  if (ago < 0) return aheadWords(ms, nowMs);
+  if (ago < -CLOCK_LAG_MS) return aheadWords(ms, nowMs);
   if (ago < MINUTE) return 'just now';
   if (ago < HOUR) return `${count(Math.floor(ago / MINUTE), 'minute')} ago`;
   const days = daysAgo(ms, nowMs);
@@ -57,6 +60,12 @@ function aheadWords(ms: number, nowMs: number): string {
 
 /** A moment that stands alone, as under a line: "3 hours ago", "Friday", "12 Dec". */
 export const momentWords = (iso: string | null | undefined, nowMs: number) => whenWords(iso, nowMs).replace(/^on /, '');
+
+/** When something planned takes place: "today at 15:00", "tomorrow at 09:30". */
+export function plannedWords(iso: string | null | undefined, nowMs: number): string {
+  const ms = timeOf(iso);
+  return ms === null ? '' : aheadWords(ms, nowMs).replace(/^on /, '');
+}
 
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 

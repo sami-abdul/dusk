@@ -101,9 +101,9 @@ async function main() {
     await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes(${q(name)}))?.click(), true)`);
     await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
   };
-  /** Shows other people in Comms. The tabs carry their count in the label. */
+  /** Shows other people in Comms. A tab carries its count in the label, and switches on pointer down. */
   const showPeople = async (tab) => {
-    await cdp.click(`[data-comms-title] [data-tab="${tab}"]`, `Comms tab ${tab}`);
+    await cdp.pointerClick(`[data-comms-title] [data-tab="${tab}"]`, `Comms tab ${tab}`);
     await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === ${q(tab)}`, `Comms shows ${tab}`);
   };
   const focusOn = (selector) =>

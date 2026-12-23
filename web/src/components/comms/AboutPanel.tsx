@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
 import type { CommsPerson } from '@/lib/comms-people';
-import { capital, fullMoment, momentWords, plainLine, shortName, sinceWords, whenWords } from '@/lib/comms-words';
+import { capital, fullMoment, momentWords, plainLine, plannedWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 
 const WORK_ICON: Record<CommsAbout['work'][number]['kind'], LucideIcon> = {
@@ -115,7 +115,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
       data-about-call={which}
       icon={Phone}
       text={entry.title}
-      meta={<>{which === 'next' ? 'Next' : 'Last'}: {momentWords(entry.at, nowMs) || 'no date'}{entry.line && <span className="mt-0.5 line-clamp-3 block text-[12px] leading-[17px] text-[var(--ink-secondary)]">{entry.line}</span>}</>}
+      meta={<>{which === 'next' ? 'Next' : 'Last'}: {(which === 'next' ? plannedWords : momentWords)(entry.at, nowMs) || 'no date'}{entry.line && <span className="mt-0.5 line-clamp-3 block text-[12px] leading-[17px] text-[var(--ink-secondary)]">{entry.line}</span>}</>}
       metaTitle={fullMoment(entry.at)}
       onPress={entry.itemId ? () => onOpen(entry.itemId!, null) : undefined}
     />

@@ -53,7 +53,7 @@ describe('WhatsApp reply', () => {
 
   it('does nothing for a chat from the vault logs', async () => {
     const navigate = vi.fn();
-    const vault = { conversationKey: 'whatsapp:2026-alex', contact: 'Alex' };
+    const vault = { conversationKey: 'whatsapp:2026-olive', contact: 'Olive' };
     expect(await openWhatsAppReply(vault, 'x', navigate, vi.fn())).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
     expect(show(vault)).toBe('');
