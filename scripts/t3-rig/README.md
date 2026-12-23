@@ -171,7 +171,7 @@ the checkout that commits come from, and `T3_RIG_BASE` for another base image.
 
 - Use is a command of the rig, or a request from this host to its Dusk or T3. While a script has the
   rig open through `lib/rig.mjs`, it is in use. Dusk's pages for setup and for connections ask every few
-  seconds, so close them when you are done.
+  seconds, and so does an open thread whose agent works, so close them when you are done.
 - `fill` lets T3 make one family of threads of each kind, then copies their rows with new IDs and
   older dates while T3 is stopped. Everything else is made through T3's own interface.
 - After `restart studio`, T3 ends the turns that were running, and a question that was open can only be

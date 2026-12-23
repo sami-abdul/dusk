@@ -133,7 +133,7 @@ const commands = {
   up: async (rig) => {
     await rig.up({
       t3: versions(), machines: opt.machines === undefined ? undefined : Number(opt.machines), dusk: opt['no-dusk'] ? null : opt.dusk ?? 'HEAD',
-      reader: !opt['no-reader'], insecureLan: Boolean(opt['allow-insecure-lan']), idle: opt.idle === undefined ? undefined : Number(opt.idle), say: out,
+      reader: !opt['no-reader'], insecureLan: Boolean(opt['allow-insecure-lan']), idle: opt.idle === undefined ? undefined : Number(opt.idle.trim() || NaN), say: out,
     });
     if (!opt['no-content']) await addContent(rig, out);
     if (opt.ready) await rig.ready();

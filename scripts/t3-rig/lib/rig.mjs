@@ -316,7 +316,11 @@ export class Rig {
     // the wait for room, as HEAD can name another commit after it.
     const build = dusk ? await duskBuild(dusk, say) : null;
     const image = await ensureImage(say);
-    await this.#inTurn(say, () => this.#raise({ names, wanted, image, dusk: build, reader, insecureLan, idle, say }));
+    await this.#inTurn(say, async () => {
+      // A person can build their folder again during the wait, so it is looked at once more.
+      const now = build && !build.commit ? await duskBuild(build.folder) : build;
+      await this.#raise({ names, wanted, image, dusk: now, reader, insecureLan, idle, say });
+    });
   }
 
   /** Picks the number that this rig's ports and networks come from. */
@@ -643,6 +647,7 @@ export class Rig {
 
   /** One request to Dusk's own interface, as its page makes them. */
   async dusk(route, { method = 'GET', body, ms = 60_000 } = {}) {
+    this.use();
     const answer = await fetch(`${this.duskUrl}${route}`, {
       method, signal: AbortSignal.timeout(ms),
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
@@ -698,6 +703,7 @@ export class Rig {
 
   /** Takes one address of a machine away, as when Tailscale is turned off. The others stay. */
   async cut(machine, route) {
+    this.use();
     const { cut } = this.info;
     if (cut[machine].includes(route)) return;
     await docker(['network', 'disconnect', this.network(route), this.container(machine)]);
@@ -705,6 +711,7 @@ export class Rig {
   }
 
   async restore(machine, route) {
+    this.use();
     const { cut } = this.info;
     if (!cut[machine].includes(route)) return;
     await docker(['network', 'connect', '--ip', this.address(machine, route).ip, this.network(route), this.container(machine)]);
@@ -713,6 +720,7 @@ export class Rig {
 
   /** Makes a machine's https addresses pass at most `kb` kilobytes a second. Zero ends that. */
   slow(machine, kb) {
+    this.use();
     fs.writeFileSync(path.join(this.agentDir(machine), 'slow'), String(kb));
   }
 
@@ -760,6 +768,7 @@ export class Rig {
 
   /** Writes what the agent will do on this thread's next turn, or on the turn that starts with `prompt`. */
   script(machine, threadId, steps, prompt, always) {
+    this.use();
     const dir = path.join(this.agentDir(machine), ...(threadId ? ['threads', encodeURIComponent(threadId)] : ['prompts']));
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `${Date.now()}-${randomUUID()}`);
@@ -965,5 +974,5 @@ export async function duskBuild(source, say = () => undefined) {
     fs.writeFileSync(path.join(folder, '.built'), commit);
   });
   if (!hasBuild(folder)) throw new RigError(`${BRAND.name} at ${commit.slice(0, 9)} is too old for the rig: its build has no server/dist/start.js.`);
-  return { folder, label: `commit ${commit.slice(0, 9)}` };
+  return { folder, commit, label: `commit ${commit.slice(0, 9)}` };
 }
