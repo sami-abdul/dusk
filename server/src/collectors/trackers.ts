@@ -187,16 +187,25 @@ function noKey(config: RuntimeConfig, tracker: 'linear' | 'plane', error: string
     : { items: [], error };
 }
 
-export async function collectLinearTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
+/** `send`, with every request also ending when `outer` does. */
+function stoppable(send: typeof fetch, outer?: AbortSignal): typeof fetch {
+  if (!outer) return send;
+  return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    send(input, { ...init, signal: init?.signal ? AbortSignal.any([outer, init.signal]) : outer })) as typeof fetch;
+}
+
+export async function collectLinearTrackers(
+  config: RuntimeConfig, linked?: LinkedTrackerAccess | null, signal?: AbortSignal
+): Promise<TrackerReadResult> {
   // The settings file wins, so a host set up by hand reads as it always has, unless the person
   // disconnected Linear in Connectors.
   const fileKey = readTrackerFileKey(config, 'linear');
-  if (!fileKey && linked?.signedIn) return linked.signedIn.read(config);
+  if (!fileKey && linked?.signedIn) return linked.signedIn.read(config, signal);
   const apiKey = fileKey || linked?.authorization || null;
   if (!apiKey) return noKey(config, 'linear', 'Linear API key file not configured', linked);
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'linear', { fromFile: Boolean(fileKey), key: fileKey, generation: fileKey ? undefined : linked?.generation });
-  const fetch = guard.fetch;
+  const fetch = stoppable(guard.fetch, signal);
   const account = trackerAccountStamp(config, 'linear', fileKey, fileKey ? null : linked);
 
   const todayPkt = getTodayPkt();
@@ -536,8 +545,10 @@ function planeAccount(
   return trackerAccountStamp(config, 'plane', access.fileKey, access.fileKey ? null : linked, [access.baseUrl, access.workspace]);
 }
 
-export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
-  if (linked?.signedIn && !readTrackerFileKey(config, 'plane')) return linked.signedIn.read(config);
+export async function collectPlaneTrackers(
+  config: RuntimeConfig, linked?: LinkedTrackerAccess | null, signal?: AbortSignal
+): Promise<TrackerReadResult> {
+  if (linked?.signedIn && !readTrackerFileKey(config, 'plane')) return linked.signedIn.read(config, signal);
   const access = resolvePlaneAccess(config, linked);
   if ('error' in access) {
     // Without a key, a Disconnect is told apart from a tracker nobody set up.
@@ -548,7 +559,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
   const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
   const account = planeAccount(config, access, linked);
   try {
-    const result = await readPlane(config, access, guard.fetch);
+    const result = await readPlane(config, access, stoppable(guard.fetch, signal));
     guard.check();
     return { ...result, account };
   } catch (err) {

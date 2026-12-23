@@ -43,6 +43,11 @@ function normalizeContact(value: unknown): string {
   return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
 }
 
+/** The ids and fingerprints of one linked account, `linked:<connector>:…`, as a range an index can answer. */
+function linkedIdRange(connectorId: string): [from: string, before: string] {
+  return [`linked:${connectorId}:`, `linked:${connectorId};`];
+}
+
 function nextCardVersion(previous: string, nowMs = Date.now()): string {
   // A sync and an answer can land in the same millisecond.
   const previousMs = Date.parse(previous);
@@ -2374,11 +2379,14 @@ export class Store {
     scopes: ReadonlyMap<string, string | LinkedSites> = new Map()
   ): number {
     const now = new Date().toISOString();
-    const rows = this.db
-      .prepare(
-        `SELECT id, fingerprint, status, resolution_note FROM cards WHERE kind = 'linked_item' AND status IN ('open', 'snoozed', 'done')`
-      )
-      .all() as { id: string; fingerprint: string; status: string; resolution_note: string | null }[];
+    const ofAccount = this.db.prepare(
+      `SELECT id, fingerprint, status, resolution_note FROM cards
+       WHERE fingerprint >= ? AND fingerprint < ? AND kind = 'linked_item' AND status IN ('open', 'snoozed', 'done')`
+    );
+    const rows = [...connectorIds].flatMap((id) =>
+      (ofAccount.all(...linkedIdRange(id)) as { id: string; fingerprint: string; status: string; resolution_note: string | null }[])
+        .map((row) => ({ ...row, connectorId: id }))
+    );
     const close = this.db.prepare(
       `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ? WHERE id = ?`
     );
@@ -2388,8 +2396,7 @@ export class Store {
     let closed = 0;
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
-      const connectorId = /^linked:([^:]+):/.exec(row.fingerprint)?.[1];
-      if (!connectorId || !connectorIds.has(connectorId)) continue;
+      const { connectorId } = row;
       const scope = scopes.get(connectorId);
       const sites = typeof scope === 'string' ? { whole: [scope], unread: [] } : scope;
       const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
@@ -2418,13 +2425,15 @@ export class Store {
    * stays until that tracker answers again with only the items the workspace's current card does not
    * hold, so no item shows on two open cards. When the current card holds every one, that card
    * replaces it and it closes. A card whose items all come from trackers that answered closes as
-   * usual, whatever happened to another tracker in the same workspace. Last, no card in any state
-   * keeps an item that moved to another workspace.
+   * usual, whatever happened to another tracker in the same workspace, and so does one that would wait
+   * only for `changed`, an item the person just changed from here. Last, no card in any state keeps an
+   * item that moved to another workspace.
    */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
     failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    current: ReadonlyMap<string, ReadonlySet<string>> = new Map()
+    current: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+    changed?: string
   ): void {
     const now = new Date().toISOString();
     const close = this.db.prepare(
@@ -2442,7 +2451,7 @@ export class Store {
         const items = this.trackerItemsOfCard(row.metadata_json);
         // A card that does not say where its items came from waits for every tracker.
         if (!items) continue;
-        const unread = items.filter((item) => failed.has(item.source)).map((item) => item.id);
+        const unread = items.filter((item) => failed.has(item.source) && item.id !== changed).map((item) => item.id);
         if (unread.length > 0) {
           const onCurrent = current.get(row.workspace);
           const waiting = unread.filter((id) => !onCurrent?.has(id));
@@ -2846,7 +2855,7 @@ export class Store {
       return null;
     });
     const shown = ['workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json',
-      'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json'];
+      'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json', 'source_file'];
     const all = (row: string) => shown.map((column) => `${row}.${column}`).join(', ');
     this.db.exec(`
       CREATE TEMP TRIGGER comms_added AFTER INSERT ON main.comms_items BEGIN SELECT comms_changed(NEW.id); END;
@@ -2865,6 +2874,12 @@ export class Store {
     if (version === this.commsDataVersion) return changed;
     this.commsDataVersion = version;
     return 'all';
+  }
+
+  /** Changes with every write to the database, from here or from another process. */
+  writeMark(): string {
+    const { here, elsewhere } = this.db.prepare('SELECT total_changes() AS here, data_version AS elsewhere FROM pragma_data_version').get() as { here: number; elsewhere: number };
+    return `${here}/${elsewhere}`;
   }
 
   /** Each conversation with its place in the order they were stored, which no later write changes. */
@@ -3018,6 +3033,8 @@ export class Store {
         eventKey,
         item.linkedReply ? JSON.stringify({
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
+          // They wrote again, so the answer from here is no longer the last word.
+          answer: changed ? undefined : existing?.linkedReply?.answer,
         }) : null
       );
   }
@@ -3044,6 +3061,13 @@ export class Store {
     // A draft is not a sent reply. Keep the original ask and prevent duplicate drafts.
     this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.draftSaved', json('true'))
       WHERE id = ? AND linked_reply_json IS NOT NULL`).run(id);
+  }
+
+  /** Closes a conversation that was answered from here, and keeps the answer: it is the last word now. */
+  markReplySent(id: string, text: string, at = new Date().toISOString()): void {
+    this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.answer', json(?))
+      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(JSON.stringify({ text, at }), id);
+    this.updateCommsState(id, 'archived');
   }
 
   private closeLinkedCommsCard(id: string): void {
@@ -3220,6 +3244,32 @@ export class Store {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  /** One linked account's conversations that wait on the operator. */
+  listWaitingLinkedComms(connectorId: string): CommsItem[] {
+    const rows = this.db
+      .prepare(`SELECT id FROM comms_items WHERE id >= ? AND id < ? AND state = 'needs_reply' AND linked_reply_json IS NOT NULL`)
+      .all(...linkedIdRange(connectorId));
+    return this.keptComms.list(idsOf(rows));
+  }
+
+  /**
+   * Everything one account puts on the screen, as text: its cards, conversations, tracker items and
+   * Health rows, without the time of the last check. Two equal texts mean a read changed nothing.
+   */
+  linkedAccountState(connectorId: string): string {
+    const range = linkedIdRange(connectorId);
+    const ids = [`linked:${connectorId}`, `connector:${connectorId}`, 'linked:collection'];
+    const tracker = connectorId === 'linear' || connectorId === 'plane';
+    return JSON.stringify([
+      this.db.prepare('SELECT id, status, updated_at FROM cards WHERE fingerprint >= ? AND fingerprint < ? ORDER BY id').all(...range),
+      this.db.prepare('SELECT id, status, updated_at FROM cards WHERE id IN (?, ?) ORDER BY id').all(...ids.slice(0, 2).map((id) => `auto-health:${id}`)),
+      this.db.prepare('SELECT id, state, workspace, event_key, updated_at FROM comms_items WHERE id >= ? AND id < ? ORDER BY id').all(...range),
+      this.db.prepare('SELECT id, state, summary FROM health_checks WHERE id IN (?, ?, ?) ORDER BY id').all(...ids),
+      tracker ? this.db.prepare('SELECT * FROM tracker_items WHERE source = ? ORDER BY id').all(connectorId) : [],
+      tracker ? this.db.prepare("SELECT id, status, updated_at FROM cards WHERE kind = 'tracker_triage' ORDER BY id").all() : [],
+    ]);
+  }
+
   /** Every draft with its state, as one text that differs once a draft was added, changed or decided. */
   draftsMark(): string {
     return JSON.stringify(this.db.prepare(
@@ -3283,25 +3333,38 @@ export class Store {
   replaceHealthChecks(items: HealthCheck[]): void {
     this.runInTransaction(() => {
       this.db.exec('DELETE FROM health_checks');
-      const stmt = this.db.prepare(
-        `INSERT OR REPLACE INTO health_checks (id, category, name, state, summary, detail, repair_hint, last_checked_at, last_success_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      );
-      const nowIso = new Date().toISOString();
-      for (const h of items) {
-        stmt.run(
-          String(h.id ?? ''),
-          String(h.category ?? 'host'),
-          String(h.name ?? h.id ?? 'Check'),
-          String(h.state ?? 'unknown'),
-          typeof h.summary === 'string' ? h.summary : '',
-          typeof h.detail === 'string' ? h.detail : null,
-          typeof h.repairHint === 'string' ? h.repairHint : null,
-          typeof h.lastCheckedAt === 'string' && h.lastCheckedAt ? h.lastCheckedAt : nowIso,
-          typeof h.lastSuccessAt === 'string' && h.lastSuccessAt ? h.lastSuccessAt : null
-        );
-      }
+      this.insertHealthChecks(items);
     });
+  }
+
+  /** Puts `items` in place of the stored checks named in `ids`. Every other check stays as it is. */
+  putHealthChecks(ids: readonly string[], items: readonly HealthCheck[]): void {
+    this.runInTransaction(() => {
+      const del = this.db.prepare('DELETE FROM health_checks WHERE id = ?');
+      for (const id of ids) del.run(id);
+      this.insertHealthChecks(items);
+    });
+  }
+
+  private insertHealthChecks(items: readonly HealthCheck[]): void {
+    const stmt = this.db.prepare(
+      `INSERT OR REPLACE INTO health_checks (id, category, name, state, summary, detail, repair_hint, last_checked_at, last_success_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const nowIso = new Date().toISOString();
+    for (const h of items) {
+      stmt.run(
+        String(h.id ?? ''),
+        String(h.category ?? 'host'),
+        String(h.name ?? h.id ?? 'Check'),
+        String(h.state ?? 'unknown'),
+        typeof h.summary === 'string' ? h.summary : '',
+        typeof h.detail === 'string' ? h.detail : null,
+        typeof h.repairHint === 'string' ? h.repairHint : null,
+        typeof h.lastCheckedAt === 'string' && h.lastCheckedAt ? h.lastCheckedAt : nowIso,
+        typeof h.lastSuccessAt === 'string' && h.lastSuccessAt ? h.lastSuccessAt : null
+      );
+    }
   }
 
   listHealthChecks(): HealthCheck[] {
@@ -3458,10 +3521,31 @@ export class Store {
     });
   }
 
+  /** Brings every stored item's overdue and due-today marks in line with `todayPkt`, for days that pass between two reads. */
+  redateTrackerItems(todayPkt: string): void {
+    this.db
+      .prepare(
+        `UPDATE tracker_items SET is_overdue = due_date < ?1, is_due_today = due_date = ?1
+         WHERE due_date IS NOT NULL AND (is_overdue != (due_date < ?1) OR is_due_today != (due_date = ?1))`
+      )
+      .run(todayPkt);
+  }
+
+  /** Files a change the tracker accepted, so the item shows it before the next read. */
+  applyTrackerChange(id: string, change: { close?: boolean; dueDate?: string }, todayPkt: string): void {
+    if (change.close) {
+      this.db.prepare('DELETE FROM tracker_items WHERE id = ?').run(id);
+    } else if (change.dueDate) {
+      this.db
+        .prepare('UPDATE tracker_items SET due_date = ?1, is_overdue = ?1 < ?2, is_due_today = ?1 = ?2 WHERE id = ?3')
+        .run(change.dueDate, todayPkt, id);
+    }
+  }
+
   listTrackerItems(): TrackerItem[] {
     const rows = this.db
       .prepare(
-        `SELECT * FROM tracker_items ORDER BY is_overdue DESC, is_due_today DESC, COALESCE(due_date, '9999-12-31') ASC, updated_at DESC`
+        `SELECT * FROM tracker_items ORDER BY is_overdue DESC, is_due_today DESC, COALESCE(due_date, '9999-12-31') ASC, updated_at DESC, id`
       )
       .all() as Record<string, unknown>[];
     return rows.map((r) => this.rowToTracker(r));

@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DashboardSnapshot, TrackerSnapshot } from '@dusk/shared/types';
-import { signedInTracker } from '../collectors/signed-in-trackers.js';
-import type { SignIn } from '../connectors/sign-in/index.js';
 import type { SignInServiceId } from '../connectors/sign-in/services.js';
-import type { RuntimeConfig, WorkspaceDefinition } from '../types.js';
+import type { WorkspaceDefinition } from '../types.js';
 import { FAKE_SITE, fakeIssue, fakeTodo, type FakeIssue } from './fake-company.js';
 import { Browser, dayFromNow, startSignInApp, type SignInApp } from './sign-in-app.js';
 
@@ -18,7 +16,7 @@ afterEach(() => dusk.close());
 /** One sync, late enough for a new read. */
 const sync = async () => {
   dusk.pass(2 * 60_000);
-  await dusk.sync.syncNow(false);
+  await dusk.read();
 };
 const items = (id: string) => dusk.store.listTrackerItems().filter((item) => item.source === id).sort((a, b) => a.issueKey.localeCompare(b.issueKey, 'en', { numeric: true }));
 const keys = (id: string) => items(id).map((item) => item.issueKey);
@@ -158,27 +156,51 @@ describe('reading', () => {
     calls.length = 0;
     for (let round = 0; round < 5; round++) {
       dusk.pass(5_000);
-      await dusk.sync.syncNow(false);
+      await dusk.read();
     }
     await browser.ask('POST', '/api/workstreams/tracker/refresh');
     expect(calls).toEqual([]);
     dusk.pass(40_000);
-    await dusk.sync.syncNow(false);
+    await dusk.read();
     // The person's own issues and those of everyone.
     expect(calls.map((call) => call.tool)).toEqual(['ListIssues', 'ListIssues']);
   });
 
-  it('a slow service holds nothing up: the sync goes on after twelve seconds, and the next one has the answer', async () => {
-    await start();
-    vi.useFakeTimers();
-    try {
-      const signIn = { list: () => new Promise(() => undefined) } as unknown as SignIn;
-      const read = signedInTracker(signIn, 'linear', 1).read({ workspaces: [] } as unknown as RuntimeConfig);
-      await vi.advanceTimersByTimeAsync(12_000);
-      expect(await read).toMatchObject({ items: [], error: 'Linear did not answer' });
-    } finally {
-      vi.useRealTimers();
+  describe('a slow service', () => {
+    /** Signs in to a tool whose lists then stay out, and starts a read. Returns what lets it answer. */
+    async function stall(id: SignInServiceId) {
+      await start();
+      const browser = new Browser(dusk);
+      await browser.signIn(id);
+      await sync();
+      let answer!: () => void;
+      const silence = new Promise<void>((resolve) => { answer = resolve; });
+      dusk.companies[id].odd = { wait: (_, tool) => (tool ? silence : undefined) };
+      dusk.companies[id].issues.push(fakeIssue(3, { due: dayFromNow(0) }));
+      dusk.pass(2 * 60_000);
+      await dusk.sync.syncNow(false);
+      return { browser, answer };
     }
+    const shown = (id: SignInServiceId) => (id === 'linear' ? keys(id) : cards().map((card) => card.metadata.linkedExternalId));
+
+    it.each([
+      ['linear', ['WEB-1', 'WEB-2'], ['WEB-1', 'WEB-2', 'WEB-3']],
+      ['jira', ['northwind.atlassian.net/WEB-1', 'northwind.atlassian.net/WEB-2'], ['northwind.atlassian.net/WEB-1', 'northwind.atlassian.net/WEB-2', 'northwind.atlassian.net/WEB-3']],
+    ] as const)('%s: the sync does not wait for it, and what it answers shows by itself', async (id, before, after) => {
+      const { answer } = await stall(id);
+      expect(shown(id)).toEqual(before);
+      answer();
+      await vi.waitFor(() => expect(shown(id)).toEqual(after));
+    });
+
+    it.each(['linear', 'jira'] as const)('%s: a Disconnect does not wait for it either', async (id) => {
+      const { browser, answer } = await stall(id);
+      await browser.disconnect(id);
+      await vi.waitFor(() => expect([shown(id), cards()]).toEqual([[], []]));
+      answer();
+      await dusk.read();
+      expect([shown(id), cards()]).toEqual([[], []]);
+    });
   });
 });
 

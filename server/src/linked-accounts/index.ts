@@ -5,7 +5,7 @@ import { signedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import { connectorCredentialSource } from './credentials.js';
-import { collectLinkedAccounts, refusedSummary, type LinkedFeedResult } from './feed.js';
+import { collectLinkedAccounts, refusedSummary, type LinkedCollectOptions, type LinkedFeedResult } from './feed.js';
 import { messageReaders } from './messages.js';
 import { CODE_HOST_READERS, linearAuthorization } from './readers.js';
 import { withSignIns } from './signed-in.js';
@@ -18,14 +18,16 @@ export * from './feed.js';
 export * from './intake.js';
 export * from './readers.js';
 
-/** What the sync pass asks of linked accounts. */
+/** What the account reads ask of linked accounts. */
 export interface LinkedAccountsProvider {
+  /** Every connector there is, connected or not. One without a reader can still wait for a new sign-in. */
+  connectorIds(): readonly string[];
   /** Renew expired grants before the readers take their credential snapshots. */
-  refreshExpired?(): Promise<void>;
+  refreshExpired(only?: string): Promise<void>;
   /** Linear and Plane keys from linked accounts, for the tracker collectors. */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null };
-  /** Reads every other linked account and returns its cards, health and sign-in alerts. */
-  collect(config: Pick<RuntimeConfig, 'workspaces'>): Promise<LinkedFeedResult>;
+  /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
+  collect(config: Pick<RuntimeConfig, 'workspaces'>, opts?: Pick<LinkedCollectOptions, 'only' | 'signal' | 'onRead'>): Promise<LinkedFeedResult>;
   /**
    * Records that a tracker refused a linked account's key, so it waits for a new sign-in. Given the
    * generation the read started on, it files nothing once the account has changed, and returns false.
@@ -43,6 +45,8 @@ export interface LinkedAccountsOptions {
   /** More readers by connector id, such as chat and mail. They join the code-host readers. */
   readers?: Readonly<Record<string, LinkedReader>>;
   credentials?: LinkedCredentialSource;
+  /** The longest one account's read may take. Tests shorten it. */
+  limitMs?: number;
 }
 
 export function createLinkedAccountsProvider(
@@ -66,11 +70,12 @@ export function createLinkedAccountsProvider(
   };
   const attempted = new Map<string, string>();
   return {
-    async refreshExpired() {
+    connectorIds: () => CONNECTOR_CATALOG.map((entry) => entry.id),
+    async refreshExpired(only) {
       // Refresh before the tracker and messaging readers take their credential snapshots.
       // A missing or rejected refresh token still goes through the sign-in alert path.
       await Promise.all(CONNECTOR_CATALOG.map(async entry => {
-        if (!readers[entry.id] && entry.id !== 'linear' && entry.id !== 'plane') return;
+        if (only !== undefined && entry.id !== only) return;
         const state = runtime.connectorStore.getConnector(entry.id);
         if (!entry.oauth?.supportsRefresh || state?.authMode !== 'oauth_pkce' ||
             (state.status !== 'connected' && state.status !== 'expired')) return;
@@ -120,10 +125,11 @@ export function createLinkedAccountsProvider(
     generation(connectorId) {
       return runtime.connectorStore.getGeneration(connectorId);
     },
-    // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the sync.
-    async collect(config) {
+    // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the caller.
+    async collect(config, { only, signal, onRead } = {}) {
       // An account connected again since its alert, such as with a new key, no longer waits.
       for (const alert of runtime.healthMonitor.listRecoveryAlertCards()) {
+        if (only !== undefined && alert.connectorId !== only) continue;
         const state = runtime.connectorStore.getConnector(alert.connectorId);
         const connectedMs = state?.connectedAt ? Date.parse(state.connectedAt) : NaN;
         if (state?.status === 'connected' && connectedMs > Date.parse(alert.createdAt)) {
@@ -131,7 +137,8 @@ export function createLinkedAccountsProvider(
         }
       }
       // Marks tokens that ran out, so their sign-in alerts are current before the read.
-      runtime.healthMonitor.scanAllConnectors();
+      if (only === undefined) runtime.healthMonitor.scanAllConnectors();
+      else runtime.healthMonitor.scanConnector(only);
       return collectLinkedAccounts(config, {
         credentials,
         readers,
@@ -149,7 +156,7 @@ export function createLinkedAccountsProvider(
         route: (id) => runtime.connectorStore.getWorkspaceRoute(id),
         http: opts.http,
         ghApi: opts.ghApi,
-      });
+      }, undefined, { only, signal, onRead, limitMs: opts.limitMs });
     },
   };
 }

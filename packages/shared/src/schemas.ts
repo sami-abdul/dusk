@@ -219,6 +219,7 @@ export const commsItemSchema = z.object({
     recipient: z.string(),
     subject: z.string(),
     from: z.string().optional(),
+    answer: z.object({ text: z.string(), at: z.string() }).optional(),
   }).optional(),
   id: z.string(),
   workspace: z.string(),

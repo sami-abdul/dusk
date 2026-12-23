@@ -20,9 +20,10 @@ export function connectorCredentialSource(deps: {
 }): LinkedCredentialSource {
   const now = deps.now ?? (() => Date.now());
   return {
-    list() {
+    list(only) {
       const out: LinkedCredential[] = [];
       for (const entry of CONNECTOR_CATALOG) {
+        if (only !== undefined && entry.id !== only) continue;
         const state = deps.connectorStore.getConnector(entry.id);
         if (state && NOT_READ.has(state.status)) continue;
         const mode = String(state?.authMode ?? '');

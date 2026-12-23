@@ -20,7 +20,6 @@ const today = personToday();
 
 describe('the count from what the inbox holds', () => {
   const AT = '2026-12-23T09:00:00.000Z';
-  const ok = (id: string): HealthCheck => ({ ...linkedHealthCheck(id, 'ok', '', AT), id });
   const issue = (over: Partial<TrackerItem> = {}) =>
     ({ source: 'linear', ownerBucket: 'me', isOverdue: false, isDueToday: false, ...over }) as TrackerItem;
 
@@ -30,8 +29,10 @@ describe('the count from what the inbox holds', () => {
       openFingerprints: (prefix) => cards.filter((card) => card.startsWith(prefix)),
       trackerItems: () => trackers,
     });
-    reads.passStarted();
-    reads.passStored([...['github', 'gitlab', 'jira', 'slack', 'missive', 'outlook-zoho'].map((id) => ok(`linked:${id}`)), ok('connector:linear'), ok('connector:plane'), ...health]);
+    for (const id of ['github', 'gitlab', 'jira', 'slack', 'missive', 'outlook-zoho', 'linear', 'plane']) {
+      const row = health.find((check) => check.id === `connector:${id}`);
+      reads.stored({ id, generation: 0, read: !row, health: row });
+    }
     return (id: string) => {
       const read = reads.of(id);
       return read && typeof read === 'object' ? read.line : read;

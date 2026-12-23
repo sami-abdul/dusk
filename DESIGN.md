@@ -48,6 +48,12 @@ Use an installed component before writing a control by hand.
 - `pdfjs-dist` is aliased to `web/src/lib/pdfjs-stub.ts`. The file thumbnail imports it, the app never renders a PDF, and the stub keeps the library out of the bundle.
 - No chunk may pass 500 kB. `web/vite.config.ts` splits the vendors, and the image viewer, CSV table and HTML preview load on demand.
 
+## The card list
+
+- Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, workspace or filter shows its list without motion.
+- The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
+- The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
+
 ## Card canvas
 
 - A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.

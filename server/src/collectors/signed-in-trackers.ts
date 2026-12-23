@@ -1,5 +1,5 @@
 import { BRAND } from '@dusk/shared/brand';
-import { answerWithin, readProblemWords, ServiceError, type SignedInIssue, type SignedInIssues, type SignIn } from '../connectors/sign-in/index.js';
+import { readProblemWords, ServiceError, type SignedInIssue, type SignedInIssues, type SignIn, untilStopped } from '../connectors/sign-in/index.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
 import { selectorsUse, trackerItemWorkspace, type TrackerGroup, type TrackerSelectors } from './tracker-ownership.js';
 import { getTodayPkt, trackerAccountStamp, type OwnedTrackerItem, type TrackerReadResult } from './trackers.js';
@@ -56,9 +56,6 @@ function trackerItem(config: RuntimeConfig, tracker: Tracker, issue: SignedInIss
   };
 }
 
-/** A sync waits this long for a read. The read goes on, and the next sync has its answer. */
-const WAIT_MS = 12_000;
-
 export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: number): SignedInTracker {
   const issues = () => signIn.list(tracker, generation);
   const signedIn: SignedInTracker = {
@@ -68,7 +65,7 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
       if (reason) return { items: [], error: reason, repair: `Connect ${NAMES[tracker]} with a key in Settings, Connectors.` };
       let found: SignedInIssues;
       try {
-        found = await answerWithin(issues(), WAIT_MS, signal);
+        found = await untilStopped(issues(), signal);
       } catch (error) {
         if (!(error instanceof ServiceError)) throw error;
         // In the words of a refused key, so the account waits for a new sign-in as with one.

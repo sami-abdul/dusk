@@ -28,6 +28,8 @@ export interface SignInApp {
   keyed: string[];
   /** Moves the clock of Dusk and of the companies. */
   pass(ms: number): void;
+  /** One sync, to the end of every account's read. */
+  read(): Promise<void>;
   /** Everything Dusk wrote to its log so far. */
   log(): string;
   /** Stops Dusk and starts it again on the same data. */
@@ -93,6 +95,11 @@ export async function startSignInApp(options: SignInAppOptions = {}): Promise<Si
     get sync() { return running.sync; },
     companies, dir, keyed,
     pass: (ms) => { now += ms; },
+    async read() {
+      await running.sync.syncNow(false);
+      const { readingAccounts } = running.sync as unknown as { readingAccounts: ReadonlySet<unknown> };
+      await vi.waitFor(() => expect(readingAccounts.size).toBe(0), { timeout: 4_000 });
+    },
     log: () => log,
     async restart() {
       await running.app.close();

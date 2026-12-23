@@ -1,6 +1,6 @@
 import { BRAND } from '@dusk/shared/brand';
 import { getTodayPkt } from '../collectors/trackers.js';
-import { readProblemWords, ServiceError, type SignIn } from '../connectors/sign-in/index.js';
+import { readProblemWords, ServiceError, type SignIn, untilStopped } from '../connectors/sign-in/index.js';
 import { endOfPersonDay } from '../person-time.js';
 import { GITLAB_ACTIONS, siteOf } from './readers.js';
 import type { LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
@@ -11,9 +11,9 @@ import type { LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
  */
 
 function reader(id: 'jira' | 'gitlab', read: (generation: number) => Promise<LinkedReadResult>): LinkedReader {
-  return async ({ generation }) => {
+  return async ({ generation }, { signal }) => {
     try {
-      return await read(generation ?? -1);
+      return await untilStopped(read(generation ?? -1), signal);
     } catch (error) {
       if (!(error instanceof ServiceError)) throw error;
       return error.problem === 'signed_out' ? { items: [], authFailed: true } : { items: [], error: readProblemWords(id, error) };

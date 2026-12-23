@@ -10,7 +10,7 @@ import { readProblemWords, signedOutWords, toolName } from './words.js';
 
 export { ServiceError } from './http.js';
 export type { SignedInIssue, SignedInIssues } from './reading.js';
-export { answerWithin } from './reads.js';
+export { untilStopped } from './reads.js';
 export { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from './routes.js';
 export { isSignInServiceId, type SignInService, type SignInServiceId } from './services.js';
 export { disconnectNote, readProblemWords } from './words.js';

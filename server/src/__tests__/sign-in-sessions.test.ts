@@ -15,7 +15,7 @@ let dusk: SignInApp;
 const start = async (options?: Parameters<typeof startSignInApp>[0]) => (dusk = await startSignInApp(options));
 afterEach(() => dusk.close());
 
-const sync = () => dusk.sync.syncNow(false);
+const sync = () => dusk.read();
 /** The titles of the open cards that ask for a new sign-in. */
 const signInCards = () => dusk.store.listCards('open').filter((card) => card.id.startsWith('auto-health:')).map((card) => card.title);
 const rows = (source: string) => dusk.store.listTrackerItems().filter((item) => item.source === source).map((item) => item.issueKey).sort();
