@@ -33,6 +33,8 @@ const TRACKER_LIMIT_MS = { linear: 3 * 60_000, plane: 10 * 60_000 } as const;
 const PERSISTENT_MS = 15 * 60_000;
 /** A read that was given up but never ends frees its account for the next one after this. */
 const LINE_FREE_MS = 10 * 60_000;
+/** How long after a change to an item its tracker is read again, so several in a row are followed by one read. */
+const AFTER_CHANGE_MS = 1500;
 /** The one Health row for sign-ins that cannot be opened, whichever accounts they are for. */
 const COLLECTION_CHECK = 'linked:collection';
 
@@ -124,12 +126,15 @@ export class AccountReads {
     }));
   }
 
-  /** Reads one account now, as after a connect, a Disconnect or a change made there. What an earlier read still brings is dropped. */
-  async restart(id: string): Promise<void> {
+  /**
+   * Reads one account again, at once after a connect or a Disconnect, and a moment later when an item
+   * was `changed` there. What an earlier read still brings is dropped.
+   */
+  async restart(id: string, { changed = false } = {}): Promise<void> {
     if (this.closing || !this.ids().includes(id)) return;
     const earlier = this.visits.get(id);
     earlier?.controller.abort(new DOMException('A newer read replaces this one', 'AbortError'));
-    await this.begin(id, earlier?.notify ?? false, earlier?.running);
+    await this.begin(id, earlier?.notify ?? false, earlier?.running, changed ? AFTER_CHANGE_MS : 0);
   }
 
   /** Whether this Health row is an account's own, which only its read replaces. */
@@ -154,7 +159,7 @@ export class AccountReads {
    * workspace for the overdue and due-today items assigned to the operator. A tracker that could not be
    * read keeps the items stored from its last read, and the cards holding them wait for its answer.
    * Until a tracker has answered or failed today, its items join no card of today, as what it stored may
-   * be a night old. `changed` is an item the person just changed, so no card waits to hear about it.
+   * be a night old. `changed` is an item the person just changed, so nothing waits to hear about it.
    */
   alignTriageCards(nowIso: string, today: string, changed?: string): void {
     const { store, config } = this.deps;
@@ -168,7 +173,7 @@ export class AccountReads {
     const byWorkspace = new Map<string, TrackerItem[]>();
     for (const item of store.listTrackerItems()) {
       if (item.ownerBucket !== 'me' || !(item.isOverdue || item.isDueToday)) continue;
-      if (!heard(item.source) && !onTodaysCard(item)) continue;
+      if (!heard(item.source) && item.id !== changed && !onTodaysCard(item)) continue;
       byWorkspace.set(item.workspace, [...(byWorkspace.get(item.workspace) ?? []), item]);
     }
     const cards = [...byWorkspace].map(([workspace, list]) => {
@@ -222,8 +227,8 @@ export class AccountReads {
     return [...new Set([...(this.deps.provider()?.connectorIds() ?? []), ...TRACKERS])];
   }
 
-  /** Starts a visit. One that replaces another waits first until that one's read, `earlier`, has ended. */
-  private begin(id: string, notify: boolean, earlier: Promise<unknown> | null = null): Promise<void> {
+  /** Starts a visit. One that replaces another waits first until that one's read, `earlier`, has ended. `afterMs` puts its own read off. */
+  private begin(id: string, notify: boolean, earlier: Promise<unknown> | null = null, afterMs = 0): Promise<void> {
     const visit: Visit = { controller: new AbortController(), notify, running: earlier, filed: Promise.resolve() };
     this.visits.set(id, visit);
     if (isTracker(id)) this.trackerItems.set(id, 'reading');
@@ -232,6 +237,7 @@ export class AccountReads {
     };
     visit.filed = (async () => {
       try {
+        if (afterMs > 0) await within(new Promise(() => {}), afterMs, visit.controller.signal);
         await this.visit(id, visit);
       } catch (err) {
         console.warn(`[accounts] ${id} was read but could not be filed:`, err);
@@ -269,7 +275,9 @@ export class AccountReads {
         linked = await provider.collect(this.deps.config, { only: id, signal, onRead: (ended) => { visit.running = ended; } });
       } catch (err) {
         if (!current()) return;
-        console.warn(`[accounts] the sign-in for ${id} could not be opened:`, (err as Error).message);
+        // Every account meets the same closed door, round after round. Health says so meanwhile.
+        if (this.unopened.size === 0) console.warn('[accounts] the saved sign-ins could not be opened:', (err as Error).message);
+        this.unopened.add(id);
       }
     }
     if (!current() || linked?.changedConnectorIds.has(id)) return;
@@ -377,7 +385,6 @@ export class AccountReads {
   private fileCollectionRow(id: string, linked: LinkedFeedResult | null, nowIso: string): void {
     if (!this.deps.provider()) return;
     if (linked) this.unopened.delete(id);
-    else this.unopened.add(id);
     this.deps.store.putHealthChecks([COLLECTION_CHECK], this.unopened.size === 0 ? [] : [{
       id: COLLECTION_CHECK, category: 'connector', name: 'Linked accounts', state: 'degraded',
       summary: 'Could not read linked accounts. Existing cards stay open.', detail: null,

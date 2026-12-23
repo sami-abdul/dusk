@@ -57,18 +57,19 @@ export async function accountsBench(options: AppOptions = {}) {
     ...(await open()),
     /** Connects an account the way the screen does. */
     async connect(id: ServiceId, values: Record<string, string> = {}) {
-      if (id === 'outlook-zoho') {
-        const started = await bench.app.inject({ method: 'POST', url: `/api/connectors/${id}/oauth/start`, payload: {} });
-        const done = await bench.app.inject({ method: 'GET', url: `/api/connectors/${id}/oauth/callback?code=made-up&state=${started.json().state}&format=json` });
-        if (done.statusCode !== 200) throw new Error(done.body);
-        return;
-      }
+      if (id === 'outlook-zoho') return bench.signIn(id);
       const res = await bench.app.inject({
         method: 'POST', url: `/api/connectors/${id}/connect`, payload: { method: 'api_key', values: { ...KEYS[id], ...values } },
       });
       if (res.statusCode !== 200) throw new Error(res.body);
     },
-    async disconnect(id: ServiceId) {
+    /** Connects an account by signing in at its service. */
+    async signIn(id: string) {
+      const started = await bench.app.inject({ method: 'POST', url: `/api/connectors/${id}/oauth/start`, payload: {} });
+      const done = await bench.app.inject({ method: 'GET', url: `/api/connectors/${id}/oauth/callback?code=made-up&state=${started.json().state}&format=json` });
+      if (done.statusCode !== 200) throw new Error(done.body);
+    },
+    async disconnect(id: string) {
       const res = await bench.app.inject({ method: 'POST', url: `/api/connectors/${id}/revoke`, payload: {} });
       if (res.statusCode !== 200) throw new Error(res.body);
     },

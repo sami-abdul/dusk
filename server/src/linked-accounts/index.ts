@@ -17,7 +17,7 @@ export * from './readers.js';
 
 /** What the account reads ask of linked accounts. */
 export interface LinkedAccountsProvider {
-  /** Every connector that is read as an account, connected or not. Linear and Plane have readers of their own. */
+  /** Every connector there is, connected or not. One without a reader can still wait for a new sign-in. */
   connectorIds(): readonly string[];
   /** Renew expired grants before the readers take their credential snapshots. */
   refreshExpired(only?: string): Promise<void>;
@@ -59,7 +59,7 @@ export function createLinkedAccountsProvider(
   };
   const attempted = new Map<string, string>();
   return {
-    connectorIds: () => Object.keys(readers),
+    connectorIds: () => CONNECTOR_CATALOG.map((entry) => entry.id),
     async refreshExpired(only) {
       // Refresh before the tracker and messaging readers take their credential snapshots.
       // A missing or rejected refresh token still goes through the sign-in alert path.

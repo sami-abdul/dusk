@@ -193,14 +193,14 @@ export class SyncEngine {
     });
   }
 
-  /** Reads one account now: it was connected or disconnected, or something at its service was changed from here. */
+  /** Reads one account now, as it was connected or disconnected. */
   accountChanged(connectorId: string): Promise<void> {
     return this.accountReads.restart(connectorId);
   }
 
   /**
-   * Shows a change a tracker accepted at once, and reads that tracker again on its own. The answer to
-   * the person never waits for that read.
+   * Shows a change a tracker accepted at once, and reads that tracker again a moment later. The answer
+   * to the person never waits for that read.
    */
   trackerItemChanged(item: Pick<TrackerItem, 'id' | 'source'>, change: { close?: boolean; dueDate?: string }): DashboardSnapshot {
     const today = getTodayPkt();
@@ -208,7 +208,7 @@ export class SyncEngine {
       this.store.applyTrackerChange(item.id, change, today);
       this.accountReads.alignTriageCards(new Date().toISOString(), today, item.id);
     });
-    void this.accountChanged(item.source);
+    void this.accountReads.restart(item.source, { changed: true });
     return this.emitSnapshot();
   }
 

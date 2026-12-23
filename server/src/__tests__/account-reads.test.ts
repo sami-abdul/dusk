@@ -179,6 +179,24 @@ describe('each connected account is read on its own', () => {
     expect(bench.openCards()).toEqual([]);
   });
 
+  it('asks for a new sign-in to Gmail, which no reader reads yet, and stops asking once it is disconnected', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench({ connectors: {
+      env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'made-up' },
+      oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'key-gmail', expires_in: 3600 }) }) },
+    } });
+    await bench.signIn('gmail');
+    await bench.tick();
+    expect(bench.openCards()).toEqual([]);
+    vi.setSystemTime(Date.now() + 3601_000);
+    await bench.tick();
+    expect(await bench.until(() => bench.openCards().length > 0)).toBe(true);
+    expect([bench.openCards(), bench.health('linked:gmail')?.state]).toEqual([['Sign in to Gmail account'], 'broken']);
+    await bench.disconnect('gmail');
+    expect(await bench.until(() => bench.openCards().length === 0)).toBe(true);
+    expect(bench.health('linked:gmail')).toBeUndefined();
+  });
+
   it('keeps every other account when filing one account fails', async () => {
     bench = await accountsBench();
     bench.services.fill();
@@ -278,6 +296,43 @@ describe('what else a round of reads keeps right', () => {
     expect(triage()).toEqual([]);
   });
 
+  it('shows an item the person moves to today, also before its tracker has answered that day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const day = (days: number) => new Date(Date.now() + days * 86_400_000 + 5 * 3600_000).toISOString().slice(0, 10);
+    bench.services.linear.mine.push(make.linearIssue(1, { dueDate: day(30) }));
+    await bench.connect('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 1)).toBe(true);
+    bench.services.services.linear.instead = async (req) => {
+      if (!/issueUpdate/.test(req.body)) await new Promise((resolve) => setTimeout(resolve, 1500));
+      return undefined;
+    };
+    vi.setSystemTime(Date.now() + 86_400_000);
+    void bench.tick();
+    const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent('linear:linear-issue-1')}/mutate`, payload: { dueDate: day(0) } });
+    expect(res.statusCode).toBe(200);
+    expect(triage()).toEqual([['linear:linear-issue-1']]);
+    await bench.sync.syncNow(false, { accounts: false });
+    expect(triage()).toEqual([['linear:linear-issue-1']]);
+  });
+
+  it('reads a tracker once after several changes in a row', async () => {
+    bench = await accountsBench();
+    bench.services.linear.mine.push(...[1, 2, 3].map((n) => make.linearIssue(n)));
+    await bench.connect('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 3)).toBe(true);
+    const { requests } = bench.services.services.linear;
+    const reads = () => requests.filter((req) => req.body.includes('query CommandInboxIssues')).length;
+    const before = reads();
+    for (const n of [1, 2, 3]) {
+      await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent(`linear:linear-issue-${n}`)}/mutate`, payload: { close: true } });
+    }
+    expect([bench.store.listTrackerItems(), triage()]).toEqual([[], []]);
+    expect(await bench.until(() => reads() > before, 4000)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(reads()).toBe(before + 1);
+  }, 10_000);
+
   it('counts an item as overdue once its day has passed, also while its tracker cannot be read', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench();
@@ -359,7 +414,10 @@ describe('what else a round of reads keeps right', () => {
     const vault = path.join(bench.root, 'connectors', 'connectors.vault.enc');
     const good = fs.readFileSync(vault, 'utf8');
     fs.writeFileSync(vault, '{}');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await bench.tick();
+    await bench.tick();
+    expect(warn.mock.calls.filter(([text]) => String(text).startsWith('[accounts]'))).toHaveLength(1);
     expect(bench.health('linked:collection')).toMatchObject({ state: 'degraded' });
     expect(bench.openCards().sort()).toEqual(cards);
     fs.writeFileSync(vault, good);
