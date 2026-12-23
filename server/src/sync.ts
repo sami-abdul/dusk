@@ -207,10 +207,9 @@ export class SyncEngine {
   /** An account's answer was stored. Open windows show it, and what it alerts goes out, without a pass. */
   private accountFiled({ id, changed, notify }: FiledAccount): void {
     if (this.closing) return;
-    if (notify) {
-      const alerts = new Set([`auto-health:linked:${id}`, `auto-health:connector:${id}`]);
-      this.pushOpenCards((card) => alerts.has(card.id) || card.fingerprint.startsWith(`linked:${id}:`));
-    }
+    // Only an account's sign-in and repair cards can alert. Its items never do.
+    const alerts = [`auto-health:linked:${id}`, `auto-health:connector:${id}`].filter((alert) => this.store.getCardById(alert)?.status === 'open');
+    if (notify && alerts.length > 0) this.pushOpenCards((card) => alerts.includes(card.id));
     if (!changed) return;
     this.accountsChangedAt = this.snapshotSeq;
     this.accountUpdate ??= setTimeout(() => this.emitSnapshot(), ACCOUNT_UPDATE_MS).unref();
