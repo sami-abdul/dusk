@@ -68,8 +68,9 @@ export function withSecondTry(files, run) {
   const second = run(again, true);
   if (second.trouble) return { ...first, trouble: `second try: ${second.trouble}`, secondTry: [] };
   const faults = [...first.faults.filter((fault) => !fault.file), ...second.faults];
-  const failed = (one) => faults.some((fault) => fault.file === one.file && fault.name === one.name);
-  return { ...first, faults, secondTry: first.faults.filter((fault) => !failed(fault)) };
+  // A test counts as passed on the second try only when its whole file did.
+  const failed = new Set(faults.map((fault) => fault.file));
+  return { ...first, faults, secondTry: first.faults.filter((fault) => !failed.has(fault.file)) };
 }
 
 /**
@@ -84,7 +85,7 @@ export function decide(results, needs) {
   const tests = results.reduce((sum, result) => sum + (result.tests ?? 0), 0);
   const trouble = [];
   for (const { part, ok, trouble: text, failed: tests } of results) {
-    if (text) trouble.push(`${part}: ${text}`);
+    if (text) trouble.push(`${part}: ${plain(text)}`);
     else if (!ok && !tests?.length) trouble.push(`${part}: failed without a reason`);
   }
   for (const need of needs) {
@@ -99,16 +100,21 @@ export function decide(results, needs) {
   return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, details, failed, secondTry, tests };
 }
 
+/** GitHub refuses a status with an emoji in it. */
+function plain(text) {
+  return text.replace(/[\u{10000}-\u{10ffff}]/gu, '?');
+}
+
 function statusLine({ ok, trouble, failed, secondTry, tests }) {
   const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
   const parts = [];
   if (ok) {
     parts.push(`${count(tests, 'test')} passed`);
-    if (secondTry.length > 0) parts.push(`${secondTry.length} of them on the second try`);
+    const again = new Set(secondTry.map((fault) => fault.file)).size;
+    if (again > 0) parts.push(`${count(again, 'file')} on the second try`);
   } else {
-    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${shortText(failed[0].name, 60)}`);
+    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${shortText(plain(failed[0].name), 60)}`);
     parts.push(...trouble);
   }
-  // GitHub refuses a status with an emoji in it.
-  return shortText(parts.join(ok ? ', ' : '; ').replace(/[\u{10000}-\u{10ffff}]/gu, '?'), STATUS_LENGTH);
+  return shortText(parts.join(ok ? ', ' : '; '), STATUS_LENGTH);
 }

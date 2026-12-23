@@ -75,7 +75,7 @@ describe('the answer for a commit', () => {
 
   it('stays a pass and counts the tests that needed a second try', () => {
     const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a']), secondTry: [fault('a')] }]);
-    expect(answer).toMatchObject({ ok: true, line: '3 tests passed, 1 of them on the second try', secondTry: [fault('a')] });
+    expect(answer).toMatchObject({ ok: true, line: '3 tests passed, 1 file on the second try', secondTry: [fault('a')] });
   });
 
   it('keeps slashes and leaves out emoji, which GitHub refuses in a status', () => {
@@ -83,6 +83,11 @@ describe('the answer for a commit', () => {
     const answer = decide([...everything().slice(0, 3), { part: 'server', ok: false, failed }]);
     expect(answer.line).toBe('1 test failed: GET /api/cards takes a "Yes ?"; packages/shared: did not finish');
     expect(answer.failed).toEqual(failed);
+  });
+
+  it('never cuts an emoji in half', () => {
+    const name = `${'x'.repeat(58)}👍 and more`;
+    expect(decide([{ part: 'server', ok: false, failed: [fault('a', name)], trouble: '👍' }]).line).toMatch(/^[\u0000-\ud7ff\ue000-\uffff]+$/);
   });
 
   it('fits in a commit status', () => {
@@ -93,9 +98,14 @@ describe('the answer for a commit', () => {
 
 describe('a second try', () => {
   it('runs only the failing files again, alone, and keeps the names of what passed then', () => {
-    const run = vi.fn().mockReturnValueOnce({ faults: [fault('b', 'one'), fault('b', 'two')], tests: 9 }).mockReturnValueOnce({ faults: [fault('b', 'two')], tests: 2 });
-    expect(withSecondTry(['a', 'b', 'c'], run)).toEqual({ faults: [fault('b', 'two')], trouble: undefined, secondTry: [fault('b', 'one')], tests: 9 });
-    expect(run.mock.calls).toEqual([[['a', 'b', 'c'], false], [['b'], true]]);
+    const run = vi.fn().mockReturnValueOnce({ faults: [fault('b', 'one'), fault('b', 'two'), fault('c')], tests: 9 }).mockReturnValueOnce({ faults: [fault('c')], tests: 3 });
+    expect(withSecondTry(['a', 'b', 'c'], run)).toEqual({ faults: [fault('c')], secondTry: [fault('b', 'one'), fault('b', 'two')], tests: 9 });
+    expect(run.mock.calls).toEqual([[['a', 'b', 'c'], false], [['b', 'c'], true]]);
+  });
+
+  it('claims no pass for a test whose file did not load the second time', () => {
+    const run = vi.fn().mockReturnValueOnce({ faults: [fault('b', 'one')] }).mockReturnValueOnce({ faults: [fault('b', '(the whole file)')] });
+    expect(withSecondTry(['a', 'b'], run)).toEqual({ faults: [fault('b', '(the whole file)')], secondTry: [] });
   });
 
   it('is not needed when nothing failed', () => {
@@ -174,13 +184,20 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
   });
 
   it.each(workflows)('%s holds no secret and never runs a fork\'s code with our rights', (_name, text) => {
-    expect(text).not.toMatch(/\bsecrets\b|pull_request_target|workflow_run|issue_comment/);
+    expect(text).not.toMatch(/\bsecrets\b|pull_request|workflow_run|issue_comment/);
   });
 
   it.each(workflows)('%s starts from no permissions and gives every job a time limit', (_name, text) => {
     expect(text).toMatch(/^permissions: \{\}$/m);
     const jobs = text.slice(text.search(/^jobs:$/m)).split(/^ {2}(?=[\w-]+:$)/m).slice(1);
     expect(jobs.length).toBeGreaterThan(0);
-    for (const job of jobs) expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
+    for (const job of jobs) {
+      expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
+      const granted = job.match(/^ {4}permissions:\n((?: {6}.*\n)*)/m)?.[1].trim().split(/\s*\n\s*/) ?? [];
+      expect(['contents: read', 'statuses: write']).toEqual(expect.arrayContaining(granted));
+      expect(job).not.toMatch(/permissions: \S/);
+      // Only a job that installs nothing may write.
+      if (granted.includes('statuses: write')) expect(job).not.toMatch(/pnpm|npm install/);
+    }
   });
 });

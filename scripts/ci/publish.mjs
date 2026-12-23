@@ -15,7 +15,14 @@ const [folder, answerFile] = process.argv.slice(2);
 const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_SHA, GITHUB_STEP_SUMMARY, GITHUB_TOKEN, NEEDS = '', STATUS_NAME } = process.env;
 
 const files = fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.json')) : [];
-const results = files.map((name) => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')));
+/** A file cut short by a time limit is no result, so its part counts as not finished. */
+const results = files.flatMap((name) => {
+  try {
+    return [JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'))];
+  } catch {
+    return [];
+  }
+});
 const answer = {
   commit: GITHUB_SHA,
   run: Number(GITHUB_RUN_ID),
