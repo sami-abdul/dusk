@@ -10,6 +10,7 @@
 
 - [x] 2.1 `keep-running.sh` waits for launchd to let go, treats an answer of "in progress" or "gone" as such, and tries to load again for 30 seconds
 - [x] 2.2 A test with a launchd that lets go late, and one that never does
+- [x] 2.3 `install` says that a copy in a terminal has to stop before the service can run
 
 ## 3. WhatsApp on the server
 
