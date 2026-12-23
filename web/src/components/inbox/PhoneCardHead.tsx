@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Layers } from 'lucide-react';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -48,6 +48,7 @@ export function PhoneCardHead({
   title, meta, headline, level, open, priority, busy, finishing, threadUrl, thread, onBack, onDone, onSnooze, onPriority, onHide,
 }: PhoneCardHeadProps) {
   const [more, setMore] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
     setMore(false);
@@ -93,6 +94,7 @@ export function PhoneCardHead({
       )}
       {(open || threadUrl || thread) && (
         <Button
+          ref={moreRef}
           type="button"
           size="icon"
           variant="ghost"
@@ -106,7 +108,7 @@ export function PhoneCardHead({
           <Ellipsis />
         </Button>
       )}
-      <PhoneSheet open={more} title={headline} onClose={() => setMore(false)}>
+      <PhoneSheet open={more} title={headline} from={moreRef} onClose={() => setMore(false)}>
         {open && (
           <>
             <Group label="Snooze until">

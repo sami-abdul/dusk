@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion, useDragControls, useReducedMotion, type PanInfo } from 'motion/react';
@@ -14,17 +14,25 @@ const PULL_SPEED = 480;
 export interface PhoneSheetProps {
   open: boolean;
   title: string;
+  /** The button that opened it. It takes the focus back, also on an iPhone, where a tap gives a button none. */
+  from: RefObject<HTMLElement | null>;
   onClose: () => void;
   children: ReactNode;
 }
 
 /** A panel that comes up from below on a phone. It ends above the keyboard and the home bar. */
-export function PhoneSheet({ open, title, onClose, children }: PhoneSheetProps) {
+export function PhoneSheet({ open, title, from, onClose, children }: PhoneSheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const wasOpen = useRef(false);
   const drag = useDragControls();
   const still = useReducedMotion() ?? false;
   const area = useVisualViewport(open);
   useFocusTrap(open, panelRef);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!open && wasOpen.current && (active === document.body || panelRef.current?.contains(active))) from.current?.focus({ preventScroll: true });
+    wasOpen.current = open;
+  }, [open, from]);
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Eye } from 'lucide-react';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { Button } from '@/components/ui/button';
@@ -19,6 +19,7 @@ export interface PhoneSendRowProps {
 /** The chosen answers on a phone, right above the reply field: what happens, the exact text, and Send. */
 export function PhoneSendRow({ outcome, sendLabel, previewText, canPreview, canSend, sending, onSend }: PhoneSendRowProps) {
   const [open, setOpen] = useState(false);
+  const previewRef = useRef<HTMLButtonElement>(null);
   const send = (
     <Button type="button" variant="primary" className="h-11 min-w-0 flex-1" data-send-decisions disabled={!canSend} loading={sending} onClick={() => { setOpen(false); onSend(); }}>
       <span className="truncate">{sendLabel}</span>
@@ -30,12 +31,12 @@ export function PhoneSendRow({ outcome, sendLabel, previewText, canPreview, canS
         {outcome}
       </p>
       <div className="flex items-center gap-2">
-        <Button type="button" variant="secondary" className="h-11 shrink-0 px-3.5" leadingIcon={Eye} data-preview-toggle aria-haspopup="dialog" aria-expanded={open} disabled={!canPreview} onClick={() => setOpen(true)}>
+        <Button ref={previewRef} type="button" variant="secondary" className="h-11 shrink-0 px-3.5" leadingIcon={Eye} data-preview-toggle aria-haspopup="dialog" aria-expanded={open} disabled={!canPreview} onClick={() => setOpen(true)}>
           Preview
         </Button>
         {send}
       </div>
-      <PhoneSheet open={open && canPreview} title="The agent receives exactly this" onClose={() => setOpen(false)}>
+      <PhoneSheet open={open && canPreview} title="The agent receives exactly this" from={previewRef} onClose={() => setOpen(false)}>
         <div data-reply-preview className="pt-2">
           <ChatMessage from="user">
             <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{previewText}</span>
