@@ -12,7 +12,12 @@ import { readFixturesAsProcesses, readFixturesInProcess } from './fixtures/in-pr
  */
 let folder: string;
 beforeEach(() => { folder = fs.mkdtempSync(path.join(os.tmpdir(), 'reader-')); });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); fs.rmSync(folder, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  fs.rmSync(folder, { recursive: true, force: true });
+});
 
 const NODE = '#!/usr/bin/env node\n';
 const script = (body: string, mode = 0o755) => {
@@ -46,19 +51,10 @@ describe('A stand-in history reader run inside the test process', () => {
     expect(answer.stderr).toContain('no such table');
   });
 
-  it('reads a data file it requires again at each run', async () => {
-    const data = path.join(folder, 'rows.json');
-    const bin = script(`${NODE}console.log(JSON.stringify(require('./rows.json')));`);
-    fs.writeFileSync(data, '[1]');
-    expect((await read(bin)).stdout).toBe('[1]\n');
-    fs.writeFileSync(data, '[2]');
-    expect((await read(bin)).stdout).toBe('[2]\n');
-  });
-
-  it('answers while a test holds the clock', async () => {
-    const bin = script(`${NODE}console.log('[]');`);
-    vi.useFakeTimers();
-    expect((await read(bin)).stdout).toBe('[]\n');
+  it('answers while a test holds the clock, with the time the test set', async () => {
+    const bin = script(`${NODE}console.log(new Date().getFullYear());`);
+    vi.useFakeTimers({ now: new Date('2031-05-05T12:00:00Z') });
+    expect((await read(bin)).stdout).toBe('2031\n');
   });
 
   it('gives a server that closed no answer', async () => {
@@ -72,7 +68,9 @@ describe('A stand-in history reader run inside the test process', () => {
 
   it('leaves nothing behind for the next read: no variable it set and no database it left open', async () => {
     const database = path.join(folder, 'rows.sqlite');
-    new DatabaseSync(database).exec('CREATE TABLE rows (id)');
+    const before = new DatabaseSync(database);
+    before.exec('CREATE TABLE rows (id)');
+    before.close();
     const bin = script(
       `${NODE}process.env.SET_BY_A_READER = 'yes';
       const { DatabaseSync } = require('node:sqlite');
@@ -94,10 +92,16 @@ describe('A stand-in history reader run inside the test process', () => {
 
   it.each([
     ['waits for a timer', 'setTimeout(() => console.log(process.argv.length), 1);'],
-    ['waits for a callback', "require('node:child_process').execFile('echo', ['2'], (_error, out) => process.stdout.write(out));"],
-    ['waits for a file', "require('node:fs').promises.stat(__dirname).then(() => console.log(2));"],
-    ['asks for more of its process', "if (process.pid !== PID) console.log(process.cwd() ? 2 : 0);"],
+    ['waits for a callback', "require('node:fs').readFile(__filename, () => console.log(2));"],
+    ['takes a callback out of its module', "const { readFile } = require('node:fs'); readFile(__filename, () => console.log(2));"],
+    ['waits for a promise', "require('node:fs').promises.stat(__dirname).then(() => console.log(2));"],
+    ['starts a program', "process.stdout.write(require('node:child_process').execFileSync('echo', ['2']));"],
+    ['reads its input in pieces', "console.log(2 + require('node:fs').readSync(0, Buffer.alloc(9)));"],
+    ['requires a file of its own', "console.log(require('./two.json'));"],
+    ['asks what started it', 'if (require.main === module) console.log(2);'],
+    ['asks for more of its process', 'if (process.pid !== PID) console.log(process.cwd() ? 2 : 0);'],
   ])('starts a process for a script that %s', async (_what, body) => {
+    fs.writeFileSync(path.join(folder, 'two.json'), '2');
     const bin = script(NODE + body.replace('PID', String(process.pid)));
     expect(await read(bin)).toEqual({ code: 0, stdout: '2\n', stderr: '', failure: null });
   });
@@ -112,6 +116,20 @@ describe('A stand-in history reader run inside the test process', () => {
     ['is a folder', () => folder],
   ])('does not start a reader that %s', async (_why, bin) => {
     expect(await read(bin())).toEqual({ code: null, stdout: '', stderr: '', failure: 'spawn' });
+  });
+
+  it.each([
+    ['longer than a program can be given', 'x'.repeat(3 * 1024 * 1024)],
+    ['with a character no program can be given', "SELECT 'a\0b'"],
+  ])('does not start a reader for a query %s', async (_what, query) => {
+    expect(await read(script(`${NODE}console.log('[]');`), query)).toEqual({ code: null, stdout: '', stderr: '', failure: 'spawn' });
+  });
+
+  it('leaves the reads to a test file that answers them itself', async () => {
+    readFixturesAsProcesses();
+    vi.spyOn(history, 'runReader').mockResolvedValue({ code: 0, stdout: 'its own rows', stderr: '', failure: null });
+    readFixturesInProcess();
+    expect((await read('no reader')).stdout).toBe('its own rows');
   });
 
   it('runs again after a test removed it, and once however often it is asked for', async () => {
