@@ -7,12 +7,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { api, BASE, buildApp, INSTALL, job, waitFor } from '../lib/app.mjs';
+import { api, BASE, buildApp, INSTALL, waitFor } from '../lib/app.mjs';
 import { installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
 import { CLAUDE_ENTRY, forget, installClaude, madeUpSignIn, openKeychain, remember } from '../lib/claude.mjs';
 import { claudeService } from '../lib/claude-service.mjs';
 import { said, takeAway } from '../lib/commands.mjs';
-import { giveFullDiskAccess } from '../lib/mac-apps.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
@@ -127,7 +126,6 @@ export default async function run(report, { repo, out, home, temp }) {
   const waits = 'A question in WhatsApp that a second person answered waits in Comms';
   const chats = async () => Object.fromEntries((await api('/api/snapshot')).comms.map((one) => [one.contact, `${one.state}${one.waitReason ? ` (${one.waitReason})` : ''}`]));
   await report.point(waits, async () => {
-    giveFullDiskAccess(fs.realpathSync(job().program));
     writeChats(home);
     await api('/api/whatsapp/connect', { method: 'POST', body: {} });
     const ready = await api('/api/whatsapp/selection', { method: 'PUT', body: { allChats: true, chatIds: [] } });

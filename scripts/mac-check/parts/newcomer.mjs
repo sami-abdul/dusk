@@ -4,7 +4,7 @@
  * Then move it, start over, remove it and come back. Last, the update for those who installed it before
  * there was an update command. The lines typed here are the README's, so one that does not work fails here.
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';

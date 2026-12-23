@@ -23,12 +23,3 @@ export function openApp(app) {
     throw new Error(`${app} did not open within a minute: ${String(err.stderr ?? '').trim() || err.message}`);
   }
 }
-
-/**
- * Lets a program read every file, as the switch under Full Disk Access in System Settings does. macOS
- * keeps the list in this file, and it is the only step here that needs a password.
- */
-export function giveFullDiskAccess(program) {
-  const row = `INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('kTCCServiceSystemPolicyAllFiles', '${program}', 1, 2, 4, 1, 0, 'UNUSED', 0, CAST(strftime('%s','now') AS INTEGER));`;
-  execFileSync('sudo', ['sqlite3', '/Library/Application Support/com.apple.TCC/TCC.db', row], { stdio: 'pipe' });
-}

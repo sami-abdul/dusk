@@ -8,12 +8,12 @@ import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { api, BASE, buildApp, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
-import { giveFullDiskAccess, installApp, openApp } from '../lib/mac-apps.mjs';
+import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { clickOn, lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
-import { ANSWERED, OPEN, whatsappFolder, writeChats } from '../lib/whatsapp-file.mjs';
+import { ANSWERED, chatsFile, OPEN, whatsappFolder, writeChats } from '../lib/whatsapp-file.mjs';
 
 export const title = 'WhatsApp on the Mac';
 
@@ -26,7 +26,6 @@ export default async function run(report, { repo, out, home, temp }) {
   let terminal;
   let browser;
   let page;
-  let node;
   const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
 
   /** Asks Dusk something about WhatsApp, and meanwhile whether it still answers anybody else. */
@@ -73,8 +72,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await terminal.run(`cd ${JSON.stringify(folder)}`);
     const { status, output } = await terminal.run(INSTALL, { timeoutMs: 90_000 });
     check(status === 0 && (await waitFor(true, { seconds: 60 })) !== null, `${output}\nended with ${status}`);
-    node = fs.realpathSync(job().program);
-    return node;
+    return fs.realpathSync(job().program);
   });
   const runs = `${APP} runs as a login service`;
 
@@ -135,17 +133,21 @@ export default async function run(report, { repo, out, home, temp }) {
     return writeChats(home) ? 'in the file that WhatsApp made' : 'in a file of its name, since WhatsApp makes it only after a sign-in';
   }, { needs: installed });
 
-  await report.point(`${APP} before the permission`, async () => {
+  // GitHub's Macs run without System Integrity Protection, and then macOS guards no app's files. So the
+  // right that Full Disk Access gives is taken from this one file, and given back.
+  const refused = `${APP} may not read WhatsApp's file`;
+  await report.point(refused, async () => {
+    fs.chmodSync(chatsFile(home), 0);
     await api('/api/whatsapp/connect', { method: 'POST', body: {} }).catch(() => {});
     const first = await ask();
-    const after = look('5-screen-before-permission', { secret: true }).text;
-    const story = `${told(first)}\n-- the panel:\n${await panel('5-panel-before-permission')}\n-- the whole screen after it:\n${after}`;
+    const story = `${told(first)}\n-- the panel:\n${await panel('5-panel-refused')}`;
     check(first.others && first.value?.state === 'needs_full_disk_access', story);
     return story;
   }, { needs: [runs, written] });
 
-  await report.point(`The permission, given while ${APP} runs`, async () => {
-    giveFullDiskAccess(node);
+  const allowed = `It may, and ${APP} went on running`;
+  await report.point(allowed, async () => {
+    fs.chmodSync(chatsFile(home), 0o600);
     const { pid } = job();
     const from = Date.now();
     let now;
@@ -155,10 +157,10 @@ export default async function run(report, { repo, out, home, temp }) {
       await sleep(2000);
     }
     const seconds = ((Date.now() - from) / 1000).toFixed(0);
-    const story = `${told(now)}\nafter ${seconds} s, ${job().pid === pid ? 'by the same process' : 'after a restart'}\n-- the panel:\n${await panel('6-panel-with-permission')}`;
+    const story = `${told(now)}\nafter ${seconds} s, ${job().pid === pid ? 'by the same process' : 'after a restart'}\n-- the panel:\n${await panel('6-panel-allowed')}`;
     check(now.value?.state === 'ready', story);
     return story;
-  }, { needs: `${APP} before the permission` });
+  }, { needs: refused });
 
   await report.point('The chats reach Comms', async () => {
     const listed = await api('/api/whatsapp/chats');
@@ -176,7 +178,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.waitForTimeout(2000);
     await shot('8-comms');
     return story;
-  }, { needs: `The permission, given while ${APP} runs` });
+  }, { needs: allowed });
 
   await browser?.close();
   if (terminal) {

@@ -9,7 +9,7 @@ import { APP } from '../../lib/product.mjs';
 import { api, BASE } from '../lib/app.mjs';
 import { installBrowsers, openPage } from '../lib/browsers.mjs';
 import { agree, said, takeAway } from '../lib/commands.mjs';
-import { BREW_PROFILE, installNodeFromItsSite } from '../lib/node.mjs';
+import { installNodeFromItsSite } from '../lib/node.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -17,12 +17,16 @@ import { sleep, Terminal } from '../lib/terminal.mjs';
 export const title = 'Dictation';
 
 const SENTENCE = 'Please send the new invoice tomorrow morning.';
-const NEEDS = 'Dictation needs `uv sync` in `voice/` and `ffmpeg`.';
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const sound = (kind) => path.join(temp, `spoken.${kind}`);
   let terminal;
+  const openTerminal = async (name) => {
+    await terminal?.close();
+    terminal = await Terminal.open({ log: path.join(out, `${name}.txt`), home });
+    await terminal.run(`cd ${JSON.stringify(folder)}`);
+  };
   /** What came of a sentence, with the time it took. Fails when it is another sentence. */
   const heard = (text, from) => {
     const line = `"${text}" after ${((Date.now() - from) / 1000).toFixed(1)} s`;
@@ -38,28 +42,30 @@ export default async function run(report, { repo, out, home, temp }) {
     fs.mkdirSync(folder);
     execFileSync('git', ['-C', repo, 'archive', '--format=tar', '-o', path.join(temp, 'voice.tar'), 'HEAD']);
     execFileSync('tar', ['-xf', path.join(temp, 'voice.tar'), '-C', folder]);
-    fs.writeFileSync(path.join(home, '.zprofile'), `${BREW_PROFILE}\n`);
-    terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
-    await terminal.run(`cd ${JSON.stringify(folder)}`);
+    await openTerminal('terminal');
     const answer = await agree(terminal, 'sh scripts/install.sh');
     check(answer.status === 0, said(answer));
     await api('/api/onboarding/complete', { method: 'POST', body: { skipped: true } });
   });
 
-  const tools = 'uv and ffmpeg from Homebrew';
-  await report.point(tools, async () => {
-    check(readme(path.join(repo, 'README.md')).all.some((one) => one.text.includes(NEEDS)), `The README no longer says: ${NEEDS}`);
-    const answer = await terminal.run('brew install uv ffmpeg', { timeoutMs: 15 * 60_000 });
-    check(answer.status === 0, answer.output.split('\n').slice(-20).join('\n'));
-    return (await terminal.run('uv --version; ffmpeg -version | head -1')).output;
+  // Homebrew has no ready uv for an Intel Mac and would build it for an hour. Its maker has one.
+  const tool = 'uv, as its maker says';
+  await report.point(tool, async () => {
+    const answer = await terminal.run('curl -LsSf https://astral.sh/uv/install.sh | sh', { timeoutMs: 5 * 60_000 });
+    check(answer.status === 0, said(answer));
+    await openTerminal('terminal-with-uv');
+    return (await terminal.run('whence -p uv && uv --version')).output;
   }, { needs: installed });
 
-  const synced = '`uv sync` in voice/';
-  await report.point(synced, async () => {
-    const answer = await terminal.run('(cd voice && uv sync)', { timeoutMs: 10 * 60_000 });
-    check(answer.status === 0, said({ ...answer, output: answer.output.split('\n').slice(-25).join('\n') }));
-    return answer.output.split('\n').slice(0, 3).join('\n');
-  }, { needs: tools });
+  const prepared = "The README's command for dictation";
+  await report.point(prepared, async () => {
+    const [[command]] = readme(path.join(repo, 'README.md')).commandsOf('Dictation');
+    const from = Date.now();
+    const answer = await terminal.run(command, { timeoutMs: 10 * 60_000 });
+    check(answer.status === 0 && answer.output.includes('Dictation is ready.'), said({ ...answer, output: answer.output.split('\n').slice(-25).join('\n') }));
+    const size = await terminal.run('du -sh voice/.venv ~/.cache/huggingface; voice/.venv/bin/python --version');
+    return `${command}\nafter ${((Date.now() - from) / 1000).toFixed(0)} s\n${size.output}`;
+  }, { needs: tool });
 
   const ready = `${APP} takes dictation without a restart`;
   await report.point(ready, async () => {
@@ -67,7 +73,7 @@ export default async function run(report, { repo, out, home, temp }) {
     for (let i = 0; i < 90 && !(status = (await api('/api/snapshot')).voiceStatus).available; i++) await sleep(1000);
     check(status.available, JSON.stringify(status));
     return JSON.stringify(status);
-  }, { needs: synced });
+  }, { needs: prepared });
 
   const spoken = 'This Mac speaks a sentence into a file';
   await report.point(spoken, () => {
@@ -90,7 +96,7 @@ export default async function run(report, { repo, out, home, temp }) {
       await page.getByText('Start a new thread').first().click({ timeout: 10_000 });
       const field = page.locator('#nw-message');
       const lines = [];
-      // The first one loads the model, which has to be downloaded once.
+      // The first one loads the model.
       for (const time of ['first', 'second']) {
         await field.fill('');
         await page.getByRole('button', { name: 'Dictate' }).click({ timeout: 10_000 });

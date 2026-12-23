@@ -5,6 +5,7 @@ import path from 'node:path';
 
 /** WhatsApp's own folder. macOS lets no other program read it without the person's permission. */
 export const whatsappFolder = (home) => path.join(home, 'Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared');
+export const chatsFile = (home) => path.join(whatsappFolder(home), 'ChatStorage.sqlite');
 
 /** What is asked in the two chats. Nobody answered the first one, and Riley answered the second. */
 export const OPEN = { chat: 'Sam Example', question: 'Can you send me the invoice today?' };
@@ -15,7 +16,7 @@ export const ANSWERED = { chat: 'Northwind launch', question: 'Who brings the po
  * this makes the tables with the columns that are read. Returns whether WhatsApp had made it.
  */
 export function writeChats(home) {
-  const file = path.join(whatsappFolder(home), 'ChatStorage.sqlite');
+  const file = chatsFile(home);
   const itsOwn = fs.existsSync(file);
   // Its dates count from 2001.
   const now = Math.floor(Date.now() / 1000) - 978_307_200;
