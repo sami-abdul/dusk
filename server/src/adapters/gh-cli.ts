@@ -48,7 +48,7 @@ export interface GhSignIn {
 /** Why the GitHub CLI's sign-in cannot be used. */
 export function ghTrouble({ installed, refused }: GhSignIn): string {
   if (!installed) return 'The GitHub CLI is not on this computer.';
-  if (!refused) return 'The GitHub CLI is not signed in.';
+  if (!refused) return 'The GitHub CLI is not signed in to github.com.';
   return `GitHub no longer accepts the ${refused.fromOutside ? 'token in GH_TOKEN or GITHUB_TOKEN, which the GitHub CLI uses' : 'sign-in of the GitHub CLI'}.`;
 }
 

@@ -3,6 +3,7 @@ import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard } from './types.js';
 
+import { BRAND } from '@dusk/shared/brand';
 import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import { apiKeyService, apiKeyVerdict } from './api-keys.js';
 
@@ -372,7 +373,9 @@ export class ConnectorHealthMonitor {
       }
       ok = Boolean(gh.login);
       account = gh.login;
-      trouble = `${ghTrouble(gh)} ${gh.refused?.fromOutside ? 'Change it there' : 'Run gh auth login'}, or connect ${entry.name} with a token.`;
+      // The environment is read once, as the service starts.
+      const next = gh.refused?.fromOutside ? `Put in a new one and start ${BRAND.name} again` : 'Run gh auth login';
+      trouble = `${ghTrouble(gh)} ${next}, or connect ${entry.name} with a token.`;
     } else {
       ok = this.settingsKeyPresent(connectorId);
     }
