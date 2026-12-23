@@ -324,16 +324,17 @@ export interface CommsRevisionRetry {
 }
 
 /**
- * What "Ask for the change anyway" sends: the text in the box now, or the asked text when the box is
- * empty. A retry of an uncertain request keeps its retry flags and request ID while the text is the
- * same, so it is not blocked as uncertain again; edited text is a new request.
+ * What "Ask for the change anyway" sends: the text in the box now. Only a question that came from
+ * Retry revision, where the box was never the source, falls back to the asked text; otherwise an
+ * empty box sends nothing and the button is off. A retry keeps its retry flags and request ID while
+ * the text is the same, so it is not blocked as uncertain again; edited text is a new request.
  */
 export function laterRevisionRequest(
   ask: { note?: string; retry?: CommsRevisionRetry; activity: { messageId: string } },
   boxNote: string
 ): { note: string; opts: { sendAnyway: string; allowRetry?: boolean; confirmNotDelivered?: boolean; overrideClientRequestId?: string } } {
   const asked = (ask.note ?? '').trim();
-  const note = boxNote.trim() || asked;
+  const note = boxNote.trim() || (ask.retry ? asked : '');
   const sameRequest = note === asked && ask.retry;
   return {
     note,
@@ -1341,6 +1342,9 @@ export function CommsView({
                         activity={activeLaterAsk.activity}
                         mode={activeLaterAsk.mode}
                         busy={activeLaterAsk.mode === 'send' ? confirmingId === active.id : revising}
+                        sendDisabled={
+                          activeLaterAsk.mode === 'revise' && !laterRevisionRequest(activeLaterAsk, revisionNote).note
+                        }
                         onDontSend={() => setLaterAsk(null)}
                         onSendAnyway={() => {
                           const ask = activeLaterAsk;

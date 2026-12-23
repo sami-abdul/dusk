@@ -23,3 +23,9 @@
 - [x] 4.2 Ask, and keep the text, when a retried Inbox revision gets the question
 - [x] 4.3 A Comms revision answered anyway sends the text in the box and keeps its retry flags
 - [x] 4.4 A queued reply uses an answer for one attempt only
+
+## 5. Fourth review
+
+- [x] 5.1 Text that Go back put back survives one change of ask, on the queued reply and the retried reply
+- [x] 5.2 Go back on a retried interrupted reply keeps the reply and its request ID
+- [x] 5.3 An emptied Comms revision box sends nothing unless the question came from Retry revision

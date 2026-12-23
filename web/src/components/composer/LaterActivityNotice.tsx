@@ -8,6 +8,8 @@ export interface LaterActivityNoticeProps {
   /** `send` confirms the draft; `revise` asks the agent to change it. */
   mode: 'send' | 'revise';
   busy?: boolean;
+  /** The answer that goes to T3 is off, for example while the revision box is empty. */
+  sendDisabled?: boolean;
   onSendAnyway: () => void;
   /** "Go back": closes the question and leaves the draft as it was. */
   onDontSend: () => void;
@@ -30,7 +32,7 @@ export function laterActivityTitle(activity: DraftLaterActivity): string {
  * Nothing went to T3. A confirm comes after the person sent the message by hand, so its answer is
  * "I sent this one". Focus starts on Go back, so Enter alone never confirms.
  */
-export function LaterActivityNotice({ activity, mode, busy = false, onSendAnyway, onDontSend }: LaterActivityNoticeProps) {
+export function LaterActivityNotice({ activity, mode, busy = false, sendDisabled = false, onSendAnyway, onDontSend }: LaterActivityNoticeProps) {
   const dontSendRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     dontSendRef.current?.focus({ preventScroll: true });
@@ -64,7 +66,7 @@ export function LaterActivityNotice({ activity, mode, busy = false, onSendAnyway
         ) : null}
       </BannerDescription>
       <BannerActions>
-        <BannerAction variant="primary" data-send-anyway loading={busy} disabled={busy} onClick={onSendAnyway}>
+        <BannerAction variant="primary" data-send-anyway loading={busy} disabled={busy || sendDisabled} onClick={onSendAnyway}>
           {mode === 'revise' ? 'Ask for the change anyway' : 'I sent this one'}
         </BannerAction>
         <BannerAction ref={dontSendRef} variant="ghost" data-dont-send disabled={busy} onClick={onDontSend}>

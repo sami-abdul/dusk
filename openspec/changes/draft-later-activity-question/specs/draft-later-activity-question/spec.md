@@ -62,3 +62,11 @@ The Comms confirm, the Comms revision, the Inbox confirm and an Inbox reply on a
 #### Scenario: Confirmed from the Inbox
 - **WHEN** something came after the draft and the operator slides to confirm in the Inbox
 - **THEN** the card shows the question and nothing goes to T3 until I sent this one
+
+#### Scenario: Go back, then a newer draft
+- **WHEN** the operator presses Go back on a queued reply, the composer was empty, and a sync then moves the card to a newer draft
+- **THEN** the reply's text stays in the composer under the newer draft, once, and is not sent until the operator sends it
+
+#### Scenario: Revision box emptied while the question is open
+- **WHEN** the operator clears the Comms revision box while the question is open and the question did not come from Retry revision
+- **THEN** Ask for the change anyway is disabled and nothing is posted

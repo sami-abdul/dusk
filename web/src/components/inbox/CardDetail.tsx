@@ -1668,8 +1668,9 @@ export function CardDetail({
                   messageQueue.retryItem(laterQueueItem.id, { sendAnyway: laterQueueItem.laterActivity!.messageId })
                 }
                 onDontSend={() => {
-                  // Nothing was sent. Put the typed text back in the composer so it is not lost.
-                  if (!reply.hasNote && laterQueueItem.text.trim()) reply.setNote(laterQueueItem.text);
+                  // Nothing was sent. Put the typed text back in an empty composer so it is not lost,
+                  // also when the next sync moves the card to the newer draft's ask.
+                  if (!reply.hasNote && laterQueueItem.text.trim()) reply.setNote(laterQueueItem.text, { carry: true });
                   messageQueue.cancelQueued(laterQueueItem.id);
                 }}
               />

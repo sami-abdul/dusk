@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { LaterActivityNotice, laterActivityTitle } from '@/components/composer/LaterActivityNotice';
 import { createQueuedMessageItem, markQueueItemFailed, markQueueItemSending, resetFailedItemForRetry } from '@/components/composer/useMessageQueue';
-import { cardReplyFailureAction } from '@/components/composer/useCardReply';
+import { cardReplyFailureAction, textToRestoreAfterAskChange } from '@/components/composer/useCardReply';
+import { emptyDraft, parseStoredDraft, withNote } from '@/components/decision/logic';
 import {
   executeCommsRevisionRequest,
   laterRevisionRequest,
@@ -204,5 +205,46 @@ describe('the third review of the draft question', () => {
     const [failed] = markQueueItemFailed([stored], stored.id, { message: 'x', status: 504, timedOut: true });
     const [retried] = resetFailedItemForRetry([failed], failed.id);
     expect(retried.payload.sendAnyway).toBeUndefined();
+  });
+});
+
+describe('text that Go back put back', () => {
+  const askA = t3Id('ask-a', 163);
+  const askB = t3Id('ask-b', 163);
+  const stored = (draft: ReturnType<typeof emptyDraft>) => JSON.stringify(draft);
+
+  it('a queued reply put back by Go back survives one change of ask, once, without its answers', () => {
+    const before = { ...emptyDraft(askA), rows: { '0': { choice: 'approve' as const, text: '' } } };
+    const wentBack = withNote(before, 'Make it shorter.', undefined, true);
+    const underB = parseStoredDraft(stored(wentBack), askB);
+    expect(underB.note).toBe('Make it shorter.');
+    expect(underB.rows).toEqual({});
+    expect(underB.carryNote).toBeUndefined();
+    expect(parseStoredDraft(stored(underB), t3Id('ask-c', 163)).note).toBe('');
+  });
+
+  it('typed text with no question is cleared by a newer ask, as on main', () => {
+    const typed = withNote(emptyDraft(askA), 'Typed by hand.', undefined);
+    expect(typed.carryNote).toBeUndefined();
+    expect(parseStoredDraft(stored(typed), askB).note).toBe('');
+    // Clearing text that Go back put back drops the mark, so what is typed next is plain text.
+    const cleared = withNote(withNote(emptyDraft(askA), 'Put back.', undefined, true), '', undefined);
+    expect(withNote(cleared, 'New text.', undefined).carryNote).toBeUndefined();
+  });
+
+  it('a retried reply kept by Go back returns to an empty composer when a newer ask clears it', () => {
+    const requestId = `req-${t3Id('retry', 388)}`;
+    const record = { clientRequestId: requestId, note: 'Make it shorter.' };
+    expect(textToRestoreAfterAskChange(record, requestId, '')).toBe('Make it shorter.');
+    expect(textToRestoreAfterAskChange(record, requestId, 'Newer text.')).toBeNull();
+    expect(textToRestoreAfterAskChange(record, null, '')).toBeNull();
+    expect(textToRestoreAfterAskChange(record, `req-${t3Id('other', 388)}`, '')).toBeNull();
+  });
+
+  it('an emptied revision box sends nothing, unless the question came from Retry revision', () => {
+    const activity = { messageId: t3Id('newer', 230) };
+    expect(laterRevisionRequest({ note: 'Make it shorter.', activity }, '   ').note).toBe('');
+    const retry = { allowRetry: true as const, confirmNotDelivered: true, overrideClientRequestId: `rev-${t3Id('r', 388)}` };
+    expect(laterRevisionRequest({ note: 'Make it shorter.', retry, activity }, '').note).toBe('Make it shorter.');
   });
 });
