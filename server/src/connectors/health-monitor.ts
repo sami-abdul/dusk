@@ -466,39 +466,6 @@ export class ConnectorHealthMonitor {
       };
     }
 
-    if (token.authMode === 'local_demo') {
-      const latencyMs = Math.max(1, this.now() - startMs);
-      this.connectorStore.upsertConnector({
-        id: entry.id,
-        tier: 'tier_b',
-        status: 'connected',
-        lastProbeAt: checkedAt,
-        lastProbeOk: true,
-        lastProbeLatencyMs: latencyMs,
-        lastProbeError: null,
-        updatedAt: checkedAt,
-      });
-      this.connectorStore.recordHealthEvent({
-        connectorId: entry.id,
-        eventType: 'probe_ok',
-        status: 'ok',
-        summary: `${entry.name} local demo session verified (encrypted vault healthy).`,
-        latencyMs,
-        createdAt: checkedAt,
-      });
-      this.clearRecoveryAlert(entry.id, false);
-      return {
-        connectorId: entry.id,
-        ok: true,
-        status: 'connected',
-        latencyMs,
-        checkedAt,
-        summary: `${entry.name} local demo session healthy.`,
-        needsReconnect: false,
-        alertCard: null,
-      };
-    }
-
     try {
       const keyService = token.authMode === 'api_key' ? apiKeyService(entry.id) : undefined;
       const keyRequest = keyService?.request(token.accessToken, token.settings ?? {});

@@ -58,7 +58,7 @@ export const TOKENLESS_AUTH_MODES: ReadonlySet<ConnectorAuthMode> = new Set(['gh
  * tool's name of that day with "OAuth" behind it, which says nothing about the account.
  */
 export function accountName(label: string | null, authMode: ConnectorAuthMode | null): string | null {
-  return authMode === 'local_demo' || (authMode === 'oauth_pkce' && label?.endsWith(' OAuth')) ? null : label;
+  return authMode === 'oauth_pkce' && label?.endsWith(' OAuth') ? null : label;
 }
 
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;
@@ -217,8 +217,6 @@ export class ConnectorSetup {
     const tokenless = authMode !== null && TOKENLESS_AUTH_MODES.has(authMode);
     if (meta.hasToken && meta.isExpired) status = 'expired';
     else if (!meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
-    // A local demo stand-in is not an account.
-    if (authMode === 'local_demo') [status, authMode, accountLabel] = ['disconnected', null, null];
     // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
     if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
       [status, authMode, accountLabel] = ['disconnected', null, null];

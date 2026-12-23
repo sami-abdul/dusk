@@ -36,7 +36,7 @@ export type ConnectorConnectionStatus = (typeof CONNECTOR_STATUSES)[number];
  * `linear.env` or `plane.env`, which Dusk does not copy.
  */
 export const CONNECTOR_AUTH_MODES = [
-  'oauth_pkce', 'local_demo', 't3_reuse', 'remote_oauth', 'api_key', 'gh_cli', 'settings_file',
+  'oauth_pkce', 't3_reuse', 'remote_oauth', 'api_key', 'gh_cli', 'settings_file',
 ] as const;
 export type ConnectorAuthMode = (typeof CONNECTOR_AUTH_MODES)[number];
 
@@ -221,9 +221,6 @@ export interface OAuthStartResult {
   redirectUri: string;
   scopes: string[];
   expiresAt: string;
-  oauthConfigured: boolean;
-  demoMode: boolean;
-  warning: string | null;
 }
 
 export type OAuthStartResponse = { ok: true } & OAuthStartResult;

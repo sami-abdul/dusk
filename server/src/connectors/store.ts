@@ -320,6 +320,25 @@ export class ConnectorStore {
     return next;
   }
 
+  /** The tool has no account any more. Its workspace and its place among the suggestions stay. */
+  forgetAccount(id: string, now = new Date().toISOString()): void {
+    this.upsertConnector({
+      id,
+      tier: 'tier_b',
+      status: 'disconnected',
+      accountLabel: null,
+      grantedScopes: [],
+      tokenExpiresAt: null,
+      connectedAt: null,
+      lastProbeAt: null,
+      lastProbeOk: null,
+      lastProbeLatencyMs: null,
+      lastProbeError: null,
+      authMode: null,
+      updatedAt: now,
+    });
+  }
+
   // ---- connector_disconnect_counts table ----
 
   /** How many times the person disconnected this connector. Only Disconnect moves it. */

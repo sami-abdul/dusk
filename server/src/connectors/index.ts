@@ -118,7 +118,16 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     });
   const t3McpReuse = new T3McpReuseService(connectorStore, t3Provider);
 
-  /** An account that has not expired and that the provider still accepts. A local demo connection never counts. */
+  // Older versions stored a made-up account for a tool this computer could not sign in to. Nothing was
+  // ever read with one, so the tool is not connected. Its cards and a key in its settings file stay.
+  for (const { id, authMode } of connectorStore.listConnectors()) {
+    if (String(authMode) !== 'local_demo') continue;
+    tokenStore.deleteToken(id);
+    connectorStore.forgetAccount(id);
+    healthMonitor.clearRecoveryAlert(id, false);
+  }
+
+  /** An account that has not expired and that the provider still accepts. */
   const linkedAccount = (connectorId: string, commsId?: string): LinkedAccountState => {
     const name = getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
     const generation = connectorStore.getGeneration(connectorId);
@@ -138,13 +147,6 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       }
     } else if (meta.authMode === 'api_key') {
       return { linked: false, account: null, generation, reason: `${name} is connected with a key, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
-    } else if (meta.authMode !== 'oauth_pkce') {
-      return {
-        linked: false,
-        account: null,
-        generation,
-        reason: `${name} is connected in local demo mode, which has no real account to send through.`,
-      };
     }
     if (meta.isExpired) {
       return { linked: false, account: null, generation, reason: `${name}'s session expired. Sign in again first.` };
