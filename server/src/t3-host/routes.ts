@@ -1,4 +1,3 @@
-import type { AgentMcpServer } from './rpc-client.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
@@ -10,11 +9,12 @@ import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
-import { EnvironmentAskStore } from './asks.js';
+import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
@@ -81,8 +81,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
+  const oldUntil = oldAsksUntil(deps.store);
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks);
+  aggregate.oldUntil = oldUntil;
   const login = new ConnectLogin();
   const sending = new Set<string>();
   const closing = new AbortController();
@@ -92,6 +94,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentPushCards = () => aggregate.pushable();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  // Only this copy's own key: the same ask filed by this device's reader alerts by its own rules.
+  aggregate.onQuiet = (card) => deps.store.markPushSent(pushKey(card), card.id);
   aggregate.onShown = (id) => publish(id);
 
   let flush: NodeJS.Timeout | undefined;
@@ -104,19 +108,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (deps.listening && !deps.listening()) return;
     if (event && 'threadId' in event && !unknown) changed.add(scoped(id, event.threadId));
     else if (event?.type === 'thread.updated') changed.add(scoped(id, event.thread.id));
+    sync.announce();
+    if (!changed.size) return;
     flush ??= setTimeout(() => {
       flush = undefined;
-      sync.emitSnapshot();
-      if (changed.size) {
-        sync.emitTimelineUpdated({ threadIds: [...changed], dbChanged: false, updatedAt: new Date().toISOString() });
-        changed.clear();
-      }
+      sync.emitTimelineUpdated({ threadIds: [...changed], dbChanged: false, updatedAt: new Date().toISOString() });
+      changed.clear();
     }, 80).unref();
   }
 
   function attach(host: Environment) {
     hosts.get(host.id)?.stop();
-    const adapter = new T3HostAdapter(host, config, sessions, (event) => publish(host.id, event));
+    const adapter = new T3HostAdapter(host, config, sessions, (event) => publish(host.id, event), () => aggregate.threads(host.id));
     hosts.set(host.id, adapter);
     aggregate.attach(adapter);
     return adapter;
@@ -661,22 +664,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },
-    /**
-     * The MCP servers this device's T3 lists from the user's agent apps, or why it cannot be asked:
-     * `unpaired` when this device is not in Connections, `offline` when it is not connected.
-     */
-    async localAgentMcpServers(): Promise<{ state: 'ok'; servers: AgentMcpServer[] } | { state: 'unpaired' | 'offline' | 'refused' }> {
-      const adapter = hosts.get(config.t3EnvironmentId);
-      if (!adapter) return { state: 'unpaired' };
-      if (adapter.status !== 'online') return { state: 'offline' };
-      try {
-        return { state: 'ok', servers: await adapter.agentMcpServers() };
-      } catch {
-        return { state: 'refused' };
-      }
-    },
-    /** Whether this device is paired and online, so its T3 can be asked. */
-    localOnline: () => hosts.get(config.t3EnvironmentId)?.status === 'online',
     /** This device's T3 providers with their health and quota, or null when it is not paired over RPC. */
     async localProviderLimits() {
       try {

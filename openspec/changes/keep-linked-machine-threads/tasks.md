@@ -1,0 +1,32 @@
+## 1. Reproduce
+
+- [x] 1.1 Record what a real T3 sends on the thread list stream, with the details message
+- [x] 1.2 Failing tests that replay the real order: full list, details, update, details again, reconnect
+
+## 2. Keep what T3 did not take away
+
+- [x] 2.1 Only a full list replaces the thread list
+- [x] 2.2 Every other message kind handled or ignored on purpose, with a test for each
+- [x] 2.3 A row or a message that cannot be read changes nothing
+
+## 3. Bring cards back
+
+- [x] 3.1 A card closed as gone from T3's list opens again when its thread is listed and still waits
+- [x] 3.2 A card answered, replaced or recovered meanwhile closes for that reason, and one the person dealt with stays closed
+- [x] 3.3 No alert for a card that comes back, or for an ask from before the update that is seen for the first time
+- [x] 3.4 A failed read of an idle thread is tried again
+
+## 4. From the review
+
+- [x] 4.1 The first start of the new version decides which asks are old
+- [x] 4.2 The end of a snooze is stored, so a restart with the machine offline keeps those cards hidden
+- [x] 4.3 A thread whose row cannot be read keeps its updates, and a row without a readable ID closes nothing
+- [x] 4.4 The tries of a read also end when the inbox cannot take the read
+- [x] 4.5 An ask that T3 no longer sends takes no answer, since only a list that can be behind says who wrote
+- [x] 4.6 A failed run alerts once, and the alert's link opens the card the run has now
+
+## 5. Check
+
+- [x] 5.1 The same steps against a real T3, on main and on this branch
+- [ ] 5.2 A snooze with the machine offline, and a failed run with the agent's report, against a real T3
+- [ ] 5.3 Typecheck, tests and build
