@@ -1,0 +1,111 @@
+## ADDED Requirements
+
+### Requirement: One Command For Each Job
+`scripts/install.sh`, `scripts/update.sh`, `scripts/move.sh`, `scripts/start-over.sh` and `scripts/remove.sh` SHALL each do one whole job on macOS and Linux, for a git checkout and for an unpacked archive, from any shell, also when the path of the folder holds a space. Each SHALL say what it will do before it changes anything and ask first. Without a terminal to ask in, it SHALL change nothing unless `--yes` is given.
+
+#### Scenario: Update a checkout
+- **WHEN** a person runs `scripts/update.sh` in a git checkout that is behind its remote, and agrees
+- **THEN** the newest version runs, the checkout is at the newest commit, and the inbox and settings are as they were
+
+#### Scenario: Update an unpacked archive
+- **WHEN** a person runs `scripts/update.sh` in a folder unpacked from an archive, with or without the name of a newer archive
+- **THEN** the newest version runs and the files in the folder are the new version's
+
+#### Scenario: No terminal
+- **WHEN** a command runs without a terminal and without `--yes`
+- **THEN** it says what it would do, changes nothing and ends with an error code
+
+#### Scenario: Already the newest
+- **WHEN** nothing newer exists
+- **THEN** `update.sh` says so and changes nothing
+
+### Requirement: A Build Never Writes Where The Running Copy Reads
+Every version these commands make SHALL be built in a folder of its own, and one atomic rename SHALL make it the version that runs. A build that fails or is interrupted SHALL leave the running version and its files untouched.
+
+#### Scenario: The build fails
+- **WHEN** the packages cannot be installed or the build fails during an update
+- **THEN** Dusk keeps running the old version without a stop, the half-made folder is deleted, and the command says what failed
+
+#### Scenario: Power cut at any moment
+- **WHEN** the command is killed at any step
+- **THEN** the next start runs a complete version with its inbox, and running the command again finishes or repeats the job
+
+### Requirement: Goes Back By Itself
+Before it stops the running version, `update.sh` SHALL load the new one and let it open a copy of the inbox. After the switch it SHALL check that the health answer and the page come from the new build. When they do not, it SHALL put the old version and the inbox as it was before the switch back, start it, and say so. `update.sh --back` SHALL do the same on request.
+
+#### Scenario: The new version does not start
+- **WHEN** the new version ends or does not answer after the switch
+- **THEN** the old version runs again with the inbox it had, and the command shows the last lines of the log and ends with an error code
+
+#### Scenario: The new version cannot open the inbox
+- **WHEN** the new version fails on the copy of the inbox
+- **THEN** the old version is never stopped
+
+### Requirement: Works However Dusk Runs
+An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. When Dusk does not run, the update SHALL not start it. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing.
+
+#### Scenario: Running in a terminal
+- **WHEN** Dusk runs through `pnpm start` in one terminal and `update.sh` runs in another
+- **THEN** the first terminal goes on with the new version, or with the old one when the new one fails
+
+#### Scenario: A service set up by hand
+- **WHEN** a user service that `keep-running.sh` did not write runs Dusk from this folder
+- **THEN** the update stops and starts that service and does not change its file
+
+### Requirement: Files Changed By Hand Are Never Lost
+`update.sh` SHALL stop before it changes anything when files that came with Dusk were changed, and SHALL name them. For a checkout it SHALL also stop when the branch has commits of its own or follows no remote. Files the person added SHALL be left alone.
+
+#### Scenario: A changed file
+- **WHEN** a file that came with Dusk was edited
+- **THEN** the command names it, changes nothing, and says how to go on
+
+#### Scenario: Setting changes aside
+- **WHEN** the person runs the command again with `--set-aside`
+- **THEN** the changed files are copied to `backups/` and the update goes on
+
+### Requirement: A Copy Is Kept
+Before an update switches versions, and before the inbox is replaced or removed, the commands SHALL copy the whole inbox and the settings files to a folder only the person can read, and SHALL say where it is. Copies made for updates SHALL be limited to the newest three. `start-over.sh` SHALL begin with an empty inbox, or with the one in a kept copy.
+
+#### Scenario: Begin again
+- **WHEN** a person runs `start-over.sh` and agrees
+- **THEN** Dusk runs with an empty inbox, the settings are unchanged, and the old inbox is in `backups/`
+
+#### Scenario: Take an old inbox back
+- **WHEN** a person runs `start-over.sh --with <copy>`
+- **THEN** Dusk runs with the inbox of that copy, and the inbox it had is kept too
+
+### Requirement: Moving
+`move.sh <folder>` SHALL move Dusk with its inbox to another folder on the same computer, let a service that `keep-running.sh` wrote start it from there, and put it back when it does not answer from the new place.
+
+#### Scenario: Move
+- **WHEN** a person moves Dusk to a folder that does not exist yet, and agrees
+- **THEN** Dusk runs from the new folder with the same inbox, and the old folder is gone
+
+### Requirement: Removing Deletes Only What Belongs To Dusk
+`remove.sh` SHALL stop Dusk, remove its service and log, and delete its versions, inbox, settings and the files that came with it, after offering to keep a copy of the inbox and settings outside the folder. It SHALL NOT delete a file it does not know, a checkout with work that is not on the remote, or a service it did not write, and SHALL say what it left and what only the person can remove.
+
+#### Scenario: Remove
+- **WHEN** a person removes Dusk from a folder that holds only Dusk
+- **THEN** no file, service or process of Dusk is left on the computer except the copy they asked for
+
+#### Scenario: The folder holds other files
+- **WHEN** the archive was unpacked into a folder with other files
+- **THEN** those files are still there and the command names the folder
+
+### Requirement: One Clear Line For A Known Fault
+Starting, building and the commands above SHALL answer each of these with one line that says what is wrong and what to do: Node.js missing or too old, pnpm too old, packages not installed, no build, a port in use, by Dusk or by another program, an address that needs a token, an unsupported system, no room or no right to write, and no internet. A missing pnpm SHALL not stop a command. T3 missing SHALL not stop Dusk, and the start line SHALL say so.
+
+#### Scenario: Port in use by Dusk
+- **WHEN** `pnpm start` runs while Dusk already answers on that port
+- **THEN** the line says Dusk is already running and at which address
+
+#### Scenario: No build
+- **WHEN** `pnpm start` runs before anything was built
+- **THEN** the line names the command to run, with no stack trace
+
+### Requirement: Starting Again On Request
+The parent that `pnpm start` runs SHALL start the server again when it ends with exit code 75, SHALL set `COMMAND_INBOX_RESTARTS=1` for it, and SHALL end with the server's own code otherwise.
+
+#### Scenario: The server asks for a restart
+- **WHEN** the server ends with exit code 75
+- **THEN** it runs again in the same terminal
