@@ -6,7 +6,7 @@ The new Comms screen, on its own branch, already covers a phone with an open con
 
 ## Decisions
 
-- **One question decides: is this a phone?** `usePhoneLayout()` is true under 768 pixels of width, and on a touch screen under 500 pixels of height, which is a phone on its side. Alternative rejected: width alone, because a turned phone is as wide as a small tablet.
+- **One question decides: is this a phone?** `usePhoneLayout()` is true under 768 pixels of width, and on a touch screen under 1024 pixels of width and 500 pixels of height, which is a phone on its side. Alternative rejected: width alone, because a turned phone is as wide as a small tablet.
 - **The card lies over the app, the app stays where it is.** The list keeps its place and its scroll under the card, and nothing is measured again on the way back. Alternative rejected: taking the bars out of the page, which moves the list when they return.
 - **The card stays mounted behind the list, as today.** Attached files and a staged lane live in it, and going back to look at the list must not drop them.
 - **Decisions move, the state does not.** `DecisionPanel` stays one component with one state. On a phone it is rendered at the end of the conversation, and its row with the send button goes through a portal into the dock, so the button is in view as soon as one answer is chosen.

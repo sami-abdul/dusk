@@ -108,6 +108,9 @@ describe('a card on a phone', () => {
     expect(page.indexOf('data-draft-confirm')).toBeGreaterThan(page.indexOf('data-chat-variant="draft"'));
     expect(page.indexOf('data-draft-confirm')).toBeLessThan(dock);
     expect(page.indexOf('data-connector-nudge="github"')).toBeLessThan(dock);
+    expect(page.match(/<button[^>]*data-copy-draft[^>]*>/)?.[0]).toContain('h-11');
+    // An iPhone zooms the page for a field under 16px
+    expect(page.match(/<textarea[^>]*data-draft-editor[^>]*>/)?.[0]).toContain('pointer-coarse:text-[16px]');
   });
 });
 

@@ -60,7 +60,7 @@ Use an installed component before writing a control by hand.
 
 ### A card on a phone
 
-A phone is a screen under 768px of width, or a touch screen under 500px of height, which is a phone on its side. `usePhoneLayout` is the one place that says so.
+A phone is a screen under 768px of width, or a touch screen under 1024px of width and 500px of height, which is a phone on its side. `usePhoneLayout` is the one place that says so.
 
 - An open card lies over the whole app, bars included, and the list stays where it was under it. The layer is as tall as the visible part of the page (`useVisualViewport`), so a keyboard never covers the reply field, and the line above the field stays in view.
 - The head is one row: back, the title on up to two lines, Done in words, and More. More opens a sheet from below (`PhoneSheet`) with every other action.

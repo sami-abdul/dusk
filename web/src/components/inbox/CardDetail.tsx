@@ -714,7 +714,13 @@ export function CardDetail({
     const content = viewport?.querySelector<HTMLElement>('[role="log"]');
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return;
     const place = phone ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
+    // A card laid out behind the list has no size to align in, so it finds its ask when it is first shown
+    let unseen = viewport.clientHeight === 0;
     const observer = new ResizeObserver(() => {
+      if (unseen && viewport.clientHeight > 0) {
+        unseen = false;
+        settleUntil.current = performance.now() + 1500;
+      }
       const settling = performance.now() < settleUntil.current;
       if (settling) alignAsk();
       place?.resized(!settling);
@@ -757,6 +763,10 @@ export function CardDetail({
   /** The sheet with every action but Done, on a phone. */
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    // A turned tablet has no such sheet, and turning it back must not bring it up again
+    if (!phone) setMoreOpen(false);
+  }, [phone]);
   const hideInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshLatestSnapshot = useCallback(async () => {
@@ -1192,6 +1202,7 @@ export function CardDetail({
           )
         }
         disabled={reply.sending || retryingUncertainConfirm || sendingAnyway}
+        roomy={phone}
       />
     </div>
   );

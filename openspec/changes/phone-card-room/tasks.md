@@ -14,6 +14,6 @@
 ## 3. Checks
 
 - [x] 3.1 Tests for the phone layout, and that a computer keeps its own
-- [ ] 3.2 The UI smoke test covers the phone card
-- [ ] 3.3 Pictures at 390 by 844, 360 by 740, 430 by 932 and turned, light and dark, before and after
+- [x] 3.2 The UI smoke test covers the phone card
+- [x] 3.3 Pictures at 390 by 844, 360 by 740, 430 by 932 and turned, light and dark, before and after
 - [x] 3.4 `DESIGN.md` describes the phone card

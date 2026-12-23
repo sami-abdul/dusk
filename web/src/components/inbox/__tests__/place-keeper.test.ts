@@ -70,6 +70,18 @@ describe('the place in a conversation on a phone', () => {
     expect(button.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
   });
 
+  it('keeps the place while the card waits behind the list', () => {
+    const { view, resize } = phone();
+    // Hidden, the view reads as empty. The browser puts the old place back when it is shown.
+    view.scrollTop = 0;
+    resize({ card: 0, view: 0 });
+    view.scrollTop = 1000;
+    resize({ card: 844, view: 676 });
+    expect(view.scrollTop).toBe(1000);
+    resize({ card: 508, view: 340 });
+    expect(view.scrollTop).toBe(1336);
+  });
+
   it('takes the new sizes without moving while the card still finds its place', () => {
     const { view, keeper } = phone();
     view.scrollTop = 400;

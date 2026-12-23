@@ -4,6 +4,7 @@ import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import type { DecisionChoice } from '@/lib/api';
+import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
 import {
   CHOICE_LABELS,
@@ -69,7 +70,11 @@ function GrowingInput({
           event.currentTarget.blur();
         }
       }}
-      className="mt-2 block w-full resize-none rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[13px] leading-[19px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60"
+      className={cn(
+        'mt-2 block w-full resize-none rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[13px] leading-[19px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60',
+        // An iPhone zooms the page for a field under 16px
+        fieldTouchClass
+      )}
     />
   );
 }

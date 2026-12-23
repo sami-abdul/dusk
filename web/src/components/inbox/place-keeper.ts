@@ -47,7 +47,9 @@ export function placeKeeper(view: HTMLElement, cardHeight: () => number) {
     /** Call it after every change of size. With `hold` false it only takes the new sizes. */
     resized(hold: boolean) {
       const next = view.clientHeight;
-      if (hold && next !== height) move(next);
+      // Behind the list the card has no size. The browser brings its place back with it.
+      if (next === 0) return;
+      if (hold && height > 0 && next !== height) move(next);
       height = next;
       whole = cardHeight();
       note();

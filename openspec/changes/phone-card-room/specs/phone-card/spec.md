@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: An Open Card Has The Whole Phone
-On a phone, an open card SHALL cover the whole screen, and the app's top bar, workspace filter, warning strip and tab bar SHALL NOT take room or focus until the person is back on the list. A screen counts as a phone under 768 pixels of width, or under 500 pixels of height with a touch screen. On any other screen the layout SHALL stay as it is.
+On a phone, an open card SHALL cover the whole screen, and the app's top bar, workspace filter, warning strip and tab bar SHALL NOT take room or focus until the person is back on the list. A screen counts as a phone under 768 pixels of width, or under 1024 pixels of width and 500 pixels of height with a touch screen. On any other screen the layout SHALL stay as it is.
 
 #### Scenario: A card with four decisions
 - **WHEN** a card with a long question and four decisions opens at 390 by 844

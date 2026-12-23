@@ -1024,7 +1024,7 @@ export function InboxView({
               <button
                 type="button"
                 onClick={() => setMobileDetailOpen(false)}
-                className="mb-6 text-[12.5px] text-[var(--brand-ink)] underline-offset-2 hover:underline lg:hidden"
+                className="mb-6 min-h-11 px-3 text-[12.5px] text-[var(--brand-ink)] underline-offset-2 hover:underline lg:hidden"
               >
                 Back to Needs you
               </button>
