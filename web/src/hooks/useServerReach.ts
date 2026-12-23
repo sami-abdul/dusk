@@ -2,43 +2,43 @@ import { useEffect, useState } from 'react';
 
 const ASK_EVERY_MS = 8_000;
 
+/** A gateway in front of a stopped server answers in its place, with an error of its own. */
+async function serverAnswers(): Promise<boolean> {
+  try {
+    return (await fetch('/api/health', { cache: 'no-store', credentials: 'same-origin' })).status < 500;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Whether the server cannot be reached. The live stream alone does not tell: it can be down while
- * the server still answers, and then everything on the page works. So a lost stream asks the server
- * once more before anything says "offline".
+ * Whether the server cannot be reached. Neither the live stream nor the browser can tell: the stream
+ * can be down while the server still answers, and a server on this computer needs no network. So the
+ * server is asked before anything says "offline", and again until it answers.
  */
 export function useOffline(streamLost: boolean): boolean {
   const [offline, setOffline] = useState(false);
   useEffect(() => {
+    if (!streamLost) setOffline(false);
+  }, [streamLost]);
+  const watch = streamLost || offline;
+  useEffect(() => {
     let active = true;
     const ask = async () => {
-      let answered = false;
-      if (navigator.onLine !== false) {
-        try {
-          answered = (await fetch('/api/health', { cache: 'no-store', credentials: 'same-origin' })).ok;
-        } catch {
-          answered = false;
-        }
-      }
+      const answered = await serverAnswers();
       if (active) setOffline(!answered);
     };
-    const onOffline = () => setOffline(true);
-    const onOnline = () => void ask();
-    window.addEventListener('offline', onOffline);
-    window.addEventListener('online', onOnline);
-    let timer: number | null = null;
-    if (streamLost) {
-      void ask();
-      timer = window.setInterval(() => void ask(), ASK_EVERY_MS);
-    } else {
-      setOffline(false);
-    }
+    const onNetwork = () => void ask();
+    window.addEventListener('offline', onNetwork);
+    window.addEventListener('online', onNetwork);
+    if (watch) void ask();
+    const timer = watch ? setInterval(() => void ask(), ASK_EVERY_MS) : undefined;
     return () => {
       active = false;
-      window.removeEventListener('offline', onOffline);
-      window.removeEventListener('online', onOnline);
-      if (timer !== null) window.clearInterval(timer);
+      window.removeEventListener('offline', onNetwork);
+      window.removeEventListener('online', onNetwork);
+      clearInterval(timer);
     };
-  }, [streamLost]);
+  }, [watch]);
   return offline;
 }
