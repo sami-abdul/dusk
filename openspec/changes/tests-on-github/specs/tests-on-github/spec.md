@@ -39,7 +39,7 @@ While the repository is public, GitHub's machines SHALL try the install and upda
 - **THEN** a run is asked for if GitHub starts none by itself, and its answer is on the merge commit
 
 #### Scenario: Main brings nothing for the commands
-- **WHEN** a pull request changes a command and passed, and a merge with main changes none of them
+- **WHEN** a pull request changes a command and passed, and a merge with main changes no file they are made of
 - **THEN** that pass counts, and nobody waits for another one
 
 #### Scenario: A pull request about something else
