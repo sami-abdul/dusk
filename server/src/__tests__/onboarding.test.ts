@@ -560,7 +560,7 @@ describe('committed preferences in the running inbox', () => {
     const store = new Store(':memory:');
     const config = testConfig({ quietHoursPkt: { start: 22, end: 7 } });
     let committed: ReturnType<typeof defaultOnboardingPreferences> | null = null;
-    const push = new OnboardingAwarePushService(store, config, null, { committedPreferences: () => committed });
+    const push = new OnboardingAwarePushService(store, config, null, { still: () => true, recheck: async () => {} }, { committedPreferences: () => committed });
     const base = vi.spyOn(PushService.prototype, 'notifyForCard').mockResolvedValue(true);
     const card = { kind: 'decision' } as InboxCard;
 

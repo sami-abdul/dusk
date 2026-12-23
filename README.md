@@ -219,7 +219,23 @@ The first folder that has the file wins, so adding the second folder never chang
 
 ### Access from another machine
 
-Skip this section if you use the default `127.0.0.1`. Dusk requires an access token to listen beyond this machine.
+There are two ways: Tailscale Serve, which needs no token, or an access token.
+
+**With Tailscale Serve.** Dusk keeps listening on `127.0.0.1`, and Tailscale on the same computer publishes it to your tailnet:
+
+```bash
+tailscale serve --bg 8470
+```
+
+Set `tailscaleUrl` to the address that command prints, such as `https://laptop.example.ts.net`, and restart Dusk. It then opens on your own devices, the ones signed in to Tailscale as you, with nothing else to set up. Everybody else on the tailnet, and anyone who comes through Tailscale Funnel or another proxy, sees a page that says this Dusk is private.
+
+- To let somebody else in, name their Tailscale login in `workspaces.json`: `"tailscaleUsers": ["sam@example.com"]`. They can then do everything you can.
+- A computer that carries a Tailscale tag, such as a server, belongs to nobody. It lets you in by itself only on a tailnet that carries your login as its name and has nobody else on it. Otherwise name your own login the same way.
+- Use the command above, not its `--tcp` form. That form passes on bare connections, and Dusk cannot tell them from your own computer. The same is true for a proxy that adds no headers. Set an access token if you use either.
+
+**With an access token.** Dusk requires one to listen beyond this machine, and then asks for it on every device.
+
+Alerts follow the same rule either way. A browser that would not be let in gets none. That goes for a phone you removed from your tailnet, and for every device after you change the token. A browser that is let in again gets its alerts back when it opens Dusk.
 
 For `pnpm start`, you can export `COMMAND_INBOX_API_TOKEN` in the same terminal. On macOS and Linux, the login service saves only `PATH` from that terminal. Put `apiToken` in `~/.config/command-inbox/workspaces.json` before you install or update the service.
 
