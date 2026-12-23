@@ -17,6 +17,8 @@ const STAND_INS = path.join(REPO, 'server/src/__tests__/fixtures/small-product')
 const FILES: Record<string, string> = {
   '.gitignore': 'node_modules/\ndist/\ndata/\n.versions/\nbackups/\n.venv/\n*.log\n',
   '.gitattributes': 'scripts/lib/version.txt export-subst\n',
+  // The tests run in an unpacked archive too, and there this file holds a version.
+  'scripts/lib/version.txt': 'commit $Format:%H$\ntree $Format:%T$\ntime $Format:%ct$\n',
   'README.md': 'One.\n',
   'packages/shared/src/brand.ts': "export const BRAND = {\n  name: 'Small',\n  configDirNames: ['command-inbox', 'dusk'],\n};\n",
   'server/package.json': '{ "type": "module" }\n',
