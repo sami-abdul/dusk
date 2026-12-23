@@ -4633,8 +4633,10 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
       // Node.js ends only once every file open has returned, and macOS can hold one for as long as its
-      // own question about it stays on the screen. Everything is closed and stored by now.
-      setTimeout(() => process.kill(process.pid, 'SIGKILL'), STOP_LIMIT_MS).unref();
+      // own question about it stays on the screen. Everything is closed and stored by now. It waits
+      // twice, since a computer that sleeps or stalls can use up one wait without this process running.
+      const end = () => process.kill(process.pid, 'SIGKILL');
+      setTimeout(() => setTimeout(end, STOP_LIMIT_MS / 2).unref(), STOP_LIMIT_MS / 2).unref();
     }
   };
   process.on('SIGTERM', shutdown);

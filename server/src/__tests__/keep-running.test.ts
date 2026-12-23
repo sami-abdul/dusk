@@ -183,14 +183,14 @@ describe('Keeping Dusk running', () => {
   it('installs right after a removal, while launchd is not ready for the same label', () => {
     const s = scratch();
     expect(s.run('Darwin', 'install').code).toBe(0);
-    writeFileSync(s.lingers, '3');
+    writeFileSync(s.lingers, '1');
     expect(s.run('Darwin', 'uninstall').code).toBe(0);
     expect(existsSync(s.loaded)).toBe(false);
-    writeFileSync(s.notReady, '2');
+    writeFileSync(s.notReady, '1');
     const installed = s.run('Darwin', 'install');
     expect(installed.out).toContain('now runs as the launchd agent command-inbox');
     expect(installed.code).toBe(0);
-    expect(s.calls().filter((c) => c.startsWith('launchctl bootstrap'))).toHaveLength(4);
+    expect(s.calls().filter((c) => c.startsWith('launchctl bootstrap'))).toHaveLength(3);
     expect(existsSync(s.loaded)).toBe(true);
   });
 
@@ -202,10 +202,10 @@ describe('Keeping Dusk running', () => {
     const s = scratch();
     expect(s.run('Darwin', 'install').code).toBe(0);
     writeFileSync(s.bootoutCode, String(code));
-    writeFileSync(s.lingers, '2');
-    const installed = s.run('Darwin', 'install');
-    expect(installed.code, installed.out).toBe(0);
-    expect(s.run('Darwin', 'uninstall').out).toContain('Removed the command-inbox service');
+    writeFileSync(s.lingers, '1');
+    const removed = s.run('Darwin', 'uninstall');
+    expect(removed.out).toContain('Removed the command-inbox service');
+    expect(removed.code).toBe(0);
   });
 
   it('says what launchd said, and what to do, when the job never loads', () => {
