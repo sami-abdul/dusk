@@ -5,7 +5,7 @@ export const SILENT_MS = 60_000;
 
 /** A machine in Connections, and how long it has had no connection. */
 export interface MachineInput {
-  view: Pick<EnvironmentView, 'id' | 'name' | 'kind' | 'thisDevice' | 'status' | 'routes'>;
+  view: Pick<EnvironmentView, 'id' | 'name' | 'kind' | 'thisDevice' | 'status' | 'activeRoute' | 'routes'>;
   downMs: number;
 }
 
@@ -20,11 +20,14 @@ export interface T3HealthInput {
 }
 
 function machineHealth({ view, downMs }: MachineInput): MachineHealth {
-  const { id, name, kind, thisDevice, status, routes } = view;
+  const { id, name, kind, thisDevice, status, activeRoute, routes } = view;
   const down = status === 'degraded' || status === 'sign_in';
   // The routes are checked every few seconds. The time of the last event would call a quiet machine old.
   const answered = down ? routes.map((r) => r.lastSuccessAt ?? '').sort().at(-1) : '';
-  return { id, name, kind, thisDevice, status, silent: down && downMs >= SILENT_MS, lastSuccessAt: answered || null };
+  return {
+    id, name, kind, thisDevice, status, route: status === 'online' ? activeRoute : null,
+    silent: down && downMs >= SILENT_MS, lastSuccessAt: answered || null,
+  };
 }
 
 function linkState(machines: readonly MachineHealth[], input: T3HealthInput): T3LinkState {

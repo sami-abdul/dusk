@@ -159,6 +159,8 @@ export interface MachineHealth {
   /** The computer the server runs on. */
   thisDevice: boolean;
   status: HostStatus;
+  /** How it is reached now, or null while it is not. */
+  route: RouteKind | null;
   /** It has had no connection for a minute or more, so this is more than a short break. */
   silent: boolean;
   /** When it last answered, for a machine that does not answer now. */

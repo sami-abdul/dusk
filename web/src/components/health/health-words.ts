@@ -1,7 +1,7 @@
 import {
   BRAND, isActionableHealthCheck, isNonOkConnectorCheck, isTrackerAuthError, toolState,
-  type ActionableHealthSummary, type ConnectorSetupResponse, type HealthCheck, type MachineHealth, type T3Fault, type T3Health,
-  type T3Plans, type WhatsAppStatusResponse,
+  type ActionableHealthSummary, type ConnectorSetupResponse, type HealthCheck, type MachineHealth, type RouteKind, type T3Fault,
+  type T3Health, type T3Plans, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import { formatLocalTime, localDateOffset } from '@/lib/api';
 import type { SettingsSectionId } from '@/lib/location-links';
@@ -217,10 +217,15 @@ export interface StateWords {
   line: string | null;
 }
 
+/** How a machine is reached. The T3 beside the server needs no word, another one on the same computer does. */
+const REACHED: Record<RouteKind, string> = {
+  local: 'Another T3 on this computer', lan: 'Through your own network', tailscale: 'Through Tailscale', t3_connect: 'Through T3 Connect',
+};
+
 export function machineWords(machine: MachineHealth, { otherProfile = false, nowMs = Date.now() } = {}): StateWords {
-  const { status, silent, thisDevice, lastSuccessAt } = machine;
+  const { status, route, silent, thisDevice, lastSuccessAt } = machine;
   const words = (state: string, tone: HealthTone = 'neutral', line: string | null = null): StateWords => ({ state, tone, line });
-  if (status === 'online') return words('Connected', 'ok');
+  if (status === 'online') return words('Connected', 'ok', !route || (thisDevice && route === 'local') ? null : REACHED[route]);
   if (status === 'compatibility') return words('Connected', 'ok', "Read through T3's history");
   if (status === 'disabled') return words('Turned off');
   if (thisDevice && otherProfile) return words('Another T3 runs here', 'high');

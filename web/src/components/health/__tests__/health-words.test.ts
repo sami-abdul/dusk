@@ -17,7 +17,7 @@ const check = (patch: Partial<HealthCheck>): HealthCheck => ({
   lastCheckedAt: at(1), lastSuccessAt: null, ...patch,
 });
 const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
-  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', silent: false, lastSuccessAt: null, ...patch,
+  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', route: 'local', silent: false, lastSuccessAt: null, ...patch,
 });
 const studio = (patch: Partial<MachineHealth> = {}) => machine('Studio', { thisDevice: true, ...patch });
 const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health => ({ state: 'connected', otherProfile: false, machines, ...patch });
@@ -143,7 +143,7 @@ describe('machines, tools and plans', () => {
   it('says how a machine stands and since when it is away', () => {
     const words = (item: MachineHealth, otherProfile = false) => machineWords(item, { otherProfile, nowMs: NOW });
     const since = new Date(2026, 11, 23, 14, 5).toISOString();
-    expect(words(studio())).toMatchObject({ state: 'Connected', tone: 'ok' });
+    expect(words(studio())).toEqual({ state: 'Connected', tone: 'ok', line: null });
     expect(words(machine('Laptop', { status: 'degraded', silent: true, lastSuccessAt: since }))).toMatchObject({ state: 'Offline since 14:05', tone: 'neutral' });
     expect(words(machine('Laptop', { status: 'degraded', silent: true }))).toMatchObject({ state: 'Offline' });
     expect(words(machine('Laptop', { status: 'degraded' }))).toMatchObject({ state: 'Connecting', tone: 'neutral' });
@@ -152,6 +152,15 @@ describe('machines, tools and plans', () => {
     expect(words(studio({ status: 'degraded', silent: true }))).toMatchObject({ state: 'Does not answer', tone: 'high' });
     expect(words(studio({ status: 'degraded', silent: true }), true)).toMatchObject({ state: 'Another T3 runs here' });
     expect(words(machine('Laptop', { status: 'disabled' }))).toMatchObject({ state: 'Turned off', tone: 'neutral' });
+  });
+
+  it('says how a machine is reached', () => {
+    const line = (item: MachineHealth) => machineWords(item).line;
+    expect(line(machine('Laptop', { route: 'tailscale' }))).toBe('Through Tailscale');
+    expect(line(machine('Laptop', { route: 't3_connect' }))).toBe('Through T3 Connect');
+    expect(line(machine('Laptop', { route: 'lan' }))).toBe('Through your own network');
+    expect(line(machine('Work', { route: 'local' }))).toBe('Another T3 on this computer');
+    expect(line(studio({ route: 't3_connect' }))).toBe('Through T3 Connect');
   });
 
   const service = (id: string, patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({

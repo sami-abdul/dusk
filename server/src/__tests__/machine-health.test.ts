@@ -13,7 +13,7 @@ const route = (lastSuccessAt: string | null, kind: EnvironmentRoute['kind'] = 't
 });
 function machine(id: string, status: HostStatus, patch: Partial<MachineInput['view']> & { downMs?: number } = {}): MachineInput {
   const { downMs = status === 'online' ? 0 : SILENT_MS, ...view } = patch;
-  return { downMs, view: { id, name: id, kind: 'desktop', thisDevice: false, status, routes: [route(CHECKED)], ...view } };
+  return { downMs, view: { id, name: id, kind: 'desktop', thisDevice: false, status, activeRoute: 'tailscale', routes: [route(CHECKED)], ...view } };
 }
 const health = (machines: MachineInput[], patch: Partial<T3HealthInput> = {}) =>
   t3Health({ machines, looking: false, readsHistory: false, otherProfile: false, ...patch });
@@ -21,13 +21,13 @@ const health = (machines: MachineInput[], patch: Partial<T3HealthInput> = {}) =>
 describe('how T3 stands', () => {
   it('is connected while one machine answers, and names this computer first and the others by name', () => {
     const t3 = health([
-      machine('Studio', 'online'), machine('Laptop', 'degraded', { kind: 'server' }), machine('Zebra', 'online', { thisDevice: true }),
+      machine('Studio', 'online'), machine('Laptop', 'degraded', { kind: 'server' }), machine('Zebra', 'online', { thisDevice: true, activeRoute: 'local' }),
     ]);
     expect(t3).toEqual({
       state: 'connected', otherProfile: false, machines: [
-        { id: 'Zebra', name: 'Zebra', kind: 'desktop', thisDevice: true, status: 'online', silent: false, lastSuccessAt: null },
-        { id: 'Laptop', name: 'Laptop', kind: 'server', thisDevice: false, status: 'degraded', silent: true, lastSuccessAt: CHECKED },
-        { id: 'Studio', name: 'Studio', kind: 'desktop', thisDevice: false, status: 'online', silent: false, lastSuccessAt: null },
+        { id: 'Zebra', name: 'Zebra', kind: 'desktop', thisDevice: true, status: 'online', route: 'local', silent: false, lastSuccessAt: null },
+        { id: 'Laptop', name: 'Laptop', kind: 'server', thisDevice: false, status: 'degraded', route: null, silent: true, lastSuccessAt: CHECKED },
+        { id: 'Studio', name: 'Studio', kind: 'desktop', thisDevice: false, status: 'online', route: 'tailscale', silent: false, lastSuccessAt: null },
       ],
     });
     // No address of a machine goes into the state that every open page gets.

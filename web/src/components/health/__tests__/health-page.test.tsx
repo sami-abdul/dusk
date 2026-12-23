@@ -21,7 +21,7 @@ const check = (patch: Partial<HealthCheck>): HealthCheck => ({
   lastCheckedAt: at(1), lastSuccessAt: null, ...patch,
 });
 const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
-  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', silent: false, lastSuccessAt: null, ...patch,
+  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', route: 'local', silent: false, lastSuccessAt: null, ...patch,
 });
 const STUDIO = machine('Studio', { thisDevice: true });
 const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health => ({ state: 'connected', otherProfile: false, machines, ...patch });

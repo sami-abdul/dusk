@@ -135,7 +135,7 @@ describe('navigation badges', () => {
 
   describe('what is wrong with T3', () => {
     const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
-      id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', silent: false, lastSuccessAt: null, ...patch,
+      id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', route: 'local', silent: false, lastSuccessAt: null, ...patch,
     });
     const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health =>
       ({ state: 'connected', otherProfile: false, machines, ...patch });

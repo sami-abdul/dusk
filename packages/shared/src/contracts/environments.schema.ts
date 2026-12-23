@@ -72,6 +72,7 @@ export const t3HealthSchema = z.object({
     kind: machineKindSchema,
     thisDevice: z.boolean(),
     status: z.enum(HOST_STATUSES),
+    route: routeKindSchema.nullable(),
     silent: z.boolean(),
     lastSuccessAt: z.string().nullable(),
   })),
