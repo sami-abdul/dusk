@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDrawing, ListDrawing } from './mac-drawings';
 import { useMoment } from './useMoment';
 import type { WhatsAppControl } from './useWhatsApp';
-import { afterRestartWords, permissionSteps, type StepId, type StepWords } from './whatsapp-words';
+import { afterRestartWords, COMMAND, permissionSteps, type StepId, type StepWords } from './whatsapp-words';
 import { Words } from './Words';
 
 type Place = 'done' | 'current' | 'next';
@@ -89,7 +89,7 @@ function StepAction({
     return (
       <div className="wa-act">
         {notCopied && !done && (
-          <p role="alert" className="wa-problem"><Words>Your browser did not copy it. Select the path, press **Command ⌘ C** and go on.</Words></p>
+          <p role="alert" className="wa-problem"><Words>{`Your browser did not copy it. Select the path, press **${COMMAND} C** and go on.`}</Words></p>
         )}
         <Button {...look} onClick={() => void press()}>
           {copied ? 'Copied' : done ? step.again : notCopied ? 'Go on' : step.button}
@@ -125,11 +125,13 @@ function BackHere({ wa, help, button }: { wa: WhatsAppControl; help: FullDiskAcc
   const phase = restarting?.phase;
   const [pressed, sayPressed] = useMoment(LOOKING_MS);
   const looking = pressed || wa.busy === 'check';
-  // While Dusk starts again the pressed button is gone, so the step itself takes the keyboard.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // While Dusk starts again the pressed button is gone, so the step itself takes the keyboard.
     if (phase === 'restarting') box.current?.focus({ preventScroll: true });
-  }, [phase]);
+    // What stands here grows by itself. It stays in sight for a person who is at it.
+    if (box.current?.contains(document.activeElement)) box.current.closest('li')?.scrollIntoView({ block: 'nearest' });
+  }, [phase, wa.stillNo, wa.restartOffered]);
   const act = { ref: box, className: 'wa-act', tabIndex: -1 };
   const check = (
     <Button

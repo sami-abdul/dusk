@@ -124,7 +124,7 @@ describe('the steps to the permission', () => {
   });
 
   it('says what is left after a restart that did not help, for the program macOS lists', () => {
-    expect(afterRestartWords(terminal)).toContain('Quit Terminal with **Command ⌘ Q**, open it again and run this in it:');
+    expect(afterRestartWords(terminal)).toContain('Quit Terminal with **Command\u00a0⌘ Q**, open it again and run this in it:');
     expect(afterRestartWords(node)).toContain('Select it there and press **−**. Then add it again.');
   });
 });
