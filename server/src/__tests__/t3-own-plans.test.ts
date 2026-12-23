@@ -395,6 +395,25 @@ describe('reading the plans', () => {
     expect(await read('2026-08-05T10:00:00.000Z', true)).toEqual({ rooms: { studio: 'No usage reading yet' }, notes: [], live: true });
   });
 
+  it('asks T3 about a plan added to its settings since its last answer, and once about one it never names', async () => {
+    let t3 = t3Says(codex);
+    let asked = 0;
+    const planner = new MaintenancePlanner({
+      getCatalog: readCatalog, t3Limits: async () => { asked += 1; return t3; }, t3Connected: () => true, canRun, listSubscriptions: () => [],
+    });
+    const rooms = async () => Object.fromEntries((await planner.candidates()).candidates.map((c) => [c.providerInstanceId, c.quota.note ?? c.quota.headroomPct]));
+    expect(await rooms()).toEqual({ codex: 65 });
+    studioSettings();
+    t3 = t3Says({ ...claude, instanceId: 'studio', auth: { status: 'unauthenticated' } }, codex);
+    expect(await rooms()).toEqual({ studio: 'Signed out in T3', codex: 65 });
+    expect(await rooms()).toEqual({ studio: 'Signed out in T3', codex: 65 });
+    expect(asked).toBe(2);
+    const instance = { driver: 'claudeAgent', config: { homePath: file('home', 'studio') } };
+    settings({ providerInstances: { studio: instance, side: instance } });
+    for (let i = 0; i < 3; i += 1) expect(await rooms()).toMatchObject({ side: 'No usage reading yet' });
+    expect(asked).toBe(3);
+  });
+
   it('takes a list T3 gives another way over what it said last, once it is no longer connected', async () => {
     let t3: T3ProviderLimits[] | null = t3Says(codex);
     let another = true;

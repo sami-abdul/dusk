@@ -255,6 +255,8 @@ function stillTrue(answer: readonly T3ProviderLimits[], now: number): T3Provider
 
 export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
+  /** The plans of T3's settings that its answer did not name when it was last asked about them. */
+  private askedAbout = '';
 
   constructor(private readonly deps: PlannerDeps) {}
 
@@ -292,6 +294,23 @@ export class MaintenancePlanner {
     }
   }
 
+  /** T3's answer, or what it said last, with the plans that this and its files name. */
+  private async read(fresh: boolean) {
+    const { answer, last } = await this.t3(fresh);
+    const connected = this.deps.t3Connected?.();
+    // What a T3 that is silent now said last names more plans than its files do. One that is no longer
+    // connected may still answer another way, so there its last word comes second.
+    let t3 = answer ?? (connected === false ? null : last);
+    let catalog = await this.catalog(fresh, t3);
+    if (!t3 && last && !catalog.live) {
+      t3 = last;
+      catalog = await this.catalog(false, t3);
+    }
+    const named = new Set(answer?.map((p) => p.instanceId));
+    const unnamed = answer ? catalog.providers.map((p) => p.providerInstanceId).filter((id) => !named.has(id)).join(' ') : '';
+    return { answer, connected, t3, catalog, unnamed };
+  }
+
   /**
    * Whether T3 may have this plan although a list it did not send itself does not name it: one that T3
    * has without any settings is only in its own answer.
@@ -319,17 +338,12 @@ export class MaintenancePlanner {
   ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], notes: [refused], live: false };
-    const fresh = options.fresh === true;
-    const { answer, last } = await this.t3(fresh);
-    const connected = this.deps.t3Connected?.();
-    // What a T3 that is silent now said last names more plans than its files do. One that is no longer
-    // connected may still answer another way, so there its last word comes second.
-    let t3 = answer ?? (connected === false ? null : last);
-    let catalog = await this.catalog(fresh, t3);
-    if (!t3 && last && !catalog.live) {
-      t3 = last;
-      catalog = await this.catalog(false, t3);
-    }
+    let read = await this.read(options.fresh === true);
+    // A plan in T3's settings that its answer from before does not name was added since. T3 is asked
+    // about it right away, but not again and again about one it never names.
+    if (!options.fresh && read.unnamed && read.unnamed !== this.askedAbout) read = await this.read(true);
+    this.askedAbout = read.unnamed;
+    const { answer, connected, t3, catalog } = read;
     let subscriptions: SubscriptionStatus[] = [];
     try {
       subscriptions = this.deps.listSubscriptions();
