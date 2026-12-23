@@ -814,11 +814,26 @@ async function main() {
       await cdp.waitFor(`!document.querySelector('#nw-project')`, 'form closed');
 
       await goTo('health');
-      await waitText('All connectors healthy', 'health');
-      check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
+      await waitText('Everything works', 'health');
       check(!(await bodyHas('Push & Local Voice')), 'Health no longer renders Push & Local Voice');
       check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
+
+      // A refused key: the strip, the badge and the page say the same, and one button leads to the fix.
+      const healthy = synthetic.store.listHealthChecks();
+      synthetic.store.replaceHealthChecks([...healthy, { ...healthy[0], id: 'connector:linear', category: 'connector', name: 'Linear', state: 'broken', summary: 'Linear HTTP 401' }]);
+      await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+      await until(`document.querySelector('[data-health-strip]')?.innerText.includes('Linear does not accept the key')`, 'the strip names the fault');
+      equal(await navBadge('health'), 1, 'the badge counts it');
+      await cdp.clickText('Open Health', '[data-health-strip]');
+      await waitText('1 thing needs a look', 'the list on Health');
+      await until(`!document.querySelector('[data-health-strip]')`, 'no strip over Health itself');
+      check(!(await bodyHas('Everything works')), 'Health is not green with a refused key');
+      check(!(await bodyHas('HTTP 401')), 'Health shows no error code');
+      await cdp.click('[data-health-fix="connectors"]', 'Connect again');
+      await until(`Boolean(document.querySelector('[data-connectors-view]'))`, 'the button opens the tools');
+      synthetic.store.replaceHealthChecks(healthy);
+      await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
       await waitText('Push & Local Voice', 'settings push & local voice');

@@ -24,17 +24,19 @@ The stored row about another profile stays for the alert cards, and Health does 
 
 ### Words live in one place in the web app
 
-`web/src/lib/health-words.ts` turns that summary into the list of what needs a look, one entry for each thing that counts: tone, picture, title, one line, one button. The page and the strip read it.
+`web/src/components/health/health-words.ts` turns that summary into the list of what needs a look, one entry for each thing that counts: tone, picture, title, one line, one button. The page and the strip read it.
 
 The rows keep their stored texts. `linked-accounts/intake.ts` and the tidying read those, so the plain words are made in the web app.
 
 ### When the page may say that everything works
 
-Only when T3 is connected, the list is empty, the page is in touch with the server and the last check is recent. While T3 connects, the page says so. When the live connection is lost, the page says since when, and shows nothing in green. When there are machines and none answers, it says that no machine is connected.
+Only when T3 is connected, the list is empty, the page is in touch with the server and the last check is recent. While T3 connects, the page says so. When there are machines and none answers, it says that no machine is connected.
+
+When the live connection is lost, the page says from when its facts are, and shows nothing in green. For the first five seconds it says "Reconnecting", like the top bar, because a stream that a proxy closes or a computer that wakes up is back within that. After that it says that Dusk does not answer. A short break puts nothing above a list that stands, so the page does not jump.
 
 ### Plans come from T3 itself
 
-`GET /api/plans` lists every plan the T3 on this computer has, with the room left. The numbers come from `quotaFor` in `services/maintenance-plans.ts`, and the words from `components/tidying/plans.ts`, so Health and the tidying cards never say two things about one plan. A plan that is off in T3, or whose program is not on this computer, is left out.
+`GET /api/plans` lists every plan the T3 on this computer has, with the room left. The numbers come from `quotaFor` in `services/maintenance-plans.ts`, and the words from `components/tidying/plans.ts`, so Health and the tidying cards never say two things about one plan. A plan that is off in T3, or whose program is not on this computer, is left out. When T3 did not send the plans just now, the page says so and gives none of them a tick.
 
 A plan that ran out or is signed out does not count on the badge. T3 also lists a program that the person never signed in to, and a count that never goes away means nothing.
 
@@ -46,7 +48,7 @@ WhatsApp is read by the server on its own. When the chats cannot be read, the se
 
 ### The host row
 
-Memory in use, on Linux only, because on a Mac `os.freemem` leaves out memory the system gives back at once and so reads as almost full. How long the computer has been running. No load numbers.
+Memory in use, on Linux only, because on a Mac `os.freemem` leaves out memory the system gives back at once and so reads as almost full. How long the computer has been running. No load numbers. It is the last line of the page. The rows that the operator's own kit adds stand in a closed part above it, because a person without the kit has none.
 
 ## Risks
 

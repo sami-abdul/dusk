@@ -17,11 +17,11 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 - **THEN** the list has two entries and the badge says 2
 
 ### Requirement: Health Is Green Only When It Is True
-Health SHALL say that everything works only while T3 is connected, the list is empty and the page is in touch with Dusk. When the page has lost Dusk, Health SHALL say so and from when its facts are. While T3 connects after a start, Health SHALL say that it is connecting.
+Health SHALL say that everything works only while T3 is connected, the list is empty and the page is in touch with Dusk. When the page does not hear from Dusk, Health SHALL say so and from when its facts are, and SHALL name a longer silence as Dusk not answering. While T3 connects after a start, Health SHALL say that it is connecting.
 
 #### Scenario: Dusk is stopped
 - **WHEN** the server stops while Health is open
-- **THEN** the page says that it has lost Dusk and from when its facts are, and nothing on it says that everything works
+- **THEN** the page says within seconds that Dusk does not answer and from when its facts are, and nothing on it says that everything works
 - **AND** after the server is back it shows the state of then, without a reload
 
 #### Scenario: T3 is not connected

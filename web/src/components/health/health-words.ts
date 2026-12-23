@@ -1,0 +1,293 @@
+import {
+  BRAND, isActionableHealthCheck, isNonOkConnectorCheck, isTrackerAuthError, toolState,
+  type ActionableHealthSummary, type ConnectorSetupResponse, type HealthCheck, type MachineHealth, type T3Fault, type T3Health,
+  type T3Plans, type WhatsAppStatusResponse,
+} from '@dusk/shared';
+import { formatLocalTime, localDateOffset } from '@/lib/api';
+import type { SettingsSectionId } from '@/lib/location-links';
+import { planRoom, roomAgain } from '../tidying/plans';
+
+/**
+ * What Health and the strip over the other pages say. The rows in the state keep the texts the server
+ * stored, because the tidying reads those. A person never sees them: every sentence is made here.
+ */
+
+const { name } = BRAND;
+
+/** `ok` is only for a state that was read and is good. */
+export type HealthTone = 'ok' | 'high' | 'neutral';
+
+/** One thing that needs a look, with the one place where it is fixed, when there is one. */
+export interface HealthEntry {
+  id: string;
+  tone: 'urgent' | 'high';
+  /** What stands before the title: a tool's logo, or an icon. */
+  picture: { tool: string; name: string } | { icon: 't3' | 'machine' | 'account' };
+  title: string;
+  line: string;
+  fix: { text: string; to: Exclude<SettingsSectionId, 'general'> } | null;
+}
+
+type Words = Pick<HealthEntry, 'title' | 'line'> & { fix?: HealthEntry['fix'] };
+
+const CONNECT_AGAIN = { text: 'Connect again', to: 'connectors' } as const;
+const SIGN_IN_LINE = 'Your agents cannot use this plan until then. Sign in to it in T3.';
+
+function t3Words(fault: T3Fault): Words {
+  switch (fault.kind) {
+    case 'missing':
+      return {
+        title: 'T3 is not connected', line: `${name} reads your agents from T3. Nothing new comes in until it is connected.`,
+        fix: { text: 'Connect T3', to: 'connections' },
+      };
+    case 'other_profile':
+      return {
+        title: `${name} was set up with another T3`,
+        line: `It reads nothing from the T3 on this computer. Open the other T3 again, or start ${name} with an empty inbox to use this one.`,
+      };
+    case 'silent':
+      return {
+        title: `T3 on ${fault.machine.name} does not answer`,
+        line: `If T3 is closed there, open it. ${name} connects by itself.`,
+      };
+    case 'sign_in':
+      return {
+        title: `Pair ${fault.machine.name} again`, line: `T3 on it no longer lets ${name} in, so nothing new comes in from it.`,
+        fix: { text: 'Pair it again', to: 'connections' },
+      };
+  }
+}
+
+/** A tool's own name, out of the name of its row, such as `GitHub account` or `Linear Tracker`. */
+const toolName = (check: HealthCheck) => check.name.replace(/ (?:account|tracker|connector)$/i, '');
+
+/** The tool a row is about when it is one of those in Settings: `github` for `linked:github`. */
+const toolId = (check: HealthCheck) => /^(?:connector|linked):(.+)$/.exec(check.id)?.[1] ?? null;
+
+function checkWords(check: HealthCheck): Words {
+  const tool = toolName(check);
+  const broken = check.state === 'broken';
+  const again = `${name} tries again by itself.`;
+  switch (check.id) {
+    case 't3:history-reader':
+      return { title: "T3's history could not be read", line: `Some cards may be missing. ${again}` };
+    case 'wattson:logins':
+      return { title: 'A plan needs a new sign-in', line: SIGN_IN_LINE };
+    case 'linked:collection':
+      return {
+        title: 'Your tools could not be read', line: `${name} could not open their saved sign-ins. The cards you have stay.`,
+        fix: { text: 'Open your tools', to: 'connectors' },
+      };
+    case 'connector:whatsapp':
+      return broken
+        ? { title: 'Your WhatsApp chats cannot be read', line: check.summary, fix: { text: 'Open your tools', to: 'connectors' } }
+        : { title: 'WhatsApp could not be read just now', line: again };
+    case 'connector:whatsapp-bridge':
+      return {
+        title: 'No new WhatsApp messages for a while',
+        line: check.lastSuccessAt ? `The last one came in at ${formatLocalTime(check.lastSuccessAt)}.` : 'Check the program that brings them in.',
+      };
+  }
+  if (check.id.startsWith('sub-auth:')) return { title: `Sign in to ${check.id.slice('sub-auth:'.length)} again`, line: SIGN_IN_LINE };
+  if (check.state === 'unknown') return { title: `${tool} was not checked yet`, line: again };
+  if (toolId(check)) {
+    const old = 'You see what it sent last.';
+    if (broken && check.id.startsWith('linked:')) {
+      return { title: `Connect ${tool} again`, line: `It no longer lets ${name} in, so nothing new comes in from it.`, fix: CONNECT_AGAIN };
+    }
+    if (broken && isTrackerAuthError(check.summary)) {
+      return { title: `${tool} does not accept the key`, line: 'Nothing new comes in from it until you connect it again.', fix: CONNECT_AGAIN };
+    }
+    if (broken) return { title: `${tool} has not answered for a while`, line: `${old} ${name} keeps trying.` };
+    return /\bpartial\b/i.test(check.summary)
+      ? { title: `${tool} sent only a part of your issues`, line: `The others show as they were. ${again}` }
+      : { title: `${tool} does not answer`, line: `${old} ${again}` };
+  }
+  // What the agents of this computer read by themselves, such as a mailbox for their notes.
+  if (broken && /^re-?auth/i.test(check.repairHint ?? '')) return { title: `Sign in to ${tool} again`, line: 'Your agents cannot read it until then.' };
+  return { title: `${tool} does not work`, line: again };
+}
+
+/**
+ * Everything that needs a look, the worst first. It holds one entry for each thing the badge of Health
+ * counts, so the two never disagree.
+ */
+export function healthEntries(summary: ActionableHealthSummary): HealthEntry[] {
+  const check = (row: HealthCheck, tone: HealthEntry['tone']): HealthEntry => {
+    const tool = toolId(row);
+    const picture = tool && tool !== 'collection' ? { tool, name: toolName(row) }
+      : row.id.startsWith('t3:') ? { icon: 't3' as const } : { icon: 'account' as const };
+    return { id: row.id, tone, picture, fix: null, ...checkWords(row) };
+  };
+  return [
+    ...summary.t3Faults.map((fault): HealthEntry => ({
+      id: 'machine' in fault ? `machine:${fault.machine.id}` : `t3:${fault.kind}`, tone: 'urgent',
+      picture: { icon: fault.kind === 'sign_in' ? 'machine' : 't3' }, fix: null, ...t3Words(fault),
+    })),
+    ...summary.reauthChecks.map((row) => check(row, 'urgent')),
+    ...summary.signedOutSubscriptions.map((sub): HealthEntry => ({
+      id: `signed-out:${sub.id}`, tone: 'urgent', picture: { icon: 'account' }, title: `Sign in to ${sub.name} again`, line: SIGN_IN_LINE, fix: null,
+    })),
+    ...summary.faultyConnectors.map((row) => check(row, 'urgent')),
+    ...summary.nonOkConnectors.map((row) => check(row, 'high')),
+  ];
+}
+
+/** `14:05` for a time today, else `21 Dec, 14:05`, on the viewer's own clock. */
+export function clockWords(at: string | number, nowMs = Date.now()): string {
+  const iso = new Date(at).toISOString();
+  const words = formatLocalTime(iso);
+  return localDateOffset(0, Date.parse(iso)) === localDateOffset(0, nowMs) ? words.split(', ').at(-1)! : words;
+}
+
+/** `just now`, `1 minute ago`, `3 hours ago`. Null for a time that cannot be read. */
+export function agoWords(iso: string, nowMs = Date.now()): string | null {
+  const minutes = Math.floor((nowMs - Date.parse(iso)) / 60_000);
+  if (!Number.isFinite(minutes)) return null;
+  if (minutes < 1) return 'just now';
+  const [count, unit] = minutes < 60 ? [minutes, 'minute'] : minutes < 48 * 60 ? [Math.floor(minutes / 60), 'hour'] : [Math.floor(minutes / 1440), 'day'];
+  return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+}
+
+/** `Laptop`, `Laptop and Attic`, `Laptop, Attic and Garage`. */
+const list = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+const connected = (machine: MachineHealth) => machine.status === 'online' || machine.status === 'compatibility';
+
+/** On how many machines T3 is connected, and which ones are away. Machines turned off do not count. */
+export function machinesLine({ machines }: T3Health): string {
+  const on = machines.filter((machine) => machine.status !== 'disabled');
+  const away = on.filter((machine) => !connected(machine)).map((machine) => machine.name);
+  if (on.length === 0) return `${name} reads T3 through its history.`;
+  if (away.length > 0) {
+    const who = away.length > 3 ? `The other ${away.length}` : list(away);
+    return `T3 is connected on ${on.length - away.length} of ${on.length} machines. ${who} ${away.length === 1 ? 'is' : 'are'} offline.`;
+  }
+  return on.length === 1 ? `T3 on ${on[0].name} is connected.` : `T3 is connected on ${on.length === 2 ? 'both' : `all ${on.length}`} machines.`;
+}
+
+export interface HealthHeadline {
+  kind: 'lost' | 'connecting' | 'offline' | 'stale' | 'ok';
+  title: string;
+  line: string;
+}
+
+/** The page does not hear the server: from when its facts are, and whether that lasts already. */
+export interface LostContact {
+  since: number;
+  long: boolean;
+}
+
+/**
+ * How things stand, in one sentence. Null while something needs a look, because the list says it then.
+ * That everything works is said only when T3 is connected, the page hears the server and the last
+ * check is recent.
+ */
+export function healthHeadline({ t3, entries, lost, syncedAt, stale, nowMs = Date.now() }: {
+  t3: T3Health | undefined;
+  entries: number;
+  lost: LostContact | null;
+  syncedAt: string;
+  /** The last check is minutes old although the page hears the server. */
+  stale: boolean;
+  nowMs?: number;
+}): HealthHeadline | null {
+  if (lost && (lost.long || entries === 0)) {
+    const line = `What you see is from ${clockWords(lost.since, nowMs)}.`;
+    return lost.long
+      ? { kind: 'lost', title: `${name} does not answer`, line: `${line} This page comes back by itself once ${name} runs again.` }
+      : { kind: 'connecting', title: 'Reconnecting', line };
+  }
+  if (entries > 0) return null;
+  if (!t3 || t3.state === 'connecting') return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
+  if (t3.state !== 'connected') {
+    return t3.machines.every((machine) => machine.status === 'disabled')
+      ? { kind: 'offline', title: 'Every machine is turned off', line: 'Nothing comes in from T3 until you turn one on.' }
+      : { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
+  }
+  if (stale) {
+    return { kind: 'stale', title: `Last checked ${agoWords(syncedAt, nowMs) ?? 'a while ago'}`, line: 'What you see may be out of date. Press Check now.' };
+  }
+  return { kind: 'ok', title: 'Everything works', line: machinesLine(t3) };
+}
+
+/** How a machine, a tool or a plan stands, for its row. */
+export interface StateWords {
+  state: string;
+  tone: HealthTone;
+  line: string | null;
+}
+
+export function machineWords(machine: MachineHealth, { otherProfile = false, nowMs = Date.now() } = {}): StateWords {
+  const { status, silent, thisDevice, lastSuccessAt } = machine;
+  const words = (state: string, tone: HealthTone = 'neutral', line: string | null = null): StateWords => ({ state, tone, line });
+  if (status === 'online') return words('Connected', 'ok');
+  if (status === 'compatibility') return words('Connected', 'ok', "Read through T3's history");
+  if (status === 'disabled') return words('Turned off');
+  if (thisDevice && otherProfile) return words('Another T3 runs here', 'high');
+  // T3 on this computer lets the server in again by itself, so only one that stays out needs the person.
+  if (status === 'sign_in' && (silent || !thisDevice)) return words('Pair again', 'high');
+  if (status !== 'degraded' || !silent) return words('Connecting');
+  if (thisDevice) return words('Does not answer', 'high');
+  return words(lastSuccessAt ? `Offline since ${clockWords(lastSuccessAt, nowMs)}` : 'Offline');
+}
+
+export interface HealthTool extends StateWords {
+  id: string;
+  name: string;
+}
+
+/** The tools that are connected, or were and need a new sign-in. The others are in Settings. */
+export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAppStatusResponse | null): HealthTool[] {
+  const rows = (setup?.services ?? []).flatMap((service): HealthTool[] => {
+    const { id, intake } = service;
+    const row = (state: string, tone: HealthTone, line: string | null): HealthTool[] => [{ id, name: service.name, state, tone, line }];
+    const state = toolState(service);
+    if (state === 'sign_in_again') return row('Connect again', 'high', null);
+    if (state !== 'connected') return [];
+    if (intake?.state === 'failed') return row('Does not answer', 'high', intake.line);
+    if (intake?.state === 'reading') return row('Reading', 'neutral', intake.line);
+    if (!intake && service.status === 'error') return row('Does not answer', 'high', 'The last check of this account did not work.');
+    return row('Connected', 'ok', intake?.line ?? service.blurb);
+  });
+  const chats = whatsapp?.connected ? whatsapp.selection : null;
+  if (whatsapp && chats && (chats.allChats || chats.chatIds.length > 0)) {
+    const which = chats.allChats ? 'All your chats' : chats.chatIds.length === 1 ? 'The chat you chose' : `The ${chats.chatIds.length} chats you chose`;
+    const ready = whatsapp.state === 'ready';
+    rows.push({ id: 'whatsapp', name: 'WhatsApp', state: ready ? 'Connected' : 'Cannot be read', tone: ready ? 'ok' : 'high', line: ready ? which : null });
+  }
+  return rows;
+}
+
+export interface HealthPlan extends StateWords {
+  id: string;
+  name: string;
+  driver: string;
+  badge: string;
+  color: string | null;
+}
+
+/**
+ * Every plan with the room it has left. Good only when T3 said so just now. While it did not, plans
+ * that nobody has numbers for are no list to show.
+ */
+export function planRows({ plans, live }: T3Plans, nowMs = Date.now()): HealthPlan[] {
+  if (!live && plans.every((plan) => plan.quota.headroomPct === null && !plan.quota.exhausted)) return [];
+  return plans.map((plan) => {
+    const room = planRoom(plan);
+    const out = plan.quota.exhausted && room.tone === 'none';
+    return {
+      id: plan.providerInstanceId, name: plan.displayName, driver: plan.driver, badge: plan.shortBadge, color: plan.accentColor,
+      state: room.text, tone: out || room.tone === 'low' ? 'high' : room.tone === 'ok' && live ? 'ok' : 'neutral', line: roomAgain(plan, nowMs),
+    };
+  });
+}
+
+/** The rows about the computer itself: the one line about it, and what its agents check on their own. */
+export function computerRows(health: readonly HealthCheck[]): { host: HealthCheck | null; more: HealthCheck[] } {
+  const counted = (row: HealthCheck) => isActionableHealthCheck(row) || isNonOkConnectorCheck(row);
+  return {
+    host: health.find((row) => row.id === 'host:local-resources') ?? null,
+    more: health.filter((row) => row.id !== 'host:local-resources' && row.id !== 't3:profile' && !counted(row) &&
+      !/^(?:linked:|connector:(?:linear|plane|whatsapp)$)/.test(row.id)),
+  };
+}

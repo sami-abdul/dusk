@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import type { DecisionSelection } from '@dusk/shared';
-import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
+import { BRAND, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -35,6 +35,13 @@ export class ApiError extends Error {
     this.uncertainConfirmation = uncertainConfirmation;
     this.retryable = retryable;
   }
+}
+
+/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+export function failureText(err: unknown): string {
+  const message = err instanceof Error && !(err instanceof TypeError) ? err.message : '';
+  if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
+  return message || `${BRAND.name} did not answer.`;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

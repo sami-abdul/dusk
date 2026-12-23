@@ -1396,9 +1396,9 @@ function seedEverythingElse(store, nowMs) {
     {
       id: 'host:local-resources',
       category: 'host',
-      name: 'Host: synthetic',
+      name: 'Studio',
       state: 'ok',
-      summary: 'RAM 8/64 GiB · Load 0.40',
+      summary: '8 of 64 GB of memory in use. Running for 6 days.',
       detail: null,
       repairHint: null,
       lastCheckedAt: nowIso,

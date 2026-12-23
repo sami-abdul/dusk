@@ -8,7 +8,7 @@ Health is green when things are broken. With no T3 connected, with a machine off
 - Health names every machine with its state: connected, connecting, offline since when, to be paired again, or turned off. T3 missing, stopped on this computer or on another profile, and a machine to be paired again, count as things that need a look. Another machine that is only offline does not.
 - Every connected tool shows what came in from it, or that it could not be read.
 - Each plan that T3 has shows its real state in the words of the tidying cards: how much is left, out of room and until when, signed out, or not known.
-- Facts about this computer are in plain words, in a closed part at the end.
+- The computer Dusk runs on gets one line in plain words at the end. What its agents check on their own is in a closed part above it.
 - The strip at the top of the other pages names the fault in the same words and opens Health. It is not shown on Health.
 - The copy of the activity list goes. The sidebar opens the full one.
 
@@ -24,4 +24,4 @@ Health is green when things are broken. With no T3 connected, with a machine off
 - `packages/shared/src/contracts/environments.ts`, `types.ts`, `schemas.ts`, `sorting.ts`: how T3 stands, and what counts
 - `server/src/t3-host/machine-health.ts` (new), a few lines in `server/src/t3-host/routes.ts` and `server/src/sync.ts`, the words of the host row in `server/src/collectors/health.ts`, a row for unreadable WhatsApp chats in `server/src/whatsapp/intake.ts`
 - `GET /api/plans` (new), from `server/src/services/maintenance-plans.ts`
-- `web/src/components/HealthView.tsx`, new `web/src/components/health/` and `web/src/lib/health-words.ts`, the strip in `web/src/App.tsx`, `web/src/components/T3CoverageBanner.tsx`
+- `web/src/components/HealthView.tsx`, new `web/src/components/health/` with the page's words, its reads and the strip, a few lines in `web/src/App.tsx`, `web/src/components/T3CoverageBanner.tsx`

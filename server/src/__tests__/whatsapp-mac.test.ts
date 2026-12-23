@@ -509,6 +509,34 @@ describe('WhatsApp intake', () => {
     expect(mac.collect(NOW)).toEqual({ items: [], ok: false });
     expect(store.listComms().filter((item) => item.conversationKey?.startsWith('whatsapp-mac:'))).toHaveLength(3);
   });
+
+  it('has a row for Health only while the chosen chats cannot be read, in words without a column name', () => {
+    buildFixture();
+    const mac = intake();
+    mac.connect();
+    expect(mac.health()).toEqual([]);
+    mac.setSelection({ allChats: true, chatIds: [] });
+    mac.collect(NOW);
+    expect(mac.health()).toEqual([]);
+
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${paths.dbPath}${suffix}`, { force: true });
+    buildFixture({ dropColumns: [{ table: 'ZWACHATSESSION', column: 'ZSESSIONTYPE' }] });
+    mac.collect(NOW + 60_000);
+    const [row, ...more] = mac.health();
+    expect(more).toEqual([]);
+    expect(row).toMatchObject({
+      id: 'connector:whatsapp', category: 'connector', state: 'broken',
+      lastCheckedAt: new Date(NOW + 60_000).toISOString(), lastSuccessAt: new Date(NOW).toISOString(),
+    });
+    expect(row.summary).not.toMatch(/ZWACHAT|Missing/);
+
+    // Without a chosen chat there is nothing that could be read, so nothing is wrong either.
+    mac.setSelection({ allChats: false, chatIds: [] });
+    expect(mac.health()).toEqual([]);
+    mac.setSelection({ allChats: true, chatIds: [] });
+    mac.disconnect();
+    expect(mac.health()).toEqual([]);
+  });
 });
 
 describe('WhatsApp routes', () => {

@@ -3469,6 +3469,9 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     // A sync reads none of B's history, and says why in Health.
     const synced = await second.sync.syncNow(false);
     expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: t3ProfileMismatch(a.id) });
+    // Health and its badge name the other profile once: not a second time as a row or as a silent machine.
+    expect(synced.t3).toMatchObject({ otherProfile: true, machines: [{ id: a.id, status: 'degraded', thisDevice: true }] });
+    expect(synced.counts.healthIssues).toBe(1);
     expect(existsSync(runs)).toBe(false);
     expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
   }, 20_000);
@@ -3674,6 +3677,90 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     expect(app.store.db.prepare('SELECT environment_id AS id, status FROM environment_asks').all()).toEqual([{ id: host.id, status: 'open' }]);
     expect(asksOn(app.sync.buildSnapshot())).toHaveLength(1);
   }, 15_000);
+});
+
+describe('How T3 stands, for Health', () => {
+  const later = (ms: number) => {
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
+  };
+
+  it('is connecting until the first check is done, and only then missing, without a new sync', async () => {
+    // T3's address is known, but what listens there holds its answer.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const silent = createServer(async (_req, res) => { await held; res.writeHead(503).end(); });
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    cleanup.push(() => new Promise<void>((resolve) => { release(); silent.close(() => resolve()); }));
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: (silent.address() as AddressInfo).port }));
+    const { sync } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    const before = sync.buildSnapshot();
+    expect(before.t3).toEqual({ state: 'connecting', otherProfile: false, machines: [] });
+    expect(before.counts.healthIssues).toBe(0);
+    const told: string[] = [];
+    cleanup.push(sync.subscribe(() => { told.push(sync.buildSnapshot().t3!.state); }));
+    release();
+    await vi.waitFor(() => expect(told.at(-1)).toBe('missing'), { timeout: 5000 });
+    expect(sync.buildSnapshot().counts.healthIssues).toBe(1);
+  });
+
+  it('is missing on a computer without T3', async () => {
+    const { app, sync } = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: {
+      t3EnvironmentId: 'local', t3DataDir: temporary(), t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+    } });
+    cleanup.push(async () => { await app.close(); });
+    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toEqual({ state: 'missing', otherProfile: false, machines: [] }));
+  });
+
+  it('names a machine with its state, and calls this computer\'s T3 a fault once it was gone for a minute', async () => {
+    const f = await fixture();
+    await f.pair();
+    const t3 = () => f.sync.buildSnapshot().t3!;
+    const issues = () => f.sync.buildSnapshot().counts.healthIssues;
+    const row = { id: f.host.id, name: f.host.id, kind: 'desktop', thisDevice: true };
+    expect(t3()).toEqual({
+      state: 'connected', otherProfile: false, machines: [{ ...row, status: 'online', silent: false, lastSuccessAt: null }],
+    });
+    const before = issues();
+    await f.host.close();
+    await f.call('POST', '/probe-all');
+    await vi.waitFor(() => expect(t3().machines[0].status).toBe('degraded'), { timeout: 5000 });
+    expect(t3()).toMatchObject({ state: 'connecting', machines: [{ silent: false, lastSuccessAt: expect.any(String) }] });
+    expect(issues()).toBe(before);
+    later(61_000);
+    expect(t3()).toMatchObject({ state: 'offline', machines: [{ silent: true }] });
+    expect(issues()).toBe(before + 1);
+  });
+
+  it('counts another machine that must be paired again, and not one that is turned off', async () => {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const stored = machine(host.id);
+    stored.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(stored, 'local', host.auth);
+    db.close();
+    const { app, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+    } });
+    cleanup.push(async () => { await app.close(); });
+    const issues = () => sync.buildSnapshot().counts.healthIssues;
+    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toMatchObject({
+      state: 'connected', machines: [{ thisDevice: false, status: 'online' }],
+    }));
+    const before = issues();
+    host.state.reject = true;
+    host.drop();
+    await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toMatchObject({ state: 'offline', machines: [{ status: 'sign_in' }] }));
+    expect(issues()).toBe(before + 1);
+    await app.inject({ method: 'PATCH', url: '/api/environments/' + host.id, payload: { enabled: false } });
+    expect(sync.buildSnapshot().t3).toMatchObject({ state: 'offline', machines: [{ status: 'disabled', silent: false }] });
+    expect(issues()).toBe(before);
+  });
 });
 
 describe('Setup map of T3 machines', () => {

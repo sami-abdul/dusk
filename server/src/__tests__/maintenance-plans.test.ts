@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
+import { createApp } from '../index.js';
 import { OnboardingStore } from '../onboarding/store.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
 import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
@@ -198,6 +199,65 @@ describe('the list of plans setup and Settings show', () => {
     // An answer over a minute old says nothing about now.
     now = 90_000;
     expect(await room()).toBeNull();
+  });
+});
+
+describe('the plans Health shows', () => {
+  it('lists every plan that is on in T3, in its order, with those tidying cannot run on', async () => {
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [
+        entry('cursor-main', 'cursor', 'any'), entry('claude-main', 'claudeAgent', 'small-haiku'),
+        { ...entry('codex-main', 'codex', 'gpt-mini'), unused: true }, entry('off-main', 'codex', 'gpt-mini'),
+      ] }),
+      t3Limits: async () => [
+        limits('cursor-main', null, { driver: 'cursor' }), limits('claude-main', 70), limits('codex-main', 5),
+        limits('off-main', 5, { enabled: false }),
+      ],
+      listSubscriptions: () => [], canRun: () => true,
+    });
+    const { plans, live } = await planner.plans();
+    expect(live).toBe(true);
+    expect(plans.map((plan) => [plan.providerInstanceId, plan.quota.headroomPct, plan.quota.healthy])).toEqual([
+      ['cursor-main', null, true], ['claude-main', 30, true],
+    ]);
+    // Only what the page shows: no list of models, and nothing about tidying.
+    expect(Object.keys(plans[0]).sort()).toEqual(['accentColor', 'displayName', 'driver', 'providerInstanceId', 'quota', 'shortBadge']);
+  });
+
+  it('says that a plan ran out, or is signed out, as the tidying cards do', async () => {
+    const { planner } = setup(() => [limits('claude-main', 100), limits('codex-main', 20, { auth: 'unauthenticated' })]);
+    const { plans } = await planner.plans();
+    const { candidates } = await planner.candidates();
+    expect(plans.map((plan) => plan.quota)).toMatchObject([{ exhausted: true }, { healthy: false }]);
+    for (const plan of plans) {
+      expect(plan.quota).toEqual(candidates.find((c) => c.providerInstanceId === plan.providerInstanceId)?.quota);
+    }
+  });
+
+  it('gives no plans for a T3 of another profile, and says when T3 did not answer', async () => {
+    const deps = {
+      getCatalog: async () => ({ live: false, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
+      t3Limits: async () => null, listSubscriptions: () => [], canRun: () => true,
+    };
+    expect(await new MaintenancePlanner(deps).plans()).toMatchObject({ live: false, plans: [{ providerInstanceId: 'claude-main' }] });
+    expect(await new MaintenancePlanner({ ...deps, profileProblem: () => 'another profile' }).plans()).toEqual({ plans: [], live: false });
+  });
+
+  it('are read over the server, with and without a fresh question to T3', async () => {
+    const asked = vi.spyOn(MaintenancePlanner.prototype, 'plans');
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config() });
+    try {
+      for (const [url, fresh] of [['/api/plans', false], ['/api/plans?fresh=1', true]] as const) {
+        const res = await app.inject({ method: 'GET', url });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['cache-control']).toBe('private, no-store');
+        expect(res.json()).toEqual({ plans: expect.any(Array), live: expect.any(Boolean) });
+        expect(asked).toHaveBeenLastCalledWith({ fresh });
+      }
+    } finally {
+      asked.mockRestore();
+      await app.close();
+    }
   });
 });
 

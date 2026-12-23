@@ -12,7 +12,6 @@ import { BRAND, brandPageTitle } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
-  AlertTriangle,
   History,
   Inbox,
   Keyboard,
@@ -49,7 +48,7 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
-import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
+import { ApiError, api, failureText, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
 import {
@@ -73,9 +72,9 @@ import {
 import {
   type BadgeTone,
   computeRailBadges,
-  getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
+import { HealthStrip } from '@/components/health/HealthStrip';
 import { areAllContextsHidden } from '@/lib/contexts-api';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -306,10 +305,11 @@ export function App() {
     setSettingsFocus('tidying-plan');
     setView('settings');
   }, []);
-  const openConnectors = useCallback(() => {
-    setSettingsSection('connectors');
+  const openSettingsAt = useCallback((section: SettingsSectionId) => {
+    setSettingsSection(section);
     setView('settings');
   }, []);
+  const openConnectors = useCallback(() => openSettingsAt('connectors'), [openSettingsAt]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
@@ -347,6 +347,8 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  /** When the server was last heard. Health says from when its facts are while it is not heard. */
+  const lastHeardRef = useRef(Date.now());
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -605,6 +607,7 @@ export function App() {
         .then((snap) => {
           if (active) {
             markSnapshotDelivered();
+            lastHeardRef.current = Date.now();
             setSnapshot(snap);
             notifyLiveSnapshot(snap);
             setAuthRequired(false);
@@ -639,6 +642,7 @@ export function App() {
       },
       onActivity: () => {
         receivedSse = true;
+        lastHeardRef.current = Date.now();
       },
       onSnapshotData: (rawData) => {
         try {
@@ -817,15 +821,16 @@ export function App() {
     onboardingOpen,
   ]);
 
-  const handleSync = useCallback(async () => {
+  /** Reads every source again. `quiet` is for a page that shows by itself that it is new. */
+  const handleSync = useCallback(async (quiet = false) => {
     setSyncing(true);
     try {
       const snap = await api.syncNow();
       setSnapshot(snap);
       refreshProviderCatalog(true);
-      toast.success('Synced live state');
+      if (!quiet) toast.success('Everything is up to date');
     } catch (err) {
-      toast.error('Sync failed', { description: (err as Error).message });
+      toast.error('Could not check again', { description: failureText(err) });
     } finally {
       setSyncing(false);
     }
@@ -913,10 +918,6 @@ export function App() {
     }
     document.title = brandPageTitle(railBadges.inbox.count);
   }, [authRequired, railBadges.inbox.count]);
-
-  const healthSummary = useMemo(() => getActionableHealthSummary(snapshot), [snapshot]);
-  const actionableHealthAlerts = healthSummary.criticalLabels;
-  const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
@@ -1141,36 +1142,12 @@ export function App() {
         {/* The inset workspace: one rounded card the views live in */}
         <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'py-2 pr-2' : 'px-2'}`}>
           <main className="ha-workspace" data-workspace-surface>
-            {/* Shown only for broken connectors or subscriptions that need a new sign-in */}
-            <AnimatePresence>
-              {!authRequired && actionableHealthAlerts.length > 0 && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={spring.fast}
-                  data-health-strip
-                  inert={barsCovered || undefined}
-                  className="shrink-0 overflow-hidden border-b border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)]"
-                >
-                  <div className="flex items-center justify-between gap-3 px-4 py-1.5 text-[12.5px] text-[var(--u-urgent-ink)]">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-                      <span className="truncate">
-                        {actionableHealthAlerts.length} connector or auth issue
-                        {actionableHealthAlerts.length === 1 ? '' : 's'}: {actionableHealthAlerts.join(', ')}
-                        {degradedOrUncheckedCount > 0
-                          ? ` · ${degradedOrUncheckedCount} degraded or unchecked`
-                          : ''}
-                      </span>
-                    </div>
-                    <Button type="button" size="compact" variant="tertiary" onClick={() => setView('health')}>
-                      Inspect
-                    </Button>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            <HealthStrip
+              snapshot={snapshot}
+              hidden={authRequired || view === 'health'}
+              inert={barsCovered || undefined}
+              onOpen={() => setView('health')}
+            />
 
             <div className="min-h-0 flex-1 overflow-hidden">
             {authRequired ? (
@@ -1318,12 +1295,11 @@ export function App() {
                 <Suspense fallback={<ViewSkeleton view="health" />}>
                   <HealthView
                     snapshot={snapshot}
-                    workspaceFilter={workspaceFilter}
-                    onSnapshot={setSnapshot}
-                    onOpenSettings={() => setView('settings')}
-                    onSyncNow={() => void handleSync()}
+                    lostSince={sseDisconnected ? lastHeardRef.current : null}
                     syncing={syncing}
-                    onOpenActivity={() => setActivityOpen(true)}
+                    onCheckNow={() => handleSync(true)}
+                    onOpenSettings={openSettingsAt}
+                    nowMs={clockMs}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

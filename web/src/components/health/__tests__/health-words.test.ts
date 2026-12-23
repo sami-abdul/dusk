@@ -1,0 +1,235 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BRAND, getActionableHealthSummary,
+  type ConnectorSetupResponse, type ConnectorSetupService, type HealthCheck, type MachineHealth, type SubscriptionStatus, type T3Health,
+  type T3Plan, type WhatsAppStatusResponse,
+} from '@dusk/shared';
+import {
+  agoWords, clockWords, computerRows, healthEntries, healthHeadline, machinesLine, machineWords, planRows, toolRows,
+} from '../health-words';
+
+// Times are made on the viewer's own clock, because that is the clock the page shows.
+const NOW = new Date(2026, 11, 23, 14, 30).getTime();
+const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+
+const check = (patch: Partial<HealthCheck>): HealthCheck => ({
+  id: 'connector:x', category: 'connector', name: 'X', state: 'ok', summary: 'Fine', detail: null, repairHint: null,
+  lastCheckedAt: at(1), lastSuccessAt: null, ...patch,
+});
+const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
+  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', silent: false, lastSuccessAt: null, ...patch,
+});
+const studio = (patch: Partial<MachineHealth> = {}) => machine('Studio', { thisDevice: true, ...patch });
+const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health => ({ state: 'connected', otherProfile: false, machines, ...patch });
+const subscription = (patch: Partial<SubscriptionStatus>): SubscriptionStatus => ({
+  id: 'plan', name: 'Claude', provider: 'claudeAgent', providerId: 'claudeAgent', state: 'can_serve', canServe: true, fiveHourPct: null, sevenDayPct: null,
+  fiveHourResetsAt: null, sevenDayResetsAt: null, runs24h: 0, failedRuns24h: 0, routingOrder: 1, isLastResort: false, updatedAt: at(1), ...patch,
+});
+const entriesOf = (state: { health?: HealthCheck[]; subscriptions?: SubscriptionStatus[]; t3?: T3Health }) => {
+  const summary = getActionableHealthSummary({ health: [], subscriptions: [], ...state });
+  const entries = healthEntries(summary);
+  // The number on the badge is the number of entries, whatever is wrong.
+  expect(entries).toHaveLength(summary.count);
+  return entries;
+};
+
+describe('what needs a look', () => {
+  it('names a T3 that is missing, on another profile, or silent on this computer', () => {
+    expect(entriesOf({ t3: t3([], { state: 'missing' }) })).toMatchObject([{
+      tone: 'urgent', title: 'T3 is not connected', fix: { text: 'Connect T3', to: 'connections' },
+    }]);
+    expect(entriesOf({ t3: t3([studio({ status: 'degraded', silent: true })], { state: 'offline', otherProfile: true }) })).toMatchObject([{
+      title: `${BRAND.name} was set up with another T3`, fix: null,
+    }]);
+    expect(entriesOf({ t3: t3([studio({ status: 'degraded', silent: true })], { state: 'offline' }) })).toMatchObject([{
+      title: 'T3 on Studio does not answer', line: `If T3 is closed there, open it. ${BRAND.name} connects by itself.`, fix: null,
+    }]);
+  });
+
+  it('names each machine that must be paired again, with the button to it', () => {
+    const entries = entriesOf({ t3: t3([studio(), machine('Laptop', { status: 'sign_in' }), machine('Attic', { status: 'degraded', silent: true })]) });
+    expect(entries).toMatchObject([{ title: 'Pair Laptop again', fix: { text: 'Pair it again', to: 'connections' } }]);
+  });
+
+  it('says in plain words what is wrong with a tool, never the code or the text of the error', () => {
+    const health = [
+      check({ id: 'connector:linear', name: 'Linear', state: 'broken', summary: 'Linear HTTP 401', repairHint: 'Check the key in linear.key' }),
+      check({ id: 'linked:github', name: 'GitHub account', state: 'broken', summary: 'Sign in to GitHub again in Settings.' }),
+      check({ id: 'connector:plane', name: 'Plane', state: 'broken', summary: 'connect ECONNREFUSED 127.0.0.1:9' }),
+      check({ id: 'linked:jira', name: 'Jira account', state: 'degraded', summary: 'Jira did not answer. HTTP 503' }),
+      check({ id: 'linked:gitlab', name: 'GitLab account', state: 'degraded', summary: 'Partial read of GitLab' }),
+    ];
+    const entries = entriesOf({ health });
+    expect(entries.map((entry) => [entry.tone, entry.title, entry.fix?.to ?? null])).toEqual([
+      ['urgent', 'Linear does not accept the key', 'connectors'],
+      ['urgent', 'Connect GitHub again', 'connectors'],
+      ['urgent', 'Plane has not answered for a while', null],
+      ['high', 'Jira does not answer', null],
+      ['high', 'GitLab sent only a part of your issues', null],
+    ]);
+    expect(entries.map((entry) => entry.picture)).toMatchObject([{ tool: 'linear' }, { tool: 'github' }, { tool: 'plane' }, { tool: 'jira' }, { tool: 'gitlab' }]);
+    expect(JSON.stringify(entries)).not.toMatch(/HTTP|40\d|50\d|ECONN|127\.0|\.key/);
+  });
+
+  it('names a plan, a WhatsApp and a history that cannot be read', () => {
+    const health = [
+      check({ id: 'sub-auth:claude-work', category: 'host', name: 'Claude Code', state: 'broken' }),
+      check({ id: 'connector:whatsapp', name: 'WhatsApp', state: 'broken', summary: 'macOS no longer lets Terminal read your chats.' }),
+      check({ id: 'connector:whatsapp-bridge', name: 'WhatsApp bridge', state: 'degraded', lastSuccessAt: new Date(2026, 11, 23, 9, 5).toISOString() }),
+      check({ id: 't3:history-reader', name: 'T3 history', state: 'broken' }),
+      check({ id: 'linked:collection', name: 'Connected accounts', state: 'broken' }),
+      check({ id: 'connector:notes', name: 'Notes', state: 'unknown' }),
+    ];
+    expect(entriesOf({ health }).map((entry) => entry.title)).toEqual([
+      'Sign in to claude-work again', 'Your WhatsApp chats cannot be read', "T3's history could not be read", 'Your tools could not be read',
+      'No new WhatsApp messages for a while', 'Notes was not checked yet',
+    ]);
+    const signedOut = entriesOf({ subscriptions: [subscription({ state: 'signed_out', name: 'Codex' })] });
+    expect(signedOut).toMatchObject([{ title: 'Sign in to Codex again', tone: 'urgent' }]);
+  });
+
+  it('counts neither another machine that sleeps nor a plan without room', () => {
+    expect(entriesOf({
+      t3: t3([studio(), machine('Laptop', { status: 'degraded', silent: true })]),
+      subscriptions: [subscription({ state: 'limited' })],
+    })).toEqual([]);
+  });
+});
+
+describe('the headline', () => {
+  const say = (patch: Partial<Parameters<typeof healthHeadline>[0]>) =>
+    healthHeadline({ t3: t3([studio()]), entries: 0, lost: null, syncedAt: at(0), stale: false, nowMs: NOW, ...patch });
+  const heard = new Date(2026, 11, 23, 14, 5).getTime();
+
+  it('says that everything works only with T3 connected, nothing on the list and a recent check', () => {
+    expect(say({})).toMatchObject({ kind: 'ok', title: 'Everything works', line: 'T3 on Studio is connected.' });
+    expect(say({ entries: 1 })).toBeNull();
+    const others = [
+      say({ t3: undefined }), say({ t3: t3([], { state: 'connecting' }) }), say({ t3: t3([machine('Laptop', { status: 'degraded' })], { state: 'offline' }) }),
+      say({ stale: true, syncedAt: at(7) }), say({ lost: { since: heard, long: false } }), say({ lost: { since: heard, long: true } }),
+    ];
+    expect(others.map((headline) => headline?.kind)).toEqual(['connecting', 'connecting', 'offline', 'stale', 'connecting', 'lost']);
+    expect(JSON.stringify(others)).not.toContain('Everything works');
+  });
+
+  it('says from when the page is while the server is gone, and names the server only once that lasts', () => {
+    expect(say({ lost: { since: heard, long: false } })).toMatchObject({ title: 'Reconnecting', line: 'What you see is from 14:05.' });
+    const lasting = say({ lost: { since: heard, long: true } });
+    expect(lasting).toMatchObject({ title: `${BRAND.name} does not answer` });
+    expect(lasting?.line).toMatch(/^What you see is from 14:05\. This page comes back by itself/);
+    // A short break puts no box above a list that stands, and one that lasts does.
+    expect(say({ entries: 2, lost: { since: heard, long: false } })).toBeNull();
+    expect(say({ entries: 2, lost: { since: heard, long: true } })).toMatchObject({ kind: 'lost' });
+  });
+
+  it('tells machines that are asleep from machines that were turned off', () => {
+    expect(say({ t3: t3([machine('Laptop', { status: 'degraded' })], { state: 'offline' }) })).toMatchObject({ title: 'No machine is connected' });
+    expect(say({ t3: t3([machine('Laptop', { status: 'disabled' })], { state: 'offline' }) })).toMatchObject({ title: 'Every machine is turned off' });
+  });
+
+  it('counts the machines and names the ones that are away', () => {
+    const away = (name: string) => machine(name, { status: 'degraded', silent: true });
+    expect(machinesLine(t3([studio(), machine('Laptop')]))).toBe('T3 is connected on both machines.');
+    expect(machinesLine(t3([studio(), machine('Laptop'), machine('Attic')]))).toBe('T3 is connected on all 3 machines.');
+    expect(machinesLine(t3([studio(), away('Laptop')]))).toBe('T3 is connected on 1 of 2 machines. Laptop is offline.');
+    expect(machinesLine(t3([studio(), away('Attic'), away('Laptop')]))).toBe('T3 is connected on 1 of 3 machines. Attic and Laptop are offline.');
+    // A machine that the person turned off is no machine that is missing.
+    expect(machinesLine(t3([studio(), machine('Laptop', { status: 'disabled' })]))).toBe('T3 on Studio is connected.');
+    expect(machinesLine(t3([]))).toBe(`${BRAND.name} reads T3 through its history.`);
+  });
+});
+
+describe('machines, tools and plans', () => {
+  it('says how a machine stands and since when it is away', () => {
+    const words = (item: MachineHealth, otherProfile = false) => machineWords(item, { otherProfile, nowMs: NOW });
+    const since = new Date(2026, 11, 23, 14, 5).toISOString();
+    expect(words(studio())).toMatchObject({ state: 'Connected', tone: 'ok' });
+    expect(words(machine('Laptop', { status: 'degraded', silent: true, lastSuccessAt: since }))).toMatchObject({ state: 'Offline since 14:05', tone: 'neutral' });
+    expect(words(machine('Laptop', { status: 'degraded', silent: true }))).toMatchObject({ state: 'Offline' });
+    expect(words(machine('Laptop', { status: 'degraded' }))).toMatchObject({ state: 'Connecting', tone: 'neutral' });
+    expect(words(machine('Laptop', { status: 'sign_in' }))).toMatchObject({ state: 'Pair again', tone: 'high' });
+    expect(words(studio({ status: 'sign_in' }))).toMatchObject({ state: 'Connecting' });
+    expect(words(studio({ status: 'degraded', silent: true }))).toMatchObject({ state: 'Does not answer', tone: 'high' });
+    expect(words(studio({ status: 'degraded', silent: true }), true)).toMatchObject({ state: 'Another T3 runs here' });
+    expect(words(machine('Laptop', { status: 'disabled' }))).toMatchObject({ state: 'Turned off', tone: 'neutral' });
+  });
+
+  const service = (id: string, patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
+    id, name: id === 'github' ? 'GitHub' : id, blurb: 'Issues assigned to you', sendPolicy: 'never', status: 'connected', authMode: null, accountLabel: null,
+    methods: [], apiKey: null, ghLogin: null, usedBy: [], intake: null, ...patch,
+  } as ConnectorSetupService);
+  const setup = (...services: ConnectorSetupService[]) => ({ services }) as ConnectorSetupResponse;
+
+  it('lists the tools that are connected or were, each with what came in', () => {
+    const rows = toolRows(setup(
+      service('github', { intake: { state: 'read', line: '7 issues assigned to you' } as ConnectorSetupService['intake'] }),
+      service('linear', { status: 'expired' }),
+      service('jira', { intake: { state: 'reading', line: 'Reading your issues' } as ConnectorSetupService['intake'] }),
+      service('plane', { intake: { state: 'failed', line: 'Plane did not answer' } as ConnectorSetupService['intake'] }),
+      service('gitlab', { status: 'error' }),
+      service('slack', { status: 'not_connected' as ConnectorSetupService['status'], usedBy: ['Claude Code'] }),
+    ), null);
+    expect(rows.map((row) => [row.id, row.state, row.tone])).toEqual([
+      ['github', 'Connected', 'ok'], ['linear', 'Connect again', 'high'], ['jira', 'Reading', 'neutral'],
+      ['plane', 'Does not answer', 'high'], ['gitlab', 'Does not answer', 'high'],
+    ]);
+    expect(rows[0].line).toBe('7 issues assigned to you');
+  });
+
+  it('lists WhatsApp once chats are chosen, and as good only while they can be read', () => {
+    const chats = (patch: object) => ({ state: 'ready', connected: true, selection: { allChats: false, chatIds: ['a', 'b'] }, ...patch }) as unknown as WhatsAppStatusResponse;
+    expect(toolRows(null, chats({}))).toMatchObject([{ id: 'whatsapp', state: 'Connected', tone: 'ok', line: 'The 2 chats you chose' }]);
+    expect(toolRows(null, chats({ state: 'needs_permission' }))).toMatchObject([{ state: 'Cannot be read', tone: 'high', line: null }]);
+    expect(toolRows(null, chats({ selection: { allChats: false, chatIds: [] } }))).toEqual([]);
+    expect(toolRows(null, chats({ connected: false }))).toEqual([]);
+  });
+
+  const plan = (id: string, quota: Partial<T3Plan['quota']>): T3Plan => ({
+    providerInstanceId: id, displayName: id, shortBadge: id.slice(0, 2), accentColor: null, driver: id,
+    quota: { headroomPct: null, fiveHourUsedPct: null, sevenDayUsedPct: null, exhausted: false, healthy: true, source: 't3', note: null, resetsAt: null, ...quota } as T3Plan['quota'],
+  });
+
+  it('gives a plan a tick only for room that T3 named just now', () => {
+    const resetsAt = new Date(2026, 11, 23, 18, 40).toISOString();
+    const plans = [
+      plan('claude', { headroomPct: 62 }), plan('codex', { headroomPct: 9 }), plan('grok', { headroomPct: 0, exhausted: true, healthy: false, resetsAt }),
+      plan('cursor', { note: 'T3 has no usage for it' }), plan('opencode', { healthy: false, note: 'Signed out in T3' }),
+    ];
+    const rows = planRows({ plans, live: true }, NOW);
+    expect(rows.map((row) => [row.state, row.tone])).toEqual([
+      ['62% left', 'ok'], ['9% left', 'high'], ['Out of room', 'high'], ['T3 has no usage for it', 'neutral'], ['Signed out in T3', 'neutral'],
+    ]);
+    expect(rows[2].line).toMatch(/18:40/);
+    expect(planRows({ plans, live: false }, NOW).filter((row) => row.tone === 'ok')).toEqual([]);
+    expect(planRows({ plans, live: false }, NOW)).toHaveLength(5);
+  });
+
+  it('shows no list of plans that nobody has numbers for while T3 is silent', () => {
+    const plans = [plan('claude', { note: 'Connect T3 to see room' })];
+    expect(planRows({ plans, live: false }, NOW)).toEqual([]);
+    expect(planRows({ plans, live: true }, NOW)).toHaveLength(1);
+  });
+
+  it('keeps the row of the computer apart, and what the page says elsewhere out of the closed part', () => {
+    const rows = computerRows([
+      check({ id: 'host:local-resources', category: 'host', name: 'Studio' }), check({ id: 'updater:vault', category: 'watch', name: 'Notes' }),
+      check({ id: 'linked:github' }), check({ id: 'connector:linear', state: 'broken' }), check({ id: 't3:profile', category: 't3' }),
+    ]);
+    expect(rows.host?.name).toBe('Studio');
+    expect(rows.more.map((row) => row.id)).toEqual(['updater:vault']);
+  });
+});
+
+describe('times', () => {
+  it('names the clock alone for today and the day with it for an earlier one', () => {
+    expect(clockWords(new Date(2026, 11, 23, 9, 5).toISOString(), NOW)).toBe('09:05');
+    expect(clockWords(new Date(2026, 11, 21, 9, 5).getTime(), NOW)).toMatch(/21.*09:05/);
+  });
+
+  it('counts whole minutes, hours and days', () => {
+    expect([0, 1, 2, 59, 60, 180, 47 * 60, 72 * 60].map((minutes) => agoWords(at(minutes), NOW))).toEqual([
+      'just now', '1 minute ago', '2 minutes ago', '59 minutes ago', '1 hour ago', '3 hours ago', '47 hours ago', '3 days ago',
+    ]);
+    expect(agoWords('never', NOW)).toBeNull();
+  });
+});
