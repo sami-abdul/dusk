@@ -17,7 +17,7 @@ import HtmlPreview from '@/components/rich/HtmlPreview';
 import { ImageGallery } from '@/components/rich/ImageCard';
 import { AboutSection } from '@/components/settings/AboutSection';
 import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
-import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
+import { useWhatsApp, type WhatsAppControl } from '@/components/whatsapp/useWhatsApp';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { ASK_EVERY_MS, awayNow, doubtDusk, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
 import { awayWords, OPENING, START_WITH, type Away } from '@/lib/away-words';
@@ -506,7 +506,6 @@ describe('a screen that opens while Dusk is stopped', () => {
     ['Workstreams', '/api/workstreams/tracker', () => WorkstreamsView({} as never)],
     ['the plans in Settings', '/api/automation/plans', () => TidyingPlanSection({ settings: { profile: 'a' }, saving: false, onSave() {}, onReload() {} } as never)],
     ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ workspaces: [] })],
-    ['WhatsApp', '/api/whatsapp', () => WhatsAppConnectPanel({})],
     ['the version that runs', '/api/about', () => AboutSection({})],
     ['whether setup opens', '/api/onboarding/state', () => void useOnboardingController({ enabled: true })],
     ['which tools a card can suggest', '/api/connectors', () => void useConnectorNudges(true, [])],
@@ -535,20 +534,6 @@ describe('a screen that opens while Dusk is stopped', () => {
     expect(tiles()).toEqual([[true, 0], [false, 0]]);
     await comeBack();
     expect(tiles()).toEqual([[false, 1], [false, 0]]);
-    await unmountAll();
-  });
-
-  it('reads the chats of WhatsApp again when Dusk stopped before it gave them', async () => {
-    const whatsapp = { state: 'ready', message: 'Reading the chats you chose.', connected: true, selection: { allChats: true, chatIds: [] } };
-    http.mockImplementation(async (url) => (url === '/api/whatsapp' ? Response.json(whatsapp) : nothing()));
-    const panel = await mount(() => WhatsAppConnectPanel({}));
-    await settle();
-    http.mockImplementation(async (url) =>
-      Response.json(url === '/api/whatsapp' ? whatsapp : { status: whatsapp, chats: [{ id: 'a', name: 'Dana Reyes', kind: 'person', lastMessageAt: null, archived: false }] })
-    );
-    expect(panel.markup()).not.toContain('Dana Reyes');
-    await comeBack();
-    expect(panel.markup()).toContain('Dana Reyes');
     await unmountAll();
   });
 
@@ -595,8 +580,23 @@ describe('the line on top', () => {
     expect(line(false)).not.toContain('What you see');
   });
 
+  const running = { bootId: 'first', canRestart: true, problem: null, runs: 'terminal', command: COMMAND };
+
+  it('leaves a restart in the WhatsApp panel to the panel, while that is on the page', async () => {
+    Object.assign(win, { HTMLIFrameElement: class {} });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    http.mockImplementation(async () => Response.json(running));
+    let panel!: WhatsAppControl;
+    const api = { chats: () => new Promise(() => {}) } as never;
+    await mount(() => void (panel = useWhatsApp({ api })));
+    await call(panel.restart);
+    await call(goAway, HERE, nothing);
+    expect([panel.restarting?.phase, awayNow(), line()]).toEqual(['restarting', 'stopped', '']);
+    await unmountAll();
+    expect(line()).toContain('is not running');
+  });
+
   it('leaves a restart to its own message until somebody closes that, and nothing can be sent meanwhile', async () => {
-    const running = { bootId: 'first', canRestart: true, problem: null, runs: 'terminal', command: COMMAND };
     http.mockImplementation(async () => Response.json(running));
     restartWithToast();
     await pass(500);

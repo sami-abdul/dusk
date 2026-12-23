@@ -4,7 +4,7 @@
 - [x] 1.2 One line on top of every screen with the words, the time and the command
 - [x] 1.3 Load everything again as soon as Dusk answers, and connect at once when the page is looked at again
 - [x] 1.4 The reply box says that the answer is kept, in place of its two old notices
-- [x] 1.5 Start a lost connection once, and leave a state that is still arriving on a slow phone alone
+- [x] 1.5 Start a lost connection once, and leave a state that is still arriving on a slow phone alone, unless its connection is from before Dusk was gone
 
 ## 2. Requests
 
@@ -21,7 +21,7 @@
 ## 4. Screens opened while Dusk is stopped
 
 - [x] 4.1 Load every part of the page after the Inbox, and reload for a missing part only when Dusk answers
-- [x] 4.2 Each screen reads again what it could not load, as soon as Dusk is back
+- [x] 4.2 Each screen reads again what it could not load, as soon as Dusk is back, also when its request hung over that moment
 - [x] 4.3 A part that got lost on the way is loaded again when Dusk is back, with its looks
 
 ## 5. Checks

@@ -7,6 +7,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { useAgainWhenBack } from '@/lib/away';
 import { spring } from '@/lib/springs';
+import type { Saver } from '../whatsapp/WhatsAppSetupRow';
 import { ConnectorsStep } from './ConnectorsStep';
 import { ConnectT3Step, type ConnectSignInHandler, type DirectPairRequest } from './ConnectT3Step';
 import type { MapSelection } from './environments';
@@ -25,6 +26,7 @@ import {
   takeNewer,
   tidyingAnswer,
   TIDYING_STEP,
+  TOOLS_STEP,
   withTimeZone,
   type SeenPlan,
 } from './flow-state';
@@ -491,6 +493,14 @@ export function OnboardingFlow({
     [loadScan, onSignInT3Connect]
   );
 
+  // Chats picked on the tools screen count when the person goes on, also without a press on the list's
+  // own button. When they could not be saved, the screen stays and says why.
+  const toolsSaver = useRef<Saver | null>(null);
+  const leaveTools = useCallback(async () => {
+    if (toolsSaver.current && !(await toolsSaver.current())) return;
+    next(TOOLS_STEP);
+  }, [next]);
+
   const finish = useCallback(async () => {
     if (done.current || finishing.current) return;
     if (!firstRun) {
@@ -562,6 +572,7 @@ export function OnboardingFlow({
         event.preventDefault();
         if (step === 2) void leaveConnect();
         else if (step === TIDYING_STEP) leaveTidying();
+        else if (step === TOOLS_STEP) void leaveTools();
         else if (step < ONBOARDING_STEP_COUNT) go(step + 1);
         else void finish();
       }
@@ -618,7 +629,7 @@ export function OnboardingFlow({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [go, skip, finish, leaveConnect, leaveTidying]);
+  }, [go, skip, finish, leaveConnect, leaveTidying, leaveTools]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   // After the connect screen, a first run that went on without this device says so on every screen.
@@ -675,13 +686,14 @@ export function OnboardingFlow({
         />
       );
       break;
-    case 5:
+    case TOOLS_STEP:
       screen = (
         <ConnectorsStep
           mode={mode}
           touch={touch}
-          onContinue={() => next(5)}
-          onBack={() => back(5)}
+          onContinue={() => void leaveTools()}
+          onBack={() => back(TOOLS_STEP)}
+          saver={toolsSaver}
         />
       );
       break;
@@ -740,7 +752,7 @@ export function OnboardingFlow({
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={!canOpen(flow, n) || flow.finishing}
                       // Leaving the connect screen for the import screen pairs this device first, as Scan T3 does.
-                      onClick={() => (flow.step === 2 && n === 3 ? void leaveConnect() : go(n))}
+                      onClick={() => (flow.step === 2 && n === 3 ? void leaveConnect() : flow.step === TOOLS_STEP && n === TOOLS_STEP + 1 ? void leaveTools() : go(n))}
                     >
                       <span />
                     </button>

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The page says when Dusk does not answer
-When the live connection is lost and Dusk does not answer, the page SHALL say so in one line on every screen, in setup and over open windows. The line SHALL name what is known: that Dusk is not running, that the computer it runs on does not answer, or that this device is offline. It SHALL say from when the things on the page are, and that the page carries on by itself. On the computer that runs Dusk it SHALL show the command that starts Dusk. A restart asked for on this page SHALL keep its own message, and the line SHALL show only once that message is closed. An interruption of a few seconds SHALL not show the line.
+When the live connection is lost and Dusk does not answer, the page SHALL say so in one line on every screen, in setup and over open windows. The line SHALL name what is known: that Dusk is not running, that the computer it runs on does not answer, or that this device is offline. It SHALL say from when the things on the page are, and that the page carries on by itself. On the computer that runs Dusk it SHALL show the command that starts Dusk. A restart asked for on this page SHALL keep its own message, in a notice or in the WhatsApp panel, and the line SHALL show only once that message is gone. An interruption of a few seconds SHALL not show the line.
 
 #### Scenario: Dusk is stopped while a page is open on its computer
 - **WHEN** Dusk is stopped and a page is open on the same computer
@@ -20,7 +20,7 @@ When the live connection is lost and Dusk does not answer, the page SHALL say so
 - **THEN** the page says nothing, and a reply can be sent
 
 ### Requirement: The page carries on by itself
-While Dusk does not answer, the page SHALL look for it every two seconds while it is visible, and at once when it becomes visible again or the network returns. When Dusk answers, the page SHALL load the current state and take the line away without a press. A page that comes back into view after its live connection has been silent for longer than one sign of life SHALL connect again at once. A page that is still loading the current state over a slow network SHALL NOT start that over. Text typed meanwhile SHALL be kept.
+While Dusk does not answer, the page SHALL look for it every two seconds while it is visible, and at once when it becomes visible again or the network returns. When Dusk answers, the page SHALL load the current state and take the line away without a press. A page that comes back into view after its live connection has been silent for longer than one sign of life SHALL connect again at once. A page that is still loading the current state over a slow network SHALL NOT start that over. A connection from before Dusk was gone SHALL be replaced, also when the state was still on its way over it. Text typed meanwhile SHALL be kept.
 
 #### Scenario: Dusk starts again
 - **WHEN** Dusk is started again after a stop
@@ -46,11 +46,15 @@ A request that got no answer SHALL be reported with the reason the line gives: "
 - **THEN** the notice says that nothing was sent and gives the reason of the line, and the text stays in the box
 
 ### Requirement: Every screen opens while Dusk is stopped
-A page that was open for a few seconds before Dusk stopped SHALL open every screen, window and menu of Dusk, also one that was not opened before. A screen that could not load its content SHALL load it as soon as Dusk answers, without a press. A part that got lost while the page loaded it ahead SHALL be loaded when Dusk is back. The page SHALL NOT reload to fetch a missing part while Dusk does not answer.
+A page that was open for a few seconds before Dusk stopped SHALL open every screen, window and menu of Dusk, also one that was not opened before. A screen, or a picture, table or page in a message, that could not load its content SHALL load it as soon as Dusk answers, without a press. A request that hung while Dusk came back and fails after that SHALL be made once more. A part that got lost while the page loaded it ahead SHALL be loaded when Dusk is back. The page SHALL NOT reload to fetch a missing part while Dusk does not answer.
 
 #### Scenario: A screen opened for the first time while Dusk is stopped
 - **WHEN** Dusk is stopped and a person opens Workstreams, which this page has not shown yet
 - **THEN** the screen opens and says that Dusk does not answer, and shows the work as soon as Dusk runs again
+
+#### Scenario: The first look for tools is pressed while Dusk is stopped
+- **WHEN** a person presses "Find my tools" and Dusk does not answer, and then runs again
+- **THEN** Dusk looks for the tools without a second press, because the person already said yes
 
 #### Scenario: A thread is read while Dusk stops
 - **WHEN** the messages of a thread are on the screen and Dusk stops for a minute
