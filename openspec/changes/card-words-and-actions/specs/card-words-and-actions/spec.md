@@ -7,6 +7,10 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **WHEN** an agent asks a question without a default
 - **THEN** the card offers "Answer" and "Not now", and no button to approve, take or override a default
 
+#### Scenario: The agent waits
+- **WHEN** an agent asks "Merge pull request 214?" with "Default: wait" or "Default: none"
+- **THEN** the card offers "Approve", "Answer" and "Not now", says that the agent waits for the answer, and nothing on it sends the word "wait"
+
 #### Scenario: One question with a default
 - **WHEN** a card holds one question whose default can be undone
 - **THEN** one button takes the default, and it sends at once
