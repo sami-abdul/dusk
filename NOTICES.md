@@ -70,7 +70,7 @@ Buttons, tabs, menus, tables and the message list, and how they move.
 
 - Licence: MIT License. Copyright (c) 2026 Micka Touillaud
 - Source: <https://github.com/mickadesign/fluid-functionalism>
-- Files: `web/src/components/ui/{badge,banner,button,chat-message,code-block,confirmation,dropdown,dropdown-search,dropdown-sub,file-thumbnail,input-message,menu-item,message-scroller,table,tabs,tooltip}.tsx`, `web/src/components/fluid-hover-highlight.tsx`, `web/src/hooks/{use-fluid-hover.ts,use-merge-split.tsx}`, `web/src/lib/{elevated,fluid-provider,icon-context,key-cap,shape-context,size-context,surface-context}.tsx`, `web/src/lib/{font-weight,popup,springs,surface-classes,type-scale}.ts`
+- Files: `web/src/components/ui/{badge,banner,button,chat-message,code-block,confirmation,dropdown,dropdown-search,dropdown-sub,file-thumbnail,input-message,menu-item,message-scroller,table,tabs,tooltip}.tsx`, `web/src/components/fluid-hover-highlight.tsx`, `web/src/hooks/{use-fluid-hover.ts,use-merge-split.tsx}`, `web/src/lib/{elevated,fluid-provider,icon-context,key-cap,shape-context,size-context,surface-context}.tsx`, `web/src/lib/{font-weight,omit,popup,springs,surface-classes,type-scale}.ts`
 - Part of: `web/src/index.css`
 
 ### Lina

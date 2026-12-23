@@ -687,7 +687,7 @@ export function AutomationSettingsView({
         </TabsPanel>
         <TabsPanel index={3} selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)} idPrefix="settings">
           <Suspense fallback={<SettingsSkeleton />}>
-            <AboutSection />
+            <AboutSection serverStart={snapshot.serverBootId} />
           </Suspense>
         </TabsPanel>
         <TabsPanel

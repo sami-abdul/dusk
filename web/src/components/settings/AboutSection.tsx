@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import { BRAND, type AboutResponse } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
@@ -43,16 +43,27 @@ function NoticeRow({ notice }: { notice: Notice }) {
   );
 }
 
-/** "About" in Settings: which version runs, how to update it, and the work of others in it. */
-export function AboutSection() {
+/** What the server says of itself. `serverStart` names its last start, and an update brings a new one. */
+export function useAbout(serverStart?: string) {
   const [about, setAbout] = useState<AboutResponse | null>(null);
   const [failed, setFailed] = useState(false);
-  const read = useCallback(() => {
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    let isOver = false;
+    setAbout(null);
     setFailed(false);
-    apiFetch<AboutResponse>('/api/about', { signal: AbortSignal.timeout(READ_TIMEOUT_MS) })
-      .then(setAbout, () => setFailed(true));
-  }, []);
-  useEffect(read, [read]);
+    apiFetch<AboutResponse>('/api/about', { signal: AbortSignal.timeout(READ_TIMEOUT_MS) }).then(
+      (answer) => { if (!isOver) setAbout(answer); },
+      () => { if (!isOver) setFailed(true); },
+    );
+    return () => { isOver = true; };
+  }, [serverStart, tries]);
+  return { about, failed, tryAgain: () => setTries((count) => count + 1) };
+}
+
+/** "About" in Settings: which version runs, how to update it, and the work of others in it. */
+export function AboutSection({ serverStart }: { serverStart?: string }) {
+  const { about, failed, tryAgain } = useAbout(serverStart);
 
   return (
     <div className="space-y-6">
@@ -68,7 +79,7 @@ export function AboutSection() {
             </p>
           </div>
           {failed && (
-            <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} className="ml-auto" onClick={read}>
+            <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} className="ml-auto" onClick={tryAgain}>
               Try again
             </Button>
           )}
@@ -85,7 +96,7 @@ export function AboutSection() {
               one you have comes back.
             </p>
             <p className={TEXT}>
-              <InlineMarkdown text="To return to the version before the last update, add `--back` to that line." />
+              <InlineMarkdown text="To return to the version before the last update, with your inbox as it was then, add `--back` to that line." />
             </p>
           </div>
         )}
