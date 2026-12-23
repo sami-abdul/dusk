@@ -1,6 +1,6 @@
 /**
  * Dictation on a Mac, set up as the README says. This Mac speaks a sentence into a file. Chrome takes it
- * as the microphone and dictates it on the page, and the server gets it once more as Safari records it.
+ * as the microphone and records it on Dusk's page, and the server gets it once more as Safari records it.
  */
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -90,7 +90,7 @@ export default async function run(report, { repo, out, home, temp }) {
   let page;
   let faults;
   const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
-  // A thread is started in a project, and Dusk has the projects from T3.
+  // The microphone belongs to the reply field of a card, so a thread in T3 has to ask something.
   const connected = 'Chrome with that sentence as its microphone, and T3 for Mac connected in setup';
   await report.point(connected, async () => {
     let version;
@@ -106,30 +106,53 @@ export default async function run(report, { repo, out, home, temp }) {
     return `T3 ${version}`;
   }, { needs: [installed, spoken] });
 
-  await report.point('Dictate it on the page that starts a thread', async () => {
-    await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1500);
-    await page.keyboard.press('Meta+k');
-    await page.getByText('Start a new thread').first().click({ timeout: 10_000 });
-    const field = page.locator('#nw-message');
-    await field.waitFor({ timeout: 10_000 }).catch(() => {});
-    await shot('new-thread');
+  await report.point('The sentence as Chrome records it', async () => {
     const lines = [];
     // The first one loads the model.
     for (const time of ['first', 'second']) {
-      await field.fill('', { timeout: 5000 });
-      await page.getByRole('button', { name: 'Dictate' }).click({ timeout: 10_000 });
-      await page.waitForTimeout(6000);
-      await shot(`${time}-recording`);
-      await page.getByRole('button', { name: 'Stop recording' }).click({ timeout: 10_000 });
-      const from = Date.now();
-      await page.waitForFunction(() => document.querySelector('#nw-message').value || /failed|No speech/i.test(document.body.innerText), null, { timeout: 200_000 }).catch(() => {});
-      await shot(`${time}-text`);
-      const text = await field.inputValue();
-      check(text, `Nothing came after ${((Date.now() - from) / 1000).toFixed(0)} s. The page met: ${faults.join(', ') || 'no fault'}`);
-      lines.push(`the ${time} time: ${heard(text, from)}`);
+      const recorded = await page.evaluate(async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+        const pieces = [];
+        recorder.ondataavailable = (event) => pieces.push(event.data);
+        const ended = new Promise((resolve) => {
+          recorder.onstop = resolve;
+        });
+        recorder.start();
+        await new Promise((resolve) => setTimeout(resolve, 6000));
+        recorder.stop();
+        await ended;
+        stream.getTracks().forEach((track) => track.stop());
+        const form = new FormData();
+        form.append('file', new Blob(pieces, { type: recorder.mimeType }), 'voice.webm');
+        const from = Date.now();
+        const response = await fetch('/api/voice/transcribe', { method: 'POST', body: form });
+        return { status: response.status, answer: await response.json(), from };
+      });
+      check(recorded.status === 200, `It answered ${recorded.status}: ${JSON.stringify(recorded.answer)}`);
+      lines.push(`the ${time} time: ${heard(recorded.answer.text, recorded.from)}`);
     }
     return lines.join('\n');
+  }, { needs: [ready, connected] });
+
+  await report.point('Dictate an answer on a card', async () => {
+    await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-card-id]').first().click({ timeout: 15_000 });
+    const microphone = page.locator('[data-voice-button]').first();
+    await microphone.or(page.getByLabel(/^Reply to /)).first().waitFor({ timeout: 15_000 });
+    await shot('card');
+    check((await microphone.count()) > 0, 'Its reply field has no microphone.');
+    const field = page.locator('[data-prompt-composer] textarea').first();
+    await microphone.click({ timeout: 10_000 });
+    await page.waitForTimeout(6000);
+    await shot('recording');
+    await microphone.click({ timeout: 10_000 });
+    const from = Date.now();
+    await page.waitForFunction((one) => one.value || /not captured/i.test(document.body.innerText), await field.elementHandle(), { timeout: 60_000 }).catch(() => {});
+    await shot('words');
+    const text = await field.inputValue();
+    check(text, `Nothing came after ${((Date.now() - from) / 1000).toFixed(0)} s. The page met: ${faults.join(', ') || 'no fault'}`);
+    return heard(text, from);
   }, { needs: [ready, connected] });
 
   await report.point('The same sentence as Safari records it', async () => {
