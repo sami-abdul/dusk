@@ -198,7 +198,7 @@ The root scripts build `packages/shared` first. After editing it, run `pnpm buil
 
 ### Tests on GitHub
 
-Each push runs `pnpm typecheck`, `pnpm build`, every test and `pnpm test:ui` on GitHub's machines and answers in about three minutes, as the commit status `dusk/tests`. The run's page lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts as failed, and so does `pnpm test:ui`. A fork's pull request starts nothing.
+Each push runs `pnpm typecheck`, `pnpm build`, `pnpm start`, every test and `pnpm test:ui` on GitHub's machines and answers in about three minutes, as the commit status `dusk/tests`. The run's page lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts as failed, and so does `pnpm test:ui`. A fork's pull request starts nothing.
 
 A run with a failing test still ends as successful, because GitHub mails the owner about every failed run and work in progress fails often. For a normal failed run, set `gh variable set FAILED_TESTS_FAIL_THE_RUN --body true`.
 

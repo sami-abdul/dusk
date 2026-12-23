@@ -12,6 +12,7 @@
 - [x] 2.1 The answer can be read by a script: status, failing tests by name, tests that needed a second try
 - [x] 2.2 This pull request merged on it, and refused with a test that fails
 - [x] 2.3 `dusk/commands` can be asked for on a branch, so a change to the install or update commands never lands untried
+- [x] 2.4 Each push starts the built app too, as `pnpm start` does it, so a start that breaks never lands
 
 ## 3. The versions the README names
 

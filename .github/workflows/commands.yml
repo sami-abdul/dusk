@@ -12,11 +12,12 @@ on:
   workflow_dispatch:
   push:
     branches: ['**']
-    # What the commands run and read. server/src/index.ts and db.ts belong to it too, but they change
-    # almost every day, and tests.yml starts the program with them.
+    # What the commands are made of, and what they read. The rest of the program is left out, because
+    # tests.yml builds and starts it for each push.
     paths:
       - .gitattributes
       - .github/workflows/commands.yml
+      - .gitignore
       - '**/package.json'
       - packages/shared/src/brand.ts
       - pnpm-lock.yaml
