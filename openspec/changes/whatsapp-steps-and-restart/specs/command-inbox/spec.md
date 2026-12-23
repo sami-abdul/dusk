@@ -34,7 +34,7 @@ When Dusk is told to stop, it SHALL close in order and end, also while the syste
 
 ### Requirement: The Mac service script touches only its own job
 
-`scripts/keep-running.sh` SHALL read which plist launchd loaded its label from before it stops a job, and SHALL refuse when that is not the plist it wrote. When launchd will not stop the job, it SHALL report a failure and keep the plist. After stopping its job it SHALL wait until launchd has let the label go, and when launchd is not ready to load the job it SHALL try again for up to 30 seconds before it reports what launchd said.
+`scripts/keep-running.sh` SHALL read which plist launchd loaded its label from before it stops a job, and SHALL refuse when that is not the plist it wrote. When launchd will not stop the job, it SHALL report a failure and keep the plist. After stopping its job it SHALL wait until launchd has let the label go, and when launchd is not ready to load the job it SHALL try again for up to 30 seconds before it reports what launchd said. On macOS and Linux, `install` SHALL NOT say that Dusk runs as the service while this copy still runs in a terminal, and SHALL say how to stop that one.
 
 #### Scenario: Another job holds the label
 
@@ -55,3 +55,8 @@ When Dusk is told to stop, it SHALL close in order and end, also while the syste
 
 - **WHEN** every try for 30 seconds fails
 - **THEN** the script exits with an error, repeats what launchd said, and says to run install again
+
+#### Scenario: Install while Dusk runs in a terminal
+
+- **WHEN** install runs while this copy runs from `pnpm start` in a terminal
+- **THEN** the script says that the service starts Dusk at login, and to press Ctrl+C in that terminal so the service takes over now
