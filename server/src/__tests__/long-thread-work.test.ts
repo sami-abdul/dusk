@@ -113,8 +113,9 @@ describe('A long thread does not hold up the page', () => {
     const messages = [
       choice('ask-1', 0, 'Choose alpha or beta for deployment.'),
       choice('ask-2', 60, 'Choose gamma or delta for monitoring.'),
+      // 1,200 characters each. Dusk treats a message as long from 256, and more only takes more time.
       ...Array.from({ length: 500 }, (_, i) =>
-        message(`m-${i}`, 'user', 3600 + i, `Turn ${i}: ` + `We will hold off on step ${i} for alpha beta gamma delta. `.repeat(95))
+        message(`m-${i}`, 'user', 3600 + i, `Turn ${i}: ` + `We will hold off on step ${i} for alpha beta gamma delta. `.repeat(20))
       ),
     ];
     // A slow computer: each look at the clock finds the 8 ms gone that one stretch of work may take.

@@ -8,7 +8,10 @@
 
 - [x] 2.1 Answer history reads inside the test process in every server test that is not about the process
 - [ ] 2.2 Split the tests that hold many promises, and give each a name that says what a person gets
+  - First `qa-polish-final` and `multi-ask-answer-isolation`: several asks and one answer, one ask and one answer, starting a thread. A block reads the inbox once in steps, as "Reading 20 busy threads" does, and has one short test per row.
+  - Then `automation-and-qa-pr11`, whose tests named after review rounds hold the most, `slice4-catalog-and-native-input`, `t3-backend-pr11` and `pr12-r1-t3-and-decisions`, and then the rest of [slow-tests.md](slow-tests.md).
 - [ ] 2.3 Replace each sleep with the event it stood for, or with a clock the test moves
+  - `t3-host` and `stale-sends` are almost two thirds of the server tests' time now, and most of that is waiting. `SyncEngine` needs a way to say that everything it started has ended, and `t3-host` a second update to wait for instead of 100 to 300 ms.
 - [x] 2.4 Turn the stopwatch checks on long threads and busy syncs into a count of work, and put each old fault back to see it fail
 - [ ] 2.5 Do the same for the checks left in the list: 5,000 conversations in `packages/shared`, the wait `workstreams.test.ts` stops, and three in `t3-host.test.ts`
 - [x] 2.6 Run every test with other clocks and time zones, and give each one that fails a clock of its own

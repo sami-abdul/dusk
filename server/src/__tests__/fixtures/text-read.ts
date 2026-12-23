@@ -36,6 +36,9 @@ export function textRead<T>(work: () => T): { result: T; characters: number } {
 export async function textReadInTurns<T>(
   work: () => Promise<T>
 ): Promise<{ result: T; characters: number; mostAtOnce: number }> {
+  // First, because it throws outside a test. A test that runs out of time leaves its work running, and
+  // the count ends with the test all the same.
+  onTestFinished(() => end());
   const count = countPatterns();
   let before = 0;
   let mostAtOnce = 0;
@@ -49,8 +52,6 @@ export async function textReadInTurns<T>(
     counting = false;
     count.stop();
   };
-  // A test that runs out of time leaves its work running. The count ends with the test all the same.
-  onTestFinished(end);
   setImmediate(turn);
   try {
     const result = await work();
