@@ -30,6 +30,8 @@ export interface ConnectorSetupDeps {
   probeTransport: HealthProbeTransport;
   /** Whether Dusk's own `linear.env` or `plane.env` holds a key. Never the key itself. */
   settingsFileHasKey?: (serviceId: 'linear' | 'plane') => boolean;
+  /** Whether Dusk can read with that key as it is. Plane also needs an address and a workspace. */
+  settingsFileUsable?: (serviceId: 'linear' | 'plane') => boolean;
   ghSignIn?: () => Promise<GhSignIn>;
   readAgentFiles?: () => AgentMcpFile[];
   /** What came in from a connected tool, or `refused` when it turned down the key Dusk reads with. */
@@ -122,7 +124,9 @@ export class ConnectorSetup {
       const others = ids.filter((id) => !id || !(tools as readonly string[]).includes(id)).length;
       sources.push({ source: 'agent_app', label: file.agent, ...agentWords(file, tools.map(toolName), others) });
     }
-    this.last = { checkedAt: new Date(this.now()).toISOString(), sources, ghLogin: gh.login, usedBy };
+    // No answer is not a sign-out, so the login the scan before found is still offered.
+    const ghLogin = gh.login ?? (gh.unknown ? (this.last?.ghLogin ?? null) : null);
+    this.last = { checkedAt: new Date(this.now()).toISOString(), sources, ghLogin, usedBy };
   }
 
   /** What `gh` says about its sign-in. An answer that cannot be read is not a sign-out. */
@@ -138,11 +142,15 @@ export class ConnectorSetup {
     }
   }
 
+  private settingsFileReady(id: SettingsFileService) {
+    return this.settingsFileHasKey(id) && (this.deps.settingsFileUsable?.(id) ?? true);
+  }
+
   /** The ways a tool can be connected on this computer now, best first. */
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
     if (id === 'github' && this.last?.ghLogin) methods.push('gh_cli');
-    if (isSettingsFileService(id) && this.settingsFileHasKey(id)) methods.push('settings_file');
+    if (isSettingsFileService(id) && this.settingsFileReady(id)) methods.push('settings_file');
     if (apiKeyService(id)) methods.push('api_key');
     if (this.deps.oauthManager.isOAuthConfigured(id)) methods.push('oauth');
     return methods;
@@ -168,6 +176,10 @@ export class ConnectorSetup {
     else if (!meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
     // A local demo stand-in is not an account.
     if (authMode === 'local_demo') [status, authMode, accountLabel] = ['disconnected', null, null];
+    // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
+    if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
+      [status, authMode, accountLabel] = ['disconnected', null, null];
+    }
     // The key in linear.env or plane.env wins over any other way in, so while Dusk reads with it,
     // it is the connection, also when nobody pressed Connect.
     if (isSettingsFileService(id) && this.fileKeyInUse(id) && !(authMode === 'settings_file' && status === 'expired')) {
@@ -200,7 +212,7 @@ export class ConnectorSetup {
 
   /** Whether Dusk reads this tracker with the key in its own settings file now. */
   private fileKeyInUse(id: SettingsFileService): boolean {
-    return this.settingsFileHasKey(id) && !this.deps.connectorStore.isFileKeyIgnored(id);
+    return this.settingsFileReady(id) && !this.deps.connectorStore.isFileKeyIgnored(id);
   }
 
   /**
@@ -260,6 +272,9 @@ export class ConnectorSetup {
       if (!isSettingsFileService(id) || !this.settingsFileHasKey(id)) {
         throw new ConnectorSetupError(409, `There is no ${entry.name} key in ${id}.env.`);
       }
+      if (!this.settingsFileReady(id)) {
+        throw new ConnectorSetupError(409, `The key in ${id}.env needs an address and a workspace in ${BRAND.name}'s settings. Or connect with a key here.`);
+      }
       this.saveTokenless(id, 'settings_file', `${id}.env`);
       return this.service(id);
     }
@@ -288,7 +303,6 @@ export class ConnectorSetup {
     assertSameAccount();
     const nowIso = new Date(this.now()).toISOString();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
-    this.holdFileKey(id);
     this.deps.tokenStore.setToken({
       connectorId: id,
       accessToken: key,
@@ -318,6 +332,8 @@ export class ConnectorSetup {
       metadata: {},
       updatedAt: nowIso,
     });
+    // Only once the key is stored: if that fails, the settings file is still read.
+    this.holdFileKey(id);
     this.deps.connectorStore.recordHealthEvent({
       connectorId: id,
       eventType: 'reauthenticated',

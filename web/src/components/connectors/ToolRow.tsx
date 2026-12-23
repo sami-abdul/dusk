@@ -101,6 +101,8 @@ export function ServiceRow({
   const opensPanel = words.main?.press.kind === 'open';
   const waiting = row.signInUrl !== null && !connected;
   const working = row.busy && !panelOpen;
+  // An answer that says it is disconnected can come before the Disconnect pressed here is done.
+  const workingText = row.asking ? 'Disconnecting…' : words.main?.press.kind === 'sign_in' ? 'Opening…' : 'Connecting…';
   const action = connected ? (
     !asking && (
       <button ref={openerRef} type="button" className="onb-link" data-onb-disconnect={id} aria-label={`Disconnect ${name}`} aria-disabled={row.busy || undefined} onClick={() => !row.busy && tools.ask(id)}>
@@ -123,7 +125,7 @@ export function ServiceRow({
           aria-disabled={row.busy || undefined}
           onClick={press}
         >
-          {opensPanel && row.open ? 'Close' : !working ? words.main.text : words.main.press.kind === 'sign_in' ? 'Opening…' : 'Connecting…'}
+          {opensPanel && row.open ? 'Close' : !working ? words.main.text : workingText}
         </button>
         {words.other && (
           <button
@@ -177,7 +179,7 @@ export function ServiceRow({
           {panelOpen && (
             <ConnectPanel
               id={panelId}
-              // One press on the row covers the ready ways in, so the panel holds the others.
+              // The ways in that no button of the row covers.
               service={{ ...service, methods: panelMethods(service) }}
               values={row.values}
               onValues={(next) => tools.type(id, next)}

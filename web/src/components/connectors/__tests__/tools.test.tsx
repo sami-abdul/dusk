@@ -116,7 +116,7 @@ describe('the words of a tool in each state', () => {
     expect(expired({ authMode: 'api_key' })).toMatchObject({ line: 'Linear no longer accepts this key', main: { press: { kind: 'open' } }, other: null });
     expect(expired({ authMode: 'oauth_pkce', methods: ['api_key', 'oauth'] })).toMatchObject({ line: 'Your Linear sign-in ran out', main: { press: { kind: 'sign_in' } }, other: 'Use a key' });
     expect(expired({ authMode: 'settings_file', methods: ['settings_file', 'api_key'] })).toMatchObject({
-      line: 'Linear did not accept the key in linear.env', main: { press: { kind: 'connect', method: 'settings_file' } }, other: 'Use another key',
+      line: 'Dusk could not read Linear with the key in linear.env', main: { press: { kind: 'connect', method: 'settings_file' } }, other: 'Use another key',
     });
     expect(expired({ authMode: 'settings_file' })).toMatchObject({ line: 'There is no key in linear.env any more', main: { press: { kind: 'open' } }, other: null });
     // A tool this install cannot connect again says so, and offers no button that does nothing.
@@ -254,6 +254,28 @@ describe('connecting from a row', () => {
     expect(await list.html('github')).toContain('data-status="connected"');
   });
 
+  it('asks again when a tool changed while the answer after a scan was out', async () => {
+    const scan = held<ConnectorSetupResponse>();
+    const old = held<ConnectorSetupResponse>();
+    let asked = 0;
+    const isOn = connectedGitHub({ state: 'read', line: 'Nothing waits on you now' });
+    const getSetup = vi.fn(() => ((asked += 1) === 2 ? old.promise : Promise.resolve(setupOf([asked === 1 ? foundGitHub() : isOn, service()]))));
+    const list = await open({
+      getSetup, runMachineCheck: () => scan.promise,
+      connect: vi.fn(async (id: string) => ({ ok: true as const, service: id === 'github' ? isOn : service({ status: 'connected', authMode: 'api_key' }) })),
+    });
+    const scanning = list.tools().scan();
+    await call(list.tools().connect, service(), { method: 'api_key', values: { apiKey: 'k' } });
+    scan.give(setupOf([foundGitHub(), service()]));
+    await settle();
+    await list.press('github', 'data-onb-connect');
+    old.give(setupOf([foundGitHub(), service()]));
+    await act(async () => scanning);
+    await settle();
+    expect(asked).toBe(3);
+    expect(await list.html('github')).toContain('data-status="connected"');
+  });
+
   it('shows why one press failed under the row, and stops offering what is gone', async () => {
     let gone = false;
     const list = await open({
@@ -284,6 +306,12 @@ describe('connecting from a row', () => {
     expect(await list.html('linear')).toContain('As dana@northwind.example');
     // The key leaves the page once it is stored.
     expect(list.tools().row('linear').values).toEqual({});
+  });
+
+  it('offers a sign-in on the computer when a pasted key stopped working', async () => {
+    const list = await open({ getSetup: vi.fn(async () => setupOf([foundGitHub({ status: 'expired', authMode: 'api_key' })])) });
+    await list.press('github', 'data-onb-connect');
+    expect((byType((await list.row('github')).view(), ConnectPanel).service as ConnectorSetupService).methods).toEqual(['gh_cli', 'api_key']);
   });
 
   it('closes the panel on Escape, and leaves the key to the page when nothing is open', async () => {
@@ -345,6 +373,25 @@ describe('disconnecting from a row', () => {
     expect(revoke).toHaveBeenCalledWith('github');
     expect(list.ids()).toEqual(['linear', 'github']);
     expect(await list.html('github')).toContain('Use this sign-in');
+  });
+
+  it('never says that it connects while it disconnects', async () => {
+    const revoked = held<void>();
+    let answers = 0;
+    const on = connectedGitHub();
+    // The list is asked for while the Disconnect is out, and says already that it is done. The next answer never comes.
+    const getSetup = vi.fn(() => ((answers += 1) > 2 ? new Promise<never>(() => {}) : Promise.resolve(setupOf([answers === 1 ? on : foundGitHub()]))));
+    const list = await open({ getSetup, revoke: vi.fn(() => revoked.promise) });
+    await list.press('github', 'data-onb-disconnect');
+    await list.press('github', 'data-onb-disconnect-now');
+    await later(1500);
+    expect(await list.html('github')).toContain('Disconnecting…');
+    expect(await list.html('github')).not.toContain('Connecting…');
+    await act(async () => revoked.give());
+    await settle();
+    const html = await list.html('github');
+    expect(html).toContain('Use this sign-in');
+    expect(html).not.toContain('onnecting…');
   });
 
   it('keeps the row connected when it could not be disconnected, with the reason', async () => {

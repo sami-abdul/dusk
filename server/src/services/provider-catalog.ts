@@ -35,7 +35,13 @@ export interface ProviderCatalogEntry {
 
 export interface ProviderHome {
   driver: string;
+  /** Where the folder really is, with every link followed. Its files are read from here. */
   homePath: string;
+  /**
+   * The folder word for word as T3's settings name it, or null when they name none. A program is started
+   * with this or with no folder at all, as T3 starts it: on a Mac, Claude Code finds its sign-in by it.
+   */
+  namedHome: string | null;
   /** null means T3 manages the executable. Do not invoke a different account by default. */
   binaryPath: string | null;
 }
@@ -609,8 +615,10 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   if (instance.enabled !== undefined && instance.enabled !== true) return null;
   const driver = instance.driver as string;
   const options = record(instance.config);
-  const shadow = driver === 'codex' ? options.shadowHomePath : undefined;
-  let home = shadow || options.homePath || instance.homePath;
+  const typed = (value: unknown) => (typeof value === 'string' ? value.trim() : value);
+  const shadow = driver === 'codex' ? typed(options.shadowHomePath) : undefined;
+  let home = shadow || typed(options.homePath) || typed(instance.homePath);
+  const named = Boolean(home);
   if (!home && driver === 'antigravity') {
     const instanceKey = createHash('sha256').update(providerInstanceId).digest('hex');
     home = path.join(directory, 'providers', driver, instanceKey);
@@ -633,7 +641,7 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   } else if (driver === 'claudeAgent' || driver === 'codex') {
     binaryPath = driver === 'codex' ? 'codex' : 'claude';
   }
-  return { driver, homePath, binaryPath };
+  return { driver, homePath, namedHome: named ? path.resolve(absolute) : null, binaryPath };
 }
 
 const KNOWN_EFFORT_KEYS = new Set(['effort', 'reasoningEffort', 'thought_level']);

@@ -1554,7 +1554,7 @@ export class SyncEngine {
         byWorkspace.set(t.workspace, list);
       }
       const trackerCards = [...byWorkspace].map(([ws, list]) => {
-        const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
+        const { trackerItemIds, ...content } = trackerTriageContent(list);
         return {
           ...content,
           fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
@@ -2530,7 +2530,8 @@ export class SyncEngine {
     this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;
     this.store.setMeta('last_synced_at', nowIso);
-    this.toolReads?.passStored(mergedHealth, linearPartial ? ['linear'] : []);
+    // Without the rows kept from an earlier pass: an account this pass could not read has no result.
+    this.toolReads?.passStored(freshHealth, linearPartial ? ['linear'] : []);
     const snapshot = this.emitSnapshot();
     if (changedThreadIds.length > 0 || dbChanged) {
       this.emitTimelineUpdated({

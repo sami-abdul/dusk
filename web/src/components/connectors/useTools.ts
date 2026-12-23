@@ -146,17 +146,28 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     }
   }, [api, take]);
 
+  /** An answer that is not older than a change made here while it was asked for. */
+  const latest = useCallback(
+    async (ask: () => Promise<ConnectorSetupResponse>) => {
+      let at = changes.current;
+      let next = await ask();
+      while (at !== changes.current) {
+        at = changes.current;
+        next = await api.getSetup();
+      }
+      return next;
+    },
+    [api]
+  );
+
   const look = useCallback(
     async (again: boolean) => {
       if (scanRunning.current) return;
       scanRunning.current = true;
       setScanning(true);
       setScanError(null);
-      const at = changes.current;
       try {
-        let next = await api.runMachineCheck();
-        // A tool connected while the scan ran is newer than this answer.
-        if (at !== changes.current) next = await api.getSetup();
+        const next = await latest(api.runMachineCheck);
         if (!alive.current) return;
         take(next);
         setPlaces((prev) => (again || !prev || !listInUse() ? placesOf(next) : prev));
@@ -167,14 +178,14 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         if (alive.current) setScanning(false);
       }
     },
-    [api, take]
+    [api, latest, take]
   );
 
   const start = useCallback(async () => {
     setLoadError(null);
     let first: ConnectorSetupResponse;
     try {
-      first = await api.getSetup();
+      first = await latest(api.getSetup);
     } catch (err) {
       if (alive.current) setLoadError(`Could not load your tools. ${words(err)}`);
       return;
@@ -187,7 +198,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     await look(false);
     clearTimeout(wait);
     show();
-  }, [api, look, take]);
+  }, [api, latest, look, take]);
 
   useEffect(() => {
     alive.current = true;
@@ -214,7 +225,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
 
   const shown = services ?? [];
   const soon = shown.some((s) => s.intake?.state === 'reading') || Object.keys(signIns).length > 0;
-  const pace = soon ? 'soon' : shown.some((s) => s.intake?.state === 'failed') ? 'later' : null;
+  // The list says that Dusk does not answer until an answer comes, so it goes on asking.
+  const pace = !setup ? null : soon ? 'soon' : loadError || shown.some((s) => s.intake?.state === 'failed') ? 'later' : null;
   useEffect(() => {
     if (!pace) return;
     const began = Date.now();
@@ -308,7 +320,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         await api.revoke(service.id);
         if (!alive.current) return;
         change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
-        await refresh();
+        // Not waited for: the row is done, and a busy row that is not connected says "Connecting…".
+        void refresh();
       }),
     [api, change, refresh, work]
   );

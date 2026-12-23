@@ -37,9 +37,14 @@ export function listWords(names: readonly string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-/** The ways that need more than one press: a key to paste, or the tool's own sign-in page. */
-export function panelMethods(service: Pick<ConnectorSetupService, 'methods'>): ConnectMethod[] {
-  return service.methods.filter((method) => method === 'api_key' || method === 'oauth');
+/**
+ * What the panel under a row offers: a key to paste, or the tool's own sign-in page. A sign-in on
+ * the computer is there too when no button of the row uses it, as after a pasted key stopped working.
+ */
+export function panelMethods(service: Pick<ConnectorSetupService, 'status' | 'authMode' | 'methods' | 'usedBy'>): ConnectMethod[] {
+  const { authMode, methods } = service;
+  if (toolState(service) === 'sign_in_again' && authMode !== 'gh_cli' && authMode !== 'settings_file') return methods;
+  return methods.filter((method) => method === 'api_key' || method === 'oauth');
 }
 
 /** Whether the scan saw this tool on the computer, connected or not. */
@@ -69,8 +74,9 @@ function signInAgain(service: ConnectorSetupService): Pick<ToolWords, 'line' | '
   if (authMode === 'settings_file') {
     const hasKey = methods.includes('settings_file');
     return {
-      line: hasKey ? `${name} did not accept the key in ${id}.env` : `There is no key in ${id}.env any more`,
-      note: hasKey ? 'Put a new key in that file, then connect again.' : null,
+      // Turned down by the tool, or gone from the file for a while and back in it.
+      line: hasKey ? `${BRAND.name} could not read ${name} with the key in ${id}.env` : `There is no key in ${id}.env any more`,
+      note: hasKey ? 'Connect again. If that fails, put a new key in that file first.' : null,
       main: hasKey ? again({ kind: 'connect', method: 'settings_file' }) : panel.length > 0 ? again({ kind: 'open' }) : null,
       other: hasKey && panel.length > 0 ? 'Use another key' : null,
     };

@@ -289,13 +289,13 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     return overview;
   });
 
-  // GET /api/connectors/setup — the list of tools, each in its state, and the last scan of this computer
+  // GET /api/connectors/setup: the list of tools, each in its state, and the last scan of this computer
   app.get('/api/connectors/setup', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return deps.setup.overview() satisfies ConnectorSetupResponse;
   });
 
-  // POST /api/connectors/machine-check — looks for tools on this computer. A page that lists tools
+  // POST /api/connectors/machine-check: looks for tools on this computer. A page that lists tools
   // sends the flag, so nothing else starts it.
   app.post('/api/connectors/machine-check', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
