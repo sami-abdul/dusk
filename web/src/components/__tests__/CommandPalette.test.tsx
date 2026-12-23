@@ -1,47 +1,82 @@
-import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { act, Children, isValidElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '@/components/CommandPalette';
 import type { DashboardSnapshot } from '@/lib/types';
 
 const site = { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null };
+const nothing = () => {};
 
-function palette(projects: DashboardSnapshot['projects']) {
+type Props = Record<string, unknown> & { children?: ReactNode; item?: { id: string; label: string; sublabel: string } };
+let root: Root;
+let tree: ReactNode;
+
+const inside = (node: ReactNode): Props[] =>
+  Children.toArray(node).filter(isValidElement<Props>).flatMap(({ props }) => [props, ...inside(props.children)]);
+/** The lines of the list, by the ID of each. */
+const shown = () => Object.fromEntries(inside(tree).flatMap(({ item }) => (item ? [[item.id, item]] : [])));
+const typeWords = (value: string) => act(async () => {
+  (inside(tree).find((props) => props.role === 'combobox')!.onChange as (e: object) => void)({ target: { value } });
+});
+
+async function open(projects: DashboardSnapshot['projects']) {
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
     projects, cards: [], workstreams: [], comms: [], health: [], trackers: [], recentAudit: [],
   } as unknown as DashboardSnapshot;
-  const nothing = () => {};
-  return renderToStaticMarkup(
-    <CommandPalette
-      open
-      onClose={nothing}
-      snapshot={snapshot}
-      onNavigate={nothing}
-      onSelectCard={nothing}
-      onSelectComms={nothing}
-      onSyncNow={nothing}
-      onOpenActivity={nothing}
-      onNewWorkstream={nothing}
-    />
-  );
+  function Harness() {
+    tree = CommandPalette({
+      open: true, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard: nothing, onSelectComms: nothing,
+      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing,
+    });
+    return null;
+  }
+  await act(async () => root.render(<Harness />));
 }
 
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('window', { HTMLIFrameElement: class {}, addEventListener: nothing, removeEventListener: nothing });
+  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+
 describe('the command palette', () => {
-  it('offers a new thread only where Dusk knows a project', () => {
-    expect(palette([site, { ...site, id: 'p-app' }])).toContain('data-palette-result="act_new_workstream"');
+  it('offers a new thread only where Dusk knows a project', async () => {
+    await open([site, { ...site, id: 'p-app' }]);
+    expect(shown().act_new_workstream.sublabel).toBe('In one of your 2 T3 projects');
+    await open([site]);
+    expect(shown().act_new_workstream.sublabel).toBe('In your T3 project');
+
     // As on a computer without T3's history reader, the only source of projects.
-    const none = palette([]);
-    expect(none).not.toContain('new thread');
-    expect(none).toContain('data-palette-result="act_sync"');
-    expect(none).toContain('data-palette-result="act_history"');
+    await open([]);
+    expect(Object.keys(shown())).toEqual(['act_sync', 'act_history', 'act_settings']);
+    await typeWords('new thread');
+    expect(shown()).toEqual({});
   });
 
-  it('says how many projects there are', () => {
-    expect(palette([site, { ...site, id: 'p-app' }])).toContain('In one of your 2 T3 projects');
-    expect(palette([site])).toContain('In your T3 project<');
+  it.each([
+    ['new thread', 'act_new_workstream'],
+    ['start a new', 'act_new_workstream'],
+    ['launch', 'act_new_workstream'],
+    ['Activity log', 'act_history'],
+    ['audit log', 'act_history'],
+    ['sync all', 'act_sync'],
+    ['sync now', 'act_sync'],
+    ['refresh', 'act_sync'],
+    ['cleanup settings', 'act_settings'],
+    ['issues', 'nav_workstreams'],
+  ])('finds a command by "%s"', async (words, id) => {
+    await open([site]);
+    await typeWords(words);
+    expect(Object.keys(shown())).toEqual([id]);
   });
 
-  it('describes a sync without a tool that only some computers have', () => {
-    expect(palette([])).not.toMatch(/wattson|vault|t3-history/i);
+  it('describes a sync without a tool that only some computers have', async () => {
+    await open([]);
+    expect(shown().act_sync.sublabel).toBe('Read T3, your trackers and your messages again');
   });
 });

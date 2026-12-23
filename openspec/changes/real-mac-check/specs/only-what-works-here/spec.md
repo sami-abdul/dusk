@@ -17,3 +17,10 @@ The command palette SHALL say what a sync reads in words that are true on every 
 #### Scenario: A computer with T3 and nothing else
 - **WHEN** a person opens the command palette on it
 - **THEN** the line under the sync names T3, trackers and messages, and no other tool
+
+### Requirement: A command is found by its own words
+The command palette SHALL find a command by any part of the name it shows, and by other common words for the same thing.
+
+#### Scenario: Typing what is on the screen
+- **WHEN** a person types "activity log" and the palette has the command "Open recent activity log"
+- **THEN** the palette shows that command

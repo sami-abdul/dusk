@@ -152,23 +152,26 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     const out: PaletteResult[] = [];
 
-    // Actions
-    if (!q || 'sync refresh now'.includes(q)) {
-      out.push({
-        id: 'act_sync',
-        group: 'Action',
-        label: 'Sync all connectors & threads now',
-        sublabel: 'Read T3, your trackers and your messages again',
-        icon: RefreshCw,
-        onSelect: () => {
-          onSyncNow();
-          onClose();
-        },
-      });
-    }
+    /** A command is found by the words it shows, and by a few others for the same thing. */
+    const command = (others: string, item: PaletteResult) => {
+      if (!q || `${item.label} ${others}`.toLowerCase().includes(q)) out.push(item);
+    };
 
-    if (q && 'workstreams plane linear issues reviews'.includes(q)) {
-      out.push({
+    // Actions
+    command('sync now refresh now', {
+      id: 'act_sync',
+      group: 'Action',
+      label: 'Sync all connectors & threads now',
+      sublabel: 'Read T3, your trackers and your messages again',
+      icon: RefreshCw,
+      onSelect: () => {
+        onSyncNow();
+        onClose();
+      },
+    });
+
+    if (q) {
+      command('plane linear issues reviews', {
         id: 'nav_workstreams',
         group: 'Navigation',
         label: 'Workstreams',
@@ -183,8 +186,8 @@ export function CommandPalette({
 
     // A new thread needs a project, and only T3's history reader names them. Most computers have none.
     const projects = snapshot.projects?.length ?? 0;
-    if (onNewWorkstream && projects > 0 && (!q || 'new start launch thread'.includes(q))) {
-      out.push({
+    if (onNewWorkstream && projects > 0) {
+      command('launch thread', {
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
@@ -197,8 +200,8 @@ export function CommandPalette({
       });
     }
 
-    if (onOpenActivity && (!q || 'activity history audit log'.includes(q))) {
-      out.push({
+    if (onOpenActivity) {
+      command('history audit log', {
         id: 'act_history',
         group: 'Action',
         label: 'Open recent activity log',
@@ -211,19 +214,17 @@ export function CommandPalette({
       });
     }
 
-    if (!q || 'settings automation cleanup reconcile schedule'.includes(q)) {
-      out.push({
-        id: 'act_settings',
-        group: 'Navigation',
-        label: 'Automation & cleanup settings',
-        sublabel: 'Configure subscription, model, effort, schedule, and background maintenance tasks',
-        icon: Settings,
-        onSelect: () => {
-          onNavigate('settings');
-          onClose();
-        },
-      });
-    }
+    command('reconcile schedule', {
+      id: 'act_settings',
+      group: 'Navigation',
+      label: 'Automation & cleanup settings',
+      sublabel: 'Configure subscription, model, effort, schedule, and background maintenance tasks',
+      icon: Settings,
+      onSelect: () => {
+        onNavigate('settings');
+        onClose();
+      },
+    });
 
     const wsLabels = new Map(snapshot.workspaces.map((ws) => [ws.id, ws.label]));
     const trackerById = new Map(snapshot.trackers.map((t) => [t.id, t]));
