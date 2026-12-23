@@ -497,6 +497,8 @@ export function AutomationSettingsView({
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
+  // The plans are brought into view once: another tab and back mounts them again, and must not scroll.
+  const [leftPlans, setLeftPlans] = useState(false);
   const loading = !settings && !notice;
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
@@ -630,7 +632,10 @@ export function AutomationSettingsView({
 
           <Tabs
             selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)}
-            onSelect={(index) => setActiveSection(SETTINGS_SECTIONS[index] ?? 'general')}
+            onSelect={(index) => {
+              setLeftPlans(true);
+              setActiveSection(SETTINGS_SECTIONS[index] ?? 'general');
+            }}
             size="compact"
             idPrefix="settings"
             aria-label="Settings sections"
@@ -762,7 +767,7 @@ export function AutomationSettingsView({
                 settings={settings}
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
-                focus={focusTidyingPlan}
+                focus={focusTidyingPlan && !leftPlans}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />

@@ -89,7 +89,6 @@ export function PlanCards({
         const blocked = !plan.quota.healthy && !checked;
         const mine = checked && pick ? pick : cardPick(plan, plans.inUse);
         const model = plan.models.find((m) => m.id === mine.model);
-        const canChange = checked && (plan.models.length > 1 || (model?.efforts.length ?? 0) > 1);
         const room = planRoom(plan);
         const again = roomAgain(plan);
         const waiting = checked ? waitingText(plan, plans.candidates) : null;
@@ -97,6 +96,9 @@ export function PlanCards({
         const now = plans.inUse && samePlan(fitPick(plan, plans.inUse), plans.inUse) ? plans.inUse : null;
         // "Default" is no level to pick, but the way back to a plan in use that was saved without one.
         const noLevel = mine.effort === null || (now?.model === mine.model && now.effort === null);
+        // A single level is a choice too beside "Default".
+        const levels = model?.efforts.length ? model.efforts.length + (noLevel ? 1 : 0) : 0;
+        const canChange = checked && (plan.models.length > 1 || levels > 1);
         const changeModel = (id: string) => {
           const next = plan.models.find((m) => m.id === id);
           if (!next) return;
@@ -186,7 +188,7 @@ export function PlanCards({
                     </select>
                   </label>
                 )}
-                {(model?.efforts.length ?? 0) > 1 && (
+                {levels > 1 && (
                   <label>
                     Effort
                     <select data-plan-effort-select value={mine.effort ?? ''} disabled={disabled} onChange={(e) => onPick({ ...mine, effort: e.target.value || null })}>

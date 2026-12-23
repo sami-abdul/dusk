@@ -587,6 +587,21 @@ describe('the plan the Settings page saves', () => {
     expect(section()).toMatchObject({ saved: 'Plan saved', saving: false, settings: { provider: 'codex-main', model: 'gpt-mini' } });
   });
 
+  it('brings the plans into view once, not again after another tab', async () => {
+    http.mockImplementation(async () => Response.json({ settings: initial }));
+    function Capture() {
+      view = AutomationSettingsView({ snapshot, onSnapshot, focusTidyingPlan: true });
+      return null;
+    }
+    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+    await act(async () => root!.render(<Capture />));
+    expect(control('focus', true)).toBeTruthy();
+    const open = (index: number) => act(async () => (control('aria-label', 'Settings sections')!.onSelect as (index: number) => void)(index));
+    await open(2);
+    await open(0);
+    expect(control('focus', false)).toBeTruthy();
+  });
+
   it('reads the settings again, and asks for the list of providers again, when the two name different T3 profiles', async () => {
     const refresh = vi.fn();
     http.mockImplementation(async () => Response.json({ settings: { ...initial, profile: 'A' } }));

@@ -145,7 +145,13 @@ export function TidyingPlanSection({
   // While tidying is paused the server gives the reason here and in place of the cards. Once is enough.
   const why = offer?.kind === 'unread' ? offer.why : null;
   const ran = why ? settings.providerNote?.replace(why, '').trim() : settings.providerNote;
-  const notes = [ran ?? (offer && missingText(offer, inUse)), ...(list?.notes ?? [])].filter((note): note is string => Boolean(note));
+  // The server's note may already say that the plan or its model is gone, or why nothing could be read.
+  // Any other note leaves the missing plan to be said here.
+  const told = Boolean(ran) && (offer?.kind === 'unread' || ran!.includes('no longer'));
+  // A list read before the plan in use was picked says nothing about it while a newer one is on its way.
+  const older = reading && plans !== null && !samePlan(inUse, plans.inUse);
+  const missing = offer && !told && !older ? missingText(offer, inUse) : null;
+  const notes = [ran, missing, ...(list?.notes ?? [])].filter((note): note is string => Boolean(note));
 
   const checkAgain = () => {
     void read(true);

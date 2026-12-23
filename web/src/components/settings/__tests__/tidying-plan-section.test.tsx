@@ -187,6 +187,18 @@ describe('the tidying plan in Settings', () => {
     expect(notes(screen)).toEqual([note]);
   });
 
+  it('still says that no card shows the plan when the note is about something else', async () => {
+    const full = 'Codex is out of room, so tidying used Claude this time. It goes back once the saved plan can serve.';
+    const effort = await open(listOf(), { ...onCodex, effort: 'ultrathink', providerNote: full });
+    expect(notes(effort.screen)).toEqual([full, 'The effort you picked on Codex is not in this list. Pick the plan here again.']);
+    const none = 'No T3 subscription can tidy right now, so only the fixed rules run.';
+    const gone = await open(listOf(), { provider: 'old-plan', model: 'model-mini', providerNote: none });
+    expect(notes(gone.screen)).toEqual([none, 'The plan you picked before is no longer in T3. Pick another one here.']);
+    // With the plan on a card, or a list that could not be read, the note stands alone.
+    expect(notes((await open(listOf(), { ...onCodex, providerNote: full })).screen)).toEqual([full]);
+    expect(notes((await open(null, { ...onCodex, providerNote: full })).screen)).toEqual([full]);
+  });
+
   it('says once why tidying is paused', async () => {
     const why = 'T3 on this computer cannot be identified, so this device is offline.';
     const { screen } = await open(listOf({ candidates: [], notes: [why] }), { providerNote: `Tidying is paused. ${why}` });
@@ -241,8 +253,14 @@ describe('the tidying plan in Settings', () => {
   it('reads the list again for a plan another window picked that it lacks, in place of calling it gone', async () => {
     const { screen, set } = await open(listOf(), onCodex);
     const added = planWith({}, { providerInstanceId: 'added', displayName: 'Added' });
-    http.mockResolvedValue(answer(listOf({ candidates: [codex, claude, added] })));
+    let arrive = (_: unknown) => {};
+    http.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
     await set({ provider: 'added', model: added.recommendedModel, effort: added.recommendedEffort });
+    // Not called gone while the newer list is on its way.
+    expect(notes(screen)).toEqual([]);
+    http.mockResolvedValue(answer(listOf({ candidates: [codex, claude, added] })));
+    await act(async () => arrive(answer(listOf({ candidates: [codex, claude, added] }))));
+    await settle();
     expect(http.mock.calls).toEqual([['/api/automation/plans'], ['/api/automation/plans']]);
     expect(cards(screen).pick?.providerInstanceId).toBe('added');
     expect(notes(screen)).toEqual([]);
