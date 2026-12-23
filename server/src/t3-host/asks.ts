@@ -512,7 +512,8 @@ export class EnvironmentAskStore {
    */
   reportOfAnotherRun(environmentId: string, nativeThreadId: string, report: string, except: string, runId: string | null): boolean {
     const rows = this.db.prepare(
-      `SELECT content_json FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'failed'
+      `SELECT content_json FROM environment_asks WHERE environment_id = ? AND native_thread_id = ?
+         AND (kind = 'failed' OR json_extract(content_json, '$.cardKind') = 'failed_run')
          AND id != ? AND (ask_id = ? OR json_extract(content_json, '$.untiedReport') = ?)`
     ).all(environmentId, nativeThreadId, except, report, report) as { content_json: string }[];
     return rows.some((row) => {

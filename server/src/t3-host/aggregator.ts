@@ -247,26 +247,25 @@ function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'req
     activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut };
 }
 
-/** The run that wrote a message, as far as T3 says. */
-const runOfMark = (state: Thread, mark: MessageMark): RunRef => {
+/** The run that wrote a message: the one it names, or else the last one that had started by then. */
+function runOfMark(state: Thread, mark: MessageMark): RunRef {
   if (mark.runId) return resolveRun({ id: mark.runId, startedAt: null }, runList(state));
   const latest = latestRun(state);
-  return onRun(mark, latest) ? latest : { id: null, startedAt: null };
-};
+  if (onRun(mark, latest)) return latest;
+  return runList(state).filter((run) => time(run.startedAt) <= mark.at)
+    .reduce<RunRef>((last, { id, startedAt = null }) => (time(startedAt) >= time(last.startedAt) ? { id, startedAt } : last), { id: null, startedAt: null });
+}
 
 /**
  * Whether a report that says FAILED is left to its run. An agent can write one on a run that T3 says ended
- * well, and then it asks like any other closing block. While its run goes on, T3 may still call it failed.
- * Once T3 does, the report is that failure's, and it is over with it when a later run ends well.
+ * well, and then it asks like any other closing block. Until T3 says how its run ended, it may still call it
+ * failed. Once T3 does, the report is that failure's, and it is over with it when a later run ends well.
  */
 function leftToRun(state: Thread, report: MessageMark): boolean {
-  const { row } = state;
-  const latest = latestRun(state);
+  const { row, runStates } = state;
   if (row.status === 'failed') return true;
-  if (onRun(report, latest)) return active.has(row.status);
-  const status = state.runStates.get(report.runId ?? '') ?? '';
-  // T3's list can still name the run before the one that goes on.
-  return status === 'failed' || (active.has(status) && time(runOfMark(state, report).startedAt) > time(latest.startedAt));
+  const status = onRun(report, latestRun(state)) ? row.status : runStates.get(runOfMark(state, report).id ?? '');
+  return status === 'failed' || active.has(status ?? '');
 }
 
 /** The asks a thread waits on now, from what T3 has sent. */
@@ -526,9 +525,10 @@ export class EnvironmentAggregator {
         // before the run started is never its own, whatever run it was stored with. A run known by its
         // ID alone holds only a report stored with that ID: nothing shows when it started, so a report
         // stored with a start alone, or with no run, leaves that run its placeholder.
-        // So does a question the failed run ended with, which says both and closes by its own rules below.
+        // So does a question the failed run ended with, which says both, and a report from when T3 said that
+        // the run had ended well. Both close by their own rules below.
         const own = stored.findLast((s) => {
-          if (isPlaceholder(s) || (s.kind !== 'failed' && !s.content.runFailed)) return false;
+          if (isPlaceholder(s) || (!tellsOfFailure(s) && !s.content.runFailed)) return false;
           const reported = failedRunOf(s);
           if (latest.id && !latest.startedAt) return reported.id === latest.id;
           return (!latest.id || !reported.id || reported.id === latest.id) && time(s.askAt) >= time(latest.startedAt);
@@ -594,7 +594,9 @@ export class EnvironmentAggregator {
         // report, waits on nobody either, whatever time the thread list gave it.
         else if (ask.kind === 'failed' && answer) this.asks.resolve(ask.id, 'answered_in_t3', answer);
         else {
-          const closed = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs);
+          // T3 can try a run again that ended well with a report. Once it calls that run failed, the report goes with it.
+          const kind = tellsOfFailure(ask) && state.runStates.get(ask.content.runId ?? '') === 'failed' ? 'failed' : ask.kind;
+          const closed = closureOf({ ...ask, kind }, state.evidence, stillFailed, runs);
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.

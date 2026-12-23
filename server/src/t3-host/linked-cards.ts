@@ -328,7 +328,8 @@ export class LinkedCards {
     const environment: LinkedSource = {
       environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
       threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request',
-      ...(content.runId ? { runId: content.runId } : {}),
+      // A run that T3 calls failed alerts once, whatever is known of it first. One that it says ended well does not count.
+      ...(content.runId && (ask.kind === 'failed' || content.runFailed) ? { runId: content.runId } : {}),
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
