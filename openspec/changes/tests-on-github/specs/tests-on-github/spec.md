@@ -32,15 +32,19 @@ While the repository is public, each push to a branch SHALL run the type check, 
 - **THEN** the older run is cancelled and publishes no pass
 
 ### Requirement: A Change To The Commands Is Tried Before It Lands
-While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes them, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes them SHALL land only when they passed.
+While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes them, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes them SHALL land only after they have passed exactly as they land.
 
-#### Scenario: Main is merged into the branch
-- **WHEN** a branch changes a command and gets a merge with main that brings nothing new for the commands
-- **THEN** GitHub starts no run by itself, a request starts one, and its answer is on the merge commit
+#### Scenario: Main changed the commands too
+- **WHEN** a pull request changes a command, and a merge with main brings another change to them
+- **THEN** a run is asked for if GitHub starts none by itself, and its answer is on the merge commit
 
-#### Scenario: A change somewhere else
-- **WHEN** a push changes nothing the commands are made of
-- **THEN** there is no `dusk/commands` status, and nobody waits for one
+#### Scenario: Main brings nothing for the commands
+- **WHEN** a pull request changes a command and passed, and a merge with main changes none of them
+- **THEN** that pass counts, and nobody waits for another one
+
+#### Scenario: A pull request about something else
+- **WHEN** a pull request changes nothing the commands are made of
+- **THEN** nobody waits for a `dusk/commands` status
 
 ### Requirement: No Mail While Work Is Under Way
 A run SHALL end as successful when a test, the type check or the build fails, so GitHub sends the owner no mail about a failed run, until the repository variable `FAILED_TESTS_FAIL_THE_RUN` is `true`.
