@@ -85,6 +85,9 @@ export function isTier1PushWorthy(
   return { shouldSend: true, reason: 'tier1_alert' };
 }
 
+/** The key of a card's own alert in the push log. A card whose ask changed is a new alert. */
+export const pushKey = (card: Pick<InboxCard, 'fingerprint' | 'askCreatedAt'>) => `${card.fingerprint}:${card.askCreatedAt}`;
+
 /**
  * One key per T3 ask, whichever path brought it: this device's card store or a paired machine's
  * stream. An ask alerts once, even when this device is paired with itself.
@@ -143,7 +146,7 @@ export class PushService {
     if (!this.keys) return false;
     if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
     const alias = askPushAlias(card, this.config.t3EnvironmentId);
-    const keys = [`${card.fingerprint}:${card.askCreatedAt}`, ...(alias ? [alias] : [])];
+    const keys = [pushKey(card), ...(alias ? [alias] : [])];
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
     return this.store.listPushSubscriptions().length > 0;
   }
@@ -153,7 +156,7 @@ export class PushService {
     const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
     if (!verdict.shouldSend) return false;
 
-    const dedupeKey = `${card.fingerprint}:${card.askCreatedAt}`;
+    const dedupeKey = pushKey(card);
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. The keys are claimed before the first await, so only one of them sends.
     const alias = askPushAlias(card, this.config.t3EnvironmentId);

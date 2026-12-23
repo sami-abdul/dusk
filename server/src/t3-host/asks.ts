@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { parseClosingBlock } from '../collectors/t3.js';
+import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message } from './types.js';
 
@@ -8,6 +9,7 @@ import type { Message } from './types.js';
  * a hidden context. An ask closes only on evidence that it was dealt with: a person wrote in the
  * thread after it, a later closing block replaced it, T3 finished the request, the run recovered, or
  * the thread left T3's list. An agent's progress message is not evidence, so it never closes one.
+ * Leaving the list says nothing of the ask itself, so such an ask opens again with its thread.
  */
 
 export type AskKind = 'closing' | 'request' | 'failed';
@@ -87,6 +89,11 @@ type Row = Record<string, unknown>;
 const REOPENABLE = new Set(['superseded_in_t3']);
 /** Closures that say a person dealt with a failed run, in T3 or through a reply from this inbox. */
 const ANSWERED = ['answered_in_t3', 'answered_in_dusk'];
+/**
+ * How an ask closes when its thread is missing from T3's list: archived, settled or deleted. An earlier
+ * version took T3's repository details for a list with no threads, and closed every ask this way.
+ */
+export const LEFT_LIST = 'archived_or_deleted';
 
 function readClosure(value: unknown): Closure | null {
   if (typeof value !== 'string') return null;
@@ -117,6 +124,9 @@ function rowToAsk(row: Row): StoredAsk {
     createdAt: String(row.created_at), updatedAt: String(row.updated_at),
   };
 }
+
+/** Whether nothing shows that an ask was dealt with: it is open, or closed only with its thread. */
+export const stands = (ask: Pick<StoredAsk, 'status' | 'resolutionNote'>) => ask.status === 'open' || ask.resolutionNote === LEFT_LIST;
 
 /** A failed-run ask's own placeholder for a run, as opposed to the agent's FAILED report on it. */
 export const isPlaceholder = (ask: Pick<StoredAsk, 'askId'>) => ask.askId.startsWith('failed:');
@@ -182,12 +192,20 @@ export class EnvironmentAskStore {
       .all(...args) as Row[]).map(rowToAsk);
   }
 
+  /** A thread's asks that nothing shows were dealt with, oldest first: open, or closed only with their thread. */
+  standing(environmentId: string, nativeThreadId: string): StoredAsk[] {
+    return (this.db.prepare(`SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ?
+      AND (status = 'open' OR resolution_note = ?) ORDER BY ask_at, id`)
+      .all(environmentId, nativeThreadId, LEFT_LIST) as Row[]).map(rowToAsk);
+  }
+
   /**
    * Records an ask the first time it is seen, and keeps an open one's text current. A resolved ask
-   * stays resolved: a new message or request is a new ask with its own ID. With `reopen`, given only
-   * for a full read from T3 that shows the ask still open, an ask closed by inference opens again, and
-   * so does one whose only answer was a person's message in `listedFirst`: messages of the ask's own
-   * moment that the read lists before it.
+   * stays resolved: a new message or request is a new ask with its own ID. One that closed only with
+   * its thread opens again, since T3 shows that the thread is back and waits on it. With `reopen`,
+   * given only for a full read from T3 that shows the ask still open, an ask closed by inference opens
+   * again, and so does one whose only answer was a person's message in `listedFirst`: messages of the
+   * ask's own moment that the read lists before it.
    */
   record(ask: AskInput, reopen = false, listedFirst: ReadonlySet<string> = new Set()):
     'created' | 'updated' | 'unchanged' | 'resolved' | 'reopened' {
@@ -202,7 +220,7 @@ export class EnvironmentAskStore {
       return 'created';
     }
     if (existing.status === 'done') {
-      if (!reopen || !reopenable(existing, listedFirst)) return 'resolved';
+      if (!stands(existing) && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
       this.db.prepare(
         `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, closure_json = NULL,
            content_json = ?, updated_at = ? WHERE id = ? AND status = 'done'`
@@ -215,13 +233,21 @@ export class EnvironmentAskStore {
     return 'updated';
   }
 
-  /** Closes an open ask, keeping how it closed. */
+  /** Closes an ask that stands, keeping how it closed. One that closed with its thread takes the new reason. */
   resolve(id: string, note: string, closure: Closure | null = null): boolean {
     const now = new Date().toISOString();
     return Number(this.db.prepare(
       `UPDATE environment_asks SET status = 'done', resolved_at = ?, resolution_note = ?, closure_json = ?, updated_at = ?
-         WHERE id = ? AND status = 'open'`
-    ).run(now, note, writeClosure(closure), now, id).changes) > 0;
+         WHERE id = ? AND (status = 'open' OR resolution_note = ?)`
+    ).run(now, note, writeClosure(closure), now, id, LEFT_LIST).changes) > 0;
+  }
+
+  /** Opens again an ask that closed only with its thread. */
+  restore(id: string): boolean {
+    return Number(this.db.prepare(
+      `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, closure_json = NULL, updated_at = ?
+         WHERE id = ? AND status = 'done' AND resolution_note = ?`
+    ).run(new Date().toISOString(), id, LEFT_LIST).changes) > 0;
   }
 
   /**
@@ -317,9 +343,17 @@ export class EnvironmentAskStore {
    * word, so it is the later one in T3's order.
    */
   newestReport(environmentId: string, nativeThreadId: string): StoredAsk | null {
+    return this.newest(environmentId, nativeThreadId, "kind = 'failed' AND ask_id NOT LIKE 'failed:%'");
+  }
+
+  /** The newest closing block filed on a thread, open or closed. It replaced every one before it. */
+  newestClosing(environmentId: string, nativeThreadId: string): StoredAsk | null {
+    return this.newest(environmentId, nativeThreadId, "kind = 'closing'");
+  }
+
+  private newest(environmentId: string, nativeThreadId: string, kind: string): StoredAsk | null {
     const rows = this.db.prepare(
-      `SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'failed'
-         AND ask_id NOT LIKE 'failed:%' ORDER BY rowid`
+      `SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND ${kind} ORDER BY rowid`
     ).all(environmentId, nativeThreadId) as Row[];
     return rows.map(rowToAsk).reduce<StoredAsk | null>((newest, ask) => (
       !newest || time(ask.askAt) >= time(newest.askAt) ? ask : newest), null);
@@ -373,6 +407,23 @@ export class EnvironmentAskStore {
       return Boolean(other && runId && other !== runId);
     });
   }
+}
+
+/**
+ * Until when an ask is an old one, in milliseconds: when the version before this rule last synced,
+ * noted once. That version lost asks whose threads T3 still listed, and never showed others. So an ask
+ * from before then raises no alert when it opens again or is first seen. A new inbox has no old asks,
+ * so this runs before `EnvironmentAskStore` adds its table.
+ */
+export function oldAsksUntil(store: Pick<Store, 'db' | 'getMeta' | 'setMeta'>): number {
+  const key = 'machine_asks_quiet_before';
+  let until = store.getMeta(key);
+  if (until === null) {
+    const held = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_asks'").get();
+    until = held ? store.getMeta('last_synced_at') ?? new Date().toISOString() : '';
+    store.setMeta(key, until);
+  }
+  return time(until);
 }
 
 // ---- Evidence ----

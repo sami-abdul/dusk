@@ -10,11 +10,12 @@ import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
-import { EnvironmentAskStore } from './asks.js';
+import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
@@ -81,8 +82,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
+  const oldUntil = oldAsksUntil(deps.store);
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks);
+  aggregate.oldUntil = oldUntil;
   const login = new ConnectLogin();
   const sending = new Set<string>();
   const closing = new AbortController();
@@ -92,6 +95,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentPushCards = () => aggregate.pushable();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  // Only this copy's own key: the same ask filed by this device's reader alerts by its own rules.
+  aggregate.onQuiet = (card) => deps.store.markPushSent(pushKey(card), card.id);
   aggregate.onShown = (id) => publish(id);
 
   let flush: NodeJS.Timeout | undefined;

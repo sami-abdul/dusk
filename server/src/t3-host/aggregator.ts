@@ -6,7 +6,7 @@ import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource } from '@dusk/shared/types';
 import {
   anchorOf, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf, noteHuman,
-  noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, time,
+  noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, sameFailure, sameMomentBefore, stands, time, LEFT_LIST,
   type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -99,8 +99,11 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   const touched = (ids: string[]) => ({ ids, fresh: false });
   if (event.type === 'catalog') { host.providers = event.providers; return touched([]); }
   if (event.type === 'snapshot') {
-    host.threads = new Map(event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))]));
-    return touched([...host.threads.keys()]);
+    // A thread listed in a row that could not be read stays as it was.
+    const unread = new Set(event.unread);
+    const kept = [...host.threads].filter(([id]) => unread.has(id));
+    host.threads = new Map([...kept, ...event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))] as const)]);
+    return touched(event.threads.map((row) => row.id));
   }
   if (event.type === 'thread.removed') { host.threads.delete(event.threadId); return touched([event.threadId]); }
   if (event.type === 'thread.updated') {
@@ -282,6 +285,10 @@ export class EnvironmentAggregator {
   private removed = new Map<string, string>();
   /** Called once for each ask the first time it is seen. */
   onOpened?: (card: InboxCard) => void;
+  /** Until when an ask is an old one, which `oldAsksUntil` reads: it never alerts when it is first seen or opens again. */
+  oldUntil = -Infinity;
+  /** Called with the card of each old ask that is first seen or opens again. */
+  onQuiet?: (card: InboxCard) => void;
 
   constructor(private readonly config: RuntimeConfig, private readonly asks: EnvironmentAskStore) {}
 
@@ -300,12 +307,10 @@ export class EnvironmentAggregator {
     const host = this.hosts.get(id);
     if (!host) return;
     if (event.type === 'thread.removed') this.rememberRemoved(id, host.threads.get(event.threadId));
-    if (event.type === 'snapshot') {
-      const listed = new Set(event.threads.map((t) => t.id));
-      for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
-    }
+    const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
+    if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     const { ids, fresh, window } = reduce(host, event);
-    this.settle(host, ids, event.type === 'snapshot', fresh, window ?? null);
+    this.settle(host, ids, listed, fresh, window ?? null);
   }
 
   private rememberRemoved(environmentId: string, state?: Thread) {
@@ -320,20 +325,22 @@ export class EnvironmentAggregator {
 
   /**
    * Records the asks each changed thread waits on, and closes stored ones that T3 shows were dealt
-   * with. `listed` marks a full thread list: a stored ask whose thread is missing from it left T3.
-   * `fresh` marks a full read from T3 that is newer than everything known about the thread; only
-   * such a read may open again an ask that an older inference closed. `window` is a full read's
-   * messages in T3's own order, every one it sent, fresh or not.
+   * with. `listed` names every thread of a full thread list: a stored ask whose thread is missing from
+   * it left T3. Such an ask is weighed again like an open one once its thread is back. `fresh` marks a
+   * full read from T3 that is newer than everything known about the thread; only such a read may open
+   * again an ask that an older inference closed, or one that it shows nothing about. `window` is a
+   * full read's messages in T3's own order, every one it sent, fresh or not.
    */
-  private settle(host: Host, ids: readonly string[], listed: boolean, fresh = false, window: readonly MessageMark[] | null = null) {
+  private settle(host: Host, ids: readonly string[], listed: ReadonlySet<string> | null, fresh = false,
+    window: readonly MessageMark[] | null = null) {
     const environmentId = host.adapter.host.id;
     for (const threadId of new Set(ids)) {
       const state = host.threads.get(threadId);
-      const stored = this.asks.open(environmentId, threadId);
       if (!state) {
-        for (const ask of stored) this.asks.resolve(ask.id, 'archived_or_deleted');
+        for (const ask of this.asks.open(environmentId, threadId)) this.asks.resolve(ask.id, LEFT_LIST);
         continue;
       }
+      const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
       // T3's order in a full read decides between messages of one moment: the people's messages it
@@ -377,11 +384,11 @@ export class EnvironmentAggregator {
           // Such a report sent on its own is not kept either: held after the newest one, it would pass
           // for the thread's latest word at the next read that lists neither, and take the newest one's place.
           if (!window) state.evidence.marks = state.evidence.marks.filter((m) => m.id !== ask.askId);
-          return newest.status === 'open' ? [newest] : [];
+          return stands(newest) ? [newest] : [];
         }
         // A thread list without message bodies names a failed run by the run alone. The agent's own
-        // report on that run, already stored and open, stays the run's card, so the bodyless list
-        // after a restart neither closes it nor files the run a second time. When the list or the
+        // report on that run, already stored and not dealt with, stays the run's card, so the bodyless
+        // list after a restart neither closes it nor files the run a second time. When the list or the
         // report names no run, the report is on the latest run if written since that run started,
         // as `onRun` decides; without a start time nothing shows a newer failure. A report written
         // before the run started is never its own, whatever run it was stored with. A run known by its
@@ -436,10 +443,13 @@ export class EnvironmentAggregator {
         const recorded = this.asks.record(ask, reopen, first(ask.askId));
         const saved = this.asks.get(ask.id);
         if (!saved || saved.status !== 'open') continue;
+        const old = (recorded === 'created' || recorded === 'reopened') && this.quietIfOld(host, saved, state);
         // An ask that waits for the reader shows and alerts when its wait ends, after a restart too.
         const left = this.wait(saved);
         if (left) this.watch(saved, left);
-        else if (left === 0 && recorded === 'created' && !snoozed(state)) this.onOpened?.(askCard(this.config, host.adapter, this.worded(saved), state));
+        else if (left === 0 && recorded === 'created' && !old && !snoozed(state)) {
+          this.onOpened?.(askCard(this.config, host.adapter, this.worded(saved), state));
+        }
       }
       const current = new Set(live.map((ask) => ask.id));
       const failing = live.filter((ask) => ask.kind === 'failed');
@@ -461,14 +471,27 @@ export class EnvironmentAggregator {
         else {
           const closed = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs);
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
+          // A closing block that closed with its thread, and a full read shows nothing that dealt with
+          // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.
+          else if (fresh && ask.kind === 'closing' && ask.status === 'done') {
+            if (this.asks.newestClosing(environmentId, threadId)?.id !== ask.id) this.asks.resolve(ask.id, 'superseded_in_t3');
+            else if (this.asks.restore(ask.id)) this.quietIfOld(host, ask, state);
+          }
         }
       }
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {
-        if (!host.threads.has(ask.nativeThreadId)) this.asks.resolve(ask.id, 'archived_or_deleted');
+        if (!listed.has(ask.nativeThreadId)) this.asks.resolve(ask.id, LEFT_LIST);
       }
     }
+  }
+
+  /** Keeps the card of an ask that was just first seen, or just opened again, from alerting when the ask is an old one. */
+  private quietIfOld(host: Host, ask: StoredAsk, state: Thread): boolean {
+    if (time(ask.askAt) > this.oldUntil) return false;
+    this.onQuiet?.(askCard(this.config, host.adapter, ask, state));
+    return true;
   }
 
   /** This device's stream asks that wait for the reader to file them, each with the timer that ends its wait. */

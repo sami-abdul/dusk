@@ -1,0 +1,22 @@
+## 1. Reproduce
+
+- [x] 1.1 Record what a real T3 sends on the thread list stream, with the details message
+- [x] 1.2 Failing tests that replay the real order: full list, details, update, details again, reconnect
+
+## 2. Keep what T3 did not take away
+
+- [x] 2.1 Only a full list replaces the thread list
+- [x] 2.2 Every other message kind handled or ignored on purpose, with a test for each
+- [x] 2.3 A row or a message that cannot be read changes nothing
+
+## 3. Bring cards back
+
+- [x] 3.1 A card closed as gone from T3's list opens again when its thread is listed and still waits
+- [x] 3.2 A card answered, replaced or recovered meanwhile closes for that reason, and one the person dealt with stays closed
+- [x] 3.3 No alert for a card that comes back, or for an ask from before the update that is seen for the first time
+- [x] 3.4 A failed read of an idle thread is tried again
+
+## 4. Check
+
+- [x] 4.1 The same steps against a real T3, on main and on this branch
+- [x] 4.2 Typecheck, tests and build
