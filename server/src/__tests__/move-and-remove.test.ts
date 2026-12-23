@@ -39,7 +39,7 @@ describe('Starting over', () => {
     expect(product.used(folder)).toEqual([1]);
 
     const emptied = await product.works(folder, 'start-over', '--yes');
-    expect(emptied).toContain(`Small has an empty inbox now. Open http://127.0.0.1:${product.port} in your browser.`);
+    expect(emptied).toContain(`Small has an empty inbox now. Open http://127.0.0.1:${product.port} in your browser, or reload its page there.`);
     expect(product.used(folder)).toEqual([1]);
     expect(await product.answers()).toBe(true);
     const [old] = copies(folder) as [string];
