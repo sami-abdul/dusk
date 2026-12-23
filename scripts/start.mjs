@@ -37,7 +37,8 @@ let stopping = false;
 let heard = { pid: 0, run: 0 };
 
 function start() {
-  server = spawn(process.execPath, [ENTRY], { stdio: 'inherit', env: { ...process.env, COMMAND_INBOX_PARENT: String(process.pid) } });
+  // Older versions of Node.js 24 would say here that their SQLite is experimental.
+  server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENTRY], { stdio: 'inherit', env: { ...process.env, COMMAND_INBOX_PARENT: String(process.pid) } });
   server.on('error', (err) => stop(`${APP} could not start: ${err.message}`));
   server.on('exit', (code, signal) => {
     server = null;
