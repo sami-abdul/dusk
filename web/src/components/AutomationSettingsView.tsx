@@ -468,8 +468,8 @@ export interface AutomationSettingsViewProps {
 
 /**
  * Unified Settings view:
- * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
- *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
+ * - Automation & Cleanup: master toggle, the tidying plan with setup's cards, schedule interval
+ *   pills, "Run all now", extensible task list, collapsible recent runs
  * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
  * - Push & Local Voice notifications and faster-whisper status
  * - Priority & Noise Rules management
