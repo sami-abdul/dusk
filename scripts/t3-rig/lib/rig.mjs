@@ -33,6 +33,24 @@ export async function docker(args, options = {}) {
   }
 }
 
+/** Removes a dead command's lock. One command does this at a time, so none removes a lock that another just took. */
+function clearLock(dir, pid) {
+  const turn = `${dir}.clear`;
+  try {
+    fs.mkdirSync(turn);
+  } catch {
+    return false;
+  }
+  try {
+    if (Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8')) === pid) fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Another command removed it first.
+  } finally {
+    fs.rmdirSync(turn);
+  }
+  return true;
+}
+
 /** Runs `task` while no other rig command on this host is in the same part. */
 async function locked(name, task) {
   fs.mkdirSync(STATE, { recursive: true });
@@ -50,7 +68,7 @@ async function locked(name, task) {
         process.kill(pid, 0);
       } catch (gone) {
         // The command that held the lock has ended without giving it back.
-        if (pid && gone.code === 'ESRCH') { fs.rmSync(dir, { recursive: true, force: true }); continue; }
+        if (pid && gone.code === 'ESRCH' && clearLock(dir, pid)) continue;
       }
       if (tries > 6000) throw new RigError(`Another rig command has held ${dir} for ten minutes.`);
       await sleep(100);
@@ -85,7 +103,8 @@ export function programs(setting = process.env.T3_RIG_PROGRAM) {
       if (!found.has(version)) found.set(version, { version, file: path.resolve(file) });
     }
   }
-  const key = (v) => v.split(/[.-]/).map((part) => (/^\d+$/.test(part) ? part.padStart(12, '0') : part)).join('.');
+  // A release comes after its own nightly versions, such as 0.1.18-nightly.20261223.
+  const key = (v) => (/^[\d.]+$/.test(v) ? `${v}.zzz` : v).split(/[.-]/).map((part) => (/^\d+$/.test(part) ? part.padStart(12, '0') : part)).join('.');
   return [...found.values()].sort((a, b) => key(b.version).localeCompare(key(a.version)));
 }
 
@@ -216,6 +235,8 @@ export class Rig {
     const version = await docker(['version', '--format', '{{.Server.Version}}']);
     if (Number.parseInt(version, 10) < 28) throw new RigError(`The rig needs Docker 28 or newer to keep its machines away from this host. This is ${version}.`);
     const wanted = Object.fromEntries(names.map((machine) => [machine, keep(program(t3[machine]))]));
+    // Before anything changes, so a wrong name or a failed build leaves the rig as it is.
+    if (dusk) await duskBuild(dusk, say);
     const image = await ensureImage(say);
     await locked('slots', async () => {
       if (fs.existsSync(this.file)) return;
@@ -242,6 +263,8 @@ export class Rig {
     for (const which of this.networks) await this.#network(which);
     for (const machine of names) this.#prepareHome(machine);
     if (dusk) await this.installDusk(dusk, say);
+    // A rig that had more machines before must not leave them running.
+    for (const machine of MACHINES.slice(count)) await docker(['rm', '-f', this.container(machine)]).catch(() => undefined);
     for (const machine of names) await this.#createMachine(machine);
     await this.#createDoor();
     await Promise.all(names.map((machine) => this.startT3(machine)));
@@ -549,18 +572,27 @@ export class Rig {
     throw new RigError(`${BRAND.name} did not show ${label(machine)} as online within ${seconds} seconds.`);
   }
 
-  /** Finishes Dusk's setup the way its page does: setup ends, this machine pairs, then the linked ones. */
+  /**
+   * Finishes Dusk's setup the way its page does: setup ends, this machine pairs by itself, then the
+   * linked ones are paired. On a busy host T3's command can take longer than Dusk waits for it, so
+   * this presses the button again, as a person does.
+   */
   async ready() {
     const { state } = await this.dusk('/api/onboarding/state');
     if (state.status !== 'completed') await this.dusk('/api/onboarding/complete', { method: 'POST', body: { expectedVersion: state.version } });
-    await this.duskOnline('laptop');
-    for (const machine of this.machines.slice(1)) {
+    for (const machine of this.machines) {
       const { environmentId } = await this.identity(machine);
-      const { environments } = await this.dusk('/api/environments');
-      if (!environments.some((one) => one.id === environmentId)) {
-        await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+      for (let tries = 0; ; tries++) {
+        try {
+          const known = (await this.dusk('/api/environments')).environments.some((one) => one.id === environmentId);
+          if (machine === 'laptop' && tries) await this.dusk('/api/environments/pair', { method: 'POST', body: { mode: 'local' } });
+          if (machine !== 'laptop' && !known) await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+          await this.duskOnline(machine, 30);
+          break;
+        } catch (error) {
+          if (tries === 5) throw error;
+        }
       }
-      await this.duskOnline(machine);
     }
   }
 
@@ -648,11 +680,12 @@ export class Rig {
     const find = async () => (await client.threads()).projects.find((one) => one.workspaceRoot === root);
     const known = await find();
     if (known) return known.id;
+    // The title goes in as an argument, so quotes and dollar signs in it stay text.
     await this.exec(machine, ['sh', '-ec', `
       mkdir -p ${root}; cd ${root}; [ -d .git ] || {
         git init -q -b main .; git config user.name Dana; git config user.email dana@example.test
-        echo "# ${title}" > README.md; git add README.md; git commit -q -m "Start ${title}"
-        git remote add origin git@github.com:example-northwind/${slug}.git; }`]);
+        echo "# $1" > README.md; git add README.md; git commit -q -m "Start $1"
+        git remote add origin git@github.com:example-northwind/${slug}.git; }`, 'sh', title]);
     await this.t3(machine, ['project', 'add', root, '--title', title]);
     for (let i = 0; i < 40; i++) {
       const added = await find();
@@ -721,7 +754,8 @@ export class Rig {
   async quiet(machine, seconds = 60) {
     const client = await this.client(machine);
     const until = Date.now() + seconds * 1000;
-    for (let still = 0; still < 4 && Date.now() < until; await sleep(500)) {
+    for (let still = 0; still < 4; await sleep(500)) {
+      if (Date.now() > until) throw new RigError(`Threads on ${label(machine)} were still running after ${seconds} seconds, so they cannot be copied yet.`);
       const { threads, projects } = await client.list();
       const old = projects.find((one) => one.title === 'Old work')?.id;
       still = threads.some((one) => one.projectId === old && one.activeRunId) ? 0 : still + 1;

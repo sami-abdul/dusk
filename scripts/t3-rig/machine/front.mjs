@@ -64,9 +64,10 @@ front.on('upgrade', (req, socket, head) => {
     socket.pipe(upstream).pipe(slowLine()).pipe(socket);
   });
   const end = () => { socket.destroy(); upstream.destroy(); };
-  upstream.on('error', end);
+  // T3 is stopped: the same 502 as for any other request.
+  upstream.on('error', () => (upstream.connecting || !upstream.bytesWritten
+    ? socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n') : end()));
   socket.on('error', end);
-  upstream.on('close', () => socket.end());
   socket.on('close', end);
 });
 front.on('clientError', (_error, socket) => socket.destroy());
@@ -78,6 +79,7 @@ if (duskPort) {
     socket.pipe(upstream).pipe(socket);
     const end = () => { socket.destroy(); upstream.destroy(); };
     socket.on('error', end).on('close', end);
-    upstream.on('error', end).on('close', end);
+    // Not on its 'close': the pipe ends the socket then, after the last bytes have left.
+    upstream.on('error', end);
   }).listen(duskPort, doorAddress);
 }

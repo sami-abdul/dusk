@@ -30,7 +30,10 @@ export function log(line) {
 /** What an agent answers when the rig wrote no script for the turn. */
 const DEFAULT = [{ wait: 400 }, { say: ended('Got it. I made that change and checked it.') }];
 
-/** Takes the next script written for this thread, else one written for a prompt with this text. */
+/**
+ * Takes the next script written for this thread, else one written for a prompt with this text. A
+ * script for one turn goes before one for every turn, and of those the newest counts.
+ */
 export function nextScript(prompt) {
   const own = path.join(DIR, 'threads', encodeURIComponent(THREAD || 'none'));
   for (const [dir, wanted] of [[own, () => true], [path.join(DIR, 'prompts'), (script) => prompt.includes(script.prompt)]]) {
@@ -40,17 +43,23 @@ export function nextScript(prompt) {
     } catch {
       continue;
     }
+    let always;
     for (const name of names) {
       const file = path.join(dir, name);
       try {
         const script = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (!wanted(script)) continue;
-        if (!script.always) fs.renameSync(file, `${file}.used`);
+        if (script.always) {
+          always = script.steps;
+          continue;
+        }
+        fs.renameSync(file, `${file}.used`);
         return script.steps;
       } catch {
         // Another agent process took it, or it is still being written.
       }
     }
+    if (always) return always;
   }
   return DEFAULT;
 }

@@ -8,6 +8,7 @@ for (const { listen, host, port } of JSON.parse(process.env.RIG_DOOR)) {
     socket.pipe(upstream).pipe(socket);
     const end = () => { socket.destroy(); upstream.destroy(); };
     socket.on('error', end).on('close', end);
-    upstream.on('error', end).on('close', end);
+    // Not on its 'close': the pipe ends the socket then, after the last bytes have left.
+    upstream.on('error', end);
   }).listen(listen, '0.0.0.0');
 }

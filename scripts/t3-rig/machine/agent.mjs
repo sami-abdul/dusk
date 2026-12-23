@@ -13,12 +13,13 @@ const request = (method, params) => new Promise((resolve, reject) => {
   write({ id, method, params });
 });
 
-const stopped = new Set();
+/** The turn each session is in. A turn that was stopped stays stopped when the next one starts. */
+const turns = new Map();
 
-function speaker(sessionId) {
+function speaker(sessionId, turn) {
   const update = (body) => write({ method: 'session/update', params: { sessionId, update: body } });
   return {
-    stopped: () => stopped.has(sessionId),
+    stopped: () => turns.get(sessionId) !== turn,
     say: (text) => update({ sessionUpdate: 'agent_message_chunk', messageId: crypto.randomUUID(), content: { type: 'text', text } }),
     command(command, output) {
       const toolCallId = crypto.randomUUID();
@@ -66,10 +67,11 @@ const handlers = {
   'session/set_model': async () => ({}),
   'session/set_config_option': async () => ({ configOptions: [] }),
   'session/prompt': async ({ sessionId, prompt = [] }) => {
-    stopped.delete(sessionId);
+    const turn = crypto.randomUUID();
+    turns.set(sessionId, turn);
     const text = prompt.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
     log(`turn ${JSON.stringify(text.slice(-300))}`);
-    return { stopReason: (await play(nextScript(text), speaker(sessionId))) ? 'end_turn' : 'cancelled' };
+    return { stopReason: (await play(nextScript(text), speaker(sessionId, turn))) ? 'end_turn' : 'cancelled' };
   },
 };
 
@@ -88,7 +90,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     return;
   }
   if (message.method === 'session/cancel') {
-    stopped.add(message.params?.sessionId);
+    turns.delete(message.params?.sessionId);
     for (const open of waiting.values()) open.resolve({ outcome: { outcome: 'cancelled' }, action: 'cancel' });
     waiting.clear();
     return;

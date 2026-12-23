@@ -109,7 +109,10 @@ export class T3Client {
         clearTimeout(timer);
         stop();
         resolve(item.snapshot);
-      }, reject);
+      }, (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
     });
   }
 
