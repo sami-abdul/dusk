@@ -368,14 +368,15 @@ describe('a person always gets to answer', { timeout: 60_000 }, () => {
   it('keeps an older draft next to the newer one after it asked, for half an hour', async () => {
     say('m-1', 'assistant', DANA);
     const [draft] = await start();
-    say('m-2', 'assistant', `Discard the previous draft.\n\n${DANA.replace('booked', 'confirmed')}`);
+    say('m-2', 'assistant', `Discard the previous draft.\n\n${draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is confirmed for Friday.', 'Send the new version')}`);
     expect((await confirm(draft.id)).json().laterActivity.reason).toBe('draft');
     await sync();
     expect(drafts()).toHaveLength(2);
+    expect(cardOf(draft.id).status).toBe('open');
     const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now + 31 * 60_000);
     await sync();
-    expect(state(draft.id)).toBe('archived');
+    expect([state(draft.id), cardOf(draft.id).status]).toEqual(['archived', 'done']);
   });
 
   it('keeps a draft whose note failed until a try goes through', async () => {
