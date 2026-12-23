@@ -18,6 +18,7 @@ import {
 import { Store } from '../db.js';
 import { EncryptedTokenStore } from '../connectors/token-store.js';
 import { createLinkedAccountsProvider } from '../linked-accounts/index.js';
+import { personToday } from '../person-time.js';
 import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
@@ -60,7 +61,7 @@ afterEach(() => {
 });
 
 const MISSING = '/nonexistent/tracker-disconnect-test';
-const today = new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 10);
+const today = personToday();
 
 function testConfig(): { root: string; config: RuntimeConfig } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-tracker-disconnect-'));
