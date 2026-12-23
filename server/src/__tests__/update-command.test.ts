@@ -81,6 +81,15 @@ describe('Installing', () => {
     expect(JSON.parse(read(settings))).toEqual({ theme: 'mine', port: product.port });
   });
 
+  it('mends a login service that runs and does not answer', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    process.kill(product.running(folder)!.pid, 'SIGSTOP');
+    expect(await product.works(folder, 'install', '--yes')).toContain(`Small runs at http://127.0.0.1:${product.port} and starts by itself`);
+    expect(product.used(folder)).toEqual([1, 1]);
+  });
+
   it('mends a login service whose Node.js is gone', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
@@ -98,7 +107,7 @@ describe('Installing', () => {
     const folder = product.get('archive');
     await product.run(folder, 'install', '--yes');
     fs.writeFileSync(path.join(folder, 'data/command-inbox.sqlite'), 'not an inbox');
-    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('This version does not work here, so nothing was changed.') });
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringMatching(/\nYour inbox in .* is damaged\. Nothing was changed\. .* run: sh scripts\/start-over\.sh\n$/) });
     expect(versions(folder)).toEqual([fs.readlinkSync(path.join(folder, '.versions/current'))]);
   });
 
@@ -281,6 +290,10 @@ describe('Updating under a login service', () => {
     expect(back.code).toBe(0);
     expect(product.used(folder)).toEqual([1, 1]);
     expect(await product.answers()).toBe(true);
+    // The old build says nothing about its age, and must not open the inbox that the newer one used either.
+    const newer = copies(folder).find((name) => name.endsWith('-before-going-back'))!;
+    expect(await product.run(folder, 'start-over', '--with', newer, '--yes'))
+      .toMatchObject({ code: 1, out: expect.stringContaining('which is newer than the version here. Nothing was changed.') });
   });
 });
 

@@ -230,7 +230,7 @@ async function update(p, given) {
     '  2. try it on a copy of your inbox',
     runner ? `  3. stop ${APP} for a few seconds, copy your inbox and settings to backups/, and start the new version`
       : `  3. copy your inbox and settings to backups/, and use the new version from the next start. ${APP} does not run now`, '',
-    'If the new version does not start, the old one comes back by itself, with your inbox as it was.', '',
+    ...(runner ? ['If the new version does not start, the old one comes back by itself, with your inbox as it was.', ''] : []),
   );
   if (own.length) say(next.unknown ? 'Nothing says what this copy came with, so its files are copied to backups/ too.\n' : `${own.length === 1 ? 'The file you changed is' : 'The files you changed are'} copied to backups/ too.\n`);
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');

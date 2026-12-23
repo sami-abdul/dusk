@@ -96,6 +96,23 @@ describe('Starting over', () => {
     expect(product.used(folder)).toEqual([1, 1]);
     expect(await product.answers()).toBe(true);
   });
+
+  it('says where the inbox is when it cannot put it back', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    fs.mkdirSync(path.join(product.home, 'broken/data'), { recursive: true });
+    fs.writeFileSync(path.join(product.home, 'broken/data/command-inbox.sqlite'), 'not an inbox');
+    const full = path.join(product.dir, 'bin/cp');
+    fs.writeFileSync(full, '#!/bin/sh\ncase "$2" in *-before-starting-over/*) echo "cp: No space left on device" >&2; exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+    const failed = await product.run(folder, 'start-over', '--with', '../broken', '--yes');
+    const [old] = copies(folder) as [string];
+    expect(failed).toMatchObject({ code: 3, out: expect.stringContaining(`your inbox could not be put back. It is in ${path.join(folder, 'backups', old)}.`) });
+    expect(failed.out).toContain(`Take it back with: sh scripts/start-over.sh --with ${old}\n`);
+    fs.rmSync(full);
+    await product.works(folder, 'start-over', '--with', old, '--yes');
+    expect(product.used(folder)).toEqual([1]);
+  });
 });
 
 describe('Moving', () => {
@@ -142,6 +159,26 @@ describe('Moving', () => {
     // macOS keeps programs in the background out of these.
     fs.mkdirSync(path.join(product.home, 'Desktop'));
     expect((await product.run(folder, 'move', '../Desktop/small', '--yes')).out).toContain('from your Desktop folder.');
+  });
+
+  it('deletes nothing when something else makes the old folder again', async (t) => {
+    const product = await begin(t, 'Linux');
+    product.commit({ 'server/src/config.js': `
+      import fs from 'node:fs';
+      if (import.meta.url.includes('/bad/')) {
+        fs.mkdirSync(process.env.HOME + '/my copy/backups/nightly', { recursive: true });
+        throw new Error('I do not like it here');
+      }
+      export const loadConfig = () => ({ host: '127.0.0.1', ...JSON.parse(fs.readFileSync(process.env.HOME + '/${SETTINGS}', 'utf8')) });
+    ` }, 'One that only works in some places');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    const to = path.join(product.home, 'bad/small');
+    fs.mkdirSync(path.dirname(to));
+    const moved = await product.run(folder, 'move', to, '--yes');
+    expect(moved).toMatchObject({ code: 3, out: expect.stringMatching(/Small is in \S+\/bad\/small\. [^]*To start it, run in that folder: sh scripts\/install\.sh/) });
+    expect(product.used(to)).toEqual([1]);
+    expect(files(folder)).toEqual([]);
   });
 
   it('ends it in the terminal it runs in, and says how to go on', async (t) => {
@@ -198,7 +235,10 @@ describe('Removing', () => {
     await product.works(folder, 'install', '--yes');
     const log = path.join(product.home, 'Library/Logs/command-inbox.log');
     fs.writeFileSync(log, 'a line');
+    // A commit that only a tag still holds.
     git(folder, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'Mine');
+    git(folder, 'tag', 'mine');
+    git(folder, 'reset', '--quiet', '--hard', 'origin/main');
     expect(await product.works(folder, 'remove', '--yes', '--keep-nothing'))
       .toContain(`The code is still in ${folder}, because it holds 1 commit that is on no other computer.`);
     expect(git(folder, 'status', '--porcelain')).toBe('');
@@ -206,9 +246,34 @@ describe('Removing', () => {
     expect(fs.readdirSync(folder)).not.toEqual(expect.arrayContaining(['data']));
     expect(fs.existsSync(path.join(folder, '.versions'))).toBe(false);
 
-    git(folder, 'reset', '--quiet', '--hard', 'origin/main');
+    git(folder, 'tag', '--delete', 'mine');
     expect(await product.works(folder, 'remove', '--yes')).toContain('Small is removed.');
     expect(fs.readdirSync(product.home).filter((name) => !name.startsWith('.'))).toEqual(['Library']);
+  });
+
+  it('keeps an inbox that is only in backups, and settings that another copy uses', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    await product.works(folder, 'keep-running', 'uninstall');
+    await product.works(folder, 'start-over', '--yes');
+    const [old] = copies(folder) as [string];
+    // Another copy, under a login service with a name of its own.
+    const other = product.get('git');
+    await product.works(other, 'install', '--yes', '--no-service');
+    await product.works(other, 'keep-running', 'install', '--name', 'my-second');
+    await until(() => product.answers(), () => 'the other copy did not start');
+
+    const removed = await product.works(folder, 'remove', '--yes');
+    expect(removed).toContain(`Your settings stay, because Small in ${other} uses them.`);
+    const kept = /sh scripts\/start-over\.sh --with "(.*)"/.exec(removed)![1]!;
+    expect(kept.endsWith(`/backups/${old}`)).toBe(true);
+    expect(fs.existsSync(folder)).toBe(false);
+    expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
+    expect(await product.answers()).toBe(true);
+
+    await product.works(other, 'keep-running', 'install');
+    expect(await product.run(other, 'move', '../elsewhere', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('Remove one first: sh scripts/keep-running.sh uninstall --name ') });
   });
 
   it('ends it in a terminal, and leaves a login service alone that someone made by hand', async (t) => {

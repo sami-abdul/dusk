@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sizeOf } from './copies.mjs';
-import { placeProblem, roomProblem } from './make.mjs';
+import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
 import { closedFolder, howItRuns, keepRunning, lastWords, quit, refuseServiceByHand, servicesOf, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
@@ -37,14 +37,21 @@ function target(from, named) {
   return to;
 }
 
-/** Puts the folder in its new place. To another disk it is copied whole, and the old one stays until all is well. */
+/** Puts the folder in its new place, whole or not at all. To another disk it makes a copy, says so, and the old one stays. */
 async function bring(from, to) {
   try {
     fs.renameSync(from, to);
+    return false;
   } catch (err) {
     if (err.code !== 'EXDEV') throw err;
+  }
+  try {
     await run('cp', ['-RPp', from, to]);
     await run('sync', []);
+    return true;
+  } catch (err) {
+    fs.rmSync(to, { recursive: true, force: true });
+    throw err;
   }
 }
 
@@ -52,25 +59,27 @@ async function bring(from, to) {
 async function takeAway(p, to, runner, service) {
   const next = places(to);
   const begin = (place) => keepRunning(place.root, 'install', service.name).then(() => waitUntilItAnswers(place, servicesOf(place.root)[0], inPlace(place).id, 60));
+  let isThere = false;
+  let isCopy = false;
   try {
     if (runner ?? service) await step(`Stopping ${APP}`, () => quit(p, runner ?? service));
-    await step('Moving the folder', () => bring(p.root, to));
-    if (!service) return null;
-    const at = await step(`Starting ${APP}`, () => begin(next));
-    if (!at) throw new Error('It does not answer.');
-    return at;
+    isCopy = await step('Moving the folder', () => bring(p.root, to));
+    isThere = true;
+    const at = service && await step(`Starting ${APP}`, () => begin(next));
+    if (service && !at) throw new Error('It does not answer.');
+    return { at, isCopy };
   } catch (err) {
-    const [made] = servicesOf(to);
+    const [made] = isThere ? servicesOf(to) : [];
     const words = made && !err.output ? await lastWords(made) : tail(err.output ?? err.message);
     const at = await step('Putting everything back as it was', async () => {
       if (made) await quit(next, made);
-      // On another disk it is a copy, whole or not.
-      if (fs.existsSync(p.root)) fs.rmSync(to, { recursive: true, force: true });
-      else fs.renameSync(to, p.root);
+      if (isThere && isCopy) fs.rmSync(to, { recursive: true, force: true });
+      else if (isThere) fs.renameSync(to, p.root);
+      isThere = false;
       return service && begin(p);
     }).catch(() => null);
     const down = service && !at ? `\n${APP} does not run now. To start it, run in that folder: sh scripts/install.sh` : '';
-    throw new Stop(`\nThat did not work. ${APP} is in ${fs.existsSync(p.root) ? `${p.root}, as before` : to}. The last lines were:\n${words}${down}`, down ? DOWN : 1);
+    throw new Stop(`\nThat did not work. ${APP} is in ${isThere ? to : `${p.root}, as before`}. The last lines were:\n${words}${down}`, down ? DOWN : 1);
   }
 }
 
@@ -82,7 +91,11 @@ async function move(p, named, given) {
   }
   const services = servicesOf(p.root);
   refuseServiceByHand(services);
-  const [service] = services;
+  const [service, second] = services;
+  if (second) {
+    throw new Stop(`Two login services start ${APP} from this folder, ${service.name} and ${second.name}. Nothing was changed. ` +
+      `Remove one first: sh scripts/keep-running.sh uninstall --name ${second.name}`);
+  }
   const to = target(p.root, named);
   const runner = await howItRuns(p);
 
@@ -93,13 +106,13 @@ async function move(p, named, given) {
 
   // A folder that is gone cannot be the one this works in.
   process.chdir(path.dirname(to));
-  const at = await toTheEnd(() => takeAway(p, to, runner, service));
+  const { at, isCopy } = await toTheEnd(() => takeAway(p, to, runner, service));
   fs.rmSync(places(to).lock, { force: true });
   say('', `${APP} is in ${to} now${at ? ` and runs at ${at.url}` : ''}.`);
   try {
     // The other work folders of a checkout know only its old place.
     if (fs.existsSync(path.join(to, '.git', 'worktrees'))) await run('git', ['-C', to, 'worktree', 'repair']);
-    fs.rmSync(p.root, { recursive: true, force: true });
+    if (isCopy) fs.rmSync(p.root, { recursive: true, force: true });
   } catch (err) {
     say(`One thing is left for you to look at: ${tail(err.output ?? err.message, 3).trim()}`);
   }
@@ -111,7 +124,7 @@ await main(async () => {
   const [named] = given.rest;
   if (!named) throw new Stop(`Name the new folder.\n\n${helpOf('move.sh')}`, 2);
   const p = places(ROOT);
-  const problem = systemProblem() ?? userProblem() ?? placeProblem(p, true);
+  const problem = systemProblem() ?? userProblem() ?? rightsProblem(p.root);
   if (problem) throw new Stop(problem);
   await alone(p, () => move(p, named, given));
 });

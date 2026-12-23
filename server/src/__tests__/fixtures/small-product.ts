@@ -74,6 +74,7 @@ const FILES: Record<string, string> = {
   'server/src/start-checks.js': `
     export const localUrl = ({ host, port }) => 'http://' + host + ':' + port;
     export const startProblem = async ({ host }) => (host === 'nowhere' ? 'This computer has no address nowhere.' : null);
+    export const explainStartError = async (err) => (err.errcode === 26 ? 'The inbox is damaged.' : null);
   `,
   'server/src/adapters/t3-install.js': "export const t3InstallState = () => 'missing';\nexport const t3StartLine = () => 'T3 is not here yet.';\n",
   'web/package.json': '{ "type": "module" }\n',

@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, onlyHere, PARTS, sourceFiles } from './code.mjs';
-import { isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
+import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
-import { howItRuns, keepRunning, LOG, logOf, MAC, quit, refuseServiceByHand, servedFolder, servicesOf } from './running.mjs';
+import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -88,14 +88,16 @@ async function remove(p, given) {
   // Going back to an older version was cut off, and its inbox waits under this name.
   if (!fs.existsSync(p.data) && fs.existsSync(`${p.data}.restoring`)) fs.renameSync(`${p.data}.restoring`, p.data);
   const code = await step('Looking at what is here', () => codeOf(p));
-  const other = servedFolder();
-  const shared = other && other !== p.root ? other : null;
+  const shared = otherCopy(p.root);
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
   const dictation = fs.existsSync(path.join(p.root, 'voice', '.venv'));
-  const mine = [fs.existsSync(p.inbox) && 'your inbox', settingsFiles().length && 'your settings', code.changed.length && 'the files you changed'].filter(Boolean);
+  const older = namesIn(p.backups).filter(isCopy).sort();
+  const mine = [fs.existsSync(p.inbox) && 'your inbox', settingsFiles().length && 'your settings', code.changed.length && 'the files you changed',
+    older.length && 'the copies in backups/'].filter(Boolean);
   const copy = !given['keep-nothing'] && mine.length ? path.join(HOME, `${APP.toLowerCase()}-copy-${stamp()}`) : null;
-  const full = copy && roomProblem(HOME, sizeOf(p.data));
+  const otherDisk = fs.statSync(p.root).dev !== fs.statSync(HOME).dev;
+  const full = copy && roomProblem(HOME, sizeOf(p.data) + (otherDisk ? sizeOf(p.backups) : 0));
   if (full) throw new Stop(`${full} To remove it without a copy of your inbox, run: sh scripts/remove.sh --keep-nothing`);
 
   say('', `This takes ${APP} off this computer. It deletes`, ...[p.root, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
@@ -112,7 +114,6 @@ async function remove(p, given) {
       await step('Copying what is yours', async () => {
         await keepCopy(p, path.basename(copy), HOME);
         copyFiles(p.root, path.join(copy, 'your-files'), code.changed);
-        const older = namesIn(p.backups).filter(isCopy);
         if (older.length) fs.mkdirSync(path.join(copy, 'backups'), { mode: 0o700 });
         for (const name of older) await run('mv', [path.join(p.backups, name), path.join(copy, 'backups', name)]);
       });
@@ -136,7 +137,8 @@ async function remove(p, given) {
 
   say('', `${APP} is removed.`);
   if (copy) {
-    say(`What is yours is in ${copy}`, `To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${copy}"`,
+    const inbox = [copy, ...older.toReversed().map((name) => path.join(copy, 'backups', name))].find(holdsInbox);
+    say(`What is yours is in ${copy}`, ...(inbox ? [`To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${inbox}"`] : []),
       'It holds your access to connected accounts too. Delete it when you no longer need it.');
   }
   if (code.stays) say('', `The code is still in ${p.root}, because ${code.stays}.`);

@@ -18,7 +18,8 @@ if [ "$tool" = supervise ]; then
   shift
   child=
   ending=
-  trap 'ending=1; [ -z "$child" ] || kill "$child"' TERM
+  # Like systemd, it lets a program go on that was halted, so that it can end.
+  trap 'ending=1; [ -z "$child" ] || { kill "$child"; kill -CONT "$child"; }' TERM
   while [ -z "$ending" ]; do
     "$@" >>"$state/$name.log" 2>&1 &
     child=$!

@@ -168,7 +168,7 @@ export async function onlyHere(folder) {
   try {
     // A file that was only deleted is nothing to lose.
     const files = (await git(folder, 'status', '--porcelain', '-z', '--no-renames')).split('\0').filter((line) => line && !/^( D|D )/.test(line)).length;
-    const commits = Number(await git(folder, 'rev-list', '--count', 'HEAD', '--branches', '--not', '--remotes'));
+    const commits = Number(await git(folder, 'rev-list', '--count', 'HEAD', '--branches', '--tags', '--not', '--remotes'));
     const stashes = (await git(folder, 'stash', 'list')).split('\n').filter(Boolean).length;
     const folders = fs.existsSync(path.join(store, 'worktrees')) ? fs.readdirSync(path.join(store, 'worktrees')).length : 0;
     return [

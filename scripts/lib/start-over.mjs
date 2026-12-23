@@ -36,13 +36,18 @@ async function exchange(p, runner, copy) {
     return { before, settings, at };
   } catch (err) {
     const words = before && runner && !err.output ? await lastWords(runner) : tail(err.output ?? err.message);
-    const goBack = async () => {
+    let isBack = !before;
+    const at = await step('Putting everything back as it was', async () => {
       if (before && runner) await stop(p, runner);
       if (before) await putBack(p, before, 'did-not-start');
       for (const folder of settings) fs.rmSync(folder, { recursive: true });
+      isBack = true;
       return runner && start(p, runner).then(wait);
-    };
-    const at = await step('Putting everything back as it was', goBack).catch(() => null);
+    }).catch(() => null);
+    if (!isBack) {
+      throw new Stop(`\nThat did not work, and your inbox could not be put back. It is in ${before}. The last lines were:\n${words}\n` +
+        `Take it back with: sh scripts/start-over.sh --with ${path.basename(before)}`, DOWN);
+    }
     throw new Stop(`\nThat did not work, and your inbox is as it was. The last lines were:\n${words}` +
       (runner && !at ? `\n${APP} does not run now. Start it, or see why it does not, with: sh scripts/start.sh` : ''), runner && !at ? DOWN : 1);
   }
@@ -54,8 +59,9 @@ async function startOver(p, given) {
   refuseHalfAnUpdate(p);
   const copy = given.with ? findCopy(p, given.with) : null;
   const used = copy && usedBy(copy);
-  if (used && now.time < used.time) {
-    throw new Stop(`That inbox was last used by ${APP} ${describe(used)}, which is newer than the version here, ${describe(now)}. ` +
+  // A build from before versions had a time is older than any that has one.
+  if (used?.time && !(now.time >= used.time)) {
+    throw new Stop(`That inbox was last used by ${APP} ${describe(used)}, which is newer than the version here${now.time ? `, ${describe(now)}` : ''}. ` +
       'Nothing was changed. Bring this one up to date first: sh scripts/update.sh');
   }
   const runner = await howItRuns(p);

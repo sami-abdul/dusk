@@ -50,28 +50,34 @@ function workingFolder(text) {
   return folder && fs.existsSync(folder) ? fs.realpathSync(folder) : null;
 }
 
+/** Every login service of this person, with the text of its file. */
+function allServices() {
+  const folder = serviceFolder();
+  return (fs.existsSync(folder) ? fs.readdirSync(folder) : []).filter((name) => name.endsWith(EXTENSION)).flatMap((name) => {
+    const file = path.join(folder, name);
+    try {
+      const text = plain(fs.readFileSync(file, 'utf8'));
+      const label = MAC ? /<key>Label<\/key>\s*<string>([^<]*)</.exec(text)?.[1] : name.slice(0, -EXTENSION.length);
+      return label ? [{ name: label, file, text }] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 /**
  * The login services that start the server of this folder. `ours` are the ones that `keep-running.sh`
  * made, and the others were made by hand. A backup of the inbox only names the folder.
  */
 export function servicesOf(root) {
-  const folder = serviceFolder();
-  const found = [];
-  for (const name of fs.existsSync(folder) ? fs.readdirSync(folder) : []) {
-    if (!name.endsWith(EXTENSION)) continue;
-    const file = path.join(folder, name);
-    let text;
-    try {
-      text = plain(fs.readFileSync(file, 'utf8'));
-    } catch {
-      continue;
-    }
-    const starts = [`${root}/server/dist/`, `${root}/scripts/start`].some((program) => text.includes(program));
-    if (!starts && workingFolder(text) !== root) continue;
-    const label = MAC ? /<key>Label<\/key>\s*<string>([^<]*)</.exec(text)?.[1] : name.slice(0, -EXTENSION.length);
-    if (label) found.push({ kind: MAC ? 'launchd' : 'systemd', name: label, file, ours: text.includes(MARK) });
-  }
-  return found;
+  const starts = ({ text }) => [`${root}/server/dist/`, `${root}/scripts/start`].some((program) => text.includes(program)) || workingFolder(text) === root;
+  return allServices().filter(starts).map(({ name, file, text }) => ({ kind: MAC ? 'launchd' : 'systemd', name, file, ours: text.includes(MARK) }));
+}
+
+/** Another folder that a login service starts a copy from, whatever that service is called, or null. */
+export function otherCopy(root) {
+  const isCopy = (folder) => folder && folder !== root && fs.existsSync(path.join(folder, 'packages', 'shared', 'src', 'brand.ts'));
+  return allServices().flatMap(({ text }) => [workingFolder(text), /(\/[^"<>\n]*?)\/server\/dist\/(?:start|index)\.js/.exec(text)?.[1]]).find(isCopy) ?? null;
 }
 
 /** Ends a command that takes the folder away from a login service which someone made by hand. */
@@ -81,12 +87,6 @@ export function refuseServiceByHand(services) {
     throw new Stop(`The login service ${other.name} starts ${APP} from this folder, and someone made it by hand. ` +
       `Nothing was changed. Remove that service first, then run this again. Its file is\n  ${other.file}`);
   }
-}
-
-/** The folder that the login service made here works in. */
-export function servedFolder(name = NAME) {
-  const file = path.join(serviceFolder(), `${name}${EXTENSION}`);
-  return fs.existsSync(file) ? workingFolder(plain(fs.readFileSync(file, 'utf8'))) : null;
 }
 
 /** Whether launchd knows the service, and the same as `stateOf`. */

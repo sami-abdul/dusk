@@ -7,7 +7,7 @@ import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
-import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, servedFolder, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
+import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
 import { address, savePort } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -55,14 +55,16 @@ async function install(p, given) {
   }
   // The files here can still be the old ones, and an old version must not open an inbox that a newer one changed.
   refuseHalfAnUpdate(p);
-  const other = servedFolder();
-  if (other && other !== p.root) {
+  const other = otherCopy(p.root);
+  if (other) {
     throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${other}"`);
   }
   // A login service knows nothing of this terminal, so a port that is set only here is kept too.
   const port = given.port ?? process.env.COMMAND_INBOX_PORT;
-  const where = { ...address(), ...(port && { port: Number(port) }) };
-  const busy = await portProblem(where);
+  const now = address();
+  const where = { ...now, ...(port && { port: Number(port) }) };
+  // A server that runs and does not answer holds its own port until it is stopped below.
+  const busy = running?.url && where.port === now.port ? null : await portProblem(where);
   if (busy) throw new Stop(busy);
 
   const next = await versionIn(p.root, PARTS);
@@ -77,9 +79,12 @@ async function install(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
 
   const folder = await makeVersion(p, next);
-  const { url, problem, t3 } = await tryVersion(p, folder, { port });
+  if (running) await stop(p, running);
+  const { url, problem, t3 } = await tryVersion(p, folder, { port }).catch(async (err) => {
+    if (running) await start(p, running).catch(() => {});
+    throw err;
+  });
   const at = await toTheEnd(async () => {
-    if (running) await stop(p, running);
     if (port) savePort(where.port);
     const before = currentVersion(p);
     const copy = fs.existsSync(p.inbox) ? nameCopy(p, 'before-update') : null;
