@@ -1060,26 +1060,50 @@ describe('onboarding scan preview', () => {
   });
 
   it('leaves this device out while it is turned off in Connections, as the inbox does', async () => {
-    const runSql = vi.fn(async () => ({ rows: [], error: null }));
     const scanner = new OnboardingScanner({
       config: testConfig(),
       store: emptyStore,
       getCatalog: async () => [],
-      runSql,
-      readerReads: async () => true,
+      runSql: async <T>() => ({ rows: [{ bucket: 'active', n: 12 }] as unknown as T[], error: null }),
       machineThreads: () => [
         { environmentId: 'env-lab', label: 'Home lab', state: 'read', threads: [{ id: 'a', title: 'Fix login' }] },
         { environmentId: 'env-here', label: 'Laptop', thisDevice: true, state: 'off', threads: [] },
       ],
     });
     const preview = await scanner.preview();
-    expect(runSql).not.toHaveBeenCalled();
     expect(preview).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
     expect(preview.machines).toEqual([
       { id: 'env-here', name: 'Laptop', thisDevice: true, threads: 0, state: 'off' },
       { id: 'env-lab', name: 'Home lab', thisDevice: false, threads: 1, state: 'read' },
     ]);
     expect(preview.notes).toContain('Laptop is turned off in Connections. Turn it on to include its threads.');
+  });
+
+  it.each([['off', 'read', 'off'], ['on', 'off', 'read']] as const)('goes by whether this device is on when a scan reads the machines, also when it is turned %s meanwhile', async (_label, first, then) => {
+    const device = (state: MachineThreadList['state']): MachineThreadList => ({
+      environmentId: 'env-here', label: 'Laptop', thisDevice: true, state,
+      threads: state === 'off' ? [] : [{ id: 'a', title: 'Fix login' }],
+    });
+    let lists = [device(first)];
+    const runSql = async <T>(query: string) =>
+      query.includes('GROUP BY bucket')
+        ? { rows: [{ bucket: 'active', n: 1 }] as unknown as T[], error: null }
+        : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'Fix login', project_title: 'Alpha' }] as unknown as T[], error: null };
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql,
+      machineThreads: () => lists,
+      machinesSettled: async () => { lists = [device(then)]; },
+      cacheTtlMs: 60_000,
+    });
+    // On, its threads come from the history reader, by project. Off, none of them count.
+    const expected = then === 'off'
+      ? { totals: { userThreads: 0 }, machines: [{ state: 'off', threads: 0 }], clusters: [] }
+      : { totals: { userThreads: 1 }, machines: [{ state: 'read', threads: 1 }], clusters: [{ id: 'ws:alpha' }] };
+    expect(await scanner.preview()).toMatchObject({ source: 'live', ...expected });
+    expect(await scanner.preview()).toMatchObject({ source: 'cached', ...expected });
   });
 
   it('refuses any statement that could write', () => {

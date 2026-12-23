@@ -251,8 +251,6 @@ export class OnboardingScanner {
   }
 
   private async scanThreads(): Promise<ThreadScan> {
-    // The inbox leaves this device's threads out while it is turned off in Connections, and so does the scan.
-    if (this.deps.machineThreads?.().some((m) => m.thisDevice && m.state === 'off')) return this.withoutReader();
     // A reader that fails its check may still answer, with no rows or wrong ones: it is not read.
     if (!(await this.readerReads())) return this.withoutReader();
     const buckets = await this.runSql<BucketRow>(
@@ -375,6 +373,9 @@ export class OnboardingScanner {
     // The reader reads this device. Every other paired machine adds its live list, one workspace each.
     await this.deps.machinesSettled?.();
     const paired = this.deps.machineThreads?.() ?? [];
+    const device = paired.find((m) => m.thisDevice);
+    // The inbox leaves this device's threads out while it is turned off in Connections, and so does the scan.
+    if (device?.state === 'off') return this.withoutReader();
     const others = paired.filter((m) => !m.thisDevice);
     const machineClusters = this.machineClusters(others);
     filtered += machineClusters.filtered;
@@ -399,7 +400,6 @@ export class OnboardingScanner {
     const archived = count('archived');
     const fromMachines = machineClusters.clusters.reduce((sum, c) => sum + c.threadCount, 0);
     const ownThreads = Math.max(kept.length, active - filtered + machineClusters.filtered);
-    const device = paired.find((m) => m.thisDevice);
     return {
       source: 'live',
       found: keyOf(paired),

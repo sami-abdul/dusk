@@ -83,7 +83,7 @@ const LIST_STATE: Record<HostStatus, ScanMachineState> = {
   online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
 };
 /** How far a machine's list is. While another route to it is still being tried, one that refused its session says nothing yet. */
-function listState({ host, status }: T3HostAdapter): ScanMachineState {
+export function listState({ host, status }: T3HostAdapter): ScanMachineState {
   const trying = status === 'sign_in' && host.routes.some((r) => r.health === 'unknown' || r.health === 'healthy');
   return trying ? 'sending' : LIST_STATE[status];
 }
