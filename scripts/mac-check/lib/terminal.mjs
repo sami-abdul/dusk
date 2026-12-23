@@ -82,6 +82,11 @@ export class Terminal {
     const started = Date.now();
     this.#type(command);
     const status = await this.#ended(before + 1, timeoutMs);
+    if (status === null) {
+      // It has to end before the next command is typed, or its end would count as that one's.
+      this.running = before + 1;
+      await this.interrupt();
+    }
     await sleep(150);
     return { status, seconds: (Date.now() - started) / 1000, output: this.#shown(command, from) };
   }
@@ -102,9 +107,9 @@ export class Terminal {
     return { ready: false, status: null, output: this.#shown(command, from) };
   }
 
-  /** Presses Ctrl+C and waits until the command that runs has ended. */
+  /** Presses Ctrl+C, unless the command has ended by itself, and waits until it has ended. */
   async interrupt({ timeoutMs = 20_000 } = {}) {
-    this.child.stdin.write('\u0003');
+    if (this.#count().length < this.running) this.child.stdin.write('\u0003');
     return this.#ended(this.running, timeoutMs);
   }
 

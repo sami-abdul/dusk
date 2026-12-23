@@ -5,11 +5,15 @@
  *   node scripts/mac-check/outcome.mjs <folder with the results> [the parts that ran, separated by commas]
  */
 import fs from 'node:fs';
-import { names } from './lib/machines.mjs';
+import { names, PARTS } from './lib/machines.mjs';
 import { publish, readResults } from './lib/results.mjs';
 
-const [folder, expected = ''] = process.argv.slice(2);
-const outcome = readResults(folder, names(expected));
+const [folder, wanted = ''] = process.argv.slice(2);
+const { GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_STEP_SUMMARY, GH_TOKEN, MACS, RUN_URL } = process.env;
+// A run that could not even be planned names no parts, and has to answer for all of them. When a Mac
+// did not come, what an earlier attempt of the run left is no answer to this one.
+const parts = names(wanted).length > 0 ? names(wanted) : PARTS;
+const outcome = readResults(folder, parts, MACS === 'cancelled' ? GITHUB_RUN_ATTEMPT : undefined);
 const { results, failed, line } = outcome;
 const cell = (text) => text.replace(/\|/g, '\\|').replace(/[<>]/g, (c) => (c === '<' ? '&lt;' : '&gt;')).replace(/\n/g, '<br>');
 const mark = { ok: '✅', failed: '❌', skipped: '➖', 'not reached': '⬜' };
@@ -24,6 +28,5 @@ for (const [name, { part, points }] of results) {
 }
 console.log(`${line}\n${failed.map(({ part, title }) => `  ${part}: ${title}`).join('\n')}`);
 
-const { GITHUB_STEP_SUMMARY, GH_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA, RUN_URL } = process.env;
 if (GITHUB_STEP_SUMMARY) fs.appendFileSync(GITHUB_STEP_SUMMARY, page.join('\n').slice(0, 900_000));
-if (GH_TOKEN) publish({ repository: GITHUB_REPOSITORY, commit: GITHUB_SHA, url: RUN_URL }, outcome);
+if (GH_TOKEN) await publish({ repository: GITHUB_REPOSITORY, commit: GITHUB_SHA, url: RUN_URL }, outcome);

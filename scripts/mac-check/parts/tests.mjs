@@ -1,4 +1,4 @@
-/** The type check, every test and the build on a Mac. Every failing test is a point of its own. */
+/** The type check, every test and the build on a Mac, with each failing test by name. */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,20 +25,12 @@ export default async function run(report, { repo, out, temp }) {
   });
   // Run as on GitHub's Linux machines: a test that fails gets a second try, since some have a time limit.
   for (const [part, name] of [['types', 'pnpm typecheck'], ['packages/shared', 'Tests in packages/shared'], ['server', 'Tests in server'], ['web', 'Tests in web'], ['build', 'pnpm build']]) {
-    let failed = [];
     await report.point(name, () => {
       const { output } = command('node', 'scripts/ci/run-part.mjs', out, part);
       const file = path.join(out, `${part.replace(/[^a-z]+/g, '-')}.json`);
       check(fs.existsSync(file), `There is no result.\n${output.split('\n').slice(-40).join('\n')}`);
-      const result = JSON.parse(fs.readFileSync(file, 'utf8'));
-      failed = result.failed ?? [];
-      check(result.ok, output);
+      check(JSON.parse(fs.readFileSync(file, 'utf8')).ok, output);
       return output;
     }, { needs: 'pnpm and the packages' });
-    for (const test of failed) {
-      await report.point(`${test.where}: ${test.name}`, () => {
-        throw new Error(test.message);
-      });
-    }
   }
 }

@@ -7,14 +7,16 @@ import { PARTS } from './machines.mjs';
 
 /**
  * Reads the results in a folder. Silence is not success: a part without a result, or one that was cut
- * off halfway, counts as failed. Of two results of a part, the later round's counts.
+ * off halfway, counts as failed. Of two results of a part, the later round's counts. With `attempt`,
+ * only what that attempt of the run left counts.
  */
-export function readResults(folder, expected = []) {
+export function readResults(folder, expected, attempt) {
   const results = new Map(expected.map((name) => [name, { finished: false, points: [] }]));
   const files = fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }) : [];
   for (const file of files.filter((name) => path.basename(name) === 'result.json').sort()) {
     try {
-      results.set(path.basename(path.dirname(file)), JSON.parse(fs.readFileSync(path.join(folder, file), 'utf8')));
+      const result = JSON.parse(fs.readFileSync(path.join(folder, file), 'utf8'));
+      if (attempt === undefined || result.attempt === attempt) results.set(path.basename(path.dirname(file)), result);
     } catch {
       // Cut off while it was written, so what is known without it stands.
     }
@@ -41,11 +43,17 @@ export function statusName(parts) {
   return PARTS.every((part) => parts.includes(part)) ? name : `${name} (${parts.join(', ')})`;
 }
 
-/** Puts the outcome on the commit. */
-export function publish({ repository, commit, url }, { results, failed, line }) {
-  execFileSync('gh', [
-    'api', `repos/${repository}/statuses/${commit}`, '--silent',
-    '-f', `state=${failed.length === 0 ? 'success' : 'failure'}`, '-f', `context=${statusName([...results.keys()])}`,
-    '-f', `description=${line.slice(0, 140)}`, '-f', `target_url=${url}`,
-  ], { stdio: 'inherit' });
+/** Puts the outcome on the commit. One bad moment at GitHub must not lose it, so it is tried five times. */
+export async function publish({ repository, commit, url }, { results, failed, line }, tries = 5) {
+  try {
+    execFileSync('gh', [
+      'api', `repos/${repository}/statuses/${commit}`, '--silent',
+      '-f', `state=${failed.length === 0 ? 'success' : 'failure'}`, '-f', `context=${statusName([...results.keys()])}`,
+      '-f', `description=${line.slice(0, 140)}`, '-f', `target_url=${url}`,
+    ], { stdio: 'inherit', timeout: 30_000 });
+  } catch (err) {
+    if (tries <= 1) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    await publish({ repository, commit, url }, { results, failed, line }, tries - 1);
+  }
 }
