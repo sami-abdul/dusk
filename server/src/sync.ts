@@ -44,6 +44,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse } from './collectors/trackers.js';
+import { CommsPeople } from './comms/people.js';
 import type { LinkedAccountsProvider } from './linked-accounts/index.js';
 import { connectorName, dropChangedAccounts, linkedHealthCheck, refusedSummary, signInAlertCard } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
@@ -178,7 +179,8 @@ export class SyncEngine {
     private readonly push: PushService,
     voice: VoiceService,
     adapters?: HostAdapterRegistry,
-    private readonly contexts = new ContextService(store, config)
+    private readonly contexts = new ContextService(store, config),
+    readonly people = new CommsPeople(store, config)
   ) {
     this.adapters = adapters ?? createHostAdapters(config, voice);
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
@@ -2610,6 +2612,7 @@ export class SyncEngine {
       workstreams,
       projects,
       comms,
+      people: this.people.list(hiddenIds),
       health,
       subscriptions,
       trackers,
