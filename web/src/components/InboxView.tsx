@@ -21,6 +21,7 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
+import type { Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -413,6 +414,17 @@ export function findReplacementCard(
   return matches.length === 1 ? matches[0] : null;
 }
 
+/**
+ * The card a link names. A failed run alerts once, maybe before the agent's own report on it arrives.
+ * That report then has a card of its own in place of the one the alert names, so the link opens it.
+ */
+function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
+  return cards.find((c) => c.id === id) ?? cards.find((c) => {
+    const run = (c.metadata?.environment as Source | undefined)?.runId;
+    return run !== undefined && id === `${c.threadId}/failed:${run}`;
+  });
+}
+
 export function InboxView({
   snapshot,
   workspaceFilter,
@@ -440,7 +452,9 @@ export function InboxView({
   const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
     // Back from another view, or after a reload, the tab stays as it was, also when the open card was
     // closed meanwhile. One that came back to Open takes the tab with it, as it does on the screen.
-    const card = snapshot.cards.find((c) => c.id === (jumpRequest ? selectedCardId : reloadedCardId));
+    const card = jumpRequest
+      ? linkedCard(snapshot.cards, jumpRequest.cardId)
+      : snapshot.cards.find((c) => c.id === reloadedCardId);
     const { tab } = recallList();
     const left = tab === 'open' || tab === 'later' || tab === 'closed' ? tab : null;
     if (card && (jumpRequest || !left || card.status === 'open')) return tabOf(card);
@@ -659,7 +673,9 @@ export function InboxView({
   // notification, the command palette or Workstreams, and when the card comes back to Open in front
   // of the person: they reopened it, or its time has come. Not while they tick cards, which another
   // tab would clear.
-  const chosenCard = snapshot.cards.find((c) => c.id === selectedCardId);
+  const chosenCard = jumpRequest
+    ? linkedCard(snapshot.cards, jumpRequest.cardId)
+    : snapshot.cards.find((c) => c.id === selectedCardId);
   if (
     chosenCard &&
     tabOf(chosenCard) !== statusTab &&
@@ -680,7 +696,7 @@ export function InboxView({
     : openCardFor({
         listed: filteredCards,
         tab: statusScopedCards,
-        chosenId: backInWorkspace ? null : (selectedCardId ?? reloadedCardId),
+        chosenId: backInWorkspace ? null : (chosenCard?.id ?? reloadedCardId),
         place: listPlaces.get(placeKey),
         replacementFor: (gone, place) => findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });
@@ -693,25 +709,25 @@ export function InboxView({
   useEffect(() => {
     if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
     handledJumpNonceRef.current = jumpRequest.nonce;
-    const { cardId } = jumpRequest;
     setMobileDetailOpen(true);
-    if (snapshot.cards.some((c) => c.id === cardId)) {
+    if (chosenCard) {
       setMissingJumpCardId(null);
-      if (!filteredCards.some((c) => c.id === cardId)) {
+      if (!filteredCards.some((c) => c.id === chosenCard.id)) {
         setQueueQuery('');
         setThreadFilter(null);
       }
       setSelectMode(false);
       setSelectedIds(new Set());
+      onSelectCard(chosenCard.id);
     } else {
-      setMissingJumpCardId(cardId);
+      setMissingJumpCardId(jumpRequest.cardId);
       onSelectCard(null);
       toast.warning('Card not found', {
         description: 'That link points to a card that was removed or is no longer available.',
       });
     }
     onJumpHandled?.();
-  }, [jumpRequest, snapshot.cards, filteredCards, onSelectCard, onJumpHandled]);
+  }, [jumpRequest, chosenCard, filteredCards, onSelectCard, onJumpHandled]);
 
   useEffect(() => {
     if (jumpRequest || missingJumpCardId) return;

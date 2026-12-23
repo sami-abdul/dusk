@@ -533,7 +533,7 @@ async function main() {
       check(rows[0].proposal.startsWith('Agent will, once you approve: Run the production cutover at 22:00 PKT'), 'an irreversible default waits for approval');
       check(rows[1].proposal.startsWith('Agent will: Show "Scheduled maintenance, back by 22:30 PKT"'), 'a safe default is quoted exactly');
       check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then review retention'), 'the third default is quoted exactly');
-      equal(rows[3].proposal, 'No default. Agent waits.', 'an item with no default says so');
+      equal(rows[3].proposal, 'The agent waits for your answer.', 'an item with no default says so');
       equal(rows.map((r) => r.choices), [
         ['approve', 'override', 'hold'],
         ['default', 'override', 'hold'],
