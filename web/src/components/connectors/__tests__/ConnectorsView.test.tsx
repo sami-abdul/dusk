@@ -66,12 +66,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+const saves: AccountsApi['updateRouting'] = async (connectorId, route) => ({ ok: true, connectorId, routing: { ...route, updatedAt: '2026-12-24T09:30:00.000Z' } });
+
 async function open({ services = SERVICES, accounts = {}, ...props }: Partial<ConnectorsViewProps> & { services?: ConnectorSetupService[]; accounts?: Partial<AccountsApi> } = {}) {
   const toolsApi: ToolsApi = {
     getSetup: vi.fn(async () => setupOf(services)), runMachineCheck: vi.fn(), connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
   };
   const accountsApi: AccountsApi = {
-    getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(async () => ({}) as never), deleteRemoteMcp: vi.fn(async () => ({}) as never), ...accounts,
+    getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never), ...accounts,
   };
   const screen = await mount(() => ConnectorsView({ workspaces: WORKSPACES, toolsApi, accountsApi, ...props }));
   await settle();
@@ -81,6 +83,7 @@ async function open({ services = SERVICES, accounts = {}, ...props }: Partial<Co
   return {
     screen, toolsApi, accountsApi, tools: () => list().tools as Tools,
     slot: () => (list().slot as { node: ReactNode }).node,
+    more,
     moreHtml: (id: string) => renderToStaticMarkup(<>{more(id)}</>),
     /** The workspaces offered for one tool, with the chosen one in brackets. */
     offers: (id: string) =>
@@ -157,17 +160,38 @@ describe('which workspace shows the items of an account', () => {
   });
 
   it('saves a choice, and takes it back when it could not be saved', async () => {
-    const updateRouting = vi.fn<AccountsApi['updateRouting']>(async () => ({}) as never);
+    const updateRouting = vi.fn(saves);
     const page = await open({ accounts: { updateRouting } });
     await page.choose('github', 'northwind');
     expect(updateRouting).toHaveBeenLastCalledWith('github', { mode: 'selected', workspaceIds: ['northwind'] });
     expect(page.offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    updateRouting.mockRejectedValueOnce(new Error('HTTP 500'));
     await page.choose('github', '');
     expect(updateRouting).toHaveBeenLastCalledWith('github', { mode: 'all', workspaceIds: [] });
-    updateRouting.mockRejectedValueOnce(new Error('HTTP 500'));
-    await page.choose('slack', 'northwind');
+    expect(page.offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    expect(page.moreHtml('github')).toContain('Could not save that. Dusk answered with an error, HTTP 500.');
+    await page.choose('github', 'products');
+    expect(page.moreHtml('github')).not.toContain('Could not save that.');
+  });
+
+  it('shows the last of two quick choices, also while the first one fails', async () => {
+    const calls: { fail: (error: Error) => void; save: () => void }[] = [];
+    const updateRouting: AccountsApi['updateRouting'] = (id, route) =>
+      new Promise((resolve, fail) => calls.push({ fail, save: () => void saves(id, route).then(resolve) }));
+    const page = await open({ accounts: { updateRouting } });
+    const pick = (id: string, workspaceId: string) => act(async () => void (byAttr(page.more(id), 'onChoose').onChoose as (to: string) => void)(workspaceId));
+    await pick('github', 'northwind');
+    await pick('github', 'products');
+    // Another account's choice has nothing to do with these.
+    await pick('slack', 'northwind');
+    for (const answer of [() => calls[0].fail(new Error('HTTP 500')), () => calls[1].save()]) {
+      await act(async () => answer());
+      expect(page.offers('github')).toEqual(['the workspace that fits', 'Northwind', '[Products]']);
+      expect(page.moreHtml('github')).not.toContain('Could not save that.');
+    }
+    await act(async () => calls[2].fail(new Error('HTTP 500')));
     expect(page.offers('slack')).toEqual(['Northwind', '[Products]']);
-    expect(page.moreHtml('slack')).toContain('Could not save that. Dusk answered with an error, HTTP 500.');
+    expect(page.moreHtml('slack')).toContain('Could not save that.');
   });
 
   it('keeps several workspaces chosen on an older version, and counts hidden ones instead of naming them', async () => {
@@ -179,6 +203,7 @@ describe('which workspace shows the items of an account', () => {
     // Of several, messages go only to the first.
     expect((await routed('slack', 'client_and_team_comms', 'northwind', 'products')).offers('slack')).toEqual(['[Northwind]', 'Products']);
     expect((await routed('slack', 'client_and_team_comms', 'secret-client')).offers('slack')).toEqual(['Northwind', 'Products', '[1 hidden workspace]']);
+    expect((await routed('slack', 'client_and_team_comms', 'removed-since')).offers('slack')).toEqual(['Northwind', 'Products', '[a workspace that is gone]']);
   });
 
   it('shows the list without the choice when the accounts could not be read, and asks again with the next answer', async () => {

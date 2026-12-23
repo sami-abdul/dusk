@@ -92,7 +92,7 @@ export function words(err: unknown): string {
 }
 const placesOf = (setup: ConnectorSetupResponse): ToolPlace[] => setup.services.map((s) => ({ id: s.id, state: toolState(s) }));
 
-function without<T>(record: Record<string, T>, id: string): Record<string, T> {
+export function without<T>(record: Record<string, T>, id: string): Record<string, T> {
   if (!(id in record)) return record;
   const { [id]: _gone, ...rest } = record;
   return rest;

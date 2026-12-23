@@ -148,6 +148,41 @@ Connecting a tool SHALL start a read of it at once. Until a read that began afte
 - **WHEN** a pass that began before the connect ends after it
 - **THEN** the row still says that Dusk is reading
 
+### Requirement: Tools in Settings
+Settings, Connectors SHALL show the list of the tools step: the same scan, rows, states, logos and words. A connected tool whose items go to a workspace the person can choose SHALL say which workspace shows them, and SHALL let the person pick one. A tool whose issues go to a workspace by their team or project, such as Linear and Plane, SHALL offer no such choice. When the last check of an account failed, its row SHALL say so and offer to check it again. The page SHALL offer nothing that Dusk does not use. What an older version stored that nothing reads SHALL be listed only so that the person can remove it. A suggestion in the inbox SHALL name only a tool that can be connected on this computer, and SHALL open the page at that tool.
+
+#### Scenario: Opened from a suggestion
+- **WHEN** a card mentions Jira, Jira is not connected, and the person presses the suggestion
+- **THEN** the page opens at Jira's row with its key form open
+
+#### Scenario: Where messages go
+- **WHEN** Slack is connected, no workspace was chosen for it, and there are two workspaces
+- **THEN** its row names the workspace that takes what no other one claims, and lets the person pick the other
+
+#### Scenario: Where pull requests go
+- **WHEN** GitHub is connected and no workspace was chosen for it
+- **THEN** its row says that they show in the workspace that fits
+
+#### Scenario: A choice that could not be saved
+- **WHEN** the person picks a workspace and Dusk does not store it
+- **THEN** the row says so and shows the workspace that still counts
+
+#### Scenario: Several workspaces chosen on an older version
+- **WHEN** an account goes to two workspaces and one hidden one
+- **THEN** the row names the two, counts the hidden one without naming it, and keeps them until the person picks another
+
+#### Scenario: Last check failed
+- **WHEN** Slack did not answer the last check and the person presses "Check again"
+- **THEN** the row says so no more when Slack answers, or says that it still does not answer
+
+#### Scenario: An account Dusk does not read
+- **WHEN** an older version stored a Gmail account
+- **THEN** its row says that Dusk does not read Gmail yet, and offers Disconnect
+
+#### Scenario: Servers added on an older version
+- **WHEN** the person added or imported a server on an older version
+- **THEN** the page names it, says that Dusk does not read it, and removes it on a press
+
 ### Requirement: Real Logo for Every Tool and Plan
 Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve.
 
