@@ -10,7 +10,7 @@ import {
 } from '@dusk/shared';
 import { NoPlans } from '@/components/tidying/NoPlans';
 import { PlanCards } from '@/components/tidying/PlanCards';
-import { fitPick, planOffer, planOnScreen } from '@/components/tidying/plans';
+import { fitPick, planOffer, planOnScreen, type PlanOffer } from '@/components/tidying/plans';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { pr11Api } from '@/lib/pr11-api';
@@ -31,14 +31,26 @@ function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | nul
     : null;
 }
 
-/** What to say when no card shows the plan the person picked before, or null when one does. */
-function missingText({ candidates, notes }: TidyingPlans, inUse: MaintenanceModelConfig | null): string | null {
-  const plan = candidates.find((c) => c.providerInstanceId === inUse?.providerInstanceId);
-  if (!inUse || (plan && fitPick(plan, inUse))) return null;
-  if (plan) return `The model you picked on ${plan.displayName} is no longer in T3. Pick a plan here again.`;
-  return notes.length
-    ? 'The plan you picked before stays. It is not in this list.'
-    : 'The plan you picked before is no longer in T3. Pick another one here.';
+/**
+ * What to say when no card shows the plan the person picked before, or null when one does. A list with
+ * notes did not come from T3 just now, so it proves nothing against that plan, its model or its effort.
+ */
+function missingText(offer: PlanOffer, inUse: MaintenanceModelConfig | null): string | null {
+  if (!inUse) return null;
+  if (offer.kind === 'none') return 'The plan you picked before is no longer in T3.';
+  if (offer.kind === 'unread') return 'Tidying stays on the plan you picked before.';
+  const old = offer.plans.notes.length > 0;
+  const plan = offer.plans.candidates.find((c) => c.providerInstanceId === inUse.providerInstanceId);
+  if (!plan) {
+    return old
+      ? 'The plan you picked before stays. It is not in this list.'
+      : 'The plan you picked before is no longer in T3. Pick another one here.';
+  }
+  const offered = fitPick(plan, inUse);
+  if (samePlan(offered, inUse)) return null;
+  const what = `The ${offered ? 'effort' : 'model'} you picked on ${plan.displayName}`;
+  if (old) return `${what} stays. It is not in this list.`;
+  return offered ? `${what} is not in this list. Pick the plan here again.` : `${what} is no longer in T3. Pick a plan here again.`;
 }
 
 /**
@@ -82,6 +94,8 @@ export function TidyingPlanSection({
     setReading(false);
     setFailed(!next);
     if (!next) return;
+    // A pick from another profile's list goes with that list, also when the settings still name the old one.
+    if (next.profile !== listed.current) setPick(null);
     listed.current = next.profile;
     setPlans(next);
     // T3 has moved to another profile since these settings were read, so they are read again too.
@@ -93,6 +107,7 @@ export function TidyingPlanSection({
     if (listed.current === settings.profile) return;
     listed.current = null;
     setPlans(null);
+    setFailed(false);
     setPick(null);
     void read(false);
   }, [read, settings.profile]);
@@ -115,12 +130,14 @@ export function TidyingPlanSection({
 
   const offer = settled ? planOffer(plans, failed) : null;
   const list = offer?.kind === 'plans' ? { ...offer.plans, inUse } : null;
-  const picked = list && planOnScreen(list, pick ?? inUse);
+  // A pick that the newest list no longer offers is none, so the plan in use shows as picked again.
+  const shown = planOnScreen(list, pick) ? pick : inUse;
+  const picked = planOnScreen(list, shown);
   const change = picked && !samePlan(picked.consent.plan, inUse) ? picked : null;
-  const notes = [
-    settings.providerNote ?? (list && missingText(list, inUse)),
-    ...(list?.notes ?? []),
-  ].filter((note): note is string => Boolean(note));
+  // While tidying is paused the server gives the reason here and in place of the cards. Once is enough.
+  const why = offer?.kind === 'unread' ? offer.why : null;
+  const ran = why ? settings.providerNote?.replace(why, '').trim() : settings.providerNote;
+  const notes = [ran ?? (offer && missingText(offer, inUse)), ...(list?.notes ?? [])].filter((note): note is string => Boolean(note));
 
   const checkAgain = () => {
     void read(true);
@@ -162,7 +179,7 @@ export function TidyingPlanSection({
         </div>
       )}
       {list && (
-        <PlanCards plans={list} pick={pick ?? inUse} onPick={setPick} labelledBy={ASK_ID} disabled={saving} wide />
+        <PlanCards plans={list} pick={shown} onPick={setPick} labelledBy={ASK_ID} disabled={saving} wide />
       )}
       {offer && offer.kind !== 'plans' && (
         <NoPlans offer={offer}>

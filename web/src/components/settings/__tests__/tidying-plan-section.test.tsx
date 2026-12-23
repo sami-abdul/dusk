@@ -132,12 +132,66 @@ describe('the tidying plan in Settings', () => {
     expect(notes(model.screen)).toEqual(['The model you picked on Codex is no longer in T3. Pick a plan here again.']);
     expect(model.screen.markup()).not.toContain('In use now');
     expect(model.screen.markup()).not.toContain('aria-checked="true"');
+
+    const effort = await open(listOf(), { ...onCodex, effort: 'ultrathink' });
+    expect(notes(effort.screen)).toEqual(['The effort you picked on Codex is not in this list. Pick the plan here again.']);
+    expect(effort.screen.markup()).not.toContain('In use now');
+    expect(effort.screen.markup()).not.toContain('aria-checked="true"');
+
+    // A list T3 did not send just now proves nothing against the model or the effort.
+    const oldModel = await open(listOf({ notes: [offline] }), { ...onCodex, model: 'model-old' });
+    expect(notes(oldModel.screen)).toEqual(['The model you picked on Codex stays. It is not in this list.', offline]);
+    const oldEffort = await open(listOf({ notes: [offline] }), { ...onCodex, effort: 'ultrathink' });
+    expect(notes(oldEffort.screen)).toEqual(['The effort you picked on Codex stays. It is not in this list.', offline]);
+  });
+
+  it('names the plan picked before when there is no list to show', async () => {
+    const none = await open(listOf({ candidates: [] }), onCodex);
+    expect(notes(none.screen)).toEqual(['The plan you picked before is no longer in T3.']);
+
+    for (const plans of [listOf({ candidates: [], notes: ['T3 did not send its list of plans.'] }), null]) {
+      const { screen } = await open(plans, onCodex);
+      expect(notes(screen)).toEqual(['Tidying stays on the plan you picked before.']);
+    }
+
+    const never = await open(null);
+    expect(notes(never.screen)).toEqual([]);
+  });
+
+  it('goes back to the plan in use when a pick is no longer in the list', async () => {
+    const { screen } = await open(listOf(), onCodex);
+    await pickCard(screen, 'claude-side');
+    http.mockResolvedValue(answer(listOf({ candidates: [codex] })));
+    await click(byAttr(screen.view(), 'data-check-plans'));
+    await settle();
+    expect(cards(screen).pick?.providerInstanceId).toBe('codex-main');
+    expect(screen.markup()).toContain('aria-checked="true"');
+    expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
+  });
+
+  it('drops a pick when Check again brings the list of another profile before the settings', async () => {
+    const { screen, set } = await open(listOf(), onCodex);
+    await pickCard(screen, 'claude-side');
+    http.mockResolvedValue(answer(listOf({ profile: 'env-B' })));
+    await click(byAttr(screen.view(), 'data-check-plans'));
+    await settle();
+    expect(cards(screen).pick).toBeNull();
+    await set({ provider: '', model: '', effort: null, profile: 'env-B' });
+    expect(cards(screen).pick).toBeNull();
+    expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ disabled: true });
   });
 
   it("puts the server's own note on what tidying did above the cards, in place of a guess", async () => {
     const note = 'The saved plan is no longer in T3, so tidying used Codex this time. It goes back once the saved plan can serve.';
     const { screen } = await open(listOf(), { provider: 'old-plan', model: 'model-mini', providerNote: note });
     expect(notes(screen)).toEqual([note]);
+  });
+
+  it('says once why tidying is paused', async () => {
+    const why = 'T3 on this computer cannot be identified, so this device is offline.';
+    const { screen } = await open(listOf({ candidates: [], notes: [why] }), { providerNote: `Tidying is paused. ${why}` });
+    expect(notes(screen)).toEqual(['Tidying is paused.']);
+    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why });
   });
 
   it('says why there is no plan to pick, and Check again asks T3 again and reads the settings too', async () => {
@@ -162,6 +216,15 @@ describe('the tidying plan in Settings', () => {
     await settle();
     expect(cards(screen).plans.candidates).toHaveLength(2);
     expect(notes(screen)).toEqual(['The list could not be read again, so it may be out of date. Press Check again in a moment.']);
+  });
+
+  it('reads the plans of another profile without the error of the read before', async () => {
+    const { screen, set } = await open(null, onCodex);
+    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null });
+    http.mockReturnValue(new Promise(() => undefined));
+    await set({ provider: '', model: '', effort: null, profile: 'env-B' });
+    expect(screen.markup()).toContain('aria-label="Reading your plans"');
+    expect(screen.markup()).not.toContain('could not be read');
   });
 
   it('drops the list and a pick from it when T3 moves to another profile', async () => {

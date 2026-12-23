@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Check } from 'lucide-react';
-import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingPlans } from '@dusk/shared';
+import { samePlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type TidyingPlans } from '@dusk/shared';
 import { ProviderLogo } from '../ProviderLogo';
 import { cardPick, fitPick, heldOrder, pickModelText, planOnScreen, planRoom, recommendedPlan, roomAgain, waitingText } from './plans';
 import './plan-cards.css';
@@ -119,7 +119,7 @@ export function PlanCards({
                 <span className="plan-name">
                   <span className="plan-name-text" title={plan.displayName}>{plan.displayName}</span>
                   {id === recommended && <span className="plan-tag" data-tone="brand">Recommended</span>}
-                  {plans.inUse && fitPick(plan, plans.inUse) && <span className="plan-tag">In use now</span>}
+                  {plans.inUse && samePlan(fitPick(plan, plans.inUse), plans.inUse) && <span className="plan-tag">In use now</span>}
                 </span>
                 <span className="plan-model" data-plan-model>{pickModelText(plan, mine)}</span>
               </span>
