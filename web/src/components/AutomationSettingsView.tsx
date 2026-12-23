@@ -34,7 +34,7 @@ import { ContextsSection } from '@/components/settings/ContextsSection';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { usePushNotifications } from '@/hooks/usePushNotifications';
+import { usePushNotifications, type RenewedAlerts } from '@/hooks/usePushNotifications';
 import { api, ApiError, formatLocalTime, formatRelativeTime, pktHourOnLocalClock } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { lazyPart } from '@/lib/chunk-recovery';
@@ -469,6 +469,8 @@ export interface AutomationSettingsViewProps {
   providerCatalogProfile?: string | null;
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
+  /** Whether the alerts of this browser still come, as far as the page could find out. */
+  alerts?: RenewedAlerts;
   onOpenHealth?: () => void;
   /** A section shown under the page header, such as the setup tour entry. */
   intro?: ReactNode;
@@ -492,6 +494,7 @@ export function AutomationSettingsView({
   providerCatalogProfile = null,
   onRefreshCatalog,
   onSnapshot,
+  alerts,
   onOpenHealth,
   intro,
   initialSection,
@@ -529,6 +532,21 @@ export function AutomationSettingsView({
   const actions = useActionFeedback();
   const { clearConfirmation, setConfirmation } = actions;
   const push = usePushNotifications(snapshot.pushStatus.vapidPublicKey);
+  const enablePush = async () => {
+    setPushAction('enable');
+    try {
+      const ok = await push.enable();
+      if (ok) {
+        alerts?.settled();
+        const snap = await api.getSnapshot();
+        onSnapshot(snap);
+      }
+    } catch (err) {
+      toast.error('Push setup failed', { description: (err as Error).message });
+    } finally {
+      setPushAction(null);
+    }
+  };
 
   useEffect(() => {
     const subscriber: SettingsViewSubscriber = {
@@ -1218,25 +1236,29 @@ export function AutomationSettingsView({
               </span>
               .
             </p>
+            {alerts?.lost && (
+              <div
+                role="status"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-xs text-[var(--u-high-ink)]"
+              >
+                This browser may get no alerts until you turn them on again.
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  disabled={push.busy}
+                  onClick={() => void enablePush()}
+                >
+                  Turn on again
+                </Button>
+              </div>
+            )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={push.busy}
                 data-enable-push
-                onClick={async () => {
-                  setPushAction('enable');
-                  try {
-                    const ok = await push.enable();
-                    if (ok) {
-                      const snap = await api.getSnapshot();
-                      onSnapshot(snap);
-                    }
-                  } catch (err) {
-                    toast.error('Push setup failed', { description: (err as Error).message });
-                  } finally {
-                    setPushAction(null);
-                  }
-                }}
+                onClick={() => void enablePush()}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-[var(--on-brand)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
               >
                 {push.busy && pushAction === 'enable' ? (
