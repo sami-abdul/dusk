@@ -4,6 +4,7 @@
  */
 
 export * from './brand.js';
+export * from './comms-people.js';
 export * from './decision-policy.js';
 export * from './decisions.js';
 export * from './later-activity.js';
