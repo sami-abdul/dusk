@@ -76,12 +76,18 @@ describe('a script that opened a browser', () => {
     scripts.closes = start('closes', ['folder', 'server', 'close']);
     scripts.noBrowser = start('noBrowser', [], { CHROME_BREAKS: '1' });
     await Promise.all(Object.values(scripts).map((one) => one.ready));
-  });
+  }, 30_000); // openBrowser() alone gives a browser 15 seconds to start.
 
   afterAll(() => {
     for (const { script } of Object.values(scripts)) script.kill('SIGKILL');
-    for (const row of processesOf(all)) process.kill(Number.parseInt(row, 10), 'SIGKILL');
-    fs.rmSync(all, { recursive: true, force: true });
+    for (const row of processesOf(all)) {
+      try {
+        process.kill(Number.parseInt(row, 10), 'SIGKILL');
+      } catch {
+        // Its cleaner was quicker.
+      }
+    }
+    fs.rmSync(all, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it.each(Object.entries(ends))('leaves nothing after %s', async (name, end) => {

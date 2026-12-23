@@ -22,7 +22,8 @@ describe('a failed look at the app in a browser', () => {
   });
 
   it('is a failure too when it never came to a flow', () => {
-    expect(uiFaults('Error: Headless Chrome binary not found', 'ui.mjs')).toMatchObject([{ file: 'ui.mjs', message: 'no message' }]);
+    expect(uiFaults('file:///x.mjs:3\nError: Cannot find the shared package\n', 'ui.mjs')).toMatchObject([{ message: 'Error: Cannot find the shared package' }]);
+    expect(uiFaults('', 'ui.mjs')).toMatchObject([{ file: 'ui.mjs', message: 'no message' }]);
   });
 });
 

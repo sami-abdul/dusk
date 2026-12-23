@@ -11,7 +11,7 @@
  * several machines run the same parts.
  *
  * The log on GitHub is public. It gets test names, counts and short error messages. What the program
- * under test prints goes to a file on the machine and stays there, except the error lines of a failed `start`.
+ * under test prints goes to a file on the machine and stays there, except a few lines of a failed `start`.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -36,7 +36,9 @@ if (!folder || parts.length === 0) {
 fs.mkdirSync(folder, { recursive: true });
 
 const commands = { types: () => command('typecheck'), build: () => command('build'), install, start, ui };
+let built = true;
 for (const part of parts) {
+  if (part === 'ui' && !built) continue; // There is nothing to look at, and its faults would hide the reason.
   const started = Date.now();
   const result = { part: MACHINE ? `${MACHINE} ${part}` : part, ...await (commands[part]?.() ?? testPackage(part)) };
   if (MACHINE) for (const list of ['failed', 'secondTry']) result[list] = result[list]?.map((fault) => ({ ...fault, name: `${MACHINE}: ${fault.name}` }));
@@ -45,6 +47,7 @@ for (const part of parts) {
   if (!result.ok) process.exitCode = 1;
   print(result);
   if (part === 'install' && !result.ok) break;
+  if (part === 'build') built = result.ok;
 }
 fs.rmSync(scratch, { recursive: true, force: true });
 
@@ -76,17 +79,22 @@ async function start() {
       if (Date.now() > end) return failed('pnpm start did not answer within a minute');
     }
     if (!(await open('/'))) return failed('the page does not open');
-    process.kill(-program.pid, 'SIGINT');
+    if (!tell(program, 'SIGINT')) return failed('pnpm start ended by itself');
     for (const end = Date.now() + 20_000; !ended || (await open('/api/health')); await pause(100)) {
       if (Date.now() > end) return failed('Ctrl+C did not end it within 20 seconds');
     }
     return { ok: true };
   } finally {
-    try {
-      process.kill(-program.pid, 'SIGKILL');
-    } catch {
-      // Nothing of it runs any more.
-    }
+    tell(program, 'SIGKILL');
+  }
+}
+
+/** Sends a signal to a program and all it started. Says whether anything of it still ran. */
+function tell(program, signal) {
+  try {
+    return process.kill(-program.pid, signal);
+  } catch {
+    return false;
   }
 }
 
@@ -117,8 +125,11 @@ function ui() {
   return { ok: failed.length === 0, failed, secondTry };
 }
 
+/** The lines that name an error, or the last ones when none does. */
 function errorsIn(output) {
-  return output.split('\n').filter((line) => /error|ERR_/i.test(line)).slice(0, 10).map((line) => shortText(inside(line)));
+  const lines = output.split('\n').filter((line) => line.trim());
+  const errors = lines.filter((line) => /error|ERR_/i.test(line)).slice(0, 10);
+  return (errors.length > 0 ? errors : lines.slice(-5)).map((line) => shortText(inside(line)));
 }
 
 function testPackage(part) {

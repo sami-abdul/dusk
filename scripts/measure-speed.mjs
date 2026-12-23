@@ -21,7 +21,6 @@
  */
 
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -69,8 +68,8 @@ function residentBytes(pid) {
   return { now: read('VmRSS'), peak: read('VmHWM') };
 }
 
-/** Starts the server under test and waits until it listens. */
-async function startServer(settingsFile, home, line) {
+/** Starts the server under test and waits until it listens. `cleanups` ends it, from its first moment on. */
+async function startServer(settingsFile, home, line, cleanups) {
   const child = spawn(process.execPath, [path.join(import.meta.dirname, 'lib', 'large-inbox-server.mjs'), settingsFile], {
     env: { HOME: home, PATH: path.join(home, 'bin'), COMMAND_INBOX_CONFIG: path.join(home, 'none.json'), TZ: 'UTC' },
     // After a kill of this script it still writes to its folder for a moment, so it holds the line too.
@@ -79,6 +78,14 @@ async function startServer(settingsFile, home, line) {
   const log = fs.createWriteStream(path.join(home, 'server.log'), { flags: 'a' });
   child.stdout.pipe(log);
   child.stderr.pipe(log);
+  const gone = new Promise((resolve) => child.once('exit', resolve));
+  cleanups.push(async () => {
+    if (child.exitCode !== null || child.signalCode) return;
+    child.send({ id: 'stop', name: 'stop' }, () => {}); // Ctrl+C may have ended it a moment ago.
+    const slow = setTimeout(() => child.kill('SIGKILL'), 8000);
+    await gone;
+    clearTimeout(slow);
+  });
   const waiting = new Map();
   let next = 0;
   child.on('message', (message) => {
@@ -106,13 +113,6 @@ async function startServer(settingsFile, home, line) {
       waiting.set(id, { resolve, reject });
       child.send({ id, name, args });
     }),
-    async stop() {
-      if (child.exitCode !== null || child.signalCode) return;
-      const gone = once(child, 'exit');
-      child.send({ id: ++next, name: 'stop' });
-      await Promise.race([gone, sleep(8000)]);
-      if (child.exitCode === null) child.kill('SIGKILL');
-    },
   };
 }
 
@@ -208,8 +208,7 @@ async function run(dir, line, cleanups, stopped) {
     },
   }));
 
-  const server = await startServer(settingsFile, home, line);
-  cleanups.push(() => server.stop());
+  const server = await startServer(settingsFile, home, line, cleanups);
   note('start to listening, ms', round(server.startMs, 0));
   const get = async (url) => {
     const started = performance.now();
