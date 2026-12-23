@@ -12,7 +12,7 @@ Settings, Automation & Rules SHALL ask for the tidying plan with the same senten
 - **THEN** the cards are in view, none is picked, and the plan with the most room is marked Recommended
 
 ### Requirement: Plans T3 Has By Itself
-T3 has a Codex and a Claude plan without any settings of the person's, and names them only in its own answer. Once the T3 on this computer is connected, Dusk SHALL list them like the plans the person named in T3, in a first setup too, with the name, models and state T3 reports. Tidying SHALL be able to run on them with the program and the sign-in folder T3 uses. A plan T3 has by itself whose program it cannot find SHALL NOT be listed. A plan the person named in T3 whose program it cannot find SHALL be listed with that reason. When T3's settings file is there and cannot be read, Dusk SHALL NOT assume such a plan, so tidying never runs on another account than T3 does. A list T3 did not send itself, such as the one from its files while T3 is offline, cannot name such a plan and SHALL NOT count against it: tidying the person picked it for stays on it.
+T3 has a Codex and a Claude plan without any settings of the person's, and names them only in its own answer. Once the T3 on this computer is connected, Dusk SHALL list them like the plans the person named in T3, in a first setup too, with the name, models and state T3 reports. Tidying SHALL be able to run on them with the program and the sign-in folder T3 uses. A plan T3 has by itself whose program it cannot find SHALL NOT be listed. A plan the person named in T3 whose program it cannot find SHALL be listed with that reason. When T3's settings file is there and cannot be read, Dusk SHALL NOT assume such a plan, so tidying never runs on another account than T3 does. A list T3 did not send itself, such as the one from its files while T3 is offline, cannot name such a plan and SHALL NOT count against it: tidying the person picked it for stays on it. Nor SHALL such a list count against the model picked on a plan it does name.
 
 #### Scenario: A T3 nobody changed
 - **WHEN** a person who is signed in to Codex and changed nothing in T3 connects it and opens the tidying step
@@ -29,6 +29,10 @@ T3 has a Codex and a Claude plan without any settings of the person's, and names
 #### Scenario: T3 offline after the pick
 - **WHEN** the person picked the Codex plan T3 has by itself, T3 is offline, and its files name only another plan
 - **THEN** the next pass uses Codex, nothing goes to the other plan, and Settings does not say that the picked plan is gone from T3
+
+#### Scenario: Picked model missing while T3 is offline
+- **WHEN** the person picked a model of "Studio Max", T3 is offline, and its files name that plan without that model
+- **THEN** the next pass uses that model, and nothing goes to another plan or model
 
 #### Scenario: Levels the program takes
 - **WHEN** T3 lists "Ultrathink" for a Claude model, which it writes into the prompt and Claude Code does not take as a level
@@ -88,7 +92,7 @@ The tidying step SHALL show the sentence on what tidying sends in its fixed foot
 ## MODIFIED Requirements
 
 ### Requirement: Quota and Health From T3
-Dusk SHALL read each subscription's quota and health from the paired local T3: the provider's status and sign-in state, and the `usedPercent` of each `usageLimits` window in `server.getConfig`. The kit's usage readings SHALL be used only for a provider T3 gave no windows for. A subscription whose numbers Dusk cannot see SHALL NOT be called out of room, and when T3 says why it has no numbers, Dusk SHALL say so in plain words.
+Dusk SHALL read each subscription's quota and health from the paired local T3: the provider's status and sign-in state, and the `usedPercent` of each `usageLimits` window in `server.getConfig`. The kit's usage readings SHALL be used only for a provider T3 gave no windows for. A subscription whose numbers Dusk cannot see SHALL NOT be called out of room, and when T3 says why it has no numbers, Dusk SHALL say so in plain words. While T3 does not answer, its last answer SHALL stand in for it, without the usage windows that have reset since, and the Needs You card SHALL NOT name how much was left then.
 
 #### Scenario: Host without the kit
 - **WHEN** T3 reports a signed-in provider with a weekly window at 40% used and the kit has no readings
@@ -97,6 +101,10 @@ Dusk SHALL read each subscription's quota and health from the paired local T3: t
 #### Scenario: T3 cannot read usage
 - **WHEN** T3 marks a provider as needing usage access
 - **THEN** the plan says T3 needs usage access instead of "Quota unknown", and it can still be picked
+
+#### Scenario: T3 offline since a plan ran out
+- **WHEN** T3 said that a plan is out of room until 12:00 and does not answer any more
+- **THEN** tidying uses another plan until 12:00, and after that the plan can run again
 
 #### Scenario: No numbers at all
 - **WHEN** neither T3 nor the kit gives numbers for any plan
@@ -116,6 +124,10 @@ Dusk SHALL pick no subscription for the person, and SHALL send no stored convers
 #### Scenario: Chosen plan runs out
 - **WHEN** the chosen subscription's window reaches 100%
 - **THEN** the next pass uses another subscription with room and Settings says so
+
+#### Scenario: Chosen plan turned off
+- **WHEN** the person turns the chosen subscription off in T3
+- **THEN** the next pass uses another subscription with room, and Settings says that the chosen one is turned off in T3
 
 #### Scenario: Nothing can serve
 - **WHEN** every subscription is out of room or signed out

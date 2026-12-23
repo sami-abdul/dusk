@@ -14,6 +14,9 @@ import { formatLocalTime } from '@/lib/api';
 /** Below this much room a plan still runs, but shows as low. Matches the server's planner. */
 export const LOW_ROOM_PCT = 25;
 
+/** What the list says when Dusk could not read it again. T3 not answering has its own words, from the server. */
+export const LIST_NOT_READ_AGAIN = 'The list could not be read again, so it may be out of date. Press Check again in a moment.';
+
 /**
  * The pick as this plan offers it now: the same model, with a thinking level that model takes. Null
  * when the pick names another plan, or a model this one no longer has.

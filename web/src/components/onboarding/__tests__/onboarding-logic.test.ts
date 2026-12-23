@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { machineClusterId, resolveClusterOverrides, type WorkspaceCluster } from '@dusk/shared';
+import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import {
   chooseRoute,
   emptyMapSelection,
@@ -217,11 +218,14 @@ describe('flow state', () => {
     expect(state.scan.status).toBe('loading');
     state = flowReducer(state, { type: 'scan-done', result: scanResult() });
     expect(state.scan).toMatchObject({ status: 'ready', error: null });
-    // Only the threads never came, or a read of setup's own failed: what was read before stands.
-    expect(flowReducer(state, { type: 'scan-failed', error: 'late', keepResult: true }).scan)
-      .toEqual({ status: 'error', result: scanResult(), error: 'late' });
+    // Only the threads never came: what was read stands.
+    expect(flowReducer(state, { type: 'scan-failed', error: 'late', threadsOnly: true }).scan)
+      .toEqual({ status: 'error', result: scanResult(), error: 'late', stale: false });
+    // A read that failed leaves what the one before it found, marked as that, until the next one.
     state = flowReducer(state, { type: 'scan-failed', error: 'down' });
-    expect(state.scan).toEqual({ status: 'error', result: null, error: 'down' });
+    expect(state.scan).toEqual({ status: 'error', result: scanResult(), error: 'down', stale: true });
+    expect(flowReducer(state, { type: 'scan-start' }).scan.stale).toBeUndefined();
+    expect(flowReducer(state, { type: 'scan-done', result: scanResult() }).scan.stale).toBeUndefined();
   });
 
   it('sends every choice on finish, with the browser zone filled in', () => {
@@ -276,7 +280,22 @@ describe('the tidying step', () => {
     expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.' });
     expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null });
     // Setup gave up waiting for a machine's threads. The plans it read stand.
-    expect(tidyingOffer({ status: 'error', result: scanResult(), error: 'late' })).toMatchObject({ kind: 'plans' });
+    expect(tidyingOffer({ status: 'error', result: scanResult(), error: 'late' })).toMatchObject({ kind: 'plans', plans: { notes: [] } });
+  });
+
+  it('keeps the plans read before when a later read fails, says so, and never says then that there are none', () => {
+    const after = (scan: ScanState): ScanState => ({ ...scan, status: 'error', error: 'down', stale: true });
+    const { maintenance } = scanResult();
+    expect(tidyingOffer(after(ready()))).toEqual({ kind: 'plans', plans: { ...maintenance, notes: [LIST_NOT_READ_AGAIN] } });
+    // One reason to doubt the list is enough.
+    expect(tidyingOffer(after(ready({ maintenance: { ...maintenance, notes: ['T3 did not answer, so this list may be out of date.'] } }))))
+      .toMatchObject({ plans: { notes: [LIST_NOT_READ_AGAIN] } });
+    expect(tidyingOffer(after(noPlans()))).toEqual({ kind: 'unread', why: null });
+    // The card picked before is agreed to as before, and a plan the older list lacks stays agreed to.
+    const prefs = defaultOnboardingPreferences();
+    expect(tidyingAnswer({ scan: after(ready()), pick: codexPick, prefs })).toMatchObject({ kind: 'agree', consent: { plan: codexPick } });
+    const lacking = after(ready({ maintenance: { ...maintenance, candidates: maintenance.candidates.slice(1) } }));
+    expect(tidyingAnswer({ scan: lacking, pick: codexPick, prefs: agreeing(codexPick) })).toEqual({ kind: 'keep', key: 'keep' });
   });
 
   it('has no answer until a plan on the list is picked, and then agrees to exactly that one', () => {

@@ -366,8 +366,7 @@ export function OnboardingFlow({
         dispatch({ type: 'scan-done', result });
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;
-        // A quiet read is one the person did not ask for: when it fails, the plans read before it stand.
-        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.'), keepResult: quiet });
+        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
       }
     },
     []
@@ -389,7 +388,7 @@ export function OnboardingFlow({
     const now = Date.now();
     if (!waitingSince.current) waitingSince.current = now;
     if (now - waitingSince.current >= CONNECTING_RESCAN_FOR_MS) {
-      dispatch({ type: 'scan-failed', error: CONNECTING_GAVE_UP, keepResult: true });
+      dispatch({ type: 'scan-failed', error: CONNECTING_GAVE_UP, threadsOnly: true });
       return;
     }
     const timer = setTimeout(() => void loadScanRef.current(true, true), CONNECTING_RESCAN_MS);
@@ -414,7 +413,7 @@ export function OnboardingFlow({
   connectInputs.current = { onConnectLocal, thisDevice, ready: t3Ready(environment) };
   const leaveConnect = useCallback(async (retry = false) => {
     const current = localConnectRef.current;
-    if (current.status === 'connecting') return;
+    if (flowRef.current.step !== 2 || current.status === 'connecting') return;
     const { onConnectLocal: connect, thisDevice: device, ready } = connectInputs.current;
     if (!firstRun || !connect || device || (!retry && (!ready || current.status === 'failed'))) {
       // Going on without this device. A later visit to this screen tries to pair it again.
@@ -462,8 +461,7 @@ export function OnboardingFlow({
 
   // A read that failed on an earlier screen is tried again as the tidying screen opens.
   useEffect(() => {
-    const { scan } = flowRef.current;
-    if (flow.step === TIDYING_STEP && scan.status === 'error' && !scan.result) void loadScan();
+    if (flow.step === TIDYING_STEP && flowRef.current.scan.stale) void loadScan();
   }, [flow.step, loadScan]);
 
   // A machine paired on the connect screen changes what the import screen should show.
@@ -691,7 +689,7 @@ export function OnboardingFlow({
           touch={touch}
           finishing={flow.finishing}
           finishError={flow.finishError}
-          onFinish={() => void finish()}
+          onFinish={() => void (flowRef.current.step === ONBOARDING_STEP_COUNT && finish())}
           onBack={() => back(6)}
         />
       );

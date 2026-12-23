@@ -39,10 +39,12 @@ function elsewhereText(elsewhere: FlowState['elsewhere'], offer: TidyingOffer, a
 }
 
 /** What the foot says beside the button: what tidying sends, or what happens without a pick here. */
-function footText(answer: TidyingAnswer, inUse: boolean): string {
+function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
   if (answer?.kind === 'keep') return 'The plan you picked before stays.';
   if (answer?.kind !== 'later') return TIDYING_DISCLOSURE;
-  return inUse
+  // No read has come through yet, so whether tidying runs on a plan already is not known here.
+  if (!scan.result) return `You can go on. If tidying has no plan yet, ${BRAND.name} asks you in Needs You.`;
+  return scan.result.maintenance.inUse
     ? 'You can go on. Tidying stays on the plan it uses now.'
     : `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`;
 }
@@ -51,7 +53,7 @@ function footText(answer: TidyingAnswer, inUse: boolean): string {
  * Screen 4: which plan runs tidying. Every plan is listed and none is picked for the person. The
  * button stays off until one is, then names it, and pressing it is the agreement to that plan, with
  * the sentence on what tidying sends beside it. Without a plan to list, the screen says why, and the
- * person can go on: the inbox asks once a plan appears. A list T3 did not send just now says so.
+ * person can go on: the inbox asks once a plan appears. A list that may be out of date says so.
  */
 export function TidyingStep({
   flow,
@@ -123,7 +125,7 @@ export function TidyingStep({
               <strong>{offer.kind === 'none' ? 'No plan to pick yet' : 'Your plans could not be read'}</strong>
               <p>
                 {offer.kind === 'none'
-                  ? `${BRAND.name} runs this on a Claude or Codex plan you use in T3. Add one or sign in to one there, then press Check again.`
+                  ? `${BRAND.name} runs this on a Claude or Codex plan you use in T3. Add one or turn one on there, then press Check again.`
                   : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
               </p>
               <button type="button" className="onb-btn" data-size="xs" data-onb-check-again onClick={onCheckAgain}>
@@ -136,7 +138,7 @@ export function TidyingStep({
         <div className="onb-float-foot" data-has-plan>
           {/* What tidying sends sits by the button that agrees to it, so both are on screen when it is pressed. */}
           <p className="onb-note onb-foot-plan" data-onb-tidy-foot={answer?.kind ?? 'off'}>
-            {footText(answer, Boolean(flow.scan.result?.maintenance.inUse))}
+            {footText(answer, flow.scan)}
           </p>
           <button
             type="button"

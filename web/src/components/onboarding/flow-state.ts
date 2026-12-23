@@ -1,4 +1,4 @@
-import { agreedPlan, planOnScreen } from '../tidying/plans';
+import { agreedPlan, LIST_NOT_READ_AGAIN, planOnScreen } from '../tidying/plans';
 import { idleScan, type ScanState } from './import-plan';
 import {
   mergePreferences,
@@ -48,8 +48,8 @@ export type FlowAction =
   | { type: 'tidying-settled'; later: boolean }
   | { type: 'scan-start' }
   | { type: 'scan-done'; result: ScanPreviewResult }
-  /** `keepResult` when only the threads never came, or a read of setup's own failed: the plans read before still stand. */
-  | { type: 'scan-failed'; error: string; keepResult?: boolean }
+  /** What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never came. */
+  | { type: 'scan-failed'; error: string; threadsOnly?: boolean }
   | { type: 'finish-start' }
   | { type: 'finish-failed'; error: string };
 
@@ -105,11 +105,13 @@ export type TidyingOffer =
   | { kind: 'unread'; why: string | null };
 
 export function tidyingOffer(scan: ScanState): TidyingOffer {
-  // A scan that only gave up waiting for a machine's threads keeps its result, and so its plans.
-  const plans = scan.status === 'ready' || scan.status === 'error' ? scan.result?.maintenance : null;
-  if (plans?.candidates.length) return { kind: 'plans', plans };
-  if (plans) return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none' };
-  return scan.status === 'error' ? { kind: 'unread', why: null } : { kind: 'reading' };
+  if (scan.status !== 'ready' && scan.status !== 'error') return { kind: 'reading' };
+  // A read that failed takes no card away, and a scan that only gave up waiting for a machine's threads
+  // has the plans it read. That an earlier read found none says nothing once a later one failed.
+  const plans = scan.result?.maintenance;
+  if (plans?.candidates.length) return { kind: 'plans', plans: scan.stale ? { ...plans, notes: [LIST_NOT_READ_AGAIN] } : plans };
+  if (!plans || scan.stale) return { kind: 'unread', why: null };
+  return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none' };
 }
 
 /**
@@ -177,7 +179,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'scan-done':
       return { ...state, scan: { status: 'ready', result: action.result, error: null } };
     case 'scan-failed':
-      return { ...state, scan: { status: 'error', result: action.keepResult ? state.scan.result : null, error: action.error } };
+      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, stale: !action.threadsOnly } };
     case 'finish-start':
       return { ...state, finishing: true, finishError: null };
     case 'finish-failed':

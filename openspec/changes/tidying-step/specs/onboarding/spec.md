@@ -24,7 +24,7 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **THEN** that plan is picked, and picking another one needs the button again before any later step opens
 
 ### Requirement: Plans That Cannot Run Are Not Picked By Accident
-A plan that is out of room, signed out, turned off or failing SHALL be listed with that reason. A click on its card, the arrow keys and Enter SHALL NOT pick it. Its own "Pick it anyway" button SHALL, and the card SHALL then say what happens until the plan can run: tidying uses another of the person's plans, or waits when none of them can run.
+A plan that is out of room, signed out or failing SHALL be listed with that reason. A plan that is turned off in T3 SHALL be left out, as T3's own lists do, unless tidying runs on it: then it SHALL be listed with that reason. A click on the card of a plan that cannot run, the arrow keys and Enter SHALL NOT pick it. The card's own "Pick it anyway" button SHALL, and the card SHALL then say what happens until the plan can run: tidying uses another of the person's plans, or waits when none of them can run.
 
 #### Scenario: Out of room
 - **WHEN** a plan is out of room and the person clicks its card
@@ -34,12 +34,16 @@ A plan that is out of room, signed out, turned off or failing SHALL be listed wi
 - **WHEN** the only plan is out of room and the person presses "Pick it anyway" and then the main button
 - **THEN** the card says tidying waits until it has room, the plan is recorded as the person's pick, and tidying starts once it has room
 
+#### Scenario: Turned off in T3
+- **WHEN** the person's only Claude plan is turned off in T3 and tidying does not run on it
+- **THEN** no card is shown for it, and the step says there is no plan to pick yet and that one can be turned on in T3
+
 #### Scenario: Another plan can run
 - **WHEN** the person picks a signed-out plan with "Pick it anyway" while another plan can run
 - **THEN** the card says that tidying uses another of their plans until they sign in to it
 
 ### Requirement: No Plan Is Not A Dead End
-When T3 has no plan that can run tidying, the step SHALL say so and where to add one. When T3 is not connected or does not answer, the step SHALL say that instead, and never that there is no plan. In each case it SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press. A list that T3 did not just send itself SHALL say above its cards that it may be out of date, and why, and SHALL NOT count against a plan agreed to before that is missing from it: "Continue" keeps that plan. Where tidying already runs on a plan, the step SHALL say that it stays, not that Dusk will ask for one.
+When T3 has no plan that can run tidying, the step SHALL say so and where to add one. When T3 is not connected or does not answer, the step SHALL say that instead, and never that there is no plan. In each case it SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press. A list that T3 did not just send itself SHALL say above its cards that it may be out of date, and why, and SHALL NOT count against a plan agreed to before that is missing from it: "Continue" keeps that plan. While T3 does not answer, the plans it named last SHALL stay listed, without the usage that has reset since. When Dusk cannot read the list again at all, the cards read before SHALL stay under a line that says so, and the list SHALL be read again as the step next opens. Where tidying already runs on a plan, the step SHALL say that it stays, not that Dusk will ask for one, and while nothing could be read yet it SHALL say that Dusk asks if tidying has no plan.
 
 #### Scenario: No plan in T3
 - **WHEN** T3 has no Claude or Codex provider and the person presses "Pick a plan later"
@@ -62,8 +66,12 @@ When T3 has no plan that can run tidying, the step SHALL say so and where to add
 - **THEN** the other plan's card is shown under a line that says the list may be out of date, and "Continue" keeps Codex
 
 #### Scenario: Check again without an answer
-- **WHEN** the person presses "Check again" and T3 does not answer
+- **WHEN** the person presses "Check again" and T3 does not answer, seconds or an hour after its last answer
 - **THEN** the cards read before stay, under a line that says T3 did not answer and the list may be out of date
+
+#### Scenario: The list cannot be read again
+- **WHEN** the person presses "Check again" and Dusk itself does not answer
+- **THEN** the cards and the pick stay, under a line that says the list could not be read again
 
 #### Scenario: Setup again while a plan is in use
 - **WHEN** tidying runs on a plan, the person goes through setup again, and the plans cannot be read

@@ -19,6 +19,7 @@ import { useOnboardingSources } from '../live-sources';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { SampleInboxStep } from '../SampleInboxStep';
 import { TidyingStep } from '../TidyingStep';
+import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
 import { claudePick, codexPick, scanResult, stateDto } from './fixtures';
 import { byAttr, byType, call, click, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
@@ -209,6 +210,16 @@ describe('the setup flow', () => {
     await call(back);
     await call(back);
     expect(step(flow)).toBe(4);
+    // Nor does the last screen's button finish setup for someone who has just gone back from it.
+    await call(tidying(flow).onContinue);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    const last = byType(flow.view(), QuietHoursMobileStep);
+    await call(last.onBack);
+    await call(last.onFinish);
+    await settle();
+    expect(step(flow)).toBe(5);
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+    expect(done).toEqual([]);
   });
 
   it('with no plan to pick it goes on without one, and says so to nobody as an agreement', async () => {
@@ -300,6 +311,30 @@ describe('the setup flow', () => {
     await call(tidying(flow).onCheckAgain);
     await settle();
     expect(scans().at(-1)).toEqual({ workspaceOverrides: [], refresh: true, freshPlans: true });
+  });
+
+  it('a "Check again" that fails leaves the cards and the pick, says so above them, and is made good on the next visit', async () => {
+    let fail = false;
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => (fail ? reply({ ok: false, error: 'down' }, 500) : reply({ ok: true, preview: scanResult() })),
+    });
+    const flow = await mountRun();
+    await toTidying(flow);
+    await call(tidying(flow).onPick, codexPick);
+    expect(flow.markup()).not.toContain(LIST_NOT_READ_AGAIN);
+    fail = true;
+    await call(tidying(flow).onCheckAgain);
+    await settle();
+    expect(flow.markup()).toContain(LIST_NOT_READ_AGAIN);
+    expect(flow.markup()).toContain('Tidy with Codex');
+    await call(tidying(flow).onContinue);
+    expect(step(flow)).toBe(5);
+    fail = false;
+    await call(byType(flow.view(), ConnectorsStep).onBack);
+    await settle();
+    expect(flow.markup()).toContain('Tidy with Codex');
+    expect(flow.markup()).not.toContain(LIST_NOT_READ_AGAIN);
   });
 
   it('a second window that agreed to another plan takes this one back to the step, which says so', async () => {
@@ -971,7 +1006,10 @@ describe('the setup flow', () => {
     expect(step(flow)).toBe(2);
     expect(flow.markup()).toContain('<span>The t3 command was not found.</span>');
     expect(flow.markup()).toContain('Continue without pairing');
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    // The second click of a double-click lands on the screen that is leaving, and pairs nothing.
+    const without = byType(flow.view(), ConnectT3Step).onContinue;
+    await call(without);
+    await call(without);
     await settle();
     expect(step(flow)).toBe(3);
     expect(onConnectLocal).toHaveBeenCalledTimes(1);
@@ -1260,6 +1298,7 @@ describe('the setup flow', () => {
     // Only the threads never came: the plans that read brought still stand on the next screen.
     await call(preview().onContinue);
     expect(flow.markup()).toContain('Pick a plan first');
+    expect(flow.markup()).not.toContain(LIST_NOT_READ_AGAIN);
     await call(tidying(flow).onBack);
 
     // Scan again reads for a new minute. The next screen goes on reading, so a machine that connects
