@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SetupMapMachine } from '@dusk/shared';
+import type { PairRequest, SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
@@ -231,8 +231,8 @@ describe('Connections', () => {
     });
 
     it('keeps the links that failed, with the first reason', async () => {
-      const pair = vi.fn(async (request: { link?: string }): Promise<string> => {
-        if (request.link !== 'good') throw new Error('That code has expired.');
+      const pair = vi.fn(async (request: PairRequest): Promise<string> => {
+        if (request.mode !== 'direct' || request.link !== 'good') throw new Error('That code has expired.');
         return 'Connected Studio.';
       });
       const onClose = vi.fn();
