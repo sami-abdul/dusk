@@ -34,6 +34,7 @@ describe.skipIf(!isCheckout)('NOTICES.md', () => {
   const notices = read('NOTICES.md');
   const named = [...notices.matchAll(/^- (?:Files|Part of): (.+)$/gm)]
     .flatMap(([, names]) => [...names!.matchAll(/`([^`]+)`/g)].flatMap(([, name]) => writtenOut(name!)));
+  const entries = notices.split(/^### /m).slice(1);
   const holds = (name: string, file: string) => (name.endsWith('/') ? file.startsWith(name) : file === name);
 
   // To mend it, add an entry with the source, the licence and, below, the text that the licence asks for.
@@ -46,12 +47,22 @@ describe.skipIf(!isCheckout)('NOTICES.md', () => {
   });
 
   it('gives each licence it names with its text, and each piece with its source', () => {
-    const entries = notices.split(/^### /m).slice(1);
     const titles = entries.map((entry) => entry.split('\n')[0]);
     for (const entry of entries) {
       for (const [, licence] of entry.matchAll(/^- Licence: (.+?)(?:\. Copyright .*)?$/gm)) {
         expect(titles).toContain(licence);
         expect(entry).toMatch(/^- Source: <https:\/\/\S+>$/m);
+      }
+    }
+  });
+
+  it('gives the copyright of a fetched package in the words of the one that is installed', () => {
+    const fetched = entries.filter((entry) => /^- Packages?: /m.test(entry));
+    expect(fetched.length).toBeGreaterThan(0);
+    for (const entry of fetched) {
+      const copyright = /^- Licence: .+?\. (Copyright .+)$/m.exec(entry)?.[1];
+      for (const [, name] of /^- Packages?: (.+)$/m.exec(entry)![1]!.matchAll(/`([^`]+)`/g)) {
+        expect(read(`web/node_modules/${name}/LICENSE`)).toContain(copyright);
       }
     }
   });

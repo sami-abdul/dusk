@@ -71,6 +71,7 @@ Buttons, tabs, menus, tables and the message list, and how they move.
 - Licence: MIT License. Copyright (c) 2026 Micka Touillaud
 - Source: <https://github.com/mickadesign/fluid-functionalism>
 - Files: `web/src/components/ui/{badge,banner,button,chat-message,code-block,confirmation,dropdown,dropdown-search,dropdown-sub,file-thumbnail,input-message,menu-item,message-scroller,table,tabs,tooltip}.tsx`, `web/src/components/fluid-hover-highlight.tsx`, `web/src/hooks/{use-fluid-hover.ts,use-merge-split.tsx}`, `web/src/lib/{elevated,fluid-provider,icon-context,key-cap,shape-context,size-context,surface-context}.tsx`, `web/src/lib/{font-weight,popup,springs,surface-classes,type-scale}.ts`
+- Part of: `web/src/index.css`
 
 ### Lina
 
@@ -126,7 +127,7 @@ Instructions for coding agents that work on this project. The app does not use t
 
 The typefaces of the app.
 
-- Licence: SIL Open Font License 1.1. Copyright 2026 The Geist Project Authors
+- Licence: SIL Open Font License 1.1. Copyright 2024 The Geist Project Authors
 - Source: <https://github.com/vercel/geist-font>
 - Packages: `@fontsource-variable/geist`, `@fontsource-variable/geist-mono`
 
@@ -134,13 +135,13 @@ The typefaces of the app.
 
 The icons of the app.
 
-- Licence: ISC License. Copyright (c) 2026 Lucide Icons and Contributors. The icons from Feather: MIT License. Copyright (c) 2013-present Cole Bemis
+- Licence: ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
 - Source: <https://github.com/lucide-icons/lucide>
 - Package: `lucide-react`
 
 ### All other packages
 
-Each one brings its licence along, in its folder in `node_modules`.
+An install fetches them from npm, and `uv sync` those of dictation from PyPI. Each names its licence in its own folder. The speech model of dictation comes from Hugging Face and is under the MIT License.
 
 ## Made for this project
 
@@ -401,11 +402,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ### SIL Open Font License 1.1
 
 ```text
-Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font)
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-https://openfontlicense.org
+http://scripts.sil.org/OFL
 
 
 -----------------------------------------------------------
@@ -421,7 +422,7 @@ with others.
 
 The OFL allows the licensed fonts to be used, studied, modified and
 redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded, 
+fonts, including any derivative works, can be bundled, embedded,
 redistributed and/or sold with any software provided that any reserved
 names are not used by derivative works. The fonts and derivatives,
 however, cannot be released under any other type of license. The
