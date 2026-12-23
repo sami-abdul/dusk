@@ -928,6 +928,14 @@ export class Store {
     return cleared;
   }
 
+  /** Fingerprints of the open cards that start with `prefix`, such as every card of one linked account. */
+  listOpenFingerprints(prefix: string): string[] {
+    const rows = this.db
+      .prepare("SELECT fingerprint FROM cards WHERE status = 'open' AND substr(fingerprint, 1, ?) = ?")
+      .all(prefix.length, prefix) as { fingerprint: string }[];
+    return rows.map((row) => row.fingerprint);
+  }
+
   listCards(status?: CardStatus): InboxCard[] {
     const stmt = status
       ? this.db.prepare(
