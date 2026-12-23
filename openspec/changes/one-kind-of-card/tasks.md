@@ -1,12 +1,12 @@
 ## 1. One builder and one store
 
 - [x] 1.1 Move the closing-block builder into its own file, with no change in what a card says
-- [ ] 1.2 Word linked asks with it, and file each one as a row in `cards` that closes when the ask closes
-- [ ] 1.3 Keep the history reader's passes away from rows of other machines: held cards, inactive threads, finished requests, thread list, workspace counts
-- [ ] 1.4 Keep one row for an ask of this computer while the history reader goes and comes back, with Done, Snooze, Hide and typed text kept and no second alert
-- [ ] 1.5 Update an install with open, closed, snoozed and alerted linked asks: none doubled, none lost, no second alert
-- [ ] 1.6 One card for a machine reached by two routes or paired again, and close the cards of a removed machine with that reason
-- [ ] 1.7 Done, Snooze, Later, Hide, Priority, Undo, Select, Closed and search on linked cards
+- [x] 1.2 Word linked asks with it, and file each one as a row in `cards` that closes when the ask closes
+- [x] 1.3 Keep the history reader's passes away from rows of other machines: held cards, inactive threads, finished requests, thread list, workspace counts
+- [x] 1.4 Keep one row for an ask of this computer while the history reader goes and comes back, with Done, Snooze, Hide and typed text kept and no second alert
+- [x] 1.5 Update an install with open, closed, snoozed and alerted linked asks: none doubled, none lost, no second alert
+- [x] 1.6 One card for a machine reached by two routes or paired again, and close the cards of a removed machine with that reason
+- [x] 1.7 Done, Snooze, Later, Hide, Priority, Undo, Select, Closed and search on linked cards
 
 ## 2. One page and one reply path
 
