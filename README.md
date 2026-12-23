@@ -54,9 +54,19 @@ mkdir "$HOME/dusk" && tar -xzf "$HOME/Downloads/dusk.tar.gz" -C "$HOME/dusk" && 
 
 Use the same commands in your terminal. Adjust the Downloads path if you saved the archive elsewhere.
 
+### Install with one command
+
+From the folder containing `pnpm-workspace.yaml`, run this. It says what it will do and asks before it changes anything. Then it fetches the packages, builds Dusk, starts it, and starts it again whenever you log in. It needs internet access, and pnpm only if you want to use your own.
+
+```bash
+sh scripts/install.sh
+```
+
+Open the address it prints and go on with [the first screen](#the-first-screen). If another program uses the port, the command names a free one to run it with.
+
 ### Build and run on either system
 
-From the folder containing `pnpm-workspace.yaml`, run each command after the previous one succeeds. The install needs internet access. You do not need Git or the Wattson kit.
+This does the same by hand, for example to work on the code. Run each command after the previous one succeeds. You do not need Git or the Wattson kit.
 
 ```bash
 pnpm install
@@ -66,6 +76,8 @@ pnpm start
 
 Leave the terminal open. When Dusk prints its address, open <http://127.0.0.1:8470>. To close Terminal and keep using Dusk, follow [Keep Dusk running](#keep-dusk-running).
 
+### The first screen
+
 The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, choose **Scan T3** to pair this device. If Dusk cannot find T3, open T3 and choose **Try again**. For a custom installation, check [Where Dusk looks for T3](#where-dusk-looks-for-t3).
 
 If you chose **Continue without pairing**, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
@@ -74,7 +86,7 @@ A new install starts with two workspaces, Work and Personal. Anything no workspa
 
 ### Keep Dusk running
 
-`pnpm start` stops when the terminal or agent that started it closes. If you use Dusk from another machine, [save the service access token](#access-from-another-machine) first. After `pnpm build`, stop any `pnpm start` you ran and install the login service.
+`sh scripts/install.sh` does this for you. `pnpm start` stops when the terminal or agent that started it closes. If you use Dusk from another machine, [save the service access token](#access-from-another-machine) first. After `pnpm build`, stop any `pnpm start` you ran and install the login service.
 
 ```bash
 scripts/keep-running.sh install

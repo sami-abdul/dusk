@@ -102,15 +102,15 @@ Before an update switches versions, and before the inbox is replaced or removed,
 - **THEN** it runs from the old one again, nothing is left in the new place, and the command shows the last lines of the log
 
 ### Requirement: Removing Deletes Only What Belongs To Dusk
-`remove.sh` SHALL stop Dusk, remove its service and log, and delete its versions, inbox, settings and the files that came with it. Before that it SHALL copy the inbox, the settings, the files the person changed and the older copies to one folder in the home folder, which only they can read, unless they ask for no copy with `--keep-nothing`. Enter at its question SHALL mean no. It SHALL NOT delete a file it does not know, a checkout with work that is not on the remote, or a service it did not write, and SHALL say what it left and what only the person can remove. When something stops it halfway, it SHALL say where the copy is, and running it again SHALL finish it.
+`remove.sh` SHALL stop Dusk, remove its service and log, and delete its versions, inbox, settings and the files that came with it. Before that it SHALL copy the inbox, the settings, the files the person changed and the older copies to one folder in the home folder, which only they can read, unless they ask for no copy with `--keep-nothing`. Enter at its question SHALL mean no. It SHALL NOT delete a file it does not know, a checkout with work that is not on the remote, or a service it did not write, and SHALL say what it left and what only the person can remove. When something cannot be deleted, it SHALL delete the rest, and name what is left with the reason.
 
 #### Scenario: Remove
 - **WHEN** a person removes Dusk from a folder that holds only Dusk
 - **THEN** no file, service or process of Dusk is left on the computer except the copy of what is theirs
 
-#### Scenario: Stopped halfway
-- **WHEN** a file cannot be deleted, and the person runs `remove.sh` again after they changed that
-- **THEN** the rest of Dusk is gone too, also without an internet connection
+#### Scenario: Something cannot be deleted
+- **WHEN** another user owns a folder in the one that Dusk is removed from
+- **THEN** everything else of Dusk is gone, the copy is made, and the command names the files in that folder
 
 #### Scenario: Coming back
 - **WHEN** a person installs Dusk again and runs `start-over.sh --with` the folder that the removal made

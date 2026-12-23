@@ -100,6 +100,8 @@ describe('Starting over', () => {
     expect(failed).toMatchObject({ code: 1, out: expect.stringMatching(/That did not work, and your inbox is as it was\.[^]*file is not a database/) });
     expect(failed.out).not.toContain('does not run now');
     expect(product.used(folder)).toEqual([1, 1]);
+    expect(copies(folder)).toEqual([]);
+    expect(fs.readdirSync(folder).filter((name) => name.startsWith('data'))).toEqual(['data']);
     expect(await product.answers()).toBe(true);
   });
 
@@ -109,15 +111,16 @@ describe('Starting over', () => {
     await product.works(folder, 'install', '--yes');
     fs.mkdirSync(path.join(product.home, 'broken/data'), { recursive: true });
     fs.writeFileSync(path.join(product.home, 'broken/data/command-inbox.sqlite'), 'not an inbox');
-    const full = path.join(product.dir, 'bin/cp');
-    fs.writeFileSync(full, '#!/bin/sh\ncase "$2" in *-before-starting-over/*) echo "cp: No space left on device" >&2; exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+    const systemctl = path.join(product.dir, 'bin/systemctl');
+    const works = read(systemctl);
+    fs.writeFileSync(systemctl, works.replace('exec', 'case "$2$(ls "$HOME")" in stop*once*) echo "Connection timed out" >&2; exit 1 ;; stop*) : >"$HOME/once" ;; esac\nexec'));
     const failed = await product.run(folder, 'start-over', '--with', '../broken', '--yes');
     const [old] = copies(folder) as [string];
     expect(failed).toMatchObject({ code: 3, out: expect.stringContaining(`your inbox could not be put back. It is in ${path.join(folder, 'backups', old)}.`) });
     expect(failed.out).toContain(`Take it back with: sh scripts/start-over.sh --with ${old}\n`);
-    fs.rmSync(full);
+    fs.writeFileSync(systemctl, works);
     await product.works(folder, 'start-over', '--with', old, '--yes');
-    expect(product.used(folder)).toEqual([1]);
+    expect(product.used(folder)).toEqual([1, 1]);
   });
 });
 
@@ -215,7 +218,7 @@ describe('Removing', () => {
     await product.works(folder, 'start-over', '--yes');
     await product.works(folder, 'start-over', '--with', copies(folder)[0]!, '--yes');
     fs.writeFileSync(path.join(folder, 'README.md'), 'My own words.\n');
-    const own = ['my notes.txt', 'scripts/mine/dist/tool.js', 'scripts/mine/package.json', 'server/my plan.txt'];
+    const own = ['dist/mine.js', 'my notes.txt', 'scripts/mine/dist/tool.js', 'scripts/mine/package.json', 'server/my plan.txt'];
     for (const name of own) {
       fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
       fs.writeFileSync(path.join(folder, name), 'mine');
@@ -225,7 +228,7 @@ describe('Removing', () => {
     const older = copies(folder);
 
     expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining('Nothing was changed. Run it again with --yes to go on.') });
-    expect(await product.works(folder, 'remove', '--yes')).toContain(`These files did not come with Small and are still in ${folder}:\n  ${own.join('\n  ')}\n`);
+    expect(await product.works(folder, 'remove', '--yes')).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
     const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
     expect(files(product.home).filter((name) => !name.startsWith(`${copy}/`))).toEqual(own.map((name) => `my copy/${name}`));
     expect(await product.answers()).toBe(false);
@@ -259,11 +262,17 @@ describe('Removing', () => {
     git(folder, 'tag', 'mine');
     git(folder, 'reset', '--quiet', '--hard', 'origin/main');
     fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
+    git(folder, 'update-index', '--skip-worktree', 'README.md');
+    fs.writeFileSync(path.join(folder, 'README.md'), 'My own words.\n');
+    expect(git(folder, 'status', '--porcelain')).toBe('?? "my notes.txt"');
     const removed = await product.works(folder, 'remove', '--yes', '--keep-nothing');
-    const why = 'because it holds 1 file that is changed or new and 1 commit that is on no other computer.';
+    const why = 'because it holds 2 files that are changed or new and 1 commit that is on no other computer.';
     for (const line of [`  your inbox and what was built in ${folder}\n`, `The code in that folder stays, ${why}\n`, `The code is still in ${folder}, ${why}\n`,
       'It keeps no copy of your inbox and your settings. What it deletes is gone for good.\n']) expect(removed).toContain(line);
+    expect(read(folder, 'README.md')).toBe('My own words.\n');
     fs.rmSync(path.join(folder, 'my notes.txt'));
+    git(folder, 'update-index', '--no-skip-worktree', 'README.md');
+    git(folder, 'checkout', '--quiet', 'README.md');
     expect(git(folder, 'status', '--porcelain')).toBe('');
     expect(files(product.home).filter((name) => !name.startsWith('my clone/'))).toEqual([]);
     expect(fs.readdirSync(folder)).not.toEqual(expect.arrayContaining(['data']));
@@ -324,25 +333,28 @@ describe('Removing', () => {
     expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
   });
 
-  it('changes nothing when it may not delete a folder, and goes on where something stopped it', async (t) => {
+  it('goes on when it may not delete something, names it, and keeps settings that are links', async (t) => {
     const product = await begin(t);
     const folder = product.get('archive');
     await product.works(folder, 'install', '--yes');
+    // The settings are in a folder of the person, and one of them is a link too.
+    const [linked, theirs] = [path.join(product.home, '.config/command-inbox'), path.join(product.home, 'my settings')];
+    fs.renameSync(linked, theirs);
+    fs.symlinkSync('../my settings', linked);
+    fs.writeFileSync(path.join(product.home, 'my keys'), 'LINEAR_API_KEY=made-up\n');
+    fs.symlinkSync('../my keys', path.join(theirs, 'linear.env'));
+    const settings = read(product.home, SETTINGS);
     const web = path.join(folder, 'web/src');
     fs.chmodSync(web, 0o555);
-    expect(await product.run(folder, 'remove', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`You cannot write to ${web}.`) });
-    expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
-    fs.chmodSync(web, 0o755);
 
-    const cp = path.join(product.dir, 'bin/cp');
-    fs.writeFileSync(cp, `#!/bin/sh\nchmod 555 "${web}"\nexec /bin/cp "$@"\n`, { mode: 0o755 });
-    const stopped = await product.run(folder, 'remove', '--yes');
-    expect(stopped).toMatchObject({ code: 1, out: expect.stringMatching(/Small is not removed whole:\n.*web\/src[^]*\nWhat is yours is in .*\/small-copy-\S+\nRun it again when that is mended\.\n$/) });
-    fs.rmSync(cp);
+    const removed = await product.run(folder, 'remove', '--yes');
     fs.chmodSync(web, 0o755);
-    // Without the internet too.
-    Object.assign(product.terminal, { HTTP_PROXY: 'http://127.0.0.1:1', http_proxy: 'http://127.0.0.1:1' });
-    expect(await product.works(folder, 'remove', '--yes')).toContain('Small is removed.');
-    expect(fs.existsSync(folder)).toBe(false);
+    expect(removed).toMatchObject({ code: 1, out: expect.stringContaining(`Small is removed, but this could not be deleted:\n  ${web}/index.html\nThe system says: EACCES`) });
+    expect(removed.out).not.toContain('These files did not come with');
+    const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
+    expect(files(product.home).filter((name) => !name.startsWith(copy))).toEqual(['my copy/web/src/index.html', 'my keys']);
+    expect(read(product.home, copy, 'settings-command-inbox/workspaces.json')).toBe(settings);
+    expect(fs.lstatSync(path.join(product.home, copy, 'settings-command-inbox/linear.env')).isFile()).toBe(true);
+    expect(read(product.home, copy, 'settings-command-inbox/linear.env')).toContain('made-up');
   });
 });

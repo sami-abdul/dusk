@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe } from './code.mjs';
-import { holdsInbox, putBack, sizeOf, usedBy } from './copies.mjs';
+import { holdsInbox, putBack, sizeOf, undo, usedBy } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
 import { canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
@@ -27,19 +27,21 @@ async function exchange(p, runner, copy) {
   const wait = () => waitUntilItAnswers(p, runner, inPlace(p).id, 60);
   let before = null;
   let settings = [];
+  let isStarted = false;
   try {
     if (runner) await step(`Stopping ${APP}`, () => stop(p, runner));
     before = await step(copy ? 'Taking the inbox of the copy' : 'Moving your inbox to backups/', () => putBack(p, copy, 'before-starting-over'));
     if (copy) settings = await takeSettings(copy);
+    isStarted = Boolean(runner);
     const at = runner && await step(`Starting ${APP}`, () => start(p, runner).then(wait));
     if (runner && !at && canStart(runner)) throw new Error('It does not answer.');
     return { before, settings, at };
   } catch (err) {
-    const words = before && runner && !err.output ? await lastWords(runner) : tail(err.output ?? err.message);
+    const words = isStarted && !err.output ? await lastWords(runner) : tail(err.output ?? err.message);
     let isBack = !before;
     const at = await step('Putting everything back as it was', async () => {
       if (before && runner) await stop(p, runner);
-      if (before) await putBack(p, before, 'did-not-start');
+      if (before) undo(p, before);
       for (const folder of settings) fs.rmSync(folder, { recursive: true });
       isBack = true;
       return runner && start(p, runner).then(wait);

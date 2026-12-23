@@ -12,21 +12,21 @@ const MIN_PNPM = 10;
 /** Where the installers of pnpm and Homebrew put programs, for a shell that does not name them in PATH. */
 const FOLDERS = ['.local/share/pnpm', 'Library/pnpm', '.local/bin'].map((at) => path.join(os.homedir(), at)).concat('/opt/homebrew/bin', '/usr/local/bin');
 
-/** For a program that asks nothing and fetches every package, whatever this shell is set to. */
-function buildEnv() {
+/** For programs that ask nothing and fetch every package, whatever this shell is set to. They find this Node.js first. */
+function buildEnv(...folders) {
   const env = {
     ...process.env, CI: 'true', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
-    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
+    PATH: [path.dirname(process.execPath), ...folders, process.env.PATH].join(path.delimiter),
   };
   delete env.NODE_ENV;
   return env;
 }
 
 /** The pnpm to build with. A missing or old one is no reason to stop: npm, which comes with Node.js, fetches one for this build. */
-async function findPnpm(env) {
+async function findPnpm() {
   const pnpm = find('pnpm', FOLDERS);
   // Asked outside the project, where pnpm would fetch the version a project names.
-  const version = pnpm && await run(pnpm, ['--version'], { cwd: os.tmpdir(), env }).catch(() => '');
+  const version = pnpm && await run(pnpm, ['--version'], { cwd: os.tmpdir(), env: buildEnv() }).catch(() => '');
   if (parseInt(version, 10) >= MIN_PNPM) return [pnpm];
   const npm = find('npm', [path.dirname(process.execPath)]);
   if (npm) return [npm, 'exec', '--yes', `--package=pnpm@${MIN_PNPM}`, '--', 'pnpm'];
@@ -75,8 +75,9 @@ export async function makeVersion(p, { name, put }) {
   removeFolder(folder);
   fs.mkdirSync(folder, { recursive: true });
   try {
-    const env = buildEnv();
-    const [pnpm, ...before] = await findPnpm(env);
+    const [pnpm, ...before] = await findPnpm();
+    // The build calls pnpm by its name too, and this shell may not know the folder it is in.
+    const env = buildEnv(path.dirname(pnpm));
     await put(folder);
     linkShared(folder);
     await step('Fetching its packages', () => run(pnpm, [...before, 'install', '--frozen-lockfile'], { cwd: folder, env }));

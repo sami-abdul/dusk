@@ -15,6 +15,12 @@ export const PARTS = [
   'package.json', 'packages', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'scripts', 'server', 'voice', 'web',
 ];
 
+/** What an install, a build by hand and dictation make next to those files. */
+export const MADE = [
+  'node_modules', ...['packages/shared', 'server', 'web'].flatMap((part) => [`${part}/node_modules`, `${part}/dist`]),
+  'web/tsconfig.tsbuildinfo', 'voice/.venv', 'voice/__pycache__',
+];
+
 const VERSION_FILE = 'scripts/lib/version.txt';
 const versionText = ({ commit, tree, time }) => `commit ${commit}\ntree ${tree}\ntime ${time}\n`;
 
@@ -168,11 +174,13 @@ export async function onlyHere(folder) {
   try {
     // A file that was only deleted is nothing to lose.
     const files = (await git(folder, 'status', '--porcelain', '-z', '--no-renames')).split('\0').filter((line) => line && !/^( D|D )/.test(line)).length;
+    // People tell git to look away from a file to keep a change of their own in it.
+    const hidden = (await git(folder, 'ls-files', '-v', '-z')).split('\0').filter((line) => /^[a-zS]/.test(line) && fs.existsSync(path.join(folder, line.slice(2)))).length;
     const commits = Number(await git(folder, 'rev-list', '--count', 'HEAD', '--branches', '--tags', '--not', '--remotes'));
     const stashes = (await git(folder, 'stash', 'list')).split('\n').filter(Boolean).length;
     const folders = fs.existsSync(path.join(store, 'worktrees')) ? fs.readdirSync(path.join(store, 'worktrees')).length : 0;
     const found = [
-      ...many(files, 'file that is changed or new', 'files that are changed or new'),
+      ...many(files + hidden, 'file that is changed or new', 'files that are changed or new'),
       ...many(commits, 'commit that is on no other computer', 'commits that are on no other computer'),
       ...many(stashes, 'change that was put away with git stash', 'changes that were put away with git stash'),
       ...many(folders, 'work folder that belongs to it', 'work folders that belong to it'),

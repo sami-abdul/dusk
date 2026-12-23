@@ -56,7 +56,8 @@ async function install(p, given) {
   }
   // The files here can still be the old ones, and an old version must not open an inbox that a newer one changed.
   refuseHalfAnUpdate(p);
-  const other = otherCopy(p.root);
+  // A copy with a login service of its own is one that this mends, whatever else is installed.
+  const other = servicesOf(p.root).length ? null : otherCopy(p.root);
   if (other) {
     throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${other}"`);
   }

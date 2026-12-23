@@ -45,6 +45,10 @@ describe('Installing', () => {
     expect(refused.code).toBe(1);
     const free = /^Another program already uses port \d+\. Stop it, or use another port: sh scripts\/install\.sh --port (\d+)\n$/.exec(refused.out)?.[1];
     expect(versions(folder)).toEqual([]);
+    // A pnpm in the folder of its installer, which only a new terminal knows.
+    const theirs = path.join(product.home, '.local/bin/pnpm');
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    fs.renameSync(path.join(product.dir, 'bin/pnpm'), theirs);
     expect((await product.run(folder, 'install', '--yes', '--port', free!)).out).toContain(`Then open http://127.0.0.1:${free} in your browser.`);
     expect(JSON.parse(read(product.home, '.config/command-inbox/workspaces.json'))).toEqual({ port: Number(free) });
   });
@@ -109,6 +113,8 @@ describe('Installing', () => {
     await product.works(folder, 'install', '--yes');
     const service = path.join(product.home, '.config/systemd/user/command-inbox.service');
     fs.writeFileSync(service, read(service).replace(/^ExecStart="[^"]*"/m, `ExecStart="${product.home}/gone/node"`));
+    // That another copy has a login service too does not matter here.
+    fs.writeFileSync(path.join(path.dirname(service), 'another.service'), `[Service]\nExecStart=node "${product.get('git')}/server/dist/start.js"\n`);
     execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', 'restart', 'command-inbox.service'], { env: product.env });
     expect(await product.answers()).toBe(false);
     expect(await product.works(folder, 'install', '--yes')).toContain(`Small runs at http://127.0.0.1:${product.port} and starts by itself`);
