@@ -919,6 +919,14 @@ export class Store {
     return cleared;
   }
 
+  /** Fingerprints of the open cards that start with `prefix`, such as every card of one linked account. */
+  listOpenFingerprints(prefix: string): string[] {
+    const rows = this.db
+      .prepare("SELECT fingerprint FROM cards WHERE status = 'open' AND substr(fingerprint, 1, ?) = ?")
+      .all(prefix.length, prefix) as { fingerprint: string }[];
+    return rows.map((row) => row.fingerprint);
+  }
+
   listCards(status?: CardStatus): InboxCard[] {
     const stmt = status
       ? this.db.prepare(
@@ -2474,7 +2482,7 @@ export class Store {
     if (!card) return;
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
     const count = `${keep.length} tracker item${keep.length === 1 ? '' : 's'} due`;
-    const content = rows.length > 0 ? trackerTriageContent(rows, new Date().toISOString()) : null;
+    const content = rows.length > 0 ? trackerTriageContent(rows) : null;
     const shown = {
       title: content?.title ?? count,
       summary: content?.summary ?? count,

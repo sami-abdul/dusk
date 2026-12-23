@@ -309,12 +309,6 @@ export class T3HostAdapter {
     return { ok: true, mode: 'rpc', canDispatch };
   }
 
-  /** The MCP servers T3 lists from the user's agent apps. Throws when this machine is not online. */
-  async agentMcpServers() {
-    if (!this.client?.ready || !this.connected) throw new HostError('Wait for the machine to connect.', 503);
-    return this.client.agentMcpServers();
-  }
-
   /** The providers' health and quota from this machine's T3, or null while it is not connected over RPC. */
   async providerLimits(): Promise<T3ProviderLimits[] | null> {
     if (!this.client?.ready || !this.connected) return null;
