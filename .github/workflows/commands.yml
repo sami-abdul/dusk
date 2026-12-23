@@ -1,0 +1,83 @@
+# Installs and updates the real program next to a real login service, when a push changes one of the
+# commands. What it does is in scripts/ci/try-commands.mjs.
+#
+# The answer is the commit status `dusk/commands`. A failure does not make the run red, for the reason
+# in tests.yml.
+name: commands
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - .github/workflows/commands.yml
+      - package.json
+      - scripts/**
+      - server/src/build-info.ts
+      - server/src/restart.ts
+      - server/src/start*.ts
+
+permissions: {}
+
+concurrency:
+  group: commands-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    name: under systemd
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # Nobody logs in here, and without that systemd starts no services of a user.
+      - name: Let login services run
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR=/run/user/$(id -u) timeout 60 sh -c 'until systemctl --user show-environment >/dev/null; do sleep 1; done'
+      - name: Try the commands
+        timeout-minutes: 17
+        run: node scripts/ci/try-commands.mjs results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: commands-${{ github.run_attempt }}
+          path: results
+          retention-days: 7
+
+  answer:
+    needs: try
+    if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      # What does not arrive counts as not finished, so the answer goes out either way.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: commands-${{ github.run_attempt }}
+          path: results
+      - name: Publish the answer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STATUS_NAME: dusk/commands
+          NEEDS: commands
+        run: node scripts/ci/publish.mjs results answer.json

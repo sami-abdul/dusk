@@ -24,8 +24,11 @@ export interface LinkedCredential {
 
 /** Where readers get credentials. Built on the connector store today; tests pass their own. */
 export interface LinkedCredentialSource {
-  /** Every connector with a working credential right now, in catalog order. */
-  list(): LinkedCredential[];
+  /**
+   * Every connector with a working credential right now, in catalog order. With `only`, just that
+   * one is opened, so a sign-in that cannot be read holds up no other account.
+   */
+  list(only?: string): LinkedCredential[];
 }
 
 export interface LinkedHttpRequest {
@@ -45,8 +48,8 @@ export interface LinkedHttpResponse {
 /** The one door readers use to reach a service. Tests pass a fake; nothing in a test reaches a network. */
 export type LinkedHttp = (req: LinkedHttpRequest) => Promise<LinkedHttpResponse>;
 
-/** Runs `gh api <path>` with the GitHub CLI's own sign-in. Null when `gh` is not installed. */
-export type GhApi = (path: string) => Promise<LinkedHttpResponse | null>;
+/** Runs `gh api <path>` with the GitHub CLI's own sign-in until `signal` stops it. Null when `gh` is not installed. */
+export type GhApi = (path: string, signal?: AbortSignal) => Promise<LinkedHttpResponse | null>;
 
 /** One thing at a service that needs the user. */
 export interface LinkedItem {

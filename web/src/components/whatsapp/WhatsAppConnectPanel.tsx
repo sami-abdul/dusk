@@ -1,308 +1,234 @@
-import { BRAND } from '@dusk/shared';
-import type { WhatsAppChat, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
-import { ExternalLink, MessageCircle, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { ExternalLink } from 'lucide-react';
+import { BRAND } from '@dusk/shared/brand';
+import type { WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { CommandToRun } from '@/components/restart/StartByHand';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { whatsappApi, type WhatsAppApi } from '@/lib/whatsapp-api';
+import type { WhatsAppApi } from '@/lib/whatsapp-api';
+import { ChatPicker } from './ChatPicker';
+import { QuestionDrawing } from './mac-drawings';
+import { LOOKING_MS, PermissionSteps } from './PermissionSteps';
+import { useMoment } from './useMoment';
+import { useWhatsApp, type WhatsAppControl, type WhatsAppView } from './useWhatsApp';
+import { DISCONNECT_WORDS, hasPicks, onDuskMac, stateWords } from './whatsapp-words';
+import { Words } from './Words';
+import './whatsapp.css';
 
-export interface WhatsAppConnectPanelProps {
+/** WhatsApp on the Mac, as Settings shows it: a card of its own that follows WhatsApp while it is on the page. */
+export function WhatsAppConnectPanel({
+  api, here, initial = null, className,
+}: {
   /** Replaced in tests. */
   api?: WhatsAppApi;
-  /** Runs after the user saved a choice of chats, for a setup screen that moves on. */
-  onSaved?: (status: WhatsAppStatusResponse) => void;
-  /** Called with every status the panel shows, after Connect, Try again, Save or Disconnect. */
-  onStatus?: (status: WhatsAppStatusResponse) => void;
+  /** Whether this page is open on the Mac Dusk runs on. Replaced in tests. */
+  here?: boolean;
   /** A state already known, such as in a render test. The panel then does not ask the server first. */
-  initialStatus?: WhatsAppStatusResponse | null;
-  initialChats?: WhatsAppChat[] | null;
+  initial?: WhatsAppView | null;
   className?: string;
+}) {
+  const wa = useWhatsApp({ api, initial });
+  return (
+    <section className={cn('rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4', className)}>
+      <WhatsAppPanel wa={wa} here={here} />
+    </section>
+  );
 }
 
-function sameSelection(a: WhatsAppSelection, b: WhatsAppSelection): boolean {
-  if (a.allChats !== b.allChats) return false;
-  if (a.allChats) return true;
-  const left = new Set(a.chatIds);
-  return a.chatIds.length === b.chatIds.length && b.chatIds.every((id) => left.has(id));
-}
-
-function lastActive(chat: WhatsAppChat): string | null {
-  if (!chat.lastMessageAt) return null;
-  const date = new Date(chat.lastMessageAt);
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** Saves the picked chats and says what Dusk reads now. Null when they were not saved: the panel says why. */
+export async function savePicks(wa: WhatsAppControl): Promise<WhatsAppStatusResponse | null> {
+  const { picks } = wa;
+  const after = await wa.save();
+  // Disconnected meanwhile, such as from another page: nothing was saved, and the panel offers Connect.
+  if (after && !after.connected) return null;
+  if (after) {
+    toast.success(
+      picks.allChats ? `${BRAND.name} reads all your WhatsApp chats` : hasPicks(picks) ? `${BRAND.name} reads the WhatsApp chats you chose` : `${BRAND.name} reads no WhatsApp chats now`,
+      hasPicks(picks) ? { description: 'They show in Comms in a moment.' } : undefined
+    );
+  }
+  return after;
 }
 
 /**
- * WhatsApp on the Mac: connect with the user's permission, grant Full Disk Access when macOS asks,
- * then choose the chats the inbox reads. Shown in Settings, Connectors, and meant for setup's
- * Connect action too. Nothing here sends a message.
+ * From Connect to the chosen chats. Every state says what is so and has one next step, and the panel
+ * moves on by itself when that step is done. Nothing here sends a message.
  */
-export function WhatsAppConnectPanel({
-  api = whatsappApi,
-  onSaved,
-  onStatus,
-  initialStatus = null,
-  initialChats = null,
-  className,
-}: WhatsAppConnectPanelProps) {
-  const [status, setStatus] = useState<WhatsAppStatusResponse | null>(initialStatus);
-  const [chats, setChats] = useState<WhatsAppChat[] | null>(initialChats);
-  const [draft, setDraft] = useState<WhatsAppSelection>(initialStatus?.selection ?? { allChats: false, chatIds: [] });
-  const [query, setQuery] = useState('');
-  const [busy, setBusy] = useState<null | 'connect' | 'refresh' | 'save' | 'disconnect'>(null);
-  const [error, setError] = useState<string | null>(null);
+export function WhatsAppPanel({
+  wa, here = onDuskMac(), onSaved,
+}: {
+  wa: WhatsAppControl;
+  here?: boolean;
+  /** Runs after a choice of chats was saved, for a setup screen that moves on. */
+  onSaved?: (status: WhatsAppStatusResponse) => void;
+}) {
+  const { status, chats, busy } = wa;
+  // Dusk can read, and the list is on its way.
+  const listComes = status?.state === 'ready' && chats === null;
+  const words = status && !listComes ? stateWords(status, here, chats?.length === 0) : null;
+  const title = words?.title ?? 'Looking at WhatsApp';
+  const { root, head, said } = useKeepsPlace(title, words !== null);
 
-  const apply = useCallback(
-    async (next: WhatsAppStatusResponse) => {
-      setStatus(next);
-      setDraft(next.selection);
-      if (next.state !== 'ready') {
-        setChats(null);
-        return;
-      }
-      const listed = await api.chats();
-      setStatus(listed.status);
-      setChats(listed.chats);
-    },
-    [api]
-  );
+  const save = async () => {
+    const after = await savePicks(wa);
+    if (after) onSaved?.(after);
+  };
 
-  const run = useCallback(
-    async (kind: NonNullable<typeof busy>, action: () => Promise<WhatsAppStatusResponse>) => {
-      setBusy(kind);
-      setError(null);
-      try {
-        await apply(await action());
-      } catch (err) {
-        setError((err as Error).message || 'Try again in a moment.');
-      } finally {
-        setBusy(null);
-      }
-    },
-    [apply]
-  );
+  const [pressed, sayPressed] = useMoment(LOOKING_MS);
+  const check = () => {
+    sayPressed();
+    void wa.check();
+  };
 
-  useEffect(() => {
-    if (status) onStatus?.(status);
-  }, [status, onStatus]);
-
-  const known = initialStatus !== null;
-  useEffect(() => {
-    if (!known) void run('refresh', api.status);
-  }, [api, run, known]);
-
-  const visibleChats = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!chats) return [];
-    return needle ? chats.filter((chat) => chat.name.toLowerCase().includes(needle)) : chats;
-  }, [chats, query]);
-
-  const chosen = new Set(draft.chatIds);
-  const changed = status ? !sameSelection(draft, status.selection) : false;
-  const chosenCount = draft.allChats ? (chats?.length ?? 0) : draft.chatIds.length;
-
-  const toggle = (id: string) =>
-    setDraft((prev) => {
-      if (prev.allChats) {
-        return { allChats: false, chatIds: (chats ?? []).map((chat) => chat.id).filter((chatId) => chatId !== id) };
-      }
-      const next = new Set(prev.chatIds);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return { allChats: false, chatIds: [...next] };
-    });
-
-  const save = () =>
-    run('save', async () => {
-      const saved = await api.saveSelection(draft);
-      toast.success('WhatsApp chats saved', {
-        description: draft.allChats ? 'Every chat, including new ones.' : `${draft.chatIds.length} chosen.`,
-      });
-      onSaved?.(saved);
-      return saved;
-    });
-
-  const disconnect = () =>
-    run('disconnect', async () => {
-      const after = await api.disconnect();
-      toast.success('WhatsApp disconnected', { description: 'Its chats were removed from Comms.' });
-      return after;
-    });
-
-  const tryAgain = (
-    <Button
-      type="button"
-      size="compact"
-      variant="secondary"
-      leadingIcon={RefreshCw}
-      loading={busy === 'refresh'}
-      disabled={busy !== null}
-      onClick={() => void run('refresh', api.status)}
-    >
-      Try again
-    </Button>
-  );
-
-  const disconnectButton = (
-    <Button
-      type="button"
-      size="compact"
-      variant="ghost"
-      loading={busy === 'disconnect'}
-      disabled={busy !== null}
-      onClick={() => void disconnect()}
-    >
-      Disconnect WhatsApp
-    </Button>
-  );
-
+  const looking = pressed || busy === 'check';
+  const next = words?.next;
   return (
-    <section
-      data-whatsapp-panel
-      data-state={status?.state ?? 'loading'}
-      className={cn('space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4', className)}
-    >
-      <div className="flex items-start gap-2.5">
-        <MessageCircle size={16} className="mt-0.5 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
-        <div className="min-w-0 flex-1 space-y-1">
-          <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">WhatsApp on this Mac</h3>
-          <p data-whatsapp-message className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-            {status?.message ?? 'Checking WhatsApp on this Mac.'}
-          </p>
-        </div>
+    <div ref={root} data-whatsapp-panel data-state={status?.state ?? 'loading'} className="wa" onKeyDown={keepEnter}>
+      <p className="sr-only" role="status">{said}</p>
+      <div className="wa-head">
+        <h3 ref={head} tabIndex={-1}>{title}</h3>
+        {words?.lines.map((line) => <p key={line}><Words>{line}</Words></p>)}
       </div>
+      {words?.command && <div className="wa-act"><CommandToRun command={words.command} /></div>}
 
-      {error && (
-        <p role="alert" className="text-[12.5px] text-[var(--u-urgent-ink)]">
-          {error}
-        </p>
-      )}
+      {wa.problem && <p role="alert" className="wa-problem" data-whatsapp-problem>{wa.problem}</p>}
 
-      {status?.state === 'not_connected' && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="compact"
-            variant="primary"
-            data-whatsapp-connect
-            loading={busy === 'connect'}
-            disabled={busy !== null}
-            onClick={() => void run('connect', api.connect)}
-          >
-            Connect WhatsApp
-          </Button>
-          <span className="text-[12px] text-[var(--ink-tertiary)]">
-            {`${BRAND.name} reads only the chats you choose next. Replies open in WhatsApp for you to send.`}
-          </span>
-        </div>
-      )}
-
-      {status?.state === 'not_installed' && (
-        <div className="flex gap-2">
-          {tryAgain}
-          {status.connected && disconnectButton}
-        </div>
-      )}
-
+      {status?.state === 'asking' && status.fullDiskAccess && <QuestionDrawing program={status.fullDiskAccess} />}
       {status?.state === 'needs_full_disk_access' && status.fullDiskAccess && (
-        <div data-whatsapp-fda className="space-y-2.5">
-          <ol className="list-decimal space-y-1 pl-5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-            {status.fullDiskAccess.steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button asChild size="compact" variant="secondary" trailingIcon={ExternalLink}>
-              <a href={status.fullDiskAccess.settingsUrl}>Open Full Disk Access settings</a>
+        <PermissionSteps wa={wa} help={status.fullDiskAccess} here={here} />
+      )}
+      {status?.state === 'ready' && chats !== null && chats.length > 0 && (
+        <ChatPicker
+          chats={chats}
+          picks={wa.picks}
+          saved={status.selection}
+          unsaved={wa.unsaved}
+          saving={busy === 'save'}
+          onPick={wa.pick}
+          onSave={() => void save()}
+        />
+      )}
+
+      {next && (
+        <div className="wa-buttons">
+          {'href' in next ? (
+            <Button asChild size="compact" variant="primary" trailingIcon={next.href.startsWith('https:') ? ExternalLink : undefined} data-whatsapp-next>
+              <a href={next.href} {...(next.href.startsWith('https:') ? { target: '_blank', rel: 'noopener noreferrer' } : {})}>{next.text}</a>
             </Button>
-            {tryAgain}
-            {status.connected && disconnectButton}
-          </div>
-        </div>
-      )}
-
-      {(status?.state === 'schema_mismatch' || status?.state === 'unreadable') && (
-        <div className="flex flex-wrap gap-2">
-          {tryAgain}
-          {disconnectButton}
-        </div>
-      )}
-
-      {status?.state === 'ready' && chats && (
-        <div data-whatsapp-picker className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-[12.5px] font-semibold text-[var(--ink)]">{`Choose the chats ${BRAND.name} reads`}</h4>
-            <span data-whatsapp-count className="text-[12px] text-[var(--ink-tertiary)]">
-              {`${chosenCount} of ${chats.length} chosen`}
-            </span>
-          </div>
-          {chats.length === 0 ? (
-            <p className="text-[12.5px] text-[var(--ink-secondary)]">No chats found in WhatsApp yet.</p>
           ) : (
-            <>
-              <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[var(--ink)]">
-                <input
-                  type="checkbox"
-                  data-whatsapp-all
-                  checked={draft.allChats}
-                  onChange={(event) =>
-                    setDraft(event.target.checked ? { allChats: true, chatIds: [] } : { allChats: false, chatIds: [] })
-                  }
-                />
-                All chats, including new ones
-              </label>
-              {chats.length > 8 && (
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search chats"
-                  aria-label="Search chats"
-                  className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-2.5 text-[12.5px] text-[var(--ink)]"
-                />
-              )}
-              <ul className="max-h-72 divide-y divide-[var(--hairline)] overflow-y-auto rounded-xl border border-[var(--hairline)]">
-                {visibleChats.map((chat) => {
-                  const when = lastActive(chat);
-                  return (
-                    <li key={chat.id}>
-                      <label
-                        data-whatsapp-chat={chat.id}
-                        className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12.5px]"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={draft.allChats || chosen.has(chat.id)}
-                          onChange={() => toggle(chat.id)}
-                        />
-                        <span className="min-w-0 flex-1 truncate text-[var(--ink)]">{chat.name}</span>
-                        {chat.kind === 'group' && <span className="text-[11px] text-[var(--ink-tertiary)]">Group</span>}
-                        {chat.archived && <span className="text-[11px] text-[var(--ink-tertiary)]">Archived</span>}
-                        {when && <span className="text-[11px] tabular-nums text-[var(--ink-tertiary)]">{when}</span>}
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="compact"
-              variant="primary"
-              data-whatsapp-save
-              loading={busy === 'save'}
-              disabled={busy !== null || !changed}
-              onClick={() => void save()}
+              variant={next.press === 'connect' ? 'primary' : 'secondary'}
+              data-whatsapp-next
+              data-whatsapp-connect={next.press === 'connect' || undefined}
+              // A look says so in words: a loading button is off, and loses the keyboard while it is.
+              loading={next.press === 'connect' && busy === 'connect'}
+              onClick={() => (next.press === 'connect' ? void wa.connect() : check())}
             >
-              Save choice
+              {next.press === 'check' && looking ? 'Looking now' : next.text}
             </Button>
-            {disconnectButton}
-          </div>
+          )}
         </div>
       )}
-    </section>
+
+      {status?.connected && <Disconnect wa={wa} />}
+    </div>
   );
+}
+
+/** Asks once when chats were chosen, because the choice goes too. */
+function Disconnect({ wa }: { wa: WhatsAppControl }) {
+  const [asking, setAsking] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asking) keep.current?.focus();
+    else if (asked.current) opener.current?.focus();
+    asked.current = asking;
+  }, [asking]);
+  const busy = wa.busy === 'disconnect';
+  const disconnect = async () => {
+    if (await wa.disconnect()) toast.success('WhatsApp disconnected', { description: `${BRAND.name} no longer reads it.` });
+  };
+  if (!asking) {
+    return (
+      <div className="wa-leave">
+        <Button
+          ref={opener}
+          type="button"
+          size="compact"
+          variant="ghost"
+          loading={busy}
+          data-whatsapp-disconnect
+          onClick={() => (wa.status && hasPicks(wa.status.selection) ? setAsking(true) : void disconnect())}
+        >
+          Disconnect WhatsApp
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div
+      className="wa-leave"
+      role="group"
+      aria-label="Disconnect WhatsApp"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        setAsking(false);
+      }}
+    >
+      <p>{DISCONNECT_WORDS}</p>
+      <span className="wa-buttons">
+        <Button ref={keep} type="button" size="compact" variant="secondary" onClick={() => setAsking(false)}>Keep it</Button>
+        <Button type="button" size="compact" variant="destructive" data-whatsapp-disconnect-now loading={busy} onClick={() => void disconnect()}>Disconnect</Button>
+      </span>
+    </div>
+  );
+}
+
+/** Setup goes on with Enter wherever no control has the keyboard. Inside this panel that would leave it half done. */
+function keepEnter(event: KeyboardEvent<HTMLElement>): void {
+  const control = (event.target as HTMLElement).closest?.('button, a[href]');
+  if (event.key === 'Enter' && !control) event.stopPropagation();
+}
+
+/**
+ * The panel changes by itself, and the control that had the keyboard can go with the old state. The
+ * new heading takes the keyboard then. In any other case the change is only said to a screen reader.
+ */
+function useKeepsPlace(title: string, known: boolean) {
+  const root = useRef<HTMLDivElement>(null);
+  const head = useRef<HTMLHeadingElement>(null);
+  const [said, setSaid] = useState('');
+  const inside = useRef(false);
+  const last = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onFocus = (event: FocusEvent) => {
+      inside.current = root.current?.contains(event.target as Node) ?? false;
+    };
+    document.addEventListener('focusin', onFocus);
+    return () => document.removeEventListener('focusin', onFocus);
+  }, []);
+
+  useEffect(() => {
+    if (!known || last.current === title) return;
+    const first = last.current === null;
+    last.current = title;
+    if (first) return;
+    const active = globalThis.document?.activeElement;
+    const lost = inside.current && (!active || active === document.body);
+    if (lost) head.current?.focus({ preventScroll: true });
+    else setSaid(title);
+    // A person who is at it here reads on from the top. Nobody else's page moves.
+    if (inside.current) head.current?.scrollIntoView({ block: 'nearest' });
+  }, [known, title]);
+
+  return { root, head, said };
 }

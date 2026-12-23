@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "repository": "https://github.com/sami-abdul/dusk",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -12,7 +13,10 @@
     "build": "node scripts/build-stamp.mjs begin && pnpm build:shared && pnpm --filter command-inbox-web build && pnpm --filter command-inbox-server build && node scripts/build-stamp.mjs done",
     "test": "pnpm build:shared && pnpm --filter @dusk/shared test && pnpm --filter command-inbox-server test && pnpm --filter command-inbox-web test",
     "test:ui": "node scripts/e2e-smoke.mjs",
-    "test:import-enter": "node scripts/check-import-enter.mjs",
+    "test:plan-enter": "node scripts/check-plan-enter.mjs",
+    "test:real-t3": "node scripts/t3-check/check.mjs",
+    "check:mac": "node scripts/mac-check/run.mjs",
+    "check:t3": "node scripts/t3-check/run.mjs",
     "icons": "pnpm build:shared && node scripts/render-brand-icons.mjs",
     "typecheck": "pnpm build:shared && pnpm --filter @dusk/shared typecheck && pnpm --filter command-inbox-server typecheck && pnpm --filter command-inbox-web typecheck",
     "start": "node scripts/start.mjs"

@@ -3,7 +3,8 @@ import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard } from './types.js';
 
-import { ghSignIn, type GhSignIn } from '../adapters/gh-cli.js';
+import { BRAND } from '@dusk/shared/brand';
+import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import { apiKeyService, apiKeyVerdict } from './api-keys.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
@@ -317,6 +318,14 @@ export class ConnectorHealthMonitor {
     return { status: 'connected', alertCard: null };
   }
 
+  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none. */
+  scanConnector(connectorId: string): 'connected' | 'disconnected' | 'expired' | null {
+    const state = this.connectorStore.getConnector(connectorId);
+    const hasToken = this.tokenStore.hasToken(connectorId);
+    if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) return null;
+    return this.checkTokenExpiration(connectorId).status;
+  }
+
   scanAllConnectors(): {
     checkedCount: number;
     expiredConnectorIds: string[];
@@ -326,16 +335,10 @@ export class ConnectorHealthMonitor {
     const expiredConnectorIds: string[] = [];
 
     for (const entry of CONNECTOR_CATALOG) {
-      const state = this.connectorStore.getConnector(entry.id);
-      const hasToken = this.tokenStore.hasToken(entry.id);
-      if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) {
-        continue;
-      }
+      const status = this.scanConnector(entry.id);
+      if (!status) continue;
       checkedCount++;
-      const res = this.checkTokenExpiration(entry.id);
-      if (res.status === 'expired') {
-        expiredConnectorIds.push(entry.id);
-      }
+      if (status === 'expired') expiredConnectorIds.push(entry.id);
     }
 
     return {
@@ -356,10 +359,11 @@ export class ConnectorHealthMonitor {
     const entry = getConnectorCatalogEntry(connectorId)!;
     let ok: boolean;
     let account: string | null = null;
+    let trouble = `The ${entry.name} key is no longer in ${connectorId}.env. Add it again, or connect with a key.`;
     if (mode === 'gh_cli') {
-      const gh = await this.ghSignIn().catch(() => ({ installed: true, login: null, unknown: true }));
+      const gh = await this.ghSignIn().catch((): GhSignIn => ({ installed: true, login: null, unknown: true }));
       // Without the gh command, or without a clear answer from it, nothing is concluded: no alert.
-      if (!gh.installed || ('unknown' in gh && gh.unknown)) {
+      if (!gh.installed || gh.unknown) {
         const current = this.connectorStore.getConnector(connectorId)?.status;
         const status = current && current !== 'disabled' ? current : 'connected';
         return {
@@ -369,6 +373,9 @@ export class ConnectorHealthMonitor {
       }
       ok = Boolean(gh.login);
       account = gh.login;
+      // The environment is read once, as the service starts.
+      const next = gh.refused?.fromOutside ? `Put in a new one and start ${BRAND.name} again` : 'Run gh auth login';
+      trouble = `${ghTrouble(gh)} ${next}, or connect ${entry.name} with a token.`;
     } else {
       ok = this.settingsKeyPresent(connectorId);
     }
@@ -380,13 +387,7 @@ export class ConnectorHealthMonitor {
       };
     }
     if (!ok) {
-      const { card } = this.fileRecoveryAlert(
-        connectorId,
-        'token_revoked',
-        mode === 'gh_cli'
-          ? `The GitHub CLI is no longer signed in. Run gh auth login, or connect ${entry.name} with a token.`
-          : `The ${entry.name} key is no longer in ${connectorId}.env. Add it again, or connect with a key.`
-      );
+      const { card } = this.fileRecoveryAlert(connectorId, 'token_revoked', trouble);
       return { connectorId, ok: false, status: 'expired', latencyMs, checkedAt, summary: card.summary, needsReconnect: true, alertCard: card };
     }
     this.connectorStore.upsertConnector({

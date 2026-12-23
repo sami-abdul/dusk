@@ -35,7 +35,7 @@ A person's ID SHALL stay the same over syncs, restarts and new conversations whi
 - **THEN** it leads to the person and the conversation it belongs to
 
 ### Requirement: The Next Move Is Told As It Is
-Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last or confirmed a draft as sent, else nobody. "Since when" SHALL be the time of their oldest open message, not of their last reminder. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote, and a teammate's comment SHALL NOT read as something the person said.
+Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last or confirmed a draft as sent, else nobody. An answer in a Slack channel SHALL NOT give the person the next move, because Dusk reads only the messages there that mention the operator. "Since when" SHALL be the time of their oldest open message, not of their last reminder. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote, and a teammate's comment SHALL NOT read as something the person said.
 
 #### Scenario: Waiting on two channels
 - **WHEN** a person waits for an answer since Monday by email and since Wednesday by WhatsApp
@@ -50,11 +50,70 @@ Each person SHALL say who has the next move: the operator when one of their conv
 - **THEN** its people are not listed
 
 ### Requirement: What Dusk Knows About A Person
-Dusk SHALL answer for each person with a status line, facts, open points on both sides, the draft, calls and linked work, from its own database and without a model or the network. Each open point SHALL carry the message it came from. What Dusk does not know SHALL be left out, and an old state SHALL NOT be shown as the current one.
+Dusk SHALL answer for each person with a status line, facts, open points on both sides, the draft, calls and linked work, from its own database and without a model or the network. Each open point SHALL carry the message it came from. What Dusk does not know SHALL be left out, and an old state SHALL NOT be shown as the current one. Opening a person SHALL read that person's conversations and no one else's.
 
 #### Scenario: Question without an answer
 - **WHEN** a person asked two questions and the operator answered one
 - **THEN** the panel lists the other one with its message and its time
+
+#### Scenario: A question they may have answered
+- **WHEN** the operator asked for something, and a later message or photo of theirs could be the answer
+- **THEN** the panel does not list it as unanswered
+
+#### Scenario: What comes right after a question
+- **WHEN** the operator asks "When is the poster printed?" and the next message is "The printers have it on Monday"
+- **THEN** the panel does not list the question as unanswered
+- **AND** "The poster is printed" after "Can you send me the logo?" leaves that request listed
+
+#### Scenario: One message answers and asks
+- **WHEN** the operator asks "When do you need it?" and the next message is "By Friday, and is the poster ready?"
+- **THEN** the panel does not list the operator's question as unanswered, and lists theirs
+
+#### Scenario: Small talk beside a question
+- **WHEN** a message says "Hi, how are you? Could you share the numbers for March?"
+- **THEN** the open point is the question about the numbers
+
+#### Scenario: An answer sent from Dusk
+- **WHEN** the operator answers a message of a linked account in Dusk
+- **THEN** the next move is the person's, and that answer is the last line, until they write again
+
+#### Scenario: A yes right after the question
+- **WHEN** the operator asks "Can we meet on Friday?" and the next message is "👍" or "Perfecto, gracias"
+- **THEN** the panel does not list the question as unanswered
+- **AND** "Danke dir!" after "Kannst du mir das Logo schicken?" leaves that question listed
+
+#### Scenario: An answer in a group
+- **WHEN** the operator asks for the logo in a group, and any member sends it
+- **THEN** the panel does not list the question as unanswered
+
+#### Scenario: A Slack channel
+- **WHEN** the operator answered a message in a Slack channel, where Dusk reads only the messages that mention the operator
+- **THEN** nobody has the next move, and the panel says which messages Dusk sees there
+
+#### Scenario: A Slack chat with one person
+- **WHEN** the operator asks something in a Slack chat of a linked account, and the person answers there
+- **THEN** the panel does not list the question as unanswered, and says when they last wrote
+
+#### Scenario: Thanks in another language
+- **WHEN** the person closes with "Danke dir!" or "¡Muchas gracias!"
+- **THEN** nobody has the next move
+
+#### Scenario: A longer name
+- **WHEN** a thread title names "Dana Reyes Lopez", and both Dana Reyes and Dana Reyes Lopez are in the workspace
+- **THEN** the thread is linked to Dana Reyes Lopez only
+
+#### Scenario: A quoted mail
+- **WHEN** a mail quotes the one it answers, and the quoted part holds a question
+- **THEN** only what its sender wrote counts, on both sides
+
+#### Scenario: A thread that has finished since
+- **WHEN** a stored thread was running at the last read, and this device's T3 says that it has finished
+- **THEN** the panel shows the state T3 gives, as the list of threads does
+
+#### Scenario: A thread on another machine
+- **WHEN** a thread on a paired machine names the person in its title
+- **THEN** the panel links to it with its state there
+- **AND** while that machine is not connected, the panel says that the machine is offline instead of the last state it had
 
 #### Scenario: No calls
 - **WHEN** no call record names the person
@@ -65,7 +124,7 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 - **THEN** the thread is linked to neither
 
 ### Requirement: Summary Inside The Tidying Promise
-A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL make one summary per state of the conversation, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary that no longer covers the last message SHALL NOT be shown as current. Text in a message SHALL be treated as data.
+A summary SHALL be made only when the person agreed to background tidying, on a plan they agreed to, and only from conversations with a waiting message that are not hidden and still stored. Dusk SHALL send the text of their messages without keys and without links to a page, also when a link does not begin with "https://", and with each its channel, the subject of a mail, the name of its writer and the day it was written, and nothing else about the person. A writer whom Dusk knows only by a number or an address SHALL go without a name, and a subject that holds an address or a long number SHALL stay here, as SHALL the title of a chat. Dusk SHALL make one summary per state of these conversations, SHALL keep the last message it covers, the plan and the time with it, and SHALL stop at a cap per day. A summary SHALL be shown only while these conversations are as they were when it was made, and SHALL be dropped when the person switches tidying or this task off or takes the plan away. Text in a message SHALL be treated as data, and a summary SHALL NOT change who has the next move or close a conversation. An open point that Dusk finds itself SHALL stay listed unless a point of the summary says that it stands for it, and one point SHALL stand for four of them at most. A plan SHALL be able to say that something they only said needs nothing. It SHALL NOT take a question or a request that Dusk recognises off the operator's side in this way, or by a point on the other side, and it SHALL NOT leave the operator's side empty while something was found there. No tidying task SHALL send a plan anything of a workspace that is hidden or not in the settings any more. The sentence shown wherever a plan is picked or offered SHALL name all that any tidying task sends: open asks, failed checks, and conversations that wait, each message with its sender, channel, subject and day. Of the colleagues in the settings, only the names of those who are part of a conversation SHALL go along with it.
 
 #### Scenario: Not agreed
 - **WHEN** the person did not agree to background tidying
@@ -78,6 +137,67 @@ A summary SHALL be made only when the person agreed to background tidying, on a 
 #### Scenario: Nobody waits
 - **WHEN** none of a person's conversations waits on the operator
 - **THEN** no text of theirs is sent
+
+#### Scenario: Tidying is switched off
+- **WHEN** the person switches tidying off after summaries were made
+- **THEN** the summaries go, and the panel shows the facts
+- **AND** "Run now" on this task while only the task is off still writes summaries once, as it does for the other tasks
+
+#### Scenario: Hidden or taken out while tidying runs
+- **WHEN** the operator hides a workspace, or takes a workspace or a chat out of Dusk, before or while tidying runs
+- **THEN** no further message of it is sent, and no summary of it is kept
+- **AND** a summary that was made of the chat before goes with it
+
+#### Scenario: They write while the plan reads
+- **WHEN** a new message comes in before the plan has answered
+- **THEN** that answer is thrown away, and the next run makes a summary that covers the new message
+
+#### Scenario: A picture without a word
+- **WHEN** a summary is shown and the person sends a picture that Dusk stores without any text
+- **THEN** the summary is shown no longer, and the next run makes another
+
+#### Scenario: Nothing new came in
+- **WHEN** tidying runs again and the messages are the same, also after an answer that could not be used
+- **THEN** they are not sent again
+
+#### Scenario: A question the plan leaves out
+- **WHEN** a message asks two questions, and the summary has a point for one of them
+- **THEN** the panel lists the other one after the points of the summary, and the status line counts it
+
+#### Scenario: One thing is left
+- **WHEN** the panel lists one thing for the operator
+- **THEN** the status line quotes the message it came from
+- **AND** it says "One thing waits for you." when only the plan found it
+
+#### Scenario: A question above a quoted mail
+- **WHEN** a mail asks for the price list above the mail it answers, and the plan says that it needs nothing
+- **THEN** the panel still lists the question
+
+#### Scenario: They only said something
+- **WHEN** a group asks two questions, somebody writes "And I will do the flowers", and the plan says that this needs nothing
+- **THEN** the panel lists the two questions and leaves that sentence out
+
+#### Scenario: A link nobody sent
+- **WHEN** an answer holds a link, a site, an address or a long number that is in none of the messages, such as "northwind.co" where they say "Northwind company"
+- **THEN** the answer is not used
+- **AND** a number they wrote as "+49 (0)170/555 66 77" may be "0170 5556677" in the answer
+
+#### Scenario: Answered another way
+- **WHEN** a person waits for an answer by WhatsApp, and the operator or a colleague has written them by email since, or had a call with them
+- **THEN** no summary is made, because it would not know of that answer
+
+#### Scenario: A call on the same day
+- **WHEN** the notes of a call were written after the newest message, and name the day of that message and no time
+- **THEN** no summary is made, because the call may have been after the message
+
+#### Scenario: One short question
+- **WHEN** all that waits is one short message
+- **THEN** no summary is made, because the status line quotes the message
+
+#### Scenario: The day is full
+- **WHEN** the plan was asked forty times within 24 hours
+- **THEN** no further summary is asked for until the oldest of these calls is a day old, and the panel shows the facts
+- **AND** a program that would not start, so that nothing was sent, does not count
 
 ### Requirement: No Names In Logs
 Dusk SHALL NOT write a contact's name, address, number or message text to a log when it groups people, answers for a person or makes a summary.

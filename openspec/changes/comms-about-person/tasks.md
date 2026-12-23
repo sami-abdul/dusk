@@ -7,13 +7,13 @@
 
 ## 2. Facts without a model
 
-- [ ] 2.1 Status line, who wrote last, channels and accounts, first and last contact, how long they have waited
-- [ ] 2.2 Open points on both sides, each with its message, in more languages than English
-- [ ] 2.3 The draft and its state, calls, T3 threads, tracker items and pull requests
-- [ ] 2.4 `GET /api/comms/people/:id/about`, a few milliseconds with 300 people and 5,000 threads
+- [x] 2.1 Status line, who wrote last, channels and accounts, first and last contact, how long they have waited
+- [x] 2.2 Open points on both sides, each with its message, in more languages than English
+- [x] 2.3 The draft and its state, calls, T3 threads, tracker items and pull requests
+- [x] 2.4 `GET /api/comms/people/:id/about`, a few milliseconds with 300 people and 5,000 threads
 
 ## 3. The summary
 
-- [ ] 3.1 A tidying task that sends only waiting conversations the person can see, after they agreed
-- [ ] 3.2 One stored summary per state of the conversation, with the last message, the plan and the time, and a cap per day
-- [ ] 3.3 Tests: no agreement, hidden and removed conversations, an instruction inside a message, a new message while the model runs
+- [x] 3.1 A tidying task that sends only waiting conversations the person can see, after they agreed
+- [x] 3.2 One stored summary per state of the conversation, with the last message, the plan and the time, and a cap per day
+- [x] 3.3 Tests: no agreement, hidden and removed conversations, an instruction inside a message, a new message while the model runs

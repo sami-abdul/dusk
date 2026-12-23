@@ -9,7 +9,7 @@ import { isFile } from './files.js';
 /** The database file the reader reads inside T3's data folder. */
 const READER_DATABASE = 'statev2.sqlite';
 /** The most a reader may print before its run fails. */
-const MAX_OUTPUT = 32 * 1024 * 1024;
+export const MAX_OUTPUT = 32 * 1024 * 1024;
 
 /**
  * The fixed bounds on the history reader, in milliseconds. A reader that runs past its bound is
@@ -25,6 +25,11 @@ export const READER_BOUNDS = {
    * the stream's copy shows and alerts, whatever the reader does.
    */
   askWaitMs: 15_000,
+  /**
+   * How long the reader has to fail before the paired link keeps the cards the reader filed, so a
+   * person can answer them. One check that fails is often only a busy moment.
+   */
+  handOverMs: 10_000,
 };
 
 /**

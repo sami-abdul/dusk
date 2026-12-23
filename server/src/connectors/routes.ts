@@ -16,7 +16,7 @@ import {
   registerRemoteMcpServer,
 } from './mcp-import.js';
 import { OAuthPkceError, type OAuthPkceManager } from './oauth-pkce.js';
-import { ConnectorSetupError, TOKENLESS_AUTH_MODES, type ConnectorSetup } from './machine-check.js';
+import { accountName, ConnectorSetupError, TOKENLESS_AUTH_MODES, type ConnectorSetup } from './machine-check.js';
 import {
   ConfirmationRequiredError,
   ConnectorNotLinkedError,
@@ -123,7 +123,8 @@ const importConfirmSchema = z
   })
   .strict();
 
-const machineCheckSchema = z.object({ consent: z.literal(true) }).strict();
+/** `consent` is the person's press on the button that starts the scan. A page that scans again by itself leaves it out. */
+const machineCheckSchema = z.object({ consent: z.literal(true).optional() }).strict();
 
 const apiKeyValue = z.string().max(2048).optional();
 const connectSchema = z.discriminatedUnion('method', [
@@ -237,6 +238,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       status = 'expired';
     }
 
+    const authMode = tokenMeta.authMode ?? state?.authMode ?? null;
     return {
       id: entry.id,
       name: entry.name,
@@ -248,12 +250,12 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       oauthConfigured: deps.oauthManager.isOAuthConfigured(entry.id),
       clientIdEnvVar: entry.oauth.clientIdEnvVar,
       status,
-      accountLabel: tokenMeta.accountLabel ?? state?.accountLabel ?? null,
+      accountLabel: accountName(tokenMeta.accountLabel ?? state?.accountLabel ?? null, authMode),
       grantedScopes:
         tokenMeta.scopes.length > 0 ? tokenMeta.scopes : [...(state?.grantedScopes ?? [])],
       tokenExpiresAt: tokenMeta.expiresAt ?? state?.tokenExpiresAt ?? null,
       connectedAt: state?.connectedAt ?? tokenMeta.obtainedAt ?? null,
-      authMode: tokenMeta.authMode ?? state?.authMode ?? null,
+      authMode,
       probe: {
         ok: state?.lastProbeOk ?? null,
         checkedAt: state?.lastProbeAt ?? null,
@@ -295,16 +297,18 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     return deps.setup.overview() satisfies ConnectorSetupResponse;
   });
 
-  // POST /api/connectors/machine-check: looks for tools on this computer. A page that lists tools
-  // sends the flag, so nothing else starts it.
+  // POST /api/connectors/machine-check: looks for tools on this computer. Refused, with nothing
+  // read, until the person said yes once.
   app.post('/api/connectors/machine-check', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const parsed = machineCheckSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'Open the list of tools to scan this computer.', code: 'CONSENT_REQUIRED' });
+    if (!parsed.success) return reply.code(400).send({ error: 'Open the list of tools to scan this computer.' });
+    try {
+      await deps.setup.scan(parsed.data.consent);
+      return deps.setup.overview() satisfies ConnectorSetupResponse;
+    } catch (err) {
+      return sendConnectorError(reply, err);
     }
-    await deps.setup.scan();
-    return deps.setup.overview() satisfies ConnectorSetupResponse;
   });
 
   // POST /api/connectors/:id/connect — connects through the GitHub CLI, a settings file or a pasted key

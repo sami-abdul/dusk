@@ -1,5 +1,5 @@
 import { pr11Api } from './pr11-api';
-import type { DecisionSelection } from '@dusk/shared';
+import type { DecisionSelection, HealthResponse } from '@dusk/shared';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, stateName, type DraftLaterActivity } from '@dusk/shared';
 import { newestState, noteState, STATE_HEADER, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
@@ -384,6 +384,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
+  /** Answers without a sign-in, so the page can ask it why everything else is refused. */
+  getHealth: (signal?: AbortSignal) => apiFetch<HealthResponse>('/api/health', { signal }),
   getSnapshot: (signal?: AbortSignal) =>
     apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
       assertSnapshotResult
@@ -418,7 +420,7 @@ export const api = {
       clientRequestId?: string;
     }
   ) =>
-    apiFetch<CardReplyResult>(`/api/cards/${id}/reply`, {
+    apiFetch<CardReplyResult>(`/api/cards/${encodeURIComponent(id)}/reply`, {
       method: 'POST',
       body: JSON.stringify({
         message,
@@ -449,7 +451,7 @@ export const api = {
     }).then(assertMutationResult),
 
   takeDefault: (id: string, expectedAskMessageId: string | null) =>
-    apiFetch<CardReplyResult>(`/api/cards/${id}/take-default`, {
+    apiFetch<CardReplyResult>(`/api/cards/${encodeURIComponent(id)}/take-default`, {
       method: 'POST',
       body: JSON.stringify({ expectedAskMessageId }),
     }).then(assertMutationResult),
@@ -468,7 +470,7 @@ export const api = {
       clientRequestId?: string;
     }
   ) =>
-    apiFetch<CardDecideResult>(`/api/cards/${id}/decide`, {
+    apiFetch<CardDecideResult>(`/api/cards/${encodeURIComponent(id)}/decide`, {
       method: 'POST',
       body: JSON.stringify({
         decisions: payload.decisions,
@@ -509,7 +511,7 @@ export const api = {
     }
   ) =>
     apiFetch<{ ok: boolean; createdRuleId?: string; snapshot: DashboardSnapshot }>(
-      `/api/cards/${id}/status`,
+      `/api/cards/${encodeURIComponent(id)}/status`,
       {
         method: 'POST',
         body: JSON.stringify({ status, ...opts }),
@@ -526,7 +528,7 @@ export const api = {
       expectedAskMessageId?: string | null;
     }
   ) =>
-    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/priority`, {
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/priority`, {
       method: 'POST',
       body: JSON.stringify({
         priority,
@@ -697,11 +699,12 @@ export const api = {
       method: 'DELETE',
     }).then(assertMutationResult),
 
-  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
-    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>('/api/push/subscribe', {
+  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, signal?: AbortSignal) =>
+    apiFetch<{ ok: boolean }>('/api/push/subscribe', {
       method: 'POST',
       body: JSON.stringify(sub),
-    }).then(assertMutationResult),
+      signal,
+    }),
 
   testPush: () =>
     apiFetch<{ sent: number; failed: number }>('/api/push/test', {

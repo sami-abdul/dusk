@@ -561,6 +561,19 @@ textarea {
   }
 }
 
+@keyframes ci-mark {
+  0% {
+    outline-color: transparent;
+  }
+  10%,
+  70% {
+    outline-color: color-mix(in oklab, var(--brand) 65%, transparent);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}
+
 @keyframes ci-shimmer {
   0% {
     background-position: 200% 0;
@@ -600,7 +613,8 @@ textarea {
   .ci-urgent-ring,
   .ci-breathe,
   .ci-view-reveal,
-  .ci-skeleton {
+  .ci-skeleton,
+  [data-chat-row][data-marked] [data-chat-bubble] {
     animation: none !important;
   }
   .ci-skeleton {
@@ -622,6 +636,13 @@ textarea {
   opacity: 0;
 }
 
+/* The message a search hit, a point about the person or a link led to. */
+[data-chat-row][data-marked] [data-chat-bubble] {
+  outline: 2px solid color-mix(in oklab, var(--brand) 65%, transparent);
+  outline-offset: 2px;
+  animation: ci-mark 2.4s ease-out both;
+}
+
 /* Radix focuses a tab from script on mouse down, and the browser calls script focus visible
    whenever a key was the last thing pressed, so the Fluid focus ring would stay on a tab that
    was clicked. The ring is for focus that arrived by keyboard. lib/focus-source.ts sets the mark. */
@@ -640,6 +661,8 @@ html[data-focus-from='pointer'] [role='tablist'] > [class*='--focus-ring'] {
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
+/* From here down to the message prose: copied from Fluid Functionalism by the shadcn CLI, as the
+   styles of its components. */
 @layer base {
   ::selection {
     background-color: color-mix(in oklab, var(--fluid-accent, #6B97FF) 25%, transparent);

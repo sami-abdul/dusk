@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
-import { msSinceLastRead, readFixturesInProcess, readsInFlight } from './fixtures/in-process-reader.js';
+import { msSinceLastRead, readsInFlight } from './fixtures/in-process-reader.js';
 import { shaped } from './t3-id-shapes.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -288,7 +288,6 @@ async function pushesSettled() {
 }
 
 beforeEach(() => {
-  readFixturesInProcess();
   vi.clearAllMocks();
   pushed.threads.length = 0;
   pushed.fingerprints.clear();

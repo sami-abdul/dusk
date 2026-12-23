@@ -6,10 +6,14 @@
 - [x] 1.4 Commands to add a thread, post an agent message, cut an address, take a machine offline, restart T3 and Dusk, and choose each machine's T3 version
 - [x] 1.5 Several rigs at once, and a machine with 5,000 threads
 - [x] 1.6 The guide, followed word for word from an empty start
+- [x] 1.7 Go easy on the host: rigs start in turn, a fourth one waits, and one that nobody uses goes down with its data kept
 
-## 2. The suite
+## 2. The check
 
-- [ ] 2.1 `pnpm test:real-t3` for the main flows on both T3 versions, skipped with one clear line without a T3 program
+- [x] 2.1 The rig downloads T3 from its maker, shows Dusk's alerts, and has a small history reader of its own
+- [x] 2.2 The parts: connecting, restarts, ten minutes of use, an update from an older version
+- [x] 2.3 On GitHub's machines, on demand with one command and every night for a new `main`, with a status of its own
+- [x] 2.4 `pnpm test:real-t3` on a person's computer, skipped with one clear line without a T3 program
 
 ## 3. The strict stand-in
 

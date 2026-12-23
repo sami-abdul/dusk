@@ -1,0 +1,767 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Store } from '../db.js';
+import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { EnvironmentAggregator } from '../t3-host/aggregator.js';
+import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
+import { shownAsk } from '../t3-host/linked-cards.js';
+import { linkedSource } from '../t3-host/linked-source.js';
+import { RpcClient } from '../t3-host/rpc-client.js';
+import type { StreamEvent } from '../t3-host/types.js';
+import type { RuntimeConfig } from '../types.js';
+import {
+  anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, project, said, type Listed, type Said,
+} from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+describe('Repository details on T3\'s thread list stream', () => {
+  /** Three threads of a machine: one waits on the person, one is finished, one is running. */
+  async function threeThreads() {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('u1', 'user', 'Pick one', 0), said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.hold(listed('totals', 'Order totals'), [said('u2', 'user', 'Check them', 0), said('done-totals', 'assistant', DONE, 1)]);
+    t3.hold(listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null }),
+      [said('u3', 'user', 'Run it', 0)]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import', 'totals'], ['colour']]),
+      { timeout: 5000 });
+    return { t3, inbox };
+  }
+
+  it('keeps every thread, card and live update in the order T3 sends: list, details, update, details, reconnect', async () => {
+    const { t3, inbox } = await threeThreads();
+    expect(t3.state.subscribed).toEqual(['import']);
+
+    // Details, then an update of one thread.
+    t3.hold({ ...t3.rows.get('totals')!, title: 'Order totals, rounded', updatedAt: at(5) });
+    t3.send(t3.details());
+    t3.send(t3.updated(t3.rows.get('totals')!));
+    await inbox.shows('Order totals, rounded');
+    expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import', 'totals'], ['colour']]);
+
+    // The running thread still sends its messages, on the subscription it already had.
+    expect(t3.live('import', 'message.updated', said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6))).toBe(true);
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import']), { timeout: 5000 });
+    expect([t3.state.subscribed, t3.state.interrupted]).toEqual([['import'], []]);
+
+    // Details again, in one frame with an update, as T3 sends them when both are news.
+    t3.hold({ ...t3.rows.get('totals')!, title: 'Order totals, final', updatedAt: at(7) });
+    t3.send(t3.updated(t3.rows.get('totals')!), t3.details());
+    await inbox.shows('Order totals, final');
+    t3.hold({ ...t3.rows.get('totals')!, title: 'Order totals, sent', updatedAt: at(8) });
+    t3.send(t3.updated(t3.rows.get('totals')!));
+    await inbox.shows('Order totals, sent');
+    expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import', 'totals'], ['colour', 'import']]);
+
+    // The connection drops. Meanwhile a finished thread asks for something. The new list says so, and
+    // the details right behind it take nothing back, not even the read of that thread.
+    t3.hold({ ...t3.rows.get('totals')!, title: 'Order totals, reopened', updatedAt: at(12), latestUserAuthoredMessageAt: at(9) }, [
+      said('u4', 'user', 'One more', 9), said('ask-totals', 'assistant', NEEDS('round up or down'), 12)]);
+    t3.hold(t3.rows.get('import')!, [said('u3', 'user', 'Run it', 0), said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6)]);
+    t3.drop();
+    await inbox.shows('Order totals, reopened');
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'totals']), { timeout: 5000 });
+    expect(await inbox.threads()).toEqual(['colour', 'import', 'totals']);
+    expect(t3.state.sockets).toBe(2);
+    expect(inbox.asks()).toEqual({ 'colour/ask-colour': 'open', 'import/ask-import': 'open', 'totals/ask-totals': 'open' });
+    // Each ask alerted once.
+    await inbox.sync.syncNow(true);
+    expect(inbox.alerts.map((id) => id.split('/')[1]).sort()).toEqual(['colour', 'import', 'totals']);
+  }, 20_000);
+
+  it.each<[string, unknown]>([
+    ['synchronized', { kind: 'synchronized', throughSequence: 9 }],
+    ['snapshot-required', { kind: 'snapshot-required' }],
+    ['cursor', { kind: 'cursor', sequence: 9 }],
+    ['project.updated', { kind: 'project.updated', sequence: 9, project: project('project-1', 'website', true) }],
+    ['project.removed', { kind: 'project.removed', sequence: 9, projectId: 'project-1' }],
+    ['thread.patched', { kind: 'thread.patched', sequence: 9, location: 'active', threadId: 'colour', patch: { status: 'running', archivedAt: at(9) } }],
+    ['a kind from a newer T3', { kind: 'thread.moved', sequence: 9, threadId: 'colour', location: 'archive' }],
+    ['a list with no threads in it', { kind: 'snapshot', snapshot: { projects: [] } }],
+    ['a thread ID that cannot be read', { kind: 'thread.removed', sequence: 9, location: 'active', threadId: 7 }],
+    ['a message that cannot be read', 'nothing'],
+  ])('changes nothing on %s, and the connection stays', async (_kind, message) => {
+    const { t3, inbox } = await threeThreads();
+    t3.send(message);
+    t3.send(t3.updated({ ...t3.rows.get('totals')!, title: 'Order totals, rounded', updatedAt: at(5) }));
+    await inbox.shows('Order totals, rounded');
+    expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import', 'totals'], ['colour']]);
+    expect(t3.live('import', 'message.updated', said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6))).toBe(true);
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import']), { timeout: 5000 });
+    expect([t3.state.sockets, t3.state.subscribed, t3.state.interrupted]).toEqual([1, ['import'], []]);
+  }, 20_000);
+
+  it('still drops a thread T3 archived, settled or no longer lists, with its card', async () => {
+    const { t3, inbox } = await threeThreads();
+    for (const id of ['totals', 'import']) t3.hold(t3.rows.get(id)!, [said('ask-' + id, 'assistant', NEEDS('look at ' + id), 6)]);
+    t3.send(t3.updated({ ...t3.rows.get('totals')!, updatedAt: at(6) }), t3.updated({ ...t3.rows.get('import')!, status: 'completed', activeRunId: null, updatedAt: at(6) }));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'totals']), { timeout: 5000 });
+    // Archived, as T3 reports it.
+    t3.send({ kind: 'thread.removed', sequence: 9, location: 'active', threadId: 'totals' });
+    await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import'], ['colour', 'import']]), { timeout: 5000 });
+    // Settled.
+    t3.send(t3.updated({ ...t3.rows.get('import')!, settledOverride: 'settled', settledAt: at(9) }));
+    await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour'], ['colour']]), { timeout: 5000 });
+    // Archived while the machine was away: the next full list does not name it. An empty list is a full list too.
+    t3.rows.clear();
+    t3.drop();
+    await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([[], []]), { timeout: 5000 });
+    expect(inbox.asks()).toEqual({
+      'colour/ask-colour': 'archived_or_deleted', 'import/ask-import': 'archived_or_deleted', 'totals/ask-totals': 'archived_or_deleted' });
+  }, 20_000);
+
+  it('keeps a thread and its card when T3 lists it in a row that cannot be read', async () => {
+    const { t3, inbox } = await threeThreads();
+    const newer = { ...t3.rows.get('colour')!, status: { state: 'completed' } };
+    t3.send(t3.updated(newer as Listed), t3.updated({ ...t3.rows.get('totals')!, title: 'Order totals, rounded', updatedAt: at(5) }));
+    await inbox.shows('Order totals, rounded');
+    expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import', 'totals'], ['colour']]);
+    // The same row in a new full list.
+    t3.hold(newer as Listed);
+    t3.hold({ ...t3.rows.get('totals')!, title: 'Order totals, final', updatedAt: at(6) });
+    t3.drop();
+    await inbox.shows('Order totals, final');
+    expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import', 'totals'], ['colour']]);
+    // Dusk starts again and knows the thread by its card alone.
+    await inbox.close();
+    const again = await dusk(t3, inbox.dbPath);
+    await again.shows('Order totals, final');
+    expect(await again.cards()).toEqual(['colour']);
+  }, 20_000);
+
+  it('keeps up with a thread after a reconnect although its row cannot be read', async () => {
+    const { t3, inbox } = await threeThreads();
+    const unreadable = (id: string) => ({ ...t3.rows.get(id)!, status: { state: 'completed' } }) as Listed;
+    // Meanwhile the running thread finished with an ask, and so did an idle one. T3 lists both in a new shape.
+    t3.hold(unreadable('import'), [said('u3', 'user', 'Run it', 0), said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6)]);
+    for (const id of ['import', 'totals']) t3.state.runs.set(id, [{ id: `run:${id}:1`, status: 'completed', startedAt: at(0) }]);
+    t3.hold(unreadable('totals'), [said('u2', 'user', 'Check them', 0), said('ask-totals', 'assistant', NEEDS('up or down'), 6)]);
+    t3.drop();
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'totals']), { timeout: 5000 });
+    expect((await inbox.feed()).threads.map((t) => [t.threadId, t.status]).sort()).toEqual([
+      ['colour', 'completed'], ['import', 'completed'], ['totals', 'completed']]);
+
+    // The person answers both in T3, which again says so only in rows of that shape.
+    t3.hold(unreadable('totals'), [...t3.messages.get('totals')!, said('u4', 'user', 'Down', 8)]);
+    t3.send(t3.updated(unreadable('totals')));
+    expect(t3.live('import', 'message.updated', said('u5', 'user', 'Skip them', 8))).toBe(true);
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour']), { timeout: 5000 });
+    expect(await inbox.threads()).toEqual(['colour', 'import', 'totals']);
+    // The thread that had news is followed on its own stream from then on.
+    expect(t3.live('totals', 'message.updated', said('ask-again', 'assistant', NEEDS('to the cent'), 9))).toBe(true);
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'totals']), { timeout: 5000 });
+
+    // Until a row of it can be read again.
+    t3.send(t3.updated({ ...unreadable('totals'), status: 'completed', title: 'Order totals, rounded', updatedAt: at(10) }));
+    await inbox.shows('Order totals, rounded');
+    await vi.waitFor(() => expect(t3.state.interrupted).toEqual(['totals']), { timeout: 5000 });
+  }, 20_000);
+
+  it('skips a message of a running thread that cannot be read, and the connection stays', async () => {
+    const { t3, inbox } = await threeThreads();
+    for (const [type, payload] of [['message.updated', { id: 'm1', role: 'robot' }], ['run.updated', { id: 5 }], ['runtime-request.updated', {}]] as const) {
+      expect(t3.live('import', type, payload)).toBe(true);
+    }
+    // Its next one still arrives.
+    t3.live('import', 'message.updated', said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import']), { timeout: 5000 });
+    expect([t3.state.sockets, t3.state.subscribed, t3.state.interrupted]).toEqual([1, ['import'], []]);
+  }, 20_000);
+
+  it('closes nothing over a row that does not say which thread it is, and still drops what that list says has left', async () => {
+    const { t3, inbox } = await threeThreads();
+    t3.rows.set('import', { ...t3.rows.get('import')!, id: 7 as unknown as string });
+    t3.rows.set('totals', { ...t3.rows.get('totals')!, settledOverride: 'settled', settledAt: at(9) });
+    t3.hold(listed('labels', 'Order labels'), [said('ask-labels', 'assistant', NEEDS('print them'), 6)]);
+    t3.drop();
+    await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour', 'import', 'labels'], ['colour', 'labels']]), { timeout: 5000 });
+    // The running thread still sends its messages.
+    expect(t3.live('import', 'message.updated', said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6))).toBe(true);
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'labels']), { timeout: 5000 });
+    // Dusk starts again and knows the thread by its card alone.
+    await inbox.close();
+    const again = await dusk(t3, inbox.dbPath);
+    await vi.waitFor(async () => expect(await again.threads()).toEqual(['colour', 'labels']), { timeout: 5000 });
+    expect(await again.cards()).toEqual(['colour', 'import', 'labels']);
+    // A list in which every row says which thread it is takes away what it does not name.
+    t3.rows.delete('import');
+    t3.drop();
+    await vi.waitFor(async () => expect(await again.cards()).toEqual(['colour', 'labels']), { timeout: 5000 });
+  }, 20_000);
+
+  it('drops a thread that T3 settled although the rest of its row cannot be read', async () => {
+    const { t3, inbox } = await threeThreads();
+    const settled = { ...t3.rows.get('colour')!, status: { state: 'completed' }, settledAt: at(9) } as Listed;
+    t3.send(t3.updated(settled));
+    await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['import', 'totals'], []]), { timeout: 5000 });
+  }, 20_000);
+
+  it('connects to a machine whose first message carries only repository details', async () => {
+    const t3 = await anotherMachine();
+    t3.state.firstMessage = t3.details();
+    const inbox = await dusk(t3);
+    await vi.waitFor(async () => expect((await inbox.feed()).environments.map((e) => e.status)).toEqual(['online']), { timeout: 5000 });
+    // The full list still counts when it comes.
+    t3.send({ kind: 'snapshot', snapshot: { threads: [listed('colour', 'Header colour')], projects: [] } });
+    await inbox.shows('Header colour');
+  }, 20_000);
+
+  it('takes a first list that also carries repository details as the list', async () => {
+    const t3 = await anotherMachine();
+    const row = listed('colour', 'Header colour');
+    t3.hold(row, [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.state.firstMessage = { ...t3.details(), snapshot: { ...t3.details().snapshot, threads: [row] } };
+    const inbox = await dusk(t3);
+    await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['colour'], ['colour']]), { timeout: 5000 });
+  }, 20_000);
+});
+
+describe('Cards that closed because their thread was missing from T3\'s list', () => {
+  const ask = (thread: string, askId: string, minute: number, extra: Partial<AskInput> & { runId?: string; runStartedAt?: string } = {}): AskInput => {
+    const { runId, runStartedAt, ...rest } = extra;
+    return {
+      id: `@studio/${thread}/${askId}`, environmentId: 'studio', nativeThreadId: thread, askId, kind: 'closing', askAt: at(minute),
+      content: { cardKind: rest.kind === 'failed' ? 'failed_run' : 'decision', title: thread, threadTitle: thread, summary: 'Waiting', body: 'Waiting',
+        items: [], priority: rest.kind === 'failed' ? 'urgent' : 'high', ...(runId ? { runId, runStartedAt } : {}) }, ...rest,
+    };
+  };
+  /** The inbox as an earlier version left it: it last synced at minute 40, with each of these asks closed for its reason. */
+  function earlier(asks: [AskInput, string | null][]) {
+    const dbPath = database();
+    const store = new Store(dbPath);
+    const stored = new EnvironmentAskStore(store.db);
+    for (const [input, note] of asks) {
+      stored.record(input);
+      if (note) stored.resolve(input.id, note);
+    }
+    store.setMeta('last_synced_at', at(40));
+    store.close();
+    return dbPath;
+  }
+  const LOST = 'archived_or_deleted';
+
+  it('come back once after the update when the thread still waits, and raise no alert', async () => {
+    const t3 = await anotherMachine();
+    // Still waits, and nothing came after the ask.
+    t3.hold(listed('colour', 'Header colour'), [said('u1', 'user', 'Pick one', 0), said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    // Still waits, and only progress is left in what T3 sends.
+    t3.hold(listed('labels', 'Order labels'), [said('p1', 'assistant', 'Still here', 20), said('p2', 'assistant', 'Printed two', 21)]);
+    // The person answered in T3 while the card was gone.
+    t3.hold(listed('totals', 'Order totals', { latestUserAuthoredMessageAt: at(20), updatedAt: at(22) }), [
+      said('ask-totals', 'assistant', NEEDS('up or down'), 2), said('u2', 'user', 'Down', 20), said('done-totals', 'assistant', DONE, 22)]);
+    // The agent went on by itself and finished.
+    t3.hold(listed('footer', 'Footer links', { updatedAt: at(22) }), [
+      said('ask-footer', 'assistant', NEEDS('pick the links'), 2), said('done-footer', 'assistant', DONE, 22)]);
+    // A failed run with the agent's own report, and one without.
+    const failed = { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: at(4) };
+    t3.hold(listed('import', 'Nightly import', failed), [said('u3', 'user', 'Run it', 2), said('report-import', 'assistant', FAILED('check the file'), 3)]);
+    t3.hold(listed('backup', 'Weekly backup', failed), [said('u4', 'user', 'Run it', 2)]);
+    // A failed run that worked the next time.
+    t3.hold(listed('deploy', 'Deploy the site', { updatedAt: at(9) }), [said('u5', 'user', 'Again', 5), said('done-deploy', 'assistant', DONE, 9)]);
+    // A question T3 still holds open, and one that was answered.
+    const pending = { id: 'request-access', kind: 'user_input', createdAt: at(3), status: 'pending' };
+    t3.hold(listed('access', 'Staging access', { status: 'waiting', activeRunId: 'run:access:1', pendingRuntimeRequest: pending }),
+      [said('u6', 'user', 'Set it up', 2)], [pending]);
+    t3.hold(listed('review', 'Review the copy'), [said('u7', 'user', 'Read it', 2), said('done-review', 'assistant', DONE, 9)],
+      [{ id: 'request-review', kind: 'user_input', createdAt: at(3), status: 'resolved' }]);
+    // Snoozed in T3, answered from Dusk, and never seen by the earlier version.
+    t3.hold(listed('sizes', 'Parcel sizes', { snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() }), [said('ask-sizes', 'assistant', NEEDS('which size'), 2)]);
+    t3.hold(listed('invite', 'Invite list'), [said('ask-invite', 'assistant', NEEDS('who to invite'), 2)]);
+    t3.hold(listed('stock', 'Stock count'), [said('ask-stock', 'assistant', NEEDS('count again'), 30)]);
+    const dbPath = earlier([
+      [ask('colour', 'ask-colour', 1), LOST], [ask('labels', 'ask-labels', 1), LOST], [ask('totals', 'ask-totals', 2), LOST],
+      // An older ask of the thread, which the one above replaced after both were lost.
+      [ask('labels', 'ask-older', 0), LOST],
+      [ask('footer', 'ask-footer', 2), LOST],
+      // The run's placeholder from the list, and then its report. Each closed with the thread.
+      [ask('import', 'failed:run:import:1', 4, { kind: 'failed', runId: 'run:import:1', runStartedAt: at(2) }), LOST],
+      [ask('import', 'report-import', 3, { kind: 'failed', runId: 'run:import:1', runStartedAt: at(2) }), LOST],
+      [ask('backup', 'failed:run:backup:1', 4, { kind: 'failed', runId: 'run:backup:1', runStartedAt: at(2) }), LOST],
+      [ask('deploy', 'failed:run:deploy:0', 1, { kind: 'failed', runId: 'run:deploy:0', runStartedAt: at(0) }), LOST],
+      [ask('access', 'request-access', 3, { kind: 'request' }), LOST], [ask('review', 'request-review', 3, { kind: 'request' }), LOST],
+      [ask('sizes', 'ask-sizes', 2), LOST], [ask('invite', 'ask-invite', 2), 'answered_in_dusk'],
+      // Its thread is not in T3's list, so nothing brings it back.
+      [ask('gone', 'ask-gone', 2), LOST],
+    ]);
+    const inbox = await dusk(t3, dbPath);
+    const settled = {
+      'access/request-access': 'open', 'backup/failed:run:backup:1': 'open', 'colour/ask-colour': 'open',
+      'deploy/failed:run:deploy:0': 'run_recovered', 'footer/ask-footer': 'superseded_in_t3', 'gone/ask-gone': LOST,
+      'import/failed:run:import:1': 'superseded_in_t3', 'import/report-import': 'open', 'invite/ask-invite': 'answered_in_dusk',
+      'labels/ask-labels': 'open', 'labels/ask-older': 'superseded_in_t3',
+      'review/request-review': 't3_request_completed', 'sizes/ask-sizes': 'open', 'stock/ask-stock': 'open',
+      'totals/ask-totals': 'answered_in_t3',
+    };
+    await vi.waitFor(() => expect(inbox.asks()).toEqual(settled), { timeout: 5000 });
+    // One card for each, and none for the snoozed thread.
+    const back = ['access', 'backup', 'colour', 'import', 'labels', 'stock'];
+    expect(await inbox.cards()).toEqual(back);
+    await inbox.sync.syncNow(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(inbox.alerts).toEqual([]);
+
+    // A new ask is news: it alerts, once.
+    const now = new Date().toISOString();
+    t3.hold({ ...t3.rows.get('totals')!, updatedAt: now }, [{ ...said('ask-new', 'assistant', NEEDS('send it'), 0), createdAt: now, updatedAt: now }]);
+    t3.send(t3.updated(t3.rows.get('totals')!));
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/totals/ask-new']), { timeout: 5000 });
+
+    // A restart shows the same cards and alerts for none of them.
+    await inbox.close();
+    const again = await dusk(t3, dbPath);
+    await vi.waitFor(async () => expect(await again.threads()).toHaveLength(12), { timeout: 5000 });
+    await vi.waitFor(() => expect(t3.state.reads.filter((id) => id === 'stock')).toHaveLength(2), { timeout: 5000 });
+    await again.sync.syncNow(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await again.cards()).toEqual([...back, 'totals'].sort());
+    expect(again.asks()).toEqual({ ...settled, 'totals/ask-new': 'open' });
+    expect(again.alerts).toEqual([]);
+  }, 30_000);
+
+  it('raise no alert for anything written before the first start of the new version, also after the last sync', async () => {
+    const t3 = await anotherMachine();
+    // The earlier version last synced at minute 40. One ask was lost right after, and one it never saw.
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 50)]);
+    t3.hold(listed('stock', 'Stock count'), [said('ask-stock', 'assistant', NEEDS('count again'), 51)]);
+    const inbox = await dusk(t3, earlier([[ask('colour', 'ask-colour', 50), LOST]]));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'stock']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(inbox.alerts).toEqual([]);
+    // A later start does not move that moment: an ask written since the first one is news.
+    await inbox.close();
+    const now = new Date().toISOString();
+    t3.hold(listed('labels', 'Order labels', { updatedAt: now }), [{ ...said('ask-labels', 'assistant', NEEDS('print them'), 0), createdAt: now, updatedAt: now }]);
+    const again = await dusk(t3, inbox.dbPath);
+    await vi.waitFor(() => expect(again.alerts).toEqual(['@studio/labels/ask-labels']), { timeout: 5000 });
+  }, 20_000);
+
+  it('come back, without an alert, when a row older than the thread\'s own messages had closed them', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('import', 'Nightly import', { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: at(4) }));
+    const asked = { id: 'request-1', kind: 'command', createdAt: at(3) };
+    t3.hold(listed('labels', 'Order labels', { status: 'waiting', activeRunId: 'run:labels:1', pendingRuntimeRequest: asked, updatedAt: at(3) }), [], [{ ...asked, status: 'pending' }]);
+    const inbox = await dusk(t3, earlier([
+      [ask('import', 'failed:run:import:1', 4, { kind: 'failed', runId: 'run:import:1', runStartedAt: at(2) }), 'run_recovered'],
+      [ask('labels', 'request-1', 3, { kind: 'request' }), 't3_request_completed'],
+    ]));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import', 'labels']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toEqual([]);
+  }, 20_000);
+
+  it('raise no alert for a run that failed before that start, also when its thread was only renamed since', async () => {
+    const t3 = await anotherMachine();
+    const renamed = new Date(Date.now() + 60_000).toISOString();
+    t3.hold(listed('import', 'Nightly import', { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: renamed }), []);
+    const inbox = await dusk(t3, earlier([]));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toEqual([]);
+  }, 20_000);
+
+  it('stay hidden while their thread is snoozed, also after a restart while the machine is away', async () => {
+    const t3 = await anotherMachine();
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+    t3.hold(listed('colour', 'Header colour', { snoozedUntil: tomorrow }), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.hold(listed('totals', 'Order totals', { snoozedUntil: tomorrow }), [said('ask-totals', 'assistant', NEEDS('up or down'), 1)]);
+    t3.hold(listed('stock', 'Stock count'), [said('ask-stock', 'assistant', NEEDS('count again'), 1)]);
+    const inbox = await dusk(t3, earlier([
+      [ask('colour', 'ask-colour', 1), LOST], [ask('totals', 'ask-totals', 1), LOST], [ask('stock', 'ask-stock', 1), LOST]]));
+    await vi.waitFor(() => expect(inbox.asks()).toEqual({ 'colour/ask-colour': 'open', 'stock/ask-stock': 'open', 'totals/ask-totals': 'open' }), { timeout: 5000 });
+    expect(await inbox.cards()).toEqual(['stock']);
+    // One snooze is taken back in T3, and another thread is snoozed there.
+    t3.send(t3.updated({ ...t3.rows.get('totals')!, snoozedUntil: null }), t3.updated({ ...t3.rows.get('stock')!, snoozedUntil: tomorrow }));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['totals']), { timeout: 5000 });
+
+    await inbox.close();
+    t3.state.away = true;
+    const again = await dusk(t3, inbox.dbPath);
+    expect(await again.cards()).toEqual(['totals']);
+    await again.sync.syncNow(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect([await again.threads(), await again.cards(), again.alerts]).toEqual([[], ['totals'], []]);
+    // The snoozes end while the machine is still away.
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(tomorrow) + 1);
+    expect(await again.cards()).toEqual(['colour', 'stock', 'totals']);
+  }, 20_000);
+
+  it('take no answer once T3 no longer sends the ask, since only its list says who wrote and that may be behind', async () => {
+    const t3 = await anotherMachine();
+    const progress = Array.from({ length: 75 }, (_, i) => said('progress-' + i, 'assistant', 'Printed more', 25 + i));
+    t3.hold(listed('labels', 'Order labels'), progress);
+    const inbox = await dusk(t3, earlier([[ask('labels', 'ask-labels', 1), LOST]]));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['labels']), { timeout: 5000 });
+    // The person answered in T3, and so much came after it that T3 sends neither the ask nor the answer.
+    // The row that says so cannot be read, so the one Dusk holds is older.
+    t3.send(t3.updated({ ...t3.rows.get('labels')!, status: { state: 'completed' }, latestUserAuthoredMessageAt: at(23) }));
+    await later();
+    expect(await inbox.answer('labels', 'Print them all')).toEqual([409, 'The thread changed. Review the latest message in T3.']);
+    expect(t3.state.answers).toEqual([]);
+  }, 20_000);
+
+  it('files no second card for a failed run while T3 has sent only the list', async () => {
+    const t3 = await anotherMachine();
+    // Every read of the thread fails, so all Dusk has is the list, which holds no messages.
+    t3.state.failReads = Infinity;
+    t3.hold(listed('import', 'Nightly import', { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: at(4) }), [said('report-import', 'assistant', FAILED('check the file'), 3)]);
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    const inbox = await dusk(t3, earlier([
+      [ask('import', 'report-import', 3, { kind: 'failed', runId: 'run:import:1', runStartedAt: at(2) }), LOST], [ask('colour', 'ask-colour', 1), LOST],
+    ]));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import']), { timeout: 5000 });
+    // The list says nothing about what came after the other ask, so its card waits for the read.
+    expect(inbox.asks()).toEqual({ 'import/report-import': 'open', 'colour/ask-colour': LOST });
+    expect(inbox.alerts).toEqual([]);
+  }, 20_000);
+
+  it('come back when a thread is unarchived, without a second alert', async () => {
+    const t3 = await anotherMachine();
+    const now = new Date().toISOString();
+    t3.hold(listed('colour', 'Header colour', { updatedAt: now }), [{ ...said('ask-colour', 'assistant', NEEDS('pick a colour'), 1), createdAt: now, updatedAt: now }]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/colour/ask-colour']), { timeout: 5000 });
+    t3.send({ kind: 'thread.removed', sequence: 9, location: 'active', threadId: 'colour' });
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual([]), { timeout: 5000 });
+    t3.send(t3.updated(t3.rows.get('colour')!));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(inbox.alerts).toEqual(['@studio/colour/ask-colour']);
+  }, 20_000);
+});
+
+describe('A failed run on another machine', () => {
+  /** A run that failed just now, and the agent's own report on it. */
+  const failedNow = () => {
+    const now = new Date().toISOString();
+    return {
+      row: { status: 'failed', activeRunId: null, latestRunCompletedAt: now, updatedAt: now },
+      report: (id: string) => ({ ...said(id, 'assistant', FAILED('check the file'), 0), createdAt: now, updatedAt: now }),
+    };
+  };
+  /** What the cards say, by the ask each one shows. A run and the agent's report on it share one card. */
+  const words = async (inbox: Awaited<ReturnType<typeof dusk>>) => Object.fromEntries(
+    (await inbox.feed()).cards.map((c) => [shownAsk(linkedSource(c)!).replace('@studio/', ''), c.summary]));
+
+  it('alerts once when T3 lists the failed run before the agent\'s report arrives', async () => {
+    const t3 = await anotherMachine();
+    const { row, report } = failedNow();
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual({ 'import/report': 'check the file' }), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']);
+    // Another run that fails is another failure.
+    const next = failedNow();
+    t3.hold(listed('import', 'Nightly import', { ...next.row, latestRunId: 'run:import:2', latestRunStartedAt: new Date().toISOString() }), []);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1', '@studio/import/failed:run:import:2']), { timeout: 5000 });
+  }, 20_000);
+
+  it('alerts once when Dusk starts again before the report arrives', async () => {
+    const t3 = await anotherMachine();
+    const { row, report } = failedNow();
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    t3.state.failReads = Infinity;
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
+    await inbox.close();
+    t3.state.failReads = 0;
+    const again = await dusk(t3, inbox.dbPath);
+    await vi.waitFor(async () => expect(await words(again)).toEqual({ 'import/report': 'check the file' }), { timeout: 5000 });
+    await again.sync.syncNow(true);
+    await later();
+    expect(again.alerts).toEqual([]);
+  }, 20_000);
+
+  it('alerts once when the report comes first, also after a restart', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null }), [said('u1', 'user', 'Run it', 0)]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['import']), { timeout: 5000 });
+    const { row, report } = failedNow();
+    t3.live('import', 'message.updated', report('report'));
+    t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0) });
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/report']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toHaveLength(1);
+    // After a restart the list names the run alone, and no read says more.
+    await inbox.close();
+    t3.state.failReads = Infinity;
+    const again = await dusk(t3, inbox.dbPath);
+    await again.shows('Nightly import');
+    await again.sync.syncNow(true);
+    await later();
+    expect([await words(again), again.alerts]).toEqual([{ 'import/report': 'check the file' }, []]);
+  }, 20_000);
+
+  /** The other machine with one running thread, which Dusk follows live. */
+  async function watched() {
+    const t3 = await anotherMachine();
+    const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
+    t3.hold(running, [said('u1', 'user', 'Run it', 0)]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['import']), { timeout: 5000 });
+    return { t3, inbox, running };
+  }
+
+  it.each<[string, (id: string) => Said[], Record<string, string>]>([
+    ['without a report', () => [], { 'import/failed:run:import:1': 'Run failed' }],
+    ['with the agent\'s report', (now) => [{ ...said('report', 'assistant', FAILED('check the file'), 0), createdAt: now, updatedAt: now }], { 'import/report': 'check the file' }],
+  ])('keeps its card %s when T3\'s list is a moment behind the thread\'s own messages', async (_which, report, card) => {
+    const { t3, inbox, running } = await watched();
+    const { row } = failedNow();
+    const before = t3.state.sequence;
+    for (const message of report(row.updatedAt)) t3.live('import', 'message.updated', message);
+    t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: row.latestRunCompletedAt });
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    // The row from just before the run failed, and then the one that says so too.
+    t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, before));
+    await inbox.shows('Nightly import, row 12');
+    expect(await words(inbox)).toEqual(card);
+    t3.hold(listed('import', 'Nightly import, stopped', row), report(row.updatedAt));
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await inbox.shows('Nightly import, stopped');
+    expect(await words(inbox)).toEqual(card);
+    await inbox.sync.syncNow(true);
+    await later();
+    expect([await words(inbox), inbox.alerts]).toEqual([card, [`@studio/${Object.keys(card)[0]}`]]);
+  }, 20_000);
+
+  /** The other machine with a thread that its list calls running, while the thread's own stream opens with these runs. */
+  async function opensWith(...runs: { id: string; status: string; startedAt: string | null }[]) {
+    const t3 = await anotherMachine();
+    const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
+    t3.hold(running, []);
+    t3.state.runs.set('import', runs);
+    t3.state.sequence = 14;
+    return { t3, inbox: await dusk(t3), running };
+  }
+
+  it('keeps its card when the message that opens the thread\'s stream already says that it failed', async () => {
+    // What waits for its turn, or never had one, is no newer run.
+    const { t3, inbox, running } = await opensWith({ id: 'run:import:3', status: 'queued', startedAt: null },
+      { id: 'run:import:2', status: 'cancelled', startedAt: null }, { id: 'run:import:1', status: 'failed', startedAt: at(0) });
+    const card = { 'import/failed:run:import:1': 'Run failed' };
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, 12));
+    await inbox.shows('Nightly import, row 12');
+    expect(await words(inbox)).toEqual(card);
+    // T3 tries the run again: that row is newer.
+    t3.send(t3.updated({ ...running, title: 'Nightly import, row 15' }));
+    await inbox.shows('Nightly import, row 15');
+    expect(await words(inbox)).toEqual({});
+  }, 20_000);
+
+  it.each([['is running', 'running'], ['has ended', 'completed']])(
+    'has no card when the message that opens the thread\'s stream says that a newer run %s, until T3\'s list says otherwise', async (_which, status) => {
+      const { t3, inbox, running } = await opensWith({ id: 'run:import:2', status, startedAt: at(2) }, { id: 'run:import:1', status: 'failed', startedAt: at(0) });
+      await vi.waitFor(async () => expect((await inbox.feed()).threads.map((t) => t.status)).toEqual([status]), { timeout: 5000 });
+      await later();
+      expect([await words(inbox), inbox.alerts]).toEqual([{}, []]);
+      // The row of that moment comes after it, and names the run that counts for T3.
+      t3.send(t3.updated({ ...running, ...failedNow().row, title: 'Nightly import, row 13' }, 13));
+      await inbox.shows('Nightly import, row 13');
+      expect(await words(inbox)).toEqual({ 'import/failed:run:import:1': 'Run failed' });
+    }, 20_000);
+
+  it('has its card back when T3 tries the same run again and it fails again, and the card can be answered', async () => {
+    const { t3, inbox, running } = await watched();
+    const card = { 'import/failed:run:import:1': 'Run failed' };
+    t3.send(t3.updated(listed('import', 'Nightly import', failedNow().row)));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    t3.send(t3.updated({ ...running, status: 'preparing', updatedAt: new Date().toISOString() }));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual({}), { timeout: 5000 });
+    // The person writes while it runs. That is no answer to what comes after it.
+    const wrote = new Date().toISOString();
+    await later();
+    t3.hold(listed('import', 'Nightly import', failedNow().row), [{ ...said('u2', 'user', 'Take the new file', 0), createdAt: wrote, updatedAt: wrote }]);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    expect(await inbox.answer('import', 'Run it again')).toEqual([200, undefined]);
+  }, 20_000);
+
+  it('has its card when T3\'s list still names the run before it', async () => {
+    const { t3, inbox } = await watched();
+    const first = failedNow().row;
+    t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: first.latestRunCompletedAt });
+    const before = t3.state.sequence;
+    t3.live('import', 'run.updated', { id: 'run:import:2', status: 'running', startedAt: first.updatedAt, completedAt: null });
+    const { row } = failedNow();
+    t3.live('import', 'run.updated', { id: 'run:import:2', status: 'failed', startedAt: first.updatedAt, completedAt: row.latestRunCompletedAt });
+    const card = { 'import/failed:run:import:2': 'Run failed' };
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    // The row from when the first run had failed, and then the one that names the second.
+    t3.send(t3.updated(listed('import', 'Nightly import, row 12', first), before));
+    await inbox.shows('Nightly import, row 12');
+    expect(await words(inbox)).toEqual(card);
+    t3.hold(listed('import', 'Nightly import, stopped', { ...row, latestRunId: 'run:import:2', latestRunStartedAt: first.updatedAt }), []);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await inbox.shows('Nightly import, stopped');
+    await inbox.sync.syncNow(true);
+    await later();
+    expect([await words(inbox), inbox.alerts]).toEqual([card, ['@studio/import/failed:run:import:1', '@studio/import/failed:run:import:2']]);
+  }, 20_000);
+
+  it('has one card and one alert when it failed right after the run before it, ahead of T3\'s list', async () => {
+    const { t3, inbox } = await watched();
+    const { row } = failedNow();
+    t3.live('import', 'run.updated', { id: 'run:import:1', status: 'completed', startedAt: at(0), completedAt: at(1) });
+    t3.live('import', 'run.updated', { id: 'run:import:2', status: 'running', startedAt: at(2), completedAt: null });
+    t3.live('import', 'run.updated', { id: 'run:import:2', status: 'failed', startedAt: at(2), completedAt: row.latestRunCompletedAt });
+    const card = { 'import/failed:run:import:2': 'Run failed' };
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    t3.hold(listed('import', 'Nightly import, stopped', { ...row, latestRunId: 'run:import:2', latestRunStartedAt: at(2) }), []);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await inbox.shows('Nightly import, stopped');
+    await inbox.sync.syncNow(true);
+    await later();
+    expect([await words(inbox), inbox.alerts]).toEqual([card, ['@studio/import/failed:run:import:2']]);
+  }, 20_000);
+});
+
+describe('A question or an approval on another machine', () => {
+  const asked = { id: 'request-1', kind: 'command', createdAt: new Date().toISOString() };
+  const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
+  const waiting = (title: string) => listed('import', title, { ...running, title, status: 'waiting', pendingRuntimeRequest: asked });
+
+  it('keeps its card when T3\'s list is a moment behind the thread\'s own messages', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(running, []);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['import']), { timeout: 5000 });
+    let before = t3.state.sequence;
+    t3.live('import', 'runtime-request.updated', { ...asked, status: 'pending' });
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import']), { timeout: 5000 });
+    // The row from just before the thread asked, and then the one that says so too.
+    t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, before));
+    await inbox.shows('Nightly import, row 12');
+    expect(await inbox.cards()).toEqual(['import']);
+    t3.send(t3.updated(waiting('Nightly import, waiting')));
+    await inbox.shows('Nightly import, waiting');
+    await inbox.sync.syncNow(true);
+    await later();
+    expect([await inbox.cards(), inbox.alerts]).toEqual([['import'], ['@studio/import/request-1']]);
+
+    // Answered in T3. The row from just before that does not bring the card back.
+    before = t3.state.sequence;
+    t3.live('import', 'runtime-request.updated', { ...asked, status: 'resolved' });
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual([]), { timeout: 5000 });
+    t3.send(t3.updated(waiting('Nightly import, row 14'), before));
+    await inbox.shows('Nightly import, row 14');
+    expect(inbox.asks()).toEqual({ 'import/request-1': 't3_request_completed' });
+
+    // Another question. A T3 that sends no numbers can still name the answered one a moment later.
+    t3.live('import', 'runtime-request.updated', { ...asked, id: 'request-2', status: 'pending' });
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import']), { timeout: 5000 });
+    const { sequence: _none, ...unnumbered } = t3.updated(waiting('Nightly import, no number'));
+    t3.send(unnumbered);
+    await inbox.shows('Nightly import, no number');
+    expect(inbox.asks()).toEqual({ 'import/request-1': 't3_request_completed', 'import/request-2': 'open' });
+  }, 20_000);
+});
+
+describe('Reads of idle threads', () => {
+  it('are tried again when one fails, and a thread that left is left alone', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.hold(listed('totals', 'Order totals'), [said('done-totals', 'assistant', DONE, 1)]);
+    // Both reads fail, and one of the threads is archived right after.
+    t3.state.failReads = 2;
+    t3.state.afterRead = (threadId) => {
+      if (threadId === 'totals') t3.send({ kind: 'thread.removed', sequence: 9, location: 'active', threadId });
+    };
+    const events: StreamEvent[] = [];
+    const client = new RpcClient({
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      onEvent: (event) => events.push(event), onChange: () => {}, readAgainMs: [200, 200],
+    });
+    cleanup.push(() => client.stop());
+    client.start();
+    await vi.waitFor(() => expect(events.filter((e) => e.type === 'projection').map((e) => 'threadId' in e && e.threadId)).toEqual(['colour']), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(t3.state.reads.toSorted()).toEqual(['colour', 'colour', 'totals']);
+    expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('stop after three failures', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.state.failReads = Infinity;
+    const client = new RpcClient({
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      onEvent: () => {}, onChange: () => {}, readAgainMs: [20, 40],
+    });
+    cleanup.push(() => client.stop());
+    client.start();
+    await vi.waitFor(() => expect(t3.state.reads).toHaveLength(3), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(t3.state.reads).toHaveLength(3);
+    // News of the thread starts over.
+    t3.send(t3.updated({ ...t3.rows.get('colour')!, updatedAt: at(5) }));
+    await vi.waitFor(() => expect(t3.state.reads).toHaveLength(6), { timeout: 5000 });
+  }, 20_000);
+
+  it('stop after three when T3 answers and the inbox cannot take the read', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    const client = new RpcClient({
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      onEvent: (event) => { if (event.type === 'projection') throw new Error('database or disk is full'); },
+      onChange: () => {}, readAgainMs: [20, 40],
+    });
+    cleanup.push(() => client.stop());
+    client.start();
+    await vi.waitFor(() => expect(t3.state.reads).toHaveLength(3), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(t3.state.reads).toHaveLength(3);
+  }, 20_000);
+});
+
+describe('The scan in setup', () => {
+  it('names each machine, how many threads came from it and how far it is', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('u1', 'user', 'Pick one', 0)]);
+    t3.hold(listed('totals', 'Order totals'), [said('u2', 'user', 'Check them', 0)]);
+    // Connected, and its list has not come yet.
+    t3.state.firstMessage = { kind: 'synchronized' };
+    t3.state.detailsAfterList = false;
+    const inbox = await dusk(t3);
+    vi.spyOn(inbox.environments, 'settled').mockResolvedValue(undefined);
+    const says = (threads: number, state: string) => vi.waitFor(async () => {
+      const { preview } = (await inbox.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: {} })).json();
+      expect(preview.machines).toEqual([{ id: 'studio', name: 'Studio', thisDevice: false, threads, state }]);
+      expect(preview.totals.userThreads).toBe(threads);
+    }, { timeout: 8000 });
+    await vi.waitFor(() => expect(t3.state.acks).toBeGreaterThan(0));
+    await says(0, 'sending');
+    t3.state.firstMessage = null;
+    t3.drop();
+    await says(2, 'read');
+    t3.state.away = true;
+    t3.drop();
+    await says(2, 'offline');
+    t3.state.away = false;
+    await says(2, 'read');
+    t3.state.signedOut = true;
+    t3.drop();
+    await says(2, 'signed_out');
+    await inbox.app.inject({ method: 'PATCH', url: '/api/environments/studio', payload: { enabled: false } });
+    await says(0, 'off');
+  }, 30_000);
+
+  it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
+    'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, {} as Store);
+      const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
+      machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
+      expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [] }]);
+    });
+});

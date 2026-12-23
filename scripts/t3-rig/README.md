@@ -4,9 +4,10 @@ Two T3 servers, "Laptop" and "Studio", run in containers from T3's own program. 
 Studio the way a person links two machines in T3. Dusk runs on Laptop, as on a normal install. All
 threads are made up, and no machine of the rig can reach the internet.
 
-T3's program is not part of this repository. You give the rig its path. The rig mounts that one file
-read-only and never puts it into an image. It keeps a copy for itself on your computer, because T3
-updates itself and deletes older versions, also while a rig runs on one.
+T3's program is not part of this repository. You give the rig its path, or let it download one from its
+maker. The rig mounts that one file read-only and never puts it into an image. It keeps a copy for
+itself on your computer, because T3 updates itself and deletes older versions, also while a rig runs on
+one.
 
 ## Two-minute start
 
@@ -20,7 +21,10 @@ pnpm install && pnpm build
 node scripts/t3-rig/rig.mjs up --dusk . --ready     # your build, uncommitted work included
 ```
 
-It ends with the address of Dusk, such as `http://127.0.0.1:28010`. Open it. Both machines are paired
+Without a T3 on your computer, leave the second line out and run `node scripts/t3-rig/rig.mjs fetch`. It
+downloads the version T3 gives everybody, and `fetch nightly` the newest of all.
+
+`up` ends with the address of Dusk, such as `http://127.0.0.1:28010`. Open it. Both machines are paired
 and their threads are there. Without `--ready` Dusk is new, so you go through its setup yourself, as a
 person does on the first day.
 
@@ -30,8 +34,11 @@ node scripts/t3-rig/rig.mjs down                    # deletes the rig and its da
 ```
 
 The first `up` on a host builds the image and needs the internet. After that a start takes under a
-minute and about 1 GB of memory. Every rig has its own name, networks, ports and data, so several
-can run at once.
+minute and about 1 GB of memory. Every rig has its own name, networks, ports and data, so three can
+run at once. They start one after another, and a fourth `up` waits until one of them is down.
+
+A rig that nobody used for 20 minutes goes down by itself. Its data stays, and `up` starts it
+again. Give `up` the same options as before: it does not remember them.
 
 ## What you get
 
@@ -44,9 +51,10 @@ install, with T3's history reader when this host has one. Laptop reaches Studio 
 | `connect` | `https://prod-<32 letters and digits>.t3coderelay.com` | the shape of a T3 Connect address |
 | `lan` | `http://10.213.x.12:3773` | plain http on the home network |
 
-The link in T3 carries the first two. T3 refuses to link a plain http address of another machine. The
-names answer inside the rig only. Their certificates come from the rig's own authority, which T3 and
-Dusk trust there.
+The link in T3 carries the first two. T3 refuses to link a plain http address of another machine. For a
+link that carries the home network too, a script gives `up` or `link` of `lib/rig.mjs` the routes, and
+T3 gets `https://studio.local`. The names answer inside the rig only. Their certificates come from the
+rig's own authority, which T3 and Dusk trust there.
 
 ### The threads
 
@@ -80,7 +88,7 @@ title. `help` lists everything.
 
 ```sh
 status                                     # addresses, versions, what is cut
-list                                       # every rig on this host
+list                                       # every rig on this host, and whether it runs
 ready                                      # finish Dusk's setup and pair every machine
 dusk 8df88e2                               # put another Dusk in the rig: a commit or a built folder
 ```
@@ -144,6 +152,8 @@ expect laptop "words in a prompt" "the answer"
 t3 laptop environment list                 # T3's own command on that machine
 sh laptop                                  # a shell there
 logs dusk                                  # also a machine's name
+alerts on                                  # turn Dusk's alerts on, as its page does each time it opens
+alerts                                     # the alerts it sent since then, as a browser shows them
 down --keep                                # stop, and keep the data for the next up
 ```
 
@@ -156,19 +166,24 @@ Options of `up`:
 | `--t3 <version>` | T3's version: the start of a version in `T3_RIG_PROGRAM`, or a path. Without it, the newest |
 | `--machines <2 to 4>` | how many machines |
 | `--no-reader` | no history reader for T3, as on a computer without that tool |
+| `--own-reader` | the rig's own small history reader, for a host that has none, such as GitHub's |
 | `--allow-insecure-lan` | start Dusk with `COMMAND_INBOX_ALLOW_INSECURE_LAN=1` |
+| `--idle <minutes>` | after how long without use the rig goes down. Without it 20, and 0 is never |
 | `--no-content`, `--no-dusk` | leave the threads or Dusk out |
 
-Settings: `T3_RIG`, `T3_RIG_PROGRAM`, `T3_RIG_HOME` for the folder with all rigs, `T3_RIG_HISTORY` for the
-folder that holds the history reader, `T3_RIG_REPO` for the checkout that commits come from, and
-`T3_RIG_BASE` for another base image.
+Settings: `T3_RIG`, `T3_RIG_PROGRAM`, `T3_RIG_HOME` for the folder with all rigs, `T3_RIG_MOST` for how
+many may run at once, `T3_RIG_HISTORY` for the folder that holds the history reader, `T3_RIG_REPO` for
+the checkout that commits come from, and `T3_RIG_BASE` for another base image.
 
 ## Good to know
 
+- Use is a command of the rig, or a request from this host to its Dusk or T3. While a script has the
+  rig open through `lib/rig.mjs`, it is in use. Dusk's pages for setup and for connections ask every few
+  seconds, and so does an open thread whose agent works, so close them when you are done.
 - `fill` lets T3 make one family of threads of each kind, then copies their rows with new IDs and
   older dates while T3 is stopped. Everything else is made through T3's own interface.
-- After `restart studio`, T3 ends the turns that were running, and a question that was open can only be
-  answered with a message. It does the same for a person.
+- After `restart studio`, T3 ends the turns that were running. It takes back an approval that was open,
+  and a question can then only be answered with a message. It does the same for a person.
 - T3 has no terminals and no page of its own in the rig.
 - The copies of T3's program are in `~/.cache/t3-rig/programs`, so `--t3 0.1.17` works after T3 deleted
   it. A copy goes when no rig used it for a week.

@@ -1,0 +1,351 @@
+import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { InboxView } from '@/components/InboxView';
+import { CardDetail } from '@/components/inbox/CardDetail';
+import { InboxQueue } from '@/components/inbox/InboxQueue';
+import { listPlaces } from '@/components/inbox/queue-place';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { Button } from '@/components/ui/button';
+import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
+
+// As in contexts.test.tsx: the suite runs under Node, so React owns state and effects on a root
+// with no host children, and the elements the Inbox returns are kept to read and to press.
+
+const WS = { studio: 'studio', shop: 'shop' };
+
+/** Cards stand in the list in the order they are given: the oldest question first. */
+function cards(...rows: [id: string, extra?: Partial<InboxCard>][]): InboxCard[] {
+  return rows.map(([id, extra], i) => ({
+    id, workspace: WS.studio, title: id, summary: `Question ${id}`, body: '', kind: 'decision', status: 'open',
+    priority: 'normal', items: [], metadata: {}, threadId: `thread-${id}`, threadTitle: id,
+    askCreatedAt: `2026-01-01T0${i}:00:00Z`, updatedAt: '2026-01-01T00:00:00Z', dueAt: null, ...extra,
+  }) as unknown as InboxCard);
+}
+
+const snapshotOf = (list: InboxCard[]) => ({
+  syncedAt: '2026-01-01T00:00:00Z', workspaces: Object.values(WS).map((id) => ({ id, label: id })),
+  cards: list, trackers: [], workstreams: [], comms: [], health: [], subscriptions: [], projects: [], rules: [],
+}) as unknown as DashboardSnapshot;
+
+let root: Root | undefined;
+let view: ReactNode;
+let page: {
+  receive: (list: InboxCard[]) => void;
+  setWorkspace: (id: string) => void;
+  jump: (cardId: string) => void;
+};
+let nonce = 0;
+
+/** The part of the app around the Inbox: what is chosen, the workspace and links that open a card. */
+function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace: string; chosen: string | null }) {
+  const [snapshot, setSnapshot] = useState(() => snapshotOf(list));
+  const [workspace, setWorkspace] = useState(first);
+  const [selectedCardId, setSelectedCardId] = useState(chosen);
+  const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(null);
+  page = {
+    receive: (next) => setSnapshot(snapshotOf(next)),
+    setWorkspace,
+    jump: (cardId) => {
+      setSelectedCardId(cardId);
+      setJumpRequest({ cardId, nonce: ++nonce });
+    },
+  };
+  view = InboxView({
+    snapshot, workspaceFilter: workspace, selectedCardId, jumpRequest, paletteOpen: false,
+    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId,
+    onSnapshot: setSnapshot, onOpenHealth: () => undefined,
+  });
+  return null;
+}
+
+async function mount(list: InboxCard[], workspace = 'all', chosen: string | null = null) {
+  root = createRoot({
+    nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
+  } as unknown as HTMLElement);
+  await act(async () => root!.render(<Page list={list} workspace={workspace} chosen={chosen} />));
+}
+
+async function unmount() {
+  if (root) await act(async () => root?.unmount());
+  root = undefined;
+}
+
+/** A reload keeps the browser's session storage and nothing else. */
+async function reload(list: InboxCard[], workspace = 'all') {
+  await unmount();
+  listPlaces.clear();
+  await mount(list, workspace);
+}
+
+/** Another view and back: the app still knows the chosen card, and the lists their places. */
+async function returnFromAnotherView(list: InboxCard[], workspace = 'all') {
+  const chosen = queue().activeCardId;
+  await unmount();
+  await mount(list, workspace, chosen);
+}
+
+function find<P>(type: (props: P) => unknown, node: ReactNode): P | null {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement<{ children?: ReactNode }>(child)) continue;
+    if ((child as ReactElement).type === type) return child.props as P;
+    const found = find(type, child.props.children);
+    if (found) return found;
+  }
+  return null;
+}
+
+const queue = () => find<ComponentProps<typeof InboxQueue>>(InboxQueue, view)!;
+const openCard = () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)?.card.id ?? null;
+const press = (id: string) => act(async () => queue().onOpenCard(id));
+const tab = (name: 'open' | 'later' | 'closed') => act(async () => queue().onStatusTab(name));
+const receive = (list: InboxCard[]) => act(async () => page.receive(list));
+/** The list as the server sends it once these cards have another status. */
+const change = (list: InboxCard[], status: CardStatus, ...ids: string[]) =>
+  list.map((card) => (ids.includes(card.id) ? { ...card, status } : card));
+
+let large = true;
+
+beforeEach(() => {
+  large = true;
+  const entries = new Map<string, string>();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('window', {
+    HTMLIFrameElement: class {},
+    sessionStorage: {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => void entries.set(key, value),
+      removeItem: (key: string) => void entries.delete(key),
+    },
+    // A window is either wide or a phone, never both.
+    matchMedia: (query: string) => ({ matches: query === PHONE_QUERY ? !large : large, addEventListener() {}, removeEventListener() {} }),
+    addEventListener() {}, removeEventListener() {}, setInterval, clearInterval,
+  });
+  // On a phone the open card takes the focus from the row that was pressed
+  vi.stubGlobal('HTMLElement', class {});
+  vi.stubGlobal('document', { activeElement: null });
+});
+
+afterEach(async () => {
+  await unmount();
+  listPlaces.clear();
+  vi.unstubAllGlobals();
+});
+
+describe('which card opens', () => {
+  const five = cards(['a'], ['b'], ['c'], ['d'], ['e']);
+
+  it('opens the next card in the list when the open one is done, and the one above when it was the last', async () => {
+    await mount(five);
+    expect(openCard()).toBe('a');
+    await press('c');
+    await receive(change(five, 'done', 'c'));
+    expect(openCard()).toBe('d');
+    // The next one leaves together with the open one.
+    await receive(change(five, 'done', 'c', 'd'));
+    expect(openCard()).toBe('e');
+    await receive(change(five, 'done', 'c', 'd', 'e'));
+    expect(openCard()).toBe('b');
+    expect(queue().activeCardId).toBe('b');
+  });
+
+  it('opens the card that replaces the open one, not its neighbour', async () => {
+    const ask = { threadId: 'thread-sign-in', summary: 'Sign in to the Northwind photo storage' };
+    const list = cards(['a'], ['old', ask], ['c']);
+    await mount(list);
+    await press('old');
+    await receive([...change(list, 'done', 'old'), ...cards(['new', ask])]);
+    expect(openCard()).toBe('new');
+  });
+
+  it("opens the agent's report on a failed run in place of the card the run had before it", async () => {
+    const run = (id: string, runId?: string) =>
+      cards(['a'], [id, { threadId: 'import', kind: 'failed_run', metadata: { environment: { runId } } }], ['c']);
+    await mount(run('import/failed:run-2'));
+    await press('import/failed:run-2');
+    await receive(run('import/report', 'run-2'));
+    expect(queue().activeCardId).toBe('import/report');
+  });
+
+  it('keeps the card of a machine that must be paired again open while the others are being ticked', async () => {
+    const machine = { metadata: { environment: {} } };
+    await mount(cards(['a'], ['m', machine], ['pair', { metadata: { environment: { signIn: true } } }]));
+    await press('pair');
+    await act(async () => queue().onToggleSelectMode());
+    expect(queue().cards.map((card) => card.id)).toEqual(['a', 'm']);
+    expect(queue().activeCardId).toBe('pair');
+    await act(async () => queue().onToggleSelectMode());
+    expect(queue().activeCardId).toBe('pair');
+  });
+
+  it('keeps the open card in every tab and every workspace', async () => {
+    const list = cards(
+      ['a'], ['b'], ['c', { workspace: WS.shop }], ['d', { workspace: WS.shop }],
+      ['x', { status: 'done' }], ['y', { status: 'done' }]
+    );
+    await mount(list);
+    await press('b');
+    await tab('closed');
+    expect(openCard()).toBe('x');
+    await press('y');
+    await tab('open');
+    expect(openCard()).toBe('b');
+    await tab('closed');
+    expect(openCard()).toBe('y');
+
+    await tab('open');
+    await act(async () => page.setWorkspace(WS.shop));
+    expect(openCard()).toBe('c');
+    await press('d');
+    await act(async () => page.setWorkspace(WS.studio));
+    await press('a');
+    await act(async () => page.setWorkspace(WS.shop));
+    expect(openCard()).toBe('d');
+    // The list of all workspaces holds that card too, and still opens its own.
+    await act(async () => page.setWorkspace('all'));
+    expect(openCard()).toBe('b');
+  });
+
+  it('stays in Open when the open card was done while another view was on the screen', async () => {
+    await mount(five);
+    await press('b');
+    await returnFromAnotherView(change(five, 'done', 'b'));
+    expect([queue().statusTab, openCard()]).toEqual(['open', 'c']);
+  });
+
+  it('keeps the open card of a workspace that was changed in another view', async () => {
+    const list = cards(['a'], ['b'], ['c', { workspace: WS.shop }], ['d', { workspace: WS.shop }]);
+    await mount(list);
+    await press('b');
+    await returnFromAnotherView(list, WS.shop);
+    expect(openCard()).toBe('c');
+    await press('d');
+    await returnFromAnotherView(list);
+    expect(openCard()).toBe('b');
+  });
+
+  it('leaves the open card alone while a filter is typed, and goes to the next hit when it is done', async () => {
+    const list = cards(['a'], ['b', { title: 'photos' }], ['c'], ['d', { title: 'photos' }]);
+    await mount(list);
+    await act(async () => queue().onQuery('photos'));
+    expect(queue().cards.map((card) => card.id)).toEqual(['b', 'd']);
+    expect(openCard()).toBe('a');
+    await press('b');
+    await receive(change(list, 'done', 'b'));
+    expect(openCard()).toBe('d');
+  });
+});
+
+describe('a card that comes back to Open', () => {
+  const list = cards(['a'], ['b'], ['x', { status: 'done' }], ['y', { status: 'done' }]);
+
+  it('takes the list along when it is on the screen', async () => {
+    await mount(list);
+    await tab('closed');
+    await press('y');
+    await receive(change(list, 'open', 'y'));
+    expect(queue().statusTab).toBe('open');
+    expect(openCard()).toBe('y');
+  });
+
+  it('leaves the list where it is while cards are being ticked', async () => {
+    await mount(list);
+    await tab('closed');
+    await act(async () => queue().onToggleSelectMode());
+    await act(async () => queue().onToggleSelected('y'));
+    await receive(change(list, 'open', 'x'));
+    expect([queue().statusTab, queue().selectMode, queue().selectedCount]).toEqual(['closed', true, 1]);
+  });
+
+  it('leaves a phone that shows the list where it is', async () => {
+    large = false;
+    await mount(list);
+    await tab('closed');
+    await receive(change(list, 'open', 'x'));
+    expect(queue().statusTab).toBe('closed');
+    expect(openCard()).toBe('y');
+  });
+});
+
+describe('a reload', () => {
+  const list = cards(['a'], ['b'], ['c'], ['x', { status: 'snoozed' }], ['y', { status: 'snoozed' }]);
+
+  it('comes back to the open card and its tab', async () => {
+    await mount(list);
+    await press('b');
+    await reload(list);
+    expect(openCard()).toBe('b');
+    await tab('later');
+    await press('y');
+    await reload(list);
+    expect(queue().statusTab).toBe('later');
+    expect(openCard()).toBe('y');
+    // The card brought back is a start, not a choice that holds: another tab opens its own card.
+    await press('x');
+    await tab('open');
+    await tab('later');
+    expect(openCard()).toBe('x');
+  });
+
+  it('comes back to the list, not to a card, on a phone that showed the list', async () => {
+    large = false;
+    await mount(list);
+    await tab('later');
+    await reload(list);
+    expect(queue().statusTab).toBe('later');
+    expect(queue().covered).toBe(false);
+    await press('y');
+    await reload(list);
+    expect(queue().covered).toBe(true);
+    expect(openCard()).toBe('y');
+  });
+
+  it('comes back to the list on a phone when the card is not in the workspace', async () => {
+    large = false;
+    const both = cards(['a'], ['b', { workspace: WS.shop }]);
+    await mount(both);
+    await press('b');
+    await reload(both, WS.studio);
+    expect([queue().covered, queue().activeCardId]).toEqual([false, 'a']);
+  });
+
+  it('stays in Open when the card was closed elsewhere, and follows a card that came back to Open', async () => {
+    large = false;
+    await mount(list);
+    await press('b');
+    await reload(change(list, 'done', 'b'));
+    expect([queue().statusTab, queue().covered]).toEqual(['open', false]);
+    await tab('later');
+    await press('y');
+    await reload(change(list, 'open', 'y'));
+    expect([queue().statusTab, openCard(), queue().covered]).toEqual(['open', 'y', true]);
+  });
+});
+
+describe('a link that opens a card', () => {
+  const list = cards(['a'], ['b', { title: 'photos' }], ['x', { status: 'snoozed' }]);
+
+  it('goes to the tab of the card, and clears a filter only when it hides the card', async () => {
+    await mount(list);
+    await act(async () => queue().onQuery('photos'));
+    await act(async () => page.jump('b'));
+    expect([openCard(), queue().query]).toEqual(['b', 'photos']);
+    await act(async () => page.jump('x'));
+    expect([openCard(), queue().query, queue().statusTab]).toEqual(['x', '', 'later']);
+    await act(async () => page.jump('a'));
+    expect([openCard(), queue().statusTab]).toEqual(['a', 'open']);
+  });
+
+  it('leads from a card that is gone to the Open tab', async () => {
+    const warning = vi.spyOn(toast, 'warning').mockReturnValue('gone');
+    await mount(list);
+    await tab('later');
+    await act(async () => page.jump('gone'));
+    warning.mockRestore();
+    expect(openCard()).toBeNull();
+    const button = find<ComponentProps<typeof Button>>(Button, view)!;
+    await act(async () => (button.onClick as () => void)());
+    expect([queue().statusTab, openCard()]).toEqual(['open', 'a']);
+  });
+});

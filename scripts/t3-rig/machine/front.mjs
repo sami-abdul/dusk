@@ -4,11 +4,13 @@
 // TLS connection themselves and pass the request on to T3 over the loopback, so this does the same,
 // with a certificate from the rig's own authority. It also lets the rig's door reach Dusk, which
 // listens on the loopback alone, as on a normal install.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { Transform, pipeline } from 'node:stream';
+import './idle.mjs';
 
 const { t3Port, doorAddress, duskPort } = JSON.parse(process.env.RIG_FRONT);
 
@@ -38,7 +40,21 @@ const slowLine = () => new Transform({
   },
 });
 
+/** An alert Dusk hands to a browser's push service, whose name leads here. It is kept as it came, encrypted. */
+function keepAlert(req, res) {
+  const parts = [];
+  req.on('data', (part) => parts.push(part));
+  req.on('end', () => {
+    const file = `/rig-agent/alerts/${Date.now()}-${randomUUID()}`;
+    fs.mkdirSync('/rig-agent/alerts', { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), body: Buffer.concat(parts).toString('base64') }));
+    fs.renameSync(file, `${file}.json`);
+    res.writeHead(201).end();
+  });
+}
+
 function pass(req, res) {
+  if (req.headers.host?.endsWith('.push.services.mozilla.com')) return keepAlert(req, res);
   const upstream = http.request({
     host: '127.0.0.1', port: t3Port, method: req.method, path: req.url,
     headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host ?? '', 'x-forwarded-for': req.socket.remoteAddress ?? '' },

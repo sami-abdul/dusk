@@ -1,11 +1,11 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type RefObject } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { toolState } from '@dusk/shared';
 import { ToolList } from '../connectors/ToolRow';
 import { ToolScan } from '../connectors/ToolScan';
 import { computerWords, onDuskComputer } from '../connectors/tool-words';
 import { useTools, type ToolPlace, type ToolsApi } from '../connectors/useTools';
-import { WhatsAppSetupRow } from '../whatsapp/WhatsAppSetupRow';
+import { WhatsAppSetupRow, type Saver } from '../whatsapp/WhatsAppSetupRow';
 import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
@@ -26,21 +26,24 @@ export function whatsappPlace(places: ToolPlace[], connectedAtOpen: boolean): st
 }
 
 /**
- * Screen 4: tools. On the left, what the scan of this computer found. On the right, one list where
+ * Screen 5: tools. On the left, what the scan of this computer found. On the right, one list where
  * every tool is connected, found, or not connected, with one button that finishes the connection on
- * this screen. The scan runs by itself when the screen opens.
+ * this screen. The scan asks once, and from then on runs by itself when the screen opens.
  */
 export function ConnectorsStep({
   mode,
   touch,
   onContinue,
   onBack,
+  saver,
   api,
 }: {
   mode: OnboardingMode;
   touch: boolean;
   onContinue: () => void;
   onBack: () => void;
+  /** Filled while something picked here is not saved yet. */
+  saver?: RefObject<Saver | null>;
   api?: ToolsApi;
 }) {
   const preview = mode === 'preview' ? PREVIEW_TEXT : null;
@@ -57,9 +60,9 @@ export function ConnectorsStep({
 
   return (
     <StepLayout
-      step={4}
+      step={5}
       title="Connect your tools"
-      copy="Bring in the rest of your work. Pull requests, issues and messages that need you show up next to your agents' asks."
+      copy="Bring in the rest of your work. Pull requests, issues and email that need you show up next to your agents' asks."
       extra={<ToolScan tools={tools} place={place} />}
       foot={
         <button type="button" className="onb-link" onClick={onBack}>
@@ -94,7 +97,7 @@ export function ConnectorsStep({
               place={place}
               slot={{
                 before: whatsappPlace(tools.places, whatsapp.atOpen),
-                node: <WhatsAppSetupRow previewText={preview} onConnectedChange={onWhatsApp} />,
+                node: <WhatsAppSetupRow previewText={preview} onConnectedChange={onWhatsApp} saver={saver} />,
               }}
             />
           )}

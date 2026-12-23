@@ -60,6 +60,8 @@ export interface NeedsOperatorItem {
   context?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
+  /** The agent's default line when it proposes no action but says more than "wait", such as why. */
+  defaultNote?: string | null;
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
@@ -196,6 +198,8 @@ export interface CommsItem {
     recipient: string;
     subject: string;
     from?: string;
+    /** What the operator answered from here, and when it went out. */
+    answer?: { text: string; at: string };
   };
   id: string;
   workspace: string;
@@ -363,8 +367,8 @@ export interface AutomationSettingsState {
    */
   providerNote: string | null;
   /**
-   * The plan Dusk would use, offered for one tap while no plan is saved. Nothing is sent to a model
-   * until the person picks; null once a plan is saved or none can serve.
+   * The plan with the most room while no plan is saved, which the Needs You card names. Nothing is
+   * sent to a model until the person picks; null once a plan is saved or none can serve.
    */
   suggestedPlan: AutomationSuggestedPlan | null;
   /** The T3 profile on disk when these settings were read. A pick made from this page names it back. */
@@ -441,6 +445,20 @@ export interface DashboardSnapshot {
   };
 }
 
+// ---- Replies and decisions ----
+
+/** How a reply or a decision that did not go through answers, besides its status. */
+export interface ReplyFailure {
+  error: string;
+  /** Nothing is wrong with the reply itself. The same request, sent again a little later, may go through. */
+  repeat?: boolean;
+  /**
+   * The message went out and T3 did not say whether it has it. When a repeat leaves this out, nothing
+   * new is known about the tries before it.
+   */
+  mayHaveArrived?: boolean;
+}
+
 // ---- Live events (GET /api/events) ----
 
 /** Payload of each server-sent event, keyed by event name. */
@@ -469,7 +487,10 @@ export type HostCapabilities = Record<HostCapabilityName, boolean>;
 export interface HealthResponse {
   ok: boolean;
   syncedAt: string;
+  /** Whether an access token is set. A 401 without one means this device is not one of the owner's. */
   authRequired: boolean;
+  /** The Tailscale login this very request came with, for the page of somebody who is not let in. */
+  tailscaleLogin?: string;
   /** Missing on servers older than the shared package. */
   capabilities?: HostCapabilities;
   /** A random id, new for every build, so an update can tell that the new version answers. */

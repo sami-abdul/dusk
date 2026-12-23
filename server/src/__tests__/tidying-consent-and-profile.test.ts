@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { TIDYING_DISCLOSURE } from '@dusk/shared';
 import { loadConfig, t3ProfileOnDisk, t3ProfileMismatch } from '../config.js';
 import { Store } from '../db.js';
 import * as llm from '../services/automation-llm.js';
@@ -67,7 +68,7 @@ describe('tidying waits for the person to pick a plan', () => {
   function setup() {
     const store = new Store(':memory:');
     const planner = new MaintenancePlanner({
-      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')],
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
       t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
       listSubscriptions: () => [],
       canRun: () => true,
@@ -86,7 +87,7 @@ describe('tidying waits for the person to pick a plan', () => {
     const card = store.getCardById(PICK_CARD_ID);
     expect(card?.status).toBe('open');
     expect(card?.body).toMatch(/Codex/);
-    expect(card?.body).toMatch(/sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run/);
+    expect(card?.body).toContain(TIDYING_DISCLOSURE);
     expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
     await automation.run();
     expect(assist).not.toHaveBeenCalled();
@@ -140,7 +141,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     profile('profile-b');
     const store = new Store(':memory:');
     const planner = new MaintenancePlanner({
-      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku')],
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => [limits('claude-main', 10)],
       listSubscriptions: () => [],
       canRun: (id) => Boolean(resolveProviderHomePath(cfg, id)?.binaryPath),
@@ -149,7 +150,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     });
     // The planner's own guard, even when canRun would still say yes.
     const guarded = new MaintenancePlanner({
-      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku')],
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => [limits('claude-main', 10)],
       listSubscriptions: () => [],
       canRun: () => true,

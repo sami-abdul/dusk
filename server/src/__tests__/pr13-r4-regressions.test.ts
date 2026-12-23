@@ -66,7 +66,7 @@ describe('Paired-machine asks after Codex R4', () => {
       status: 'online',
     } as unknown as T3HostAdapter;
     const start = () => {
-      const aggregate = new EnvironmentAggregator(config, asks);
+      const aggregate = new EnvironmentAggregator(config, asks, store);
       aggregate.attach(adapter);
       const opened: string[] = [];
       aggregate.onOpened = (card) => opened.push(card.id);
@@ -283,7 +283,7 @@ describe('Mixed triage cards while Plane cannot be read', () => {
     expect(shown).not.toContain('Ship the layout');
     const kept = store.getCardById(mixed.id)!;
     expect(kept).toMatchObject({
-      status: 'open', title: '1 tracker item due (0 overdue)', summary: 'OPS-7: Renew the certificate',
+      status: 'open', title: '1 tracker item due (1 overdue)', summary: 'OPS-7: Renew the certificate',
       sender: 'Plane', channel: 'Plane', metadata: { trackerItemIds: ['plane:project-1:item-1'] },
     });
     expect(kept.body).toMatch(/^- \[OPS-7\] Renew the certificate \(Todo, due \d{4}-\d{2}-\d{2}\)$/);
