@@ -105,10 +105,11 @@ export interface ManagedSseStreamOptions {
 
 export interface ManagedSseStream {
   /**
-   * Connects now rather than at the next try. A connection that opened and waits for its first event
-   * is left alone: that event holds everything, and takes its time on a slow phone.
+   * Connects now rather than at the next try. A connection that opened after `goneAt`, when Dusk was
+   * last found gone, and waits for its first event is left alone: that event holds everything, and
+   * takes its time on a slow phone.
    */
-  again: () => void;
+  again: (goneAt: number) => void;
   stop: () => void;
 }
 
@@ -129,8 +130,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
   let active = true;
-  /** The connection opened, and its first event is still on its way. */
-  let filling = false;
+  /** When the connection opened, while its first event is still on its way. */
+  let fillingSince: number | null = null;
   let es: EventSourceLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -168,7 +169,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     clearReconnectTimer();
     disarmWatchdog();
     es?.close();
-    filling = false;
+    fillingSince = null;
     const source = createEventSource(url);
     es = source;
     armWatchdog();
@@ -176,7 +177,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     const recordLiveActivity = () => {
       if (!active || es !== source) return;
       retryDelayMs = initialRetryDelayMs;
-      filling = false;
+      fillingSince = null;
       opts.onDisconnectedChange(false);
       opts.onActivity?.();
       armWatchdog();
@@ -184,7 +185,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
 
     source.onopen = () => {
       if (!active || es !== source) return;
-      filling = true;
+      fillingSince = Date.now();
       armWatchdog();
     };
 
@@ -224,7 +225,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
 
     source.onerror = () => {
       if (!active || es !== source) return;
-      filling = false;
+      fillingSince = null;
       opts.onDisconnectedChange(true);
       // Browsers permanently close EventSource on non-200 responses (e.g. HTTP 503); explicitly reconnect with backoff.
       if (source.readyState === closedReadyState) {
@@ -251,8 +252,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
   connect();
 
   return {
-    again: () => {
-      if (!filling) reconnect();
+    again: (goneAt) => {
+      if (fillingSince === null || fillingSince <= goneAt) reconnect();
     },
     stop: () => {
       active = false;
@@ -266,7 +267,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
 
 /** The live connection of an open page, with the watch that brings it back when Dusk was away. */
 export function followDusk(opts: ManagedSseStreamOptions): () => void {
-  const watch = watchDusk(() => stream.again());
+  const watch = watchDusk((goneAt) => stream.again(goneAt));
   const stream = startManagedSseStream({
     ...opts,
     onDisconnectedChange: (disconnected) => {

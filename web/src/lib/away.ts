@@ -72,15 +72,25 @@ export async function untilDuskAnswers(): Promise<void> {
 }
 
 const waiters = new Set<() => void>();
+/** How often Dusk came back to this page. */
+let returns = 0;
 
-/** Calls `again` when Dusk is back, for a screen that `failed` to load while it was away. */
+/**
+ * Calls `again` when Dusk is back, for a screen that `failed` to load while it was away. A request
+ * can hang while Dusk comes back and fail only then. Its screen loads again at once.
+ */
 export function useAgainWhenBack(failed: boolean, again: () => void): void {
   const latest = useRef(again);
   useEffect(() => { latest.current = again; });
+  const seen = useRef(returns);
   useEffect(() => {
     if (!failed) return;
-    const waiter = () => latest.current();
+    const waiter = () => {
+      seen.current = returns;
+      latest.current();
+    };
     waiters.add(waiter);
+    if (seen.current !== returns) waiter();
     return () => { waiters.delete(waiter); };
   }, [failed]);
 }
@@ -104,13 +114,15 @@ export const lastAlive = (): number => aliveAt;
 
 /**
  * Watches over one open page until `stop`. When the live connection was lost and Dusk answers again,
- * it calls `connect` once. From then on the connection tries again by itself.
+ * it calls `connect` once, with the time Dusk was last found gone. From then on the connection tries
+ * again by itself.
  */
-export function watchDusk(connect: () => void): DuskWatch {
+export function watchDusk(connect: (goneAt: number) => void): DuskWatch {
   aliveAt = Date.now();
   let connected = true;
   let due = false;
   let failingSince: number | null = null;
+  let goneAt = 0;
   let slowOnes = 0;
   let asking = false;
   let stopped = false;
@@ -136,11 +148,13 @@ export function watchDusk(connect: () => void): DuskWatch {
       failingSince = null;
       slowOnes = 0;
       setAway(null);
-      if (due) connect();
+      if (due) connect(goneAt);
       due = false;
       return;
     }
     failingSince ??= askedAt;
+    // A late answer says nothing about the connection: on a slow network that one may still be loading.
+    if (found !== 'slow') goneAt = askedAt;
     // What the lost connection tries meanwhile fails too, and the longer that lasts, the longer it waits.
     due ||= !connected;
     slowOnes = found === 'slow' ? slowOnes + 1 : 0;
@@ -153,10 +167,15 @@ export function watchDusk(connect: () => void): DuskWatch {
   const look = () => {
     if (away !== null || !connected || failingSince !== null || Date.now() - aliveAt > QUIET_MS) void step();
   };
+  /** Somebody looks again. What the server sent meanwhile is here by then, so a silent connection is dead. */
+  const looked = () => {
+    if (!document.hidden && Date.now() - aliveAt > QUIET_MS) lose();
+    look();
+  };
   const asked = () => void step();
   // A device that goes offline knows it before the live connection does.
   const wakers = [
-    [document, 'visibilitychange', look], [window, 'pageshow', look], [window, 'online', look], [window, 'offline', asked],
+    [document, 'visibilitychange', looked], [window, 'pageshow', looked], [window, 'online', looked], [window, 'offline', asked],
   ] as const;
   for (const [target, event, wake] of wakers) target.addEventListener(event, wake);
   const timer = setInterval(look, ASK_EVERY_MS);
@@ -171,7 +190,9 @@ export function watchDusk(connect: () => void): DuskWatch {
       failingSince = null;
       slowOnes = 0;
       setAway(null);
-      if (back) for (const waiter of waiters) waiter();
+      if (!back) return;
+      returns += 1;
+      for (const waiter of waiters) waiter();
     },
     broken() {
       lose();

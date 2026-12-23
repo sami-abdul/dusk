@@ -368,7 +368,7 @@ export function App() {
     const timer = setTimeout(() => void loadAhead(), LOAD_AHEAD_MS);
     return () => clearTimeout(timer);
   }, [loaded]);
-  useAgainWhenBack(loaded, () => void loadAhead());
+  useAgainWhenBack(true, () => void (loaded && loadAhead()));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);

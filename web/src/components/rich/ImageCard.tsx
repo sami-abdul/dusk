@@ -5,6 +5,7 @@ import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton, LoadingSpinner } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { mediaUrl } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { lazyPart } from '@/lib/chunk-recovery';
 import { cn } from '@/lib/utils';
 import { fileNameOf } from './text';
@@ -205,6 +206,12 @@ export function ImageGallery({ images, className }: { images: RichImage[]; class
     .filter(({ image, index }) => image.src !== null && !failed[index] && (!image.remote || remoteAllowed));
   const openPosition = openAt === null ? -1 : viewable.findIndex((v) => v.index === openAt);
   const single = resolved.length === 1;
+  const retry = (which: number[]) => {
+    setFailed((current) => Object.fromEntries(Object.entries(current).filter(([index]) => !which.includes(Number(index)))));
+    setRetryCounts((current) => ({ ...current, ...Object.fromEntries(which.map((index) => [index, (current[index] ?? 0) + 1])) }));
+  };
+  const lost = Object.keys(failed).map(Number);
+  useAgainWhenBack(lost.length > 0, () => retry(lost));
 
   return (
     <div
@@ -230,14 +237,7 @@ export function ImageGallery({ images, className }: { images: RichImage[]; class
           onOpen={() => setOpenAt(index)}
           onLoad={(d) => setDimensions((current) => ({ ...current, [index]: d }))}
           onError={() => setFailed((current) => ({ ...current, [index]: true }))}
-          onRetry={() => {
-            setFailed((current) => {
-              const next = { ...current };
-              delete next[index];
-              return next;
-            });
-            setRetryCounts((current) => ({ ...current, [index]: (current[index] ?? 0) + 1 }));
-          }}
+          onRetry={() => retry([index])}
         />
       ))}
       <AnimatePresence>

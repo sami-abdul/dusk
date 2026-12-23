@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { subscribeLiveSnapshot, subscribeTimelineUpdated } from '@/lib/live-events';
 import { NoAnswerError } from '@/lib/reach';
 import type {
@@ -464,6 +465,8 @@ export function useThreadTimeline(
     setSlowRetryNonce((n) => n + 1);
     await controllerRef.current?.retry();
   }, []);
+  // Without any answer the reads go on by themselves. A server that is closing answers with an error.
+  useAgainWhenBack(snapshot.error === 'initial' || snapshot.error === 'refresh', () => void retry());
 
   const loadEarlier = useCallback(async () => {
     await controllerRef.current?.loadEarlier();

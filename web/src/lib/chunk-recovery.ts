@@ -232,7 +232,7 @@ export function installChunkPreloadRecovery(
 
   const onPreloadError: EventListener = (event) => {
     // Nobody opened the parts that are loaded ahead, so nothing is broken yet.
-    if (loadingAhead) return;
+    if (loadingAhead && opening === 0) return;
     const reloaded = tryGuardedChunkReload(reloadOptions);
     // While the reload waits, the part that failed says so in its place.
     if (reloaded && !reloadWaits && typeof event.preventDefault === 'function') {
@@ -248,11 +248,20 @@ export function installChunkPreloadRecovery(
 
 const parts: (() => Promise<unknown>)[] = [];
 let loadingAhead = false;
+/** `loadAhead` was called while it ran, so it tries what got lost once more. */
+let onceMore = false;
+/** How many parts are on their way because somebody opened them. */
+let opening = 0;
+
+function open<T>(load: () => Promise<T>): Promise<T> {
+  opening += 1;
+  return load().finally(() => { opening -= 1; });
+}
 
 /** `React.lazy` for a part of the page that `loadAhead` loads too. */
 export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): LazyExoticComponent<T> {
   parts.push(load);
-  return lazy(load);
+  return lazy(() => open(load));
 }
 
 /**
@@ -260,14 +269,18 @@ export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ def
  * come is loaded with the next call.
  */
 export async function loadAhead(): Promise<void> {
+  onceMore = true;
   if (loadingAhead) return;
   loadingAhead = true;
-  const lost: typeof parts = [];
-  // A part can bring parts of its own.
-  while (parts.length) {
-    await Promise.all(parts.splice(0).map((load) => load().catch(() => void lost.push(load))));
+  while (onceMore) {
+    onceMore = false;
+    const lost: typeof parts = [];
+    // A part can bring parts of its own.
+    while (parts.length) {
+      await Promise.all(parts.splice(0).map((load) => load().catch(() => void lost.push(load))));
+    }
+    parts.push(...lost);
   }
-  parts.push(...lost);
   loadingAhead = false;
 }
 
@@ -456,7 +469,7 @@ export function createRetryableLazy<T extends ComponentType<any>>(
           : null;
       const run = retryUrl
         ? Promise.resolve().then(() => importUrl(retryUrl))
-        : Promise.resolve().then(() => loader());
+        : Promise.resolve().then(() => open(loader));
       return run.then(
         (mod) => {
           resolvedModule = mod;

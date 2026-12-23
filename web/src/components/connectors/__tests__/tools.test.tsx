@@ -241,6 +241,22 @@ describe('the list and its scan', () => {
     expect([list.tools().loadError, list.ids()]).toEqual([null, ['github']]);
   });
 
+  it('carries the first yes along when Dusk stopped before the scan', async () => {
+    const getSetup = vi.fn(async () => unasked([github()]));
+    const runMachineCheck = vi.fn(async () => setupOf([foundGitHub()])).mockRejectedValueOnce(new NoAnswerError(null));
+    const list = await open({ getSetup, runMachineCheck });
+    await call(list.tools().scan);
+    expect(list.tools().scanError).toBe(`Could not look for tools. ${unreachable()}`);
+    await comeBack();
+    expect(runMachineCheck.mock.calls).toEqual([[true], [true]]);
+    expect(list.tools().scanError).toBeNull();
+    expect(await list.html('github')).toContain('Found on this Mac');
+    // Later the page looks by itself again, without a press.
+    getSetup.mockResolvedValue(unscanned([github()]));
+    await call(list.tools().start);
+    expect(runMachineCheck).toHaveBeenLastCalledWith(false);
+  });
+
   it('says that the list could not be loaded, and loads it on Try again', async () => {
     let up = false;
     const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new NoAnswerError(null)))) });

@@ -92,7 +92,8 @@ export function WhatsAppConnectPanel({
   useEffect(() => {
     if (!known) void run('refresh', api.status);
   }, [api, run, known]);
-  useAgainWhenBack(error !== null && !status, () => void run('refresh', api.status));
+  const unread = !status || (status.state === 'ready' && !chats);
+  useAgainWhenBack(error !== null && unread, () => void run('refresh', api.status));
 
   const visibleChats = useMemo(() => {
     const needle = query.trim().toLowerCase();

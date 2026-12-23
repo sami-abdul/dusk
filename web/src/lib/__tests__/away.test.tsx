@@ -1,21 +1,27 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { Suspense, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { AwayStrip } from '@/components/away/AwayStrip';
-import { ConnectorsView } from '@/components/connectors';
-import { createThreadTimelineController, LIVE_TIMELINE_POLL_MS } from '@/components/inbox/useThreadTimeline';
+import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
+import { ConnectorsView, useConnectorNudges } from '@/components/connectors';
+import { createThreadTimelineController, LIVE_TIMELINE_POLL_MS, useThreadTimeline } from '@/components/inbox/useThreadTimeline';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { comeBack, mount, settle, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, call, comeBack, findAll, mount, settle, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { restartWithToast } from '@/components/restart/restart-toast';
+import CsvTable from '@/components/rich/CsvTable';
+import HtmlPreview from '@/components/rich/HtmlPreview';
+import { ImageGallery } from '@/components/rich/ImageCard';
 import { AboutSection } from '@/components/settings/AboutSection';
 import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
-import { ASK_EVERY_MS, awayNow, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
+import { ASK_EVERY_MS, awayNow, doubtDusk, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
 import { awayWords, OPENING, START_WITH, type Away } from '@/lib/away-words';
-import { createRetryableLazy, installChunkPreloadRecovery, lazyPart, loadAhead, tryGuardedChunkReload } from '@/lib/chunk-recovery';
+import { createRetryableLazy, installChunkPreloadRecovery, lazyPart, loadAhead, registerUnsentWorkGuard, tryGuardedChunkReload } from '@/lib/chunk-recovery';
 import { ABOUT_KEY } from '@/lib/dusk-about';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { followDusk, startManagedSseStream, type EventSourceLike } from '@/lib/live-events';
@@ -147,6 +153,17 @@ describe('whether Dusk answers', () => {
     expect(connect).toHaveBeenCalledOnce();
   });
 
+  it('does not trust a connection that was silent for longer than one sign of life', async () => {
+    open(THERE);
+    page.hidden = true;
+    await pass(QUIET_MS + 1_000);
+    expect(QUIET_MS + 1_000).toBeLessThan(OLD_MS);
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    await pass(0);
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
   it('says at once that nothing answers when what the page shows is old', async () => {
     open(THERE);
     page.hidden = true;
@@ -225,16 +242,33 @@ describe('the live connection', () => {
   it('starts anew at once, but not while its first event is on the way', async () => {
     const { again, stop } = startManagedSseStream(stream);
     breaks();
-    again();
+    again(0);
     // The next try that was planned is this one.
     await pass(20_000);
     expect(sources).toHaveLength(2);
     last().onopen!();
-    again();
+    again(0);
     expect([sources.length, last().close.mock.calls.length]).toEqual([2, 0]);
     brings();
-    again();
+    again(0);
     expect([sources.length, load.mock.calls.length]).toEqual([3, 2]);
+    stop();
+  });
+
+  it.each([
+    ['one that opened before Dusk went', nothing, 1],
+    ['but not one that still loads over a slow network', slow, 0],
+  ])('starts anew %s, when its first event never came', async (_, answer, more) => {
+    const stop = followDusk(stream);
+    last().onopen!();
+    await pass(1_000);
+    http.mockImplementation(answer);
+    doubtDusk();
+    await pass(12_500);
+    expect(awayNow()).not.toBeNull();
+    http.mockImplementation(status(200));
+    await pass(7_000);
+    expect([awayNow(), sources.length]).toEqual([null, 1 + more]);
     stop();
   });
 
@@ -324,12 +358,24 @@ describe('a screen that opens while Dusk is stopped', () => {
       return part;
     });
     const loads = () => [inside, shown, lost].map((load) => load.mock.calls.length);
-    await Promise.all([loadAhead(), loadAhead()]);
+    await loadAhead();
     expect(loads()).toEqual([1, 1, 1]);
     // Dusk is back: what got lost comes now, and nothing comes twice.
     await loadAhead();
     await loadAhead();
     expect(loads()).toEqual([1, 1, 2]);
+  });
+
+  it('is loaded once more when Dusk came back while it was on its way', async () => {
+    let fail!: (why: Error) => void;
+    const load = vi.fn(async () => part).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    lazyPart(load);
+    const first = loadAhead();
+    void loadAhead();
+    expect(load).toHaveBeenCalledOnce();
+    fail(new Error('gone'));
+    await first;
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it('is every part there is', () => {
@@ -351,9 +397,44 @@ describe('a screen that opens while Dusk is stopped', () => {
     });
     await loadAhead();
     expect(reload).not.toHaveBeenCalled();
-    fail();
+    // One part hangs on its way ahead, and another one that somebody opens does not come.
+    let arrive!: () => void;
+    lazyPart(() => new Promise<typeof part>((done) => { arrive = () => done(part); }));
+    const ahead = loadAhead();
+    const broken = async () => {
+      fail();
+      return part;
+    };
+    for (const Opened of [lazyPart(broken), createRetryableLazy(broken).getComponent()]) {
+      reload.mockClear();
+      renderToStaticMarkup(<Suspense><Opened /></Suspense>);
+      await pass(0);
+      expect(reload).toHaveBeenCalledOnce();
+    }
+    arrive();
+    await ahead;
     expect(reload).toHaveBeenCalledOnce();
     remove();
+  });
+
+  it('gives the reload to the person when they typed something while it waited', async () => {
+    http.mockImplementation(nothing);
+    const view = new ChunkErrorBoundary({ label: 'Comms', children: null });
+    view.setState = ((next: object) => { view.state = { ...view.state, ...next }; }) as typeof view.setState;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    view.componentDidMount();
+    view.componentDidCatch(new TypeError('Failed to fetch dynamically imported module'), { componentStack: '' });
+    expect(view.state.reloading).toBe(true);
+    const typed = registerUnsentWorkGuard(() => true);
+    http.mockImplementation(status(200));
+    await pass(ASK_EVERY_MS);
+    expect(view.state).toMatchObject({ hasError: true, reloading: false });
+    view.componentWillUnmount();
+    view.setState({ reloading: true });
+    expect(tryGuardedChunkReload()).toBe(false);
+    expect(view.state.reloading).toBe(true);
+    typed();
+    vi.mocked(console.error).mockRestore();
   });
 
   it('waits for Dusk before it reloads the page', async () => {
@@ -401,12 +482,37 @@ describe('a screen that opens while Dusk is stopped', () => {
     await unmountAll();
   });
 
+  it('loads it too when its request hung while Dusk came back, and failed only then', async () => {
+    const again = vi.fn();
+    let setFailed!: (failed: boolean) => void;
+    await mount(() => {
+      const [failed, set] = useState(false);
+      setFailed = set;
+      useAgainWhenBack(failed, again);
+      return null;
+    });
+    await comeBack();
+    expect(again).not.toHaveBeenCalled();
+    await call(setFailed, true);
+    expect(again).toHaveBeenCalledOnce();
+    // The next failure has another reason.
+    await call(setFailed, false);
+    await call(setFailed, true);
+    expect(again).toHaveBeenCalledOnce();
+    await unmountAll();
+  });
+
   it.each([
     ['Workstreams', '/api/workstreams/tracker', () => WorkstreamsView({} as never)],
     ['the plans in Settings', '/api/automation/plans', () => TidyingPlanSection({ settings: { profile: 'a' }, saving: false, onSave() {}, onReload() {} } as never)],
     ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ workspaces: [] })],
     ['WhatsApp', '/api/whatsapp', () => WhatsAppConnectPanel({})],
     ['the version that runs', '/api/about', () => AboutSection({})],
+    ['whether setup opens', '/api/onboarding/state', () => void useOnboardingController({ enabled: true })],
+    ['which tools a card can suggest', '/api/connectors', () => void useConnectorNudges(true, [])],
+    ['the messages of a thread', '/api/threads/away-hook/messages', () => void useThreadTimeline('away-hook', null)],
+    ['a table in a message', '/api/media/text', () => CsvTable({ path: '/srv/plan.csv' })],
+    ['a page in a message', '/api/media/text', () => HtmlPreview({ path: '/srv/plan.html' })],
   ])('reads %s again without a press', async (_, path, screen) => {
     http.mockImplementation(nothing);
     await mount(screen);
@@ -416,6 +522,33 @@ describe('a screen that opens while Dusk is stopped', () => {
     expect(before).toBeGreaterThan(0);
     await comeBack();
     expect(reads()).toBe(before + 1);
+    await unmountAll();
+  });
+
+  it('loads the pictures of a message again', async () => {
+    const pictures = await mount(() => ImageGallery({ images: [{ source: '/srv/a.png' }, { source: '/srv/b.png' }] }));
+    const tiles = () => ['/srv/a.png-0', '/srv/b.png-1'].map((name) => {
+      const { failed, retryCount } = findAll(pictures.view(), (el) => el.key === name)[0].props;
+      return [failed, retryCount];
+    });
+    await call(byAttr(pictures.view(), 'onError').onError);
+    expect(tiles()).toEqual([[true, 0], [false, 0]]);
+    await comeBack();
+    expect(tiles()).toEqual([[false, 1], [false, 0]]);
+    await unmountAll();
+  });
+
+  it('reads the chats of WhatsApp again when Dusk stopped before it gave them', async () => {
+    const whatsapp = { state: 'ready', message: 'Reading the chats you chose.', connected: true, selection: { allChats: true, chatIds: [] } };
+    http.mockImplementation(async (url) => (url === '/api/whatsapp' ? Response.json(whatsapp) : nothing()));
+    const panel = await mount(() => WhatsAppConnectPanel({}));
+    await settle();
+    http.mockImplementation(async (url) =>
+      Response.json(url === '/api/whatsapp' ? whatsapp : { status: whatsapp, chats: [{ id: 'a', name: 'Dana Reyes', kind: 'person', lastMessageAt: null, archived: false }] })
+    );
+    expect(panel.markup()).not.toContain('Dana Reyes');
+    await comeBack();
+    expect(panel.markup()).toContain('Dana Reyes');
     await unmountAll();
   });
 

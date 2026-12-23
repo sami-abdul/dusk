@@ -123,6 +123,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const changes = useRef(0);
   const working = useRef(new Set<string>());
   const scanRunning = useRef(false);
+  /** The person pressed the button, and no scan came back since. The next one carries that yes. */
+  const saidYes = useRef(false);
   const misses = useRef(0);
 
   const take = useCallback((next: ConnectorSetupResponse) => {
@@ -167,10 +169,12 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     async (pressed: boolean) => {
       if (scanRunning.current) return;
       scanRunning.current = true;
+      saidYes.current ||= pressed;
       setScanning(true);
       setScanError(null);
       try {
-        const next = await latest(() => api.runMachineCheck(pressed));
+        const next = await latest(() => api.runMachineCheck(saidYes.current));
+        saidYes.current = false;
         if (!alive.current) return;
         take(next);
         setPlaces((prev) => (pressed || !prev || !listInUse() ? placesOf(next) : prev));
