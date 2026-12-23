@@ -10,7 +10,9 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
+import { sameWords } from './collectors/masked-words.js';
 import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
+import type { StoredDraft } from './collectors/thread-drafts.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
@@ -563,6 +565,7 @@ export class Store {
       }
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_comms_conversation_key ON comms_items (conversation_key)');
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_comms_draft_thread ON comms_items (thread_id) WHERE direction = 'outbound_draft'");
     const trackerCols = this.db.prepare('PRAGMA table_info(tracker_items)').all() as { name: string }[];
     if (!trackerCols.some((c) => c.name === 'owner_scopes_json')) {
       // The groups an item's workspace was worked out from. Rows from older builds have none.
@@ -1199,7 +1202,7 @@ export class Store {
     const order = `ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, ask_created_at DESC, id`;
     const live = `thread_id IS NOT NULL AND thread_id NOT LIKE '@%' AND status IN ('open', 'snoozed', 'hidden')`;
     const drafts = this.db.prepare(
-      `SELECT source_message_id AS id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL
+      `SELECT source_message_id AS id FROM comms_items WHERE state = 'pending_review' AND thread_id NOT LIKE '@%'
          AND source_message_id IS NOT NULL ORDER BY created_at DESC, id LIMIT ?`
     ).all(limit) as { id: string }[];
     const asks = this.db.prepare(
@@ -1215,10 +1218,10 @@ export class Store {
     };
   }
 
-  /** Threads of drafts waiting for review, so a read of T3 scans them first and files them again. */
+  /** This computer's threads of drafts waiting for review, so a read of T3 scans them first and files them again. */
   listPendingDraftThreadIds(): string[] {
     const rows = this.db
-      .prepare(`SELECT DISTINCT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL`)
+      .prepare(`SELECT DISTINCT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id NOT LIKE '@%'`)
       .all() as { thread_id: string }[];
     return rows.map((r) => String(r.thread_id));
   }
@@ -1937,6 +1940,33 @@ export class Store {
     return false;
   }
 
+  /** The drafts of a thread this inbox has, those that wait first. One a person confirmed or put away is among them. */
+  threadDrafts(threadId: string): (StoredDraft & Pick<CommsItem, 'state'>)[] {
+    return this.db.prepare(
+      `SELECT id, source_message_id AS sourceMessageId, contact, channel, full_text AS fullText, state FROM comms_items
+       WHERE direction = 'outbound_draft' AND thread_id = ? ORDER BY state = 'pending_review' DESC, created_at DESC, id`
+    ).all(threadId) as ReturnType<Store['threadDrafts']>;
+  }
+
+  /** Takes the waiting drafts of a machine's threads out of Comms. Returns how many. */
+  removeWaitingDrafts(environmentId: string): number {
+    const link = `t3-thread://v2/${environmentId}/`;
+    return Number(this.db.prepare(
+      `DELETE FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND substr(thread_link, 1, ?) = ?`
+    ).run(link.length, link).changes);
+  }
+
+  /**
+   * This computer's threads go by T3's own ID. What was filed under `prefix`, before that machine turned
+   * out to be this computer, goes by it too, so a draft keeps its row and the notes sent about it.
+   */
+  renameThreads(prefix: string): void {
+    for (const table of ['comms_items', 'dispatched_replies', 'own_t3_messages']) {
+      this.db.prepare(`UPDATE OR IGNORE ${table} SET thread_id = substr(thread_id, ?) WHERE substr(thread_id, 1, ?) = ?`)
+        .run(prefix.length + 1, prefix.length, prefix);
+    }
+  }
+
   /** What the thread's other drafts for the same person and channel say, also those already closed. */
   otherDraftTexts(draft: { id: string | null; threadId: string; contact: string; channel: string }): string[] {
     const rows = this.db.prepare(
@@ -1970,7 +2000,8 @@ export class Store {
         typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
       if (linkedId) {
         if (linkedId !== item.id) continue;
-        if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
+        // One of the two can have masked words, when the history reader and the link both brought the draft.
+        if (cardBodyRaw && !sameWords(cardBodyRaw, item.fullText)) continue;
         if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
       } else {
         if (!recipient || recipient !== normalizeContact(item.contact)) continue;
@@ -2451,7 +2482,7 @@ export class Store {
     const recipient = normalizeContact(contact);
     if (!recipient) return;
     const ceilingMs = opts?.createdAtCeiling ? Date.parse(opts.createdAtCeiling) : NaN;
-    const expectedNorm = opts?.expectedBody?.trim().replace(/\s+/g, ' ') ?? null;
+    const expectedBody = opts?.expectedBody?.trim() || null;
     const expectedChannel = opts?.channel ? normalizeCommsChannel(opts.channel).toLowerCase() : null;
     // The draft the card names is confirmed also when it was archived in the meantime.
     const pending = this.db.prepare(
@@ -2474,9 +2505,8 @@ export class Store {
       if (opts?.sourceMessageId && row.source_message_id && String(row.source_message_id) !== opts.sourceMessageId) {
         return false;
       }
-      if (expectedNorm) {
-        const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
-        if (rowNorm !== expectedNorm) return false;
+      if (expectedBody) {
+        if (!sameWords(String(row.full_text ?? ''), expectedBody)) return false;
       } else if (!opts?.draftId && Number.isFinite(ceilingMs)) {
         const rowMs = Date.parse(row.created_at);
         if (Number.isFinite(rowMs) && rowMs > ceilingMs) return false;
@@ -2508,7 +2538,9 @@ export class Store {
     }[],
     latestDoneAtByThread: Map<string, string>,
     /** Drafts whose last note the agent answered with DONE. */
-    finishedDraftIds: ReadonlySet<string> = new Set()
+    finishedDraftIds: ReadonlySet<string> = new Set(),
+    /** The one thread that was read. Without it, every thread's drafts are looked at. */
+    threadId: string | null = null
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
     const latestActiveMsByKey = new Map<string, number>();
@@ -2537,9 +2569,9 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, thread_id, contact, channel, created_at, full_text, source_message_id
-         FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+         FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id ${threadId ? '= ?' : 'IS NOT NULL'}`
       )
-      .all() as {
+      .all(...(threadId ? [threadId] : [])) as {
       id: string;
       thread_id: string;
       contact: string;

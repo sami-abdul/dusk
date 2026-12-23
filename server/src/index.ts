@@ -57,7 +57,6 @@ import {
   checkThreadExclusionStatus,
   t3DraftCheck,
   type DispatchedReplyRecord,
-  type DraftCheck,
   extractDraftBlocks,
   findOwnT3Message,
   getT3DbChangeSignature,
@@ -84,6 +83,7 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
+import type { DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';

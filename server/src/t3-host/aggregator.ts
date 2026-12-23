@@ -12,6 +12,7 @@ import {
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
+import { LinkedDrafts } from './linked-drafts.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { Projection, Provider, Run, ShellThread, StreamEvent } from './types.js';
 
@@ -25,6 +26,10 @@ type Thread = {
   /** Requests T3 reported as no longer pending. */
   finished: Set<string>;
   queue: Set<string>;
+  /** Runs that were taken back in T3, and the messages that started them. */
+  takenBack: Set<string>;
+  /** T3 has sent the thread's messages since the machine connected. */
+  read: boolean;
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
   runStarts: Map<string, string>;
@@ -50,6 +55,13 @@ function noteRuns(state: Pick<Thread, 'runStarts' | 'row'>, runs: readonly { id?
   const earliest = [...state.runStarts].filter(([id]) => !kept.has(id))
     .sort(([, a], [, b]) => (time(a) === time(b) ? 0 : time(a) < time(b) ? -1 : 1));
   for (const [id] of earliest.slice(0, extra)) state.runStarts.delete(id);
+}
+
+/** Notes a run that a person took back in T3. T3 keeps its messages, which are no part of the thread any more. */
+function noteTakenBack({ takenBack }: Pick<Thread, 'takenBack'>, { id, status, userMessageId }: Run) {
+  if (status !== 'rolled_back') return;
+  takenBack.add(id);
+  if (userMessageId) takenBack.add(userMessageId);
 }
 
 const runList = (state: Thread): RunStart[] => [...state.runStarts].map(([id, startedAt]) => ({ id, startedAt }));
@@ -134,7 +146,8 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(), said,
+    queue: existing?.queue ?? new Set<string>(), takenBack: existing?.takenBack ?? new Set(), read: existing?.read ?? false,
+    evidence, runStarts: existing?.runStarts ?? new Map(), said,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt }]);
   return state;
@@ -152,7 +165,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     // A thread listed in a row that could not be read stays as it was.
     const unread = new Set(event.unread);
     const kept = [...host.threads].filter(([id]) => unread.has(id));
-    host.threads = new Map([...kept, ...event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))] as const)]);
+    host.threads = new Map([...kept, ...event.threads.map((row) =>
+      [row.id, { ...thread(row, host.threads.get(row.id)), read: false }] as const)]);
     return touched(event.threads.map((row) => row.id));
   }
   if (event.type === 'thread.removed') { host.threads.delete(event.threadId); return touched([event.threadId]); }
@@ -195,8 +209,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
         state.requests.set(request.id, request);
       }
     }
-    // When a run started does not change, so even a late read says it.
+    // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
     noteRuns(state, projection.runs);
+    for (const run of projection.runs) noteTakenBack(state, run);
+    state.read = true;
     noteWindow(state.evidence, projection.messages);
     const { messages } = inOrder(projection.messages);
     const latest = messages.at(-1);
@@ -220,6 +236,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
+    noteTakenBack(state, event.run);
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
       setRun(row, event.run);
       said.run = event.sequence ?? said.run;
@@ -327,6 +344,7 @@ const REMOVED_LIMIT = 1000;
 export class EnvironmentAggregator {
   private hosts = new Map<string, Host>();
   private readonly cards: LinkedCards;
+  private readonly drafts: LinkedDrafts;
   /** The workspace each removed thread had, by thread key, newest last. */
   private removed = new Map<string, string>();
   /** Called with the card of each new ask. */
@@ -341,6 +359,7 @@ export class EnvironmentAggregator {
       const state = this.hosts.get(ask.environmentId)?.threads.get(ask.nativeThreadId);
       return state ? runList(state) : [];
     });
+    this.drafts = new LinkedDrafts(config, store, (id) => this.cards.keeps(id));
   }
 
   /** Until when an ask is an old one, which `oldAsksUntil` reads: it never alerts when it is first seen or opens again. */
@@ -351,9 +370,10 @@ export class EnvironmentAggregator {
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [] });
   }
 
-  /** A machine taken out of Connections takes its cards off the list. Closed says why. */
+  /** A machine taken out of Connections takes its cards off the list, and its drafts out of Comms. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
+    this.drafts.remove(id);
     this.hosts.delete(id);
   }
 
@@ -366,6 +386,10 @@ export class EnvironmentAggregator {
     const { ids, fresh, window } = reduce(host, event);
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
+    for (const threadId of ids) {
+      const state = host.threads.get(threadId);
+      if (state) this.drafts.look(id, state);
+    }
   }
 
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
@@ -379,11 +403,14 @@ export class EnvironmentAggregator {
 
   /**
    * The history reader was just checked, so an ask that waited for a reader that does not read shows
-   * now. Cards that a person opened again and changed contexts are looked at as well.
+   * now. Cards that a person opened again, changed contexts and machines turned off are looked at as well.
    */
   check() {
-    const changed = this.cards.check();
-    if (this.file() || changed) this.onChanged?.();
+    const cards = this.cards.check();
+    const filed = this.file();
+    const drafts = this.drafts.check([...this.hosts].map(([id, { adapter, threads }]) =>
+      [id, { enabled: adapter.host.enabled, threads: threads.values() }]));
+    if (cards || filed || drafts) this.onChanged?.();
   }
 
   /** Whether a card is on the list now. One of a machine that is turned off, or of a thread snoozed in T3, is not. */

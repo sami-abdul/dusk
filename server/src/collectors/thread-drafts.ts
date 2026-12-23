@@ -1,0 +1,250 @@
+import crypto from 'node:crypto';
+import type { DraftLaterActivity } from '@dusk/shared';
+import { normalizeCommsChannel } from '../db.js';
+import type { CommsItem } from '../types.js';
+import { maskCount, sameWords } from './masked-words.js';
+import {
+  asCollectedText, extractDraftBlocks, parseClosingBlock,
+  type DispatchedReplyRecord, type DraftBlock, type ThreadAskEvalResult, type ThreadEvalMessage,
+} from './t3.js';
+
+/**
+ * The drafts that agents write for people in T3's threads. The history reader and T3's own connection
+ * both bring threads, and both read their drafts here: what a draft is called, how long it waits, what
+ * its card knows of it and what came after it. So a draft is the same one whichever way it came.
+ */
+
+/** A draft this inbox has already, as its row in Comms keeps it. */
+export type StoredDraft = Pick<CommsItem, 'id' | 'sourceMessageId' | 'contact' | 'channel' | 'fullText'>;
+
+/** The name and the words of a draft in a message. */
+export type NameDraft = (messageId: string | null | undefined, draft: DraftBlock) => { id: string; words: string };
+
+export const sameContact = (a: string, b: string) =>
+  a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+export const sameChannel = (a: string, b: string) =>
+  normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
+
+/** Whether two drafts are for the same person on the same channel. */
+const forSame = (a: { contact: string; channel: string }, b: { contact: string; channel: string }) =>
+  sameContact(a.contact, b.contact) && sameChannel(a.channel, b.channel);
+
+/**
+ * The ID of a draft in the inbox: the same words for the same person in the same message are the same draft.
+ * It is made of the raw words, so that a draft an older version stored keeps its ID.
+ */
+function draftIdFor(threadId: string, messageId: string | null | undefined, { contact, channel, raw }: DraftBlock): string {
+  const key = `${threadId}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${messageId ?? ''}|${raw}`;
+  return 'draft_' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
+}
+
+/**
+ * Names the drafts of one thread. A draft this inbox has already keeps its name when the words now come
+ * with a part masked, or without the mask they had, and its words are those with less of them masked.
+ * `stored` gives the thread's drafts, and is asked once, only when the thread has a draft at all.
+ */
+export function draftNames(threadId: string, stored: (threadId: string) => readonly StoredDraft[] = () => []): NameDraft {
+  let rows: readonly StoredDraft[] | null = null;
+  return (messageId, draft) => {
+    const id = draftIdFor(threadId, messageId, draft);
+    rows ??= stored(threadId);
+    // `raw` is what an older version stored.
+    const row = rows.find((r) => r.id === id) ?? rows.find((r) => r.sourceMessageId === messageId && forSame(r, draft) &&
+      (sameWords(r.fullText, draft.body) || sameWords(r.fullText, draft.raw)));
+    if (!row) return { id, words: draft.body };
+    return { id: row.id, words: maskCount(row.fullText) < maskCount(draft.body) ? row.fullText : draft.body };
+  };
+}
+
+/** What a card notes of the first draft in its message. Comms finds the card of a draft by it. */
+export function draftFacts(messageId: string | null, drafts: readonly DraftBlock[], name: NameDraft) {
+  const draft = drafts[0];
+  if (!draft) return {};
+  const { id, words } = name(messageId, draft);
+  return { draftId: id, draftBody: words, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel) };
+}
+
+/** Where a thread is, for the rows of its drafts. */
+export interface DraftThread {
+  threadId: string;
+  threadLink: string;
+  workspace: string;
+}
+
+/** A message as every way of reading brings it. */
+export type DraftMessage = ThreadEvalMessage & { is_streaming?: number | boolean; msg_updated_at?: string | null };
+
+/**
+ * The drafts of a thread that still wait, as rows for Comms. `messages` are the thread's, oldest first,
+ * `notes` which of them this inbox sent, and `said` is what the evaluator found in them.
+ */
+export function waitingDrafts(
+  thread: DraftThread,
+  messages: readonly DraftMessage[],
+  notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>,
+  said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds'>,
+  name: NameDraft
+): CommsItem[] {
+  const { lastHumanIdx } = said;
+  const latestDoneMs = said.latestDoneAt ? Date.parse(said.latestDoneAt) : NaN;
+  const lastHumanMs = Date.parse(messages[lastHumanIdx]?.created_at ?? '');
+  const latestDraftByKey = new Map<string, CommsItem>();
+  /** The drafts the agent got a note about so far, such as a change it was asked for. */
+  const noted = new Set<string>();
+  for (const [i, msg] of messages.entries()) {
+    const about = notes.get(i)?.draftId;
+    if (about) noted.add(about);
+    // Drafts come from finished messages only: half a draft would keep its first half for good.
+    if (msg.role !== 'assistant' || !msg.text || msg.is_streaming) continue;
+    // The operator's message answers what was there to read, not what the agent was still writing.
+    if (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
+    const msgMs = Date.parse(msg.created_at);
+    const completedByDone = Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
+    if (completedByDone) continue;
+    const drafts = extractDraftBlocks(msg.text);
+    if (!drafts.length) continue;
+
+    // Always extract explicit **Draft for X, channel** blocks the operator has not answered.
+    // Key by (contact, channel, normalized ask) so distinct asks stay separate (even with
+    // identical 80-char openings), while revisions of the SAME ask, explicit discard/replace
+    // corrections and the answer to a requested change retire the superseded older draft cleanly.
+    const parsed = parseClosingBlock(msg.text, msg.created_at);
+    const askKey = parsed
+      ? (parsed.items.length > 1
+          ? parsed.items.map((it) => it.ask).join('\n')
+          : (parsed.items[0]?.ask ?? '')
+        )
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+      : '';
+    const explicitReplace =
+      /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i.test(
+        msg.text
+      );
+    for (const dr of drafts) {
+      const channel = normalizeCommsChannel(dr.channel);
+      const { id, words } = name(msg.message_id, dr);
+      if (said.finishedDraftIds.has(id)) continue;
+      const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${channel.toLowerCase()}::`;
+      for (const [key, older] of [...latestDraftByKey]) {
+        if (key.startsWith(recipientChannelPrefix) && (explicitReplace || (noted.has(older.id) && older.sourceMessageId !== msg.message_id))) {
+          latestDraftByKey.delete(key);
+        }
+      }
+      latestDraftByKey.set(askKey ? `${recipientChannelPrefix}ask:${askKey}` : `${recipientChannelPrefix}id:${id}`, {
+        id,
+        workspace: thread.workspace,
+        channel,
+        direction: 'outbound_draft',
+        state: 'pending_review',
+        sourceMessageId: msg.message_id,
+        contact: dr.contact,
+        subject: `Draft reply for ${dr.contact}`,
+        preview: words.slice(0, 220),
+        fullText: words,
+        sourceFile: null,
+        threadId: thread.threadId,
+        threadLink: thread.threadLink,
+        createdAt: msg.created_at,
+        updatedAt: msg.created_at,
+      });
+    }
+  }
+  return [...latestDraftByKey.values()];
+}
+
+/** A draft that is about to be confirmed or changed. */
+export interface CheckedDraft {
+  threadId: string;
+  /** Null for a draft stored before the inbox kept its source. */
+  sourceMessageId: string | null;
+  contact: string;
+  channel: string;
+  fullText: string | null;
+}
+
+export type DraftCheck =
+  | { verdict: 'send' }
+  | { verdict: 'refuse' }
+  | { verdict: 'unreadable' }
+  | { verdict: 'ask'; later: DraftLaterActivity };
+
+/** Whether a message holds this draft, as T3 has it or as the collector shortens it. */
+export const holdsDraft = (text: string, draft: Omit<CheckedDraft, 'threadId' | 'sourceMessageId'>): boolean =>
+  [asCollectedText(text), text].some((t) => extractDraftBlocks(t).some((d) => forSame(d, draft) &&
+    [d.body, d.raw].some((words) => sameWords(words, String(draft.fullText ?? '')))));
+
+/**
+ * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
+ * when the list is full and none of it matches, an older row might, so the check asks.
+ */
+export const LATER_CANDIDATES = 100;
+const EXCERPT_CHARS = 160;
+
+function excerptOf(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const chars = Array.from(flat);
+  return chars.length <= EXCERPT_CHARS ? flat : `${chars.slice(0, EXCERPT_CHARS - 1).join('')}\u2026`;
+}
+
+/** A message that came after a draft, and may matter to it. `row` orders the messages of one moment. */
+export interface LaterMessage {
+  kind: 'user' | 'draft' | 'done';
+  id: string;
+  text: string;
+  at: string | null;
+  row: number;
+}
+
+/**
+ * What to do with a draft, by its own message and what came after it. It refuses only on facts: the
+ * message is not part of the thread any more, or no longer holds this draft. It asks when something came
+ * later that might matter: a message from the user that this server did not write, a newer draft for the
+ * same person and channel, or a DONE from the agent. It names the newest such message. Otherwise it sends.
+ * `later` has each kind newest first.
+ */
+export function judgeDraft(draft: CheckedDraft, source: { text: string; live: boolean }, later: readonly LaterMessage[]): DraftCheck {
+  if (!source.live) return { verdict: 'refuse' };
+  // The source must still hold this draft: T3 can edit a message in place.
+  if (!holdsDraft(source.text, draft)) return { verdict: 'refuse' };
+  const forThem = (d: { contact: string; channel: string }) => forSame(d, draft);
+
+  const found: (DraftLaterActivity & { row: number })[] = [];
+  const pick = (kind: LaterMessage['kind']) => later.filter((r) => r.kind === kind);
+  const user = pick('user')[0];
+  if (user) found.push({ reason: 'user', messageId: user.id, excerpt: excerptOf(user.text), at: user.at, row: user.row });
+  // The rows only mention a draft; the contact and channel are matched here, the way the collector reads
+  // them, since SQLite's lower() and a plain search miss names outside ASCII.
+  const draftRows = pick('draft');
+  const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
+  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) => extractDraftBlocks(asCollectedText(r.text)).some(forThem));
+  if (newerDraft) {
+    const newer = extractDraftBlocks(asCollectedText(newerDraft.text)).find(forThem)!;
+    found.push({
+      reason: 'draft', messageId: newerDraft.id, excerpt: firstLine(newer.body),
+      at: newerDraft.at, row: newerDraft.row, contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
+    });
+  } else if (draftRows.length > LATER_CANDIDATES) {
+    // More later drafts than one read holds, none of them for this person and channel: an older one
+    // might be. Ask about the newest rather than send.
+    const r = draftRows[0];
+    const shown = extractDraftBlocks(asCollectedText(r.text))[0];
+    found.push({
+      reason: 'draft', messageId: r.id, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: r.row,
+      ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
+    });
+  }
+  const doneRows = pick('done');
+  const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
+    parseClosingBlock(asCollectedText(r.text), r.at ?? undefined)?.state === 'DONE');
+  // As above: a full list with no DONE in it asks about its newest row.
+  const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
+  if (doneRow) found.push({ reason: 'done', messageId: doneRow.id, excerpt: null, at: doneRow.at, row: doneRow.row });
+  if (found.length === 0) return { verdict: 'send' };
+  const newest = found.reduce((a, b) =>
+    String(b.at ?? '') > String(a.at ?? '') || (String(b.at ?? '') === String(a.at ?? '') && b.row > a.row) ? b : a);
+  const laterActivity: DraftLaterActivity = { ...newest };
+  delete (laterActivity as Partial<typeof newest>).row;
+  return { verdict: 'ask', later: laterActivity };
+}

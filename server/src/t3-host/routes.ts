@@ -613,6 +613,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     api.patch('/:id', async (req) => {
       const adapter = get(req.params);
       adapter.patch(patchRequest.parse(req.body));
+      // A machine that was turned off takes its drafts along now, not at the next check.
+      aggregate.check();
       return { environment: view(adapter) };
     });
     api.delete('/:id', async (req) => {

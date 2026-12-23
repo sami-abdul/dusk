@@ -11,6 +11,10 @@ import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
+import {
+  draftFacts, draftNames, holdsDraft, judgeDraft, waitingDrafts, LATER_CANDIDATES,
+  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDraft, type StoredDraft,
+} from './thread-drafts.js';
 import { READER_BOUNDS, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
@@ -2443,7 +2447,7 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
 }
 
 /** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. */
-interface DraftBlock {
+export interface DraftBlock {
   contact: string;
   channel: string;
   body: string;
@@ -2745,11 +2749,6 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
 }
 
-const sameContact = (a: string, b: string) =>
-  a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-const sameChannel = (a: string, b: string) =>
-  normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
-
 /** A message's text as the collector reads it: a very long one keeps its start and its end. */
 export function asCollectedText(text: string): string {
   const chars = Array.from(text);
@@ -2776,30 +2775,6 @@ export const liveMessageSql = (m: string) => `(COALESCE(json_extract(${m}.payloa
     WHERE ur.thread_id = ${m}.thread_id AND json_extract(ur.payload_json, '$.userMessageId') = ${m}.message_id
     AND ur.status = 'rolled_back'))`;
 
-/** What came after a draft that the person should see before it is sent. */
-export interface DraftLaterActivity {
-  /** `user`: the operator wrote in the thread; `draft`: a newer draft for the same person and channel; `done`: the agent finished. */
-  reason: 'user' | 'draft' | 'done';
-  messageId: string;
-  /** A short plain excerpt: the user's words, or the newer draft's first line. Null for `done`. */
-  excerpt: string | null;
-  at: string | null;
-  /** For `draft`: the person and channel the newer draft is for, as the draft names them. */
-  contact?: string;
-  channel?: string;
-}
-
-export type DraftCheck =
-  | { verdict: 'send' }
-  | { verdict: 'refuse' }
-  | { verdict: 'unreadable' }
-  | { verdict: 'ask'; later: DraftLaterActivity };
-
-/**
- * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
- * when the list is full and none of it matches, an older row might, so the check asks.
- */
-const LATER_CANDIDATES = 100;
 /**
  * What the reader of closing blocks drops around a line: all that `trim()` removes in JavaScript, the
  * stars of bold text and what is left of the marks of a code fence. SQLite's own trim takes spaces only.
@@ -2817,27 +2792,6 @@ const DONE_LINE_SQL = `char(10) || ${LINE_PADDING.reduce(
   (text, code) => `replace(${text}, char(${code}), '')`,
   `replace(replace(json_extract(m.payload_json, '$.text'), '\`\`\`', char(10)), '~~~', char(10))`
 )} || char(10) GLOB '*' || char(10) || 'DONE' || char(10) || '*'`;
-const EXCERPT_CHARS = 160;
-
-function excerptOf(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  const chars = Array.from(flat);
-  return chars.length <= EXCERPT_CHARS ? flat : `${chars.slice(0, EXCERPT_CHARS - 1).join('')}\u2026`;
-}
-
-interface CheckedDraft {
-  threadId: string;
-  /** Null for a draft stored before the inbox kept its source. */
-  sourceMessageId: string | null;
-  contact: string;
-  channel: string;
-  fullText: string | null;
-}
-
-/** Whether a message holds this draft word for word, as T3 has it or as the collector shortens it. */
-const holdsDraft = (text: string, draft: CheckedDraft) => [asCollectedText(text), text].some((t) =>
-  extractDraftBlocks(t).some((d) => sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel)
-    && [d.body, d.raw].includes(String(draft.fullText ?? '').trim())));
 
 /** The newest message of the thread that holds this draft, null when none does, or undefined when T3 cannot say. */
 async function findDraftSource(config: RuntimeConfig, draft: CheckedDraft): Promise<string | null | undefined> {
@@ -2941,54 +2895,10 @@ export async function t3DraftCheck(
   ));
   const source = rows.find((r) => r.kind === 'source');
   if (error || !source) return { verdict: 'unreadable' };
-  const rest = rows.filter((r) => r !== source);
-  if (Number(source.live) !== 1) return { verdict: 'refuse' };
-  // The source must still hold this draft word for word: T3 can edit a message in place. The inbox
-  // filed it from the text as the collector reads it, which shortens a very long message.
-  if (!holdsDraft(String(source.text ?? ''), draft)) return { verdict: 'refuse' };
-  const forThem = (d: { contact: string; channel: string }) =>
-    sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel);
-
-  const found: (DraftLaterActivity & { row: number })[] = [];
-  const pick = (kind: string) => rest.filter((r) => r.kind === kind && r.id);
-  const user = pick('user')[0];
-  if (user) {
-    found.push({ reason: 'user', messageId: user.id!, excerpt: excerptOf(String(user.text ?? '')), at: user.at, row: Number(user.row) });
-  }
-  // The SQL only finds rows that mention a draft; the contact and channel are matched here, the way
-  // the collector reads them, since SQLite's lower() and a plain search miss names outside ASCII.
-  const draftRows = pick('draft');
-  const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
-  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) =>
-    extractDraftBlocks(asCollectedText(String(r.text ?? ''))).some(forThem));
-  if (newerDraft) {
-    const newer = extractDraftBlocks(asCollectedText(String(newerDraft.text ?? ''))).find(forThem)!;
-    found.push({
-      reason: 'draft', messageId: newerDraft.id!, excerpt: firstLine(newer.body),
-      at: newerDraft.at, row: Number(newerDraft.row), contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
-    });
-  } else if (draftRows.length > LATER_CANDIDATES) {
-    // More later drafts than one read holds, none of them for this person and channel: an older one
-    // might be. Ask about the newest rather than send.
-    const r = draftRows[0];
-    const shown = extractDraftBlocks(asCollectedText(String(r.text ?? '')))[0];
-    found.push({
-      reason: 'draft', messageId: r.id!, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: Number(r.row),
-      ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
-    });
-  }
-  const doneRows = pick('done');
-  const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
-    parseClosingBlock(asCollectedText(String(r.text ?? '')), r.at ?? undefined)?.state === 'DONE');
-  // As above: a full list with no DONE in it asks about its newest row.
-  const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
-  if (doneRow) found.push({ reason: 'done', messageId: doneRow.id!, excerpt: null, at: doneRow.at, row: Number(doneRow.row) });
-  if (found.length === 0) return { verdict: 'send' };
-  const newest = found.reduce((a, b) =>
-    String(b.at ?? '') > String(a.at ?? '') || (String(b.at ?? '') === String(a.at ?? '') && b.row > a.row) ? b : a);
-  const laterActivity: DraftLaterActivity = { ...newest };
-  delete (laterActivity as Partial<typeof newest>).row;
-  return { verdict: 'ask', later: laterActivity };
+  return judgeDraft(draft, { text: String(source.text ?? ''), live: Number(source.live) === 1 },
+    rows.flatMap((r): LaterMessage[] => (r === source || !r.id ? [] : [{
+      kind: r.kind as LaterMessage['kind'], id: r.id, text: String(r.text ?? ''), at: r.at, row: Number(r.row),
+    }])));
 }
 
 /**
@@ -4174,6 +4084,8 @@ export interface CollectFromT3Options {
     string,
     Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
   >;
+  /** The drafts this inbox has of a thread, so that one keeps its name however its words come. */
+  storedDrafts?: (threadId: string) => readonly StoredDraft[];
 }
 
 export interface DispatchedReplyRecord {
@@ -4906,25 +4818,18 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   return false;
 }
 
-/**
- * The ID of a draft in the inbox: the same words for the same person in the same message are the same draft.
- * It is made of the raw words, so that a draft an older version stored keeps its ID.
- */
-function draftIdFor(threadId: string, messageId: string | null | undefined, { contact, channel, raw }: DraftBlock): string {
-  const key = `${threadId}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${messageId ?? ''}|${raw}`;
-  return 'draft_' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
-}
-
 interface EvaluateT3ThreadAsksArgs {
   threadId: string;
   threadTitle?: string;
   messages: readonly ThreadEvalMessage[];
   dispatches: ReadonlyMap<number, DispatchedReplyRecord>;
   storedCards?: readonly StoredCardForEval[];
+  /** Names the thread's drafts as this inbox keeps them. */
+  nameDraft?: NameDraft;
 }
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
-  const { threadId, messages, dispatches, storedCards } = args;
+  const { threadId, messages, dispatches, storedCards, nameDraft = draftNames(args.threadId) } = args;
   const threadTitle = args.threadTitle ?? threadId;
 
   const operatorTurn = (i: number) =>
@@ -5123,7 +5028,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
-    extractDraftBlocks(ask.bodyText).some((d) => !notedDraftIds.has(draftIdFor(threadId, ask.messageId, d)));
+    extractDraftBlocks(ask.bodyText).some((d) => !notedDraftIds.has(nameDraft(ask.messageId, d).id));
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
 
@@ -7414,11 +7319,13 @@ async function readT3History(
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
+    const nameDraft = draftNames(th.thread_id, options?.storedDrafts);
     const evalResult = await evaluateT3ThreadAsksAsync({
       threadId: th.thread_id,
       threadTitle: th.title,
       messages: threadMsgs,
       dispatches,
+      nameDraft,
     });
     if (scannedIds.has(th.thread_id)) {
       threadEvalInputsByThread.set(th.thread_id, {
@@ -7443,8 +7350,6 @@ async function readT3History(
     if (evalResult.latestProgressAfterReplyAt) {
       latestProgressAfterReplyByThread.set(th.thread_id, evalResult.latestProgressAfterReplyAt);
     }
-    const lastHumanIdx = evalResult.lastHumanIdx;
-    const latestDoneMs = evalResult.latestDoneAt ? Date.parse(evalResult.latestDoneAt) : NaN;
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
@@ -7456,78 +7361,7 @@ async function readT3History(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block }));
-    const latestDraftByKey = new Map<string, CommsItem>();
-    const lastHumanMs = Date.parse(threadMsgs[lastHumanIdx]?.created_at ?? '');
-
-    for (let i = 0; i < threadMsgs.length; i++) {
-      const msg = threadMsgs[i];
-      // Drafts come from finished messages only: half a draft would keep its first half for good.
-      if (msg.role !== 'assistant' || !msg.text || msg.is_streaming) continue;
-      // The operator's message answers what was there to read, not what the agent was still writing.
-      if (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
-      const msgMs = Date.parse(msg.created_at);
-      const completedByDone =
-        Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
-
-      const parsed = parseClosingBlock(msg.text, msg.created_at);
-
-      // Always extract explicit **Draft for X, channel** blocks the operator has not answered.
-      // Key by (contact, channel, normalized ask) so distinct asks stay separate (even with
-      // identical 80-char openings), while revisions of the SAME ask or explicit discard/replace
-      // corrections retire the superseded older draft cleanly.
-      if (!completedByDone) {
-        const drafts = extractDraftBlocks(msg.text);
-        const askKey = parsed
-          ? (parsed.items.length > 1
-              ? parsed.items.map((it) => it.ask).join('\n')
-              : (parsed.items[0]?.ask ?? '')
-            )
-              .trim()
-              .toLowerCase()
-              .replace(/\s+/g, ' ')
-          : '';
-        const explicitReplace =
-          /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i.test(
-            msg.text
-          );
-        for (const dr of drafts) {
-          const normChannel = normalizeCommsChannel(dr.channel);
-          const commId = draftIdFor(th.thread_id, msg.message_id, dr);
-          if (evalResult.finishedDraftIds.has(commId)) continue;
-          const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${normChannel.toLowerCase()}::`;
-          if (explicitReplace) {
-            for (const existingKey of Array.from(latestDraftByKey.keys())) {
-              if (existingKey.startsWith(recipientChannelPrefix)) {
-                latestDraftByKey.delete(existingKey);
-              }
-            }
-          }
-          const slotKey = askKey
-            ? `${recipientChannelPrefix}ask:${askKey}`
-            : `${recipientChannelPrefix}id:${commId}`;
-          latestDraftByKey.set(slotKey, {
-            id: commId,
-            workspace,
-            channel: normChannel,
-            direction: 'outbound_draft',
-            state: 'pending_review',
-            sourceMessageId: msg.message_id,
-            contact: dr.contact,
-            subject: `Draft reply for ${dr.contact}`,
-            preview: dr.body.slice(0, 220),
-            fullText: dr.body,
-            sourceFile: null,
-            threadId: th.thread_id,
-            threadLink,
-            createdAt: msg.created_at,
-            updatedAt: msg.created_at,
-          });
-        }
-      }
-    }
-    for (const draftItem of latestDraftByKey.values()) {
-      draftComms.push(draftItem);
-    }
+    draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, nameDraft));
 
     const blockedOnMeSummary: string[] = [];
     const waitingOnOthersSummary: string[] = [];
@@ -7544,7 +7378,6 @@ async function readT3History(
       }
 
       const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block);
-      const primaryDraft = ask.drafts[0] ?? null;
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
 
@@ -7566,14 +7399,7 @@ async function readT3History(
           closingState: entry.block.state,
           openPrCount: openPrs.length,
           pullRequests: tracked,
-          ...(primaryDraft
-            ? {
-                draftId: draftIdFor(th.thread_id, askMsg.message_id, primaryDraft),
-                draftBody: primaryDraft.body,
-                draftContact: primaryDraft.contact,
-                draftChannel: normalizeCommsChannel(primaryDraft.channel),
-              }
-            : {}),
+          ...draftFacts(askMsg.message_id, ask.drafts, nameDraft),
         },
       });
     }

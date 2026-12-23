@@ -41,6 +41,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
@@ -958,6 +959,7 @@ export class SyncEngine {
             messages: evalInput.messages,
             dispatches: mergedDispatches,
             storedCards: cards,
+            nameDraft: draftNames(tid, this.storedDrafts),
           });
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);
@@ -978,6 +980,8 @@ export class SyncEngine {
     );
     return refreshedEvalByThread;
   }
+
+  private readonly storedDrafts = (threadId: string) => this.store.threadDrafts(threadId);
 
   /**
    * Closes the drafts a newer one replaced and those the agent finished. A DONE may answer a message
@@ -1253,6 +1257,7 @@ export class SyncEngine {
           rules: preCollectRules,
           manualPriorityByFingerprint,
           storedOpenCardsByFingerprint,
+          storedDrafts: this.storedDrafts,
         }
       );
       // A server that closed while T3 was read keeps what it had: the read may have been stopped.
@@ -1654,6 +1659,7 @@ export class SyncEngine {
         rules: preCollectRules,
         manualPriorityByFingerprint,
         storedOpenCardsByFingerprint,
+        storedDrafts: this.storedDrafts,
       }
     );
     // A server that closed while T3 was read keeps what it had: the read may have been stopped.

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { parseClosingBlock } from '../collectors/t3.js';
+import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message } from './types.js';
@@ -551,7 +551,12 @@ export interface MessageMark {
   agent: boolean;
   streaming: boolean;
   closing: ReturnType<typeof parseClosingBlock>;
-  /** The text of a message with a closing block, which a card shows. */
+  /** The agent addressed a draft to somebody in it. */
+  draft: boolean;
+  /**
+   * The words of a message that the cards and the drafts of its thread are read from: the agent's with a
+   * closing block or a draft, and every one that was sent to the agent.
+   */
   text: string | null;
   /** The run that wrote it, when T3 says. */
   runId: string | null;
@@ -605,10 +610,12 @@ export function markOf(message: Message): MessageMark {
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
   const closing = finished ? parseClosingBlock(message.text, writtenAt) : null;
+  const draft = finished && message.text.includes('**Draft for');
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
+    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, draft,
+    text: closing || draft ? message.text : message.role === 'user' ? asCollectedText(message.text) : null,
     runId: message.runId ?? null,
   };
 }
