@@ -8,6 +8,7 @@ import type { GhSignIn } from '../adapters/gh-cli.js';
 import { ConnectorStore } from '../connectors/store.js';
 import { createApp } from '../index.js';
 import { linkedHealthCheck, ToolReads, type LinkedHttpResponse } from '../linked-accounts/index.js';
+import { personToday } from '../person-time.js';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -15,7 +16,7 @@ afterEach(() => {
   while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
-const today = new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 10);
+const today = personToday();
 
 describe('the count from what the inbox holds', () => {
   const AT = '2026-12-23T09:00:00.000Z';
