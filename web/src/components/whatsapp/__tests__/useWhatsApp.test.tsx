@@ -5,7 +5,7 @@ import { ApiError } from '@/lib/api';
 import type { RestartStep } from '@/lib/restart-api';
 import type { WhatsAppApi } from '@/lib/whatsapp-api';
 import { LOOK_EVERY_MS, RESTART_OFFER_MS, storedStep, useWhatsApp, type WhatsAppControl } from '../useWhatsApp';
-import { WhatsAppPanel } from '../WhatsAppConnectPanel';
+import { savePicks, WhatsAppPanel } from '../WhatsAppConnectPanel';
 
 const restarts = vi.hoisted(() => ({ onStep: null as ((step: RestartStep) => void) | null }));
 vi.mock('@/lib/restart-api', () => ({
@@ -291,6 +291,17 @@ describe('restarting from the last step', () => {
     expect(screen.markup()).toContain('data-whatsapp-picker');
   });
 
+  it('is offered again after the person went back to a step, because a new switch can need it too', async () => {
+    const screen = await show();
+    await call(() => wa.goTo('back'));
+    await call(() => wa.restart());
+    await call(() => restarts.onStep!({ phase: 'back', status: back }));
+    await call(() => wa.goTo('copy'));
+    await call(() => wa.goTo('back'));
+    await pass(RESTART_OFFER_MS + LOOK_EVERY_MS);
+    expect(screen.markup()).toContain('data-whatsapp-restart');
+  });
+
   it('gives the command when Dusk does not come back, and the reason when it cannot restart', async () => {
     const screen = await show();
     await call(() => wa.goTo('back'));
@@ -328,6 +339,49 @@ describe('when Dusk does not answer', () => {
     says = () => answer('not_connected');
     await pass(LOOK_EVERY_MS);
     expect(wa.status?.state).toBe('not_connected');
+  });
+
+  it('asks for a closed row again when a hidden page is seen again', async () => {
+    open = false;
+    says = () => Promise.reject(new TypeError('Failed to fetch'));
+    await show();
+    page.hidden = true;
+    await pass(LOOK_EVERY_MS * 2);
+    says = () => answer('not_connected');
+    page.hidden = false;
+    await comeBack();
+    expect(wa.status?.state).toBe('not_connected');
+    expect(api.chats).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pick made while a save was under way', async () => {
+    says = () => answer('ready', [dana, lee]);
+    await show();
+    await call(() => wa.pick({ allChats: false, chatIds: [dana.id] }));
+    let saved = () => {};
+    api.saveSelection.mockImplementationOnce(async (next) => {
+      await new Promise<void>((resolve) => { saved = resolve; });
+      selection = next;
+      return status('ready');
+    });
+    let saving: Promise<unknown> = Promise.resolve();
+    await call(() => { saving = wa.save(); });
+    await call(() => wa.pick({ allChats: false, chatIds: [dana.id, lee.id] }));
+    await call(async () => { saved(); await saving; });
+    expect(wa.picks.chatIds).toEqual([dana.id, lee.id]);
+    expect(wa.unsaved).toBe(true);
+  });
+
+  it('does not say that a choice was saved after another page disconnected WhatsApp', async () => {
+    says = () => answer('ready', [dana]);
+    const screen = await show();
+    await call(() => wa.pick({ allChats: true, chatIds: [] }));
+    api.saveSelection.mockResolvedValueOnce(status('not_connected'));
+    let after: unknown;
+    await call(async () => { after = await savePicks(wa); });
+    expect(after).toBeNull();
+    expect(wa.unsaved).toBe(false);
+    expect(screen.markup()).toContain('data-whatsapp-connect');
   });
 
   it('says that a choice was not saved, keeps it, and leaves that on the page', async () => {

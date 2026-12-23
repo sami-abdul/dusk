@@ -97,6 +97,12 @@ describe('WhatsAppConnectPanel', () => {
     expect(html).toContain('New chats are read too.');
   });
 
+  it('can clear chosen chats that WhatsApp no longer lists', () => {
+    const html = render({ state: 'ready', connected: true, selection: { allChats: false, chatIds: ['gone@g.us'] } }, [chat('1@g.us', 'A')]);
+    expect(html).toContain('0 of 1 chosen');
+    expect(button(html, 'data-whatsapp-clear')).not.toBeNull();
+  });
+
   it('draws a part of a very long list, and counts all of it', () => {
     const many = Array.from({ length: 5_000 }, (_, n) => chat(`${n}@g.us`, `Group ${n}`));
     const html = render({ state: 'ready', connected: true, selection: { allChats: false, chatIds: ['4999@g.us'] } }, many);

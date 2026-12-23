@@ -77,6 +77,14 @@ After Connect, the server SHALL list the user's chats, people and groups, withou
 - **WHEN** the user removes a chat from the choice
 - **THEN** its stored conversation is removed from Comms
 
+#### Scenario: A pick while a save is under way
+- **WHEN** the user picks another chat before Dusk has answered the save
+- **THEN** that chat stays picked and the button of the list saves it
+
+#### Scenario: A chosen chat that WhatsApp no longer lists
+- **WHEN** a chosen chat was deleted in WhatsApp
+- **THEN** Clear takes it out of the choice
+
 #### Scenario: Continue in setup with picks not saved
 - **WHEN** the user picks chats in setup and presses Continue without pressing the button of the list
 - **THEN** the choice is saved, setup goes on, and when saving fails it stays and the panel says why
@@ -84,6 +92,10 @@ After Connect, the server SHALL list the user's chats, people and groups, withou
 #### Scenario: Disconnect
 - **WHEN** the user presses Disconnect after choosing chats, and presses it again when asked
 - **THEN** the server stops reading and removes every stored WhatsApp desktop conversation
+
+#### Scenario: Disconnect while a read is under way
+- **WHEN** WhatsApp is disconnected, here or from another page, before a read or a save has its answer
+- **THEN** the answer says that WhatsApp is not connected and holds no chats, and the page does not say that a choice was saved
 
 ## ADDED Requirements
 
@@ -97,6 +109,10 @@ While the panel is open and the chats cannot be read yet, the page SHALL check e
 #### Scenario: Reading still fails
 - **WHEN** the user said the permission is on and 15 seconds of checks are refused
 - **THEN** the panel offers Restart Dusk, and after the restart it is on the same step
+
+#### Scenario: Back to a step after a restart that did not help
+- **WHEN** the user goes back to an earlier step, changes something and comes to the last step again, and 15 seconds of checks are refused
+- **THEN** the panel offers Restart Dusk once more
 
 ### Requirement: Every WhatsApp State Has One Next Step
 For each state in which Dusk cannot show chats, the panel SHALL say what is wrong in plain words and SHALL have one next step. The states are WhatsApp not installed, installed but not signed in to, no chats yet, busy, a format Dusk does not know, any other failed read, and a permission taken away after chats were chosen. Dusk SHALL keep the chosen chats in all of them.

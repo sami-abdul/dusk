@@ -115,6 +115,8 @@ export function useWhatsApp({
       setRestarting(null);
       saidOnAt.current = null;
     }
+    // Disconnected, also from another page: a pick made before that counts for nothing.
+    if (!connected) setDraft(null);
     setView((was) => ({ status, chats: state === 'ready' && chats ? keepOrder(was?.chats ?? [], chats) : null }));
   }, []);
 
@@ -157,7 +159,8 @@ export function useWhatsApp({
     return run;
   }, [api, take]);
 
-  const press = useCallback(async (kind: Press, call: () => Promise<WhatsAppStatusResponse>) => {
+  /** `sent`: the picks that a save sends. */
+  const press = useCallback(async (kind: Press, call: () => Promise<WhatsAppStatusResponse>, sent: WhatsAppSelection | null = null) => {
     const mine = ++turn.current;
     pressing.current = true;
     setBusy(kind);
@@ -169,7 +172,8 @@ export function useWhatsApp({
       // Saving leaves the list as it is.
       if (kind === 'save' && status.state === 'ready') setView((was) => ({ status, chats: was?.chats ?? null }));
       else take(listed ?? { status, chats: null }, false);
-      if (kind !== 'connect') setDraft(null);
+      // A pick made while the save was under way is not saved yet.
+      if (kind === 'save') setDraft((was) => (was === sent ? null : was));
       return status;
     } catch (err) {
       if (mine === turn.current) {
@@ -199,6 +203,8 @@ export function useWhatsApp({
     } else {
       saidOnAt.current = null;
       setRestartOffered(false);
+      // What they change now can need another restart, so the last one no longer stands in its way.
+      setRestarting((was) => (was?.phase === 'back' ? null : was));
     }
   }, []);
 
@@ -240,14 +246,15 @@ export function useWhatsApp({
     return () => clearTimeout(timer);
   }, [waits, looks, look, open]);
 
-  const deaf = !open || busy !== null || away || state === 'not_mac';
+  // A closed row listens only until it has its first answer.
+  const deaf = (!open && view !== null) || busy !== null || away || state === 'not_mac';
   useEffect(() => {
     if (deaf || typeof window === 'undefined') return;
     const back = () => {
       if (isHidden()) return;
       const sure = mayHaveChanged.current;
       mayHaveChanged.current = false;
-      void look(sure);
+      void look(sure, !open);
     };
     window.addEventListener('focus', back);
     globalThis.document?.addEventListener('visibilitychange', back);
@@ -255,7 +262,7 @@ export function useWhatsApp({
       window.removeEventListener('focus', back);
       globalThis.document?.removeEventListener('visibilitychange', back);
     };
-  }, [deaf, look]);
+  }, [deaf, look, open]);
 
   const saved = view?.status.selection ?? NO_PICKS;
   const picks = draft ?? saved;
@@ -270,7 +277,7 @@ export function useWhatsApp({
     step, goTo, stillNo, restartOffered, restarting, restart,
     connect: useCallback(() => press('connect', api.connect), [press, api]),
     check: useCallback(() => look(true), [look]),
-    save: () => press('save', () => api.saveSelection(picks)),
+    save: () => press('save', () => api.saveSelection(picks), picks),
     disconnect: useCallback(() => press('disconnect', api.disconnect), [press, api]),
   };
 }

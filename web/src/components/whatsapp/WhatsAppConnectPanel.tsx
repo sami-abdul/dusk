@@ -40,6 +40,8 @@ export function WhatsAppConnectPanel({
 export async function savePicks(wa: WhatsAppControl): Promise<WhatsAppStatusResponse | null> {
   const { picks } = wa;
   const after = await wa.save();
+  // Disconnected meanwhile, such as from another page: nothing was saved, and the panel offers Connect.
+  if (after && !after.connected) return null;
   if (after) {
     toast.success(
       picks.allChats ? `${BRAND.name} reads all your WhatsApp chats` : hasPicks(picks) ? `${BRAND.name} reads the WhatsApp chats you chose` : `${BRAND.name} reads no WhatsApp chats now`,

@@ -99,6 +99,9 @@ export class WhatsAppIntake {
     const before = await this.beforeConnect();
     if (before) return before;
     const check = await this.adapter.check(now);
+    // The user can disconnect while macOS holds the read.
+    const gone = await this.beforeConnect();
+    if (gone) return gone;
     return check.ok ? this.build('ready', this.settings()) : this.fromFailure(check);
   }
 
@@ -114,6 +117,8 @@ export class WhatsAppIntake {
     const before = await this.beforeConnect();
     if (before) return { status: before, chats: [] };
     const result = await this.adapter.listChats(now);
+    const gone = await this.beforeConnect();
+    if (gone) return { status: gone, chats: [] };
     if (!result.ok) return { status: await this.fromFailure(result), chats: [] };
     return { status: await this.build('ready', this.settings()), chats: result.value };
   }
@@ -149,6 +154,7 @@ export class WhatsAppIntake {
     const result = await this.adapter.readConversations(
       settings.allChats ? null : settings.chatIds, nowMs - WINDOW_MS, MESSAGES_PER_CHAT
     );
+    if (this.settings().connectedAt === null) return { items: [], ok: false };
     if (!result.ok) {
       if (this.lastFailure?.reason !== result.reason) {
         console.warn(`[whatsapp-mac] read failed: ${result.reason}`);

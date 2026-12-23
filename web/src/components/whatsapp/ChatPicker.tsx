@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import type { WhatsAppChat, WhatsAppSelection } from '@dusk/shared/whatsapp';
 import { Button } from '@/components/ui/button';
 import { addPicks, NO_PICKS, searchChats, searchTexts, togglePick } from './chat-picks';
-import { chatsWord } from './whatsapp-words';
+import { chatsWord, hasPicks } from './whatsapp-words';
 
 /** A shorter list needs no search. */
 const SEARCH_FROM = 9;
@@ -157,7 +157,8 @@ export function ChatPicker({
               {found.length === 1 ? 'Choose it' : `Choose all ${count(found.length)}`}
             </Button>
           )}
-          {!searching && pickedCount > 0 && (
+          {/* Also for chosen chats that WhatsApp no longer lists: nothing else takes those out. */}
+          {!searching && hasPicks(picks) && (
             <Button type="button" size="compact" variant="ghost" data-whatsapp-clear onClick={() => onPick(NO_PICKS)}>
               Clear
             </Button>

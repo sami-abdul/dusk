@@ -390,6 +390,25 @@ describe('WhatsApp intake', () => {
     expect((await mac.collect(NOW)).items).toHaveLength(3);
   });
 
+  it('gives nothing from a read that was under way when the user disconnected', async () => {
+    buildFixture();
+    let allow = () => {};
+    const open = vi.fn(async () => {});
+    const mac = intake({ open });
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    open.mockImplementation(() => new Promise<void>((resolve) => { allow = resolve; }));
+    const reads = Promise.all([mac.status(), mac.chats(), mac.collect(NOW)]);
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(3));
+    await mac.disconnect();
+    allow();
+    const [status, listed, collected] = await reads;
+    expect(status).toMatchObject({ state: 'not_connected', connected: false, lastReadAt: null });
+    expect(listed).toMatchObject({ status: { state: 'not_connected' }, chats: [] });
+    expect(collected).toEqual({ items: [], ok: false });
+    expect(await mac.status()).toMatchObject({ lastReadAt: null });
+  });
+
   it('keeps the choice and the stored chats when the permission is taken away later', async () => {
     buildFixture();
     const open = vi.fn(async () => {});
