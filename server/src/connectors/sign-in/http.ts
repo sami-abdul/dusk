@@ -10,10 +10,12 @@
  * `unknown_app`: it no longer knows this install. `refused`: it turned the request down.
  * `return_address`: it does not accept the return address. `unexpected`: an answer Dusk does not
  * know. `no_such_tool`: the tool is not there. `tool_failed`: the tool could not do it.
+ * `too_many`: more items than Dusk reads. `no_site`: the person let Dusk into no Jira site. `gone`: the
+ * person disconnected, or connected again, meanwhile.
  */
 export type ServiceProblem =
   | 'unreachable' | 'busy' | 'signed_out' | 'forbidden' | 'unknown_app' | 'refused'
-  | 'return_address' | 'unexpected' | 'no_such_tool' | 'tool_failed';
+  | 'return_address' | 'unexpected' | 'no_such_tool' | 'tool_failed' | 'too_many' | 'no_site' | 'gone';
 
 export class ServiceError extends Error {
   constructor(readonly problem: ServiceProblem, readonly retryAfterMs: number | null = null) {
