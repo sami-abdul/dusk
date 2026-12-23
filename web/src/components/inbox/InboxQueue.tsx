@@ -267,7 +267,7 @@ function QueueList({
   cards: InboxCard[];
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
-  /** On a phone the open card stands in front of the list. */
+  /** On a tablet the open card stands in place of the list. */
   hidden: boolean;
   selectMode: boolean;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
@@ -298,7 +298,7 @@ function QueueList({
 
   const keepPlace = () => {
     const scroller = scrollerRef.current;
-    // Behind an open card on a phone the list has no size, and no position to keep.
+    // Behind an open card on a tablet the list has no size, and no position to keep.
     if (!scroller?.clientHeight) return;
     openRowInViewRef.current = openRowOff() === 0;
     if (placeKey) listScrolls.set(placeKey, { top: scroller.scrollTop, openId: activeCardId });
@@ -310,7 +310,7 @@ function QueueList({
   const openPriority = cards.find((card) => card.id === activeCardId)?.priority;
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
-    // Behind an open card on a phone nothing can scroll. This runs again once the list shows.
+    // Behind an open card on a tablet nothing can scroll. This runs again once the list shows.
     if (!scroller?.clientHeight) return;
     const left = placeKey ? listScrolls.get(placeKey) : undefined;
     if (!shownRef.current && left) scroller.scrollTop = left.top;
@@ -400,8 +400,10 @@ function QueueList({
 }
 
 export interface InboxQueueProps {
-  /** On a phone the queue gives way to the open card. */
+  /** On a tablet the queue gives way to the open card. */
   hiddenOnMobile: boolean;
+  /** On a phone the open card lies over the queue, which stays where it is. */
+  covered?: boolean;
   /** Names the list on the screen by its tab and workspace. */
   placeKey: string;
   statusTab: QueueStatusTab;
@@ -430,6 +432,7 @@ export interface InboxQueueProps {
 /** The left pane: what needs the operator, most pressing first. */
 export function InboxQueue({
   hiddenOnMobile,
+  covered = false,
   placeKey,
   statusTab,
   onStatusTab,
@@ -479,6 +482,7 @@ export function InboxQueue({
     <aside
       data-inbox-queue
       aria-label="Needs you queue"
+      inert={covered || undefined}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'
