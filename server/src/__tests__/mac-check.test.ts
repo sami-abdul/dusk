@@ -39,13 +39,13 @@ describe('the README the Mac check types', () => {
 describe('the answer of the Mac check', () => {
   const ok = { title: 'pnpm install', state: 'ok', saw: '' };
   /** The answer when each file holds what a Mac left: `{ '1/readme': { … } }`. */
-  const answer = (left: Record<string, unknown>, expected: string[]) => {
+  const answer = (left: Record<string, unknown>, expected: string[], attempt?: string) => {
     const results = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
     for (const [part, result] of Object.entries(left)) {
       fs.mkdirSync(path.join(results, part), { recursive: true });
       fs.writeFileSync(path.join(results, part, 'result.json'), typeof result === 'string' ? result : JSON.stringify(result));
     }
-    const { line, failed, unfinished } = readResults(results, expected);
+    const { line, failed, unfinished } = readResults(results, expected, attempt);
     fs.rmSync(results, { recursive: true });
     return { line, unfinished, failed: failed.map((point: { part: string; title: string }) => `${point.part}: ${point.title}`) };
   };
@@ -77,6 +77,12 @@ describe('the answer of the Mac check', () => {
   it('takes the later round of a part that ran twice', () => {
     const left = { '1/readme': { points: [ok] }, '2/readme': { finished: true, points: [ok, ok] }, '1/tests': { finished: true, points: [ok] } };
     expect(answer(left, ['readme', 'tests'])).toEqual({ line: 'All 3 points are ok: readme, tests', failed: [], unfinished: [] });
+  });
+
+  it('takes nothing an earlier attempt left when it is told which one counts', () => {
+    const left = { readme: { finished: true, attempt: '1', points: [ok] }, tests: { finished: true, attempt: '2', points: [ok] } };
+    expect(answer(left, ['readme', 'tests'], '2')).toMatchObject({ failed: ['readme: it left no result'], unfinished: ['readme'] });
+    expect(answer(left, ['readme', 'tests'])).toMatchObject({ failed: [] });
   });
 
   it('speaks for the commit as a whole only after every part', () => {

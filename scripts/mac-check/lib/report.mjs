@@ -57,7 +57,8 @@ export class Report {
 
   save() {
     const { part, finished, points } = this;
-    fs.writeFileSync(path.join(this.out, 'result.json'), `${JSON.stringify({ part, finished, points }, null, 2)}\n`);
+    const attempt = process.env.GITHUB_RUN_ATTEMPT;
+    fs.writeFileSync(path.join(this.out, 'result.json'), `${JSON.stringify({ part, attempt, finished, points }, null, 2)}\n`);
   }
 
   get failed() {
