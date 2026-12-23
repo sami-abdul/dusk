@@ -146,7 +146,7 @@ Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and S
 - **THEN** the tool stays disconnected and the new session is ended
 
 ### Requirement: Items Read by Sign-In Are the Same Items
-Items read with a sign-in SHALL appear in the same places as those read with a key: Needs You, Trackers and Workstreams. They SHALL have the same IDs, titles, states, due rules and links, and SHALL be filed in a workspace by the same rule. One account per service SHALL be read at a time. A workspace that claims items by something the sign-in cannot read SHALL never see them filed elsewhere without a word in Health.
+Items read with a sign-in SHALL appear in the same places as those read with a key: Needs You and Workstreams. They SHALL have the same IDs, titles, states, due rules and links, and SHALL be filed in a workspace by the same rule. One account per service SHALL be read at a time. A workspace that claims items by something the sign-in cannot read SHALL never see them filed elsewhere without a word in Health.
 
 #### Scenario: From key to sign-in
 - **WHEN** the person used a key and then signs in as the same person

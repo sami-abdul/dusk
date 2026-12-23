@@ -67,6 +67,6 @@ Rejected:
 - Linear answers in one of two styles, depending on the session. Dusk asks in the newer one first and falls back.
 - These doors are made for assistants, and a company can change them. A read that no longer makes sense is a failed read: the cards stay, Health says so, and the key still works.
 - GitLab gives this kind of access no narrower form. The panel says that Dusk only reads.
-- Workstreams uses the same read as Trackers, so with a sign-in it shows open issues only. Finished ones, and the colours a team gave its states in Linear, need the key.
+- Workstreams uses the same read as Needs You, so with a sign-in it shows open issues only. Finished ones, and the colours a team gave its states in Linear, need the key.
 - Linear and Plane are read up to 1,000 open issues of the person, plus the 100 open issues of everyone that changed last. With more than 1,000 the read fails and Health says so. Jira gives up to 300 issues on each of at most 10 sites and GitLab 300 to-dos, both the first ones, and then no card closes for being missing.
-- A workspace that claims Linear issues by initiative, or Plane issues by module, cannot be sorted from a sign-in's answer. Trackers then says so in Health and files nothing for that tool. The key can do it.
+- A workspace that claims Linear issues by initiative, or Plane issues by module, cannot be sorted from a sign-in's answer. Health then says so, and nothing is filed for that tool. The key can do it.

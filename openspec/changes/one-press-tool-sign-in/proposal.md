@@ -8,7 +8,7 @@ Linear, Jira, Plane and GitLab each ask a new user to make a key on the tool's w
 - Dusk registers itself once per install and service, asks for the narrowest access each service offers, and only reads.
 - The session renews quietly before it ends. When it cannot, the row says so and offers the sign-in again. Disconnect ends the session at the service and deletes it here.
 - It works when Dusk is open on its own computer, over Tailscale and on a phone. Where a service can only send the person back to the computer Dusk runs on, the panel says so first and takes the address of the last page instead.
-- Issues read this way land in the same cards, Trackers and Workstreams as those read with a key, under the same IDs, so a change from one way to the other makes no doubles.
+- Issues read this way land in the same cards and in the same Workstreams as those read with a key, under the same IDs, so a change from one way to the other makes no doubles.
 - Changing an issue from Dusk stays a feature of the key. A due issue read with a sign-in has a link to it on its card in place of "Close" and "Tomorrow".
 
 ## Capabilities
