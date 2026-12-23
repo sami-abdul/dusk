@@ -31,6 +31,9 @@ const said = (id: string, role: Said['role'], text: string, minute: number): Sai
   id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
 });
 
+/** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
+const later = () => new Promise((resolve) => setTimeout(resolve, 150));
+
 /** A thread as T3 lists it: no message bodies, and every time it knows. */
 type Listed = Record<string, unknown> & { id: string; title: string };
 const listed = (id: string, title: string, extra: Record<string, unknown> = {}): Listed => ({
@@ -102,7 +105,9 @@ async function anotherMachine(id = 'studio') {
   const details = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: 1, threads: [],
     archivedThreads: [], projects: [project('project-1', 'website', true)] }, resolvedRepositoryIdentityRoots: ['/work/website'] });
   const projection = (threadId: string) => ({
-    thread: rows.get(threadId), messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
+    // Only the list says when a person last wrote.
+    thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
+    messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
     runs: [{ id: `run:${threadId}:1`, status: state.runs.get(threadId) ?? rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
   });
   sockets.on('connection', (client) => {
@@ -573,27 +578,18 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     expect(await again.cards()).toEqual(['colour', 'stock', 'totals']);
   }, 20_000);
 
-  it('can be answered when the agent went on so long that T3 no longer sends the ask', async () => {
+  it('take no answer once T3 no longer sends the ask, since only its list says who wrote and that may be behind', async () => {
     const t3 = await anotherMachine();
-    const progress = [said('p1', 'assistant', 'Still here', 20), said('p2', 'assistant', 'Printed two', 21)];
-    for (const id of ['labels', 'colour', 'totals', 'stock']) t3.hold(listed(id, id), progress);
-    // T3 does not say when a person last wrote in this one, so nothing shows whether it was answered.
-    t3.hold(listed('sizes', 'sizes', { latestUserAuthoredMessageAt: null }), progress);
-    const lost = ['labels', 'colour', 'totals', 'stock', 'sizes'].map((id): [AskInput, string] => [ask(id, 'ask-' + id, 1), LOST]);
-    const inbox = await dusk(t3, earlier(lost));
-    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'labels', 'sizes', 'stock', 'totals']), { timeout: 5000 });
-
-    expect(await inbox.answer('labels', 'Print them all')).toEqual([200, undefined]);
-    expect(t3.state.answers).toEqual(['labels: Print them all']);
-    expect(await inbox.cards()).toEqual(['colour', 'sizes', 'stock', 'totals']);
-
-    // Nothing goes out once the person wrote in T3, the agent replaced the ask, T3 took the ask's message away, or it cannot tell.
-    const changed = [409, 'The thread changed. Review the latest message in T3.'];
-    t3.messages.set('colour', [...progress, said('u1', 'user', 'Take red', 22)]);
-    t3.messages.set('totals', [...progress, said('done-totals', 'assistant', DONE, 22)]);
-    t3.messages.set('stock', [said('u2', 'user', 'Count it', 0), ...progress]);
-    for (const id of ['colour', 'totals', 'stock', 'sizes']) expect([id, await inbox.answer(id, 'Yes')]).toEqual([id, changed]);
-    expect(t3.state.answers).toEqual(['labels: Print them all']);
+    const progress = Array.from({ length: 75 }, (_, i) => said('progress-' + i, 'assistant', 'Printed more', 25 + i));
+    t3.hold(listed('labels', 'Order labels'), progress);
+    const inbox = await dusk(t3, earlier([[ask('labels', 'ask-labels', 1), LOST]]));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['labels']), { timeout: 5000 });
+    // The person answered in T3, and so much came after it that T3 sends neither the ask nor the answer.
+    // The row that says so cannot be read, so the one Dusk holds is older.
+    t3.send(t3.updated({ ...t3.rows.get('labels')!, status: { state: 'completed' }, latestUserAuthoredMessageAt: at(23) }));
+    await later();
+    expect(await inbox.answer('labels', 'Print them all')).toEqual([409, 'The thread changed. Review the latest message in T3.']);
+    expect(t3.state.answers).toEqual([]);
   }, 20_000);
 
   it('files no second card for a failed run while T3 has sent only the list', async () => {
@@ -624,6 +620,75 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     await inbox.sync.syncNow(true);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(inbox.alerts).toEqual(['@studio/colour/ask-colour']);
+  }, 20_000);
+});
+
+describe('A failed run on another machine', () => {
+  /** A run that failed just now, and the agent's own report on it. */
+  const failedNow = () => {
+    const now = new Date().toISOString();
+    return {
+      row: { status: 'failed', activeRunId: null, latestRunCompletedAt: now, updatedAt: now },
+      report: (id: string) => ({ ...said(id, 'assistant', FAILED('check the file'), 0), createdAt: now, updatedAt: now }),
+    };
+  };
+  const words = async (inbox: Awaited<ReturnType<typeof dusk>>) => Object.fromEntries(
+    (await inbox.feed()).cards.map((c) => [c.id.replace('@studio/', ''), c.summary]));
+
+  it('alerts once when T3 lists the failed run before the agent\'s report arrives', async () => {
+    const t3 = await anotherMachine();
+    const { row, report } = failedNow();
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual({ 'import/report': 'check the file' }), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']);
+    // Another run that fails is another failure.
+    const next = failedNow();
+    t3.hold(listed('import', 'Nightly import', { ...next.row, latestRunId: 'run:import:2', latestRunStartedAt: new Date().toISOString() }), []);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1', '@studio/import/failed:run:import:2']), { timeout: 5000 });
+  }, 20_000);
+
+  it('alerts once when Dusk starts again before the report arrives', async () => {
+    const t3 = await anotherMachine();
+    const { row, report } = failedNow();
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    t3.state.failReads = Infinity;
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
+    await inbox.close();
+    t3.state.failReads = 0;
+    const again = await dusk(t3, inbox.dbPath);
+    await vi.waitFor(async () => expect(await words(again)).toEqual({ 'import/report': 'check the file' }), { timeout: 5000 });
+    await again.sync.syncNow(true);
+    await later();
+    expect(again.alerts).toEqual([]);
+  }, 20_000);
+
+  it('alerts once when the report comes first, also after a restart', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null }), [said('u1', 'user', 'Run it', 0)]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['import']), { timeout: 5000 });
+    const { row, report } = failedNow();
+    t3.live('import', 'message.updated', report('report'));
+    t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0) });
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/report']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toHaveLength(1);
+    // After a restart the list names the run alone, and no read says more.
+    await inbox.close();
+    t3.state.failReads = Infinity;
+    const again = await dusk(t3, inbox.dbPath);
+    await again.shows('Nightly import');
+    await again.sync.syncNow(true);
+    await later();
+    expect([await words(again), again.alerts]).toEqual([{ 'import/report': 'check the file' }, []]);
   }, 20_000);
 });
 

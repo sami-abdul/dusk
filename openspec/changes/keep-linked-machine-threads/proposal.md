@@ -9,7 +9,7 @@ T3 sends two messages of the kind `snapshot` on its thread list stream. The firs
 - A card that closed only because its thread was missing from T3's list opens again when T3 lists the thread and the thread still waits on the person. When T3 shows that the person answered meanwhile, that the run recovered or that a later message replaced the ask, the card closes for that reason instead.
 - Cards that come back after the update, and cards for asks the fault kept out of the inbox, raise no alert.
 - The cards of a thread snoozed in T3 stay hidden after a restart too, while its machine cannot be reached.
-- A card can be answered even when the agent went on so long that T3 no longer sends the message with the ask.
+- A failed run alerts once. Before, the card for the run and the card for the agent's own report on it each sent an alert. The link of that alert opens the card the run has now.
 - A read of an idle thread that fails is tried again, so one slow answer does not keep a card away until the next reconnect.
 
 ## Capabilities
@@ -22,4 +22,5 @@ T3 sends two messages of the kind `snapshot` on its thread list stream. The firs
 ## Impact
 
 - `server/src/t3-host/rpc-client.ts`, `aggregator.ts`, `asks.ts`, `adapter.ts`, `types.ts`, `routes.ts`, `server/src/services/push.ts`, and tests.
+- `web/src/components/InboxView.tsx` for the alert's link, and one new optional field, `runId`, in `EnvironmentSource`.
 - The inbox database gets one new `kv_meta` row, which says how old an ask must be to come back without an alert, and one new column in `environment_asks`, the end of a thread's snooze.

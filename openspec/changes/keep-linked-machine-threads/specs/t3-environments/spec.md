@@ -70,17 +70,21 @@ A machine's card that closed only because its thread was missing from T3's list 
 - **WHEN** three reads of an idle thread fail in a row, in T3 or while the inbox takes them in
 - **THEN** the server reads it again only after news of the thread or a new connection
 
-### Requirement: An Ask Outside T3's Window Can Be Answered
-Before a confirmed reply goes to a paired machine, the server SHALL read the thread from T3 and SHALL send the reply only while the ask still waits. T3 sends only a thread's latest messages. When the message with the ask is not among them, the reply SHALL go out only if every message of the read is newer than the ask, none of them answers or replaces it, and T3's thread list says that no person wrote in the thread since the ask. Otherwise it SHALL be refused.
+### Requirement: A Failed Run Alerts Once
+A failed run of a paired machine SHALL raise one alert, whether T3's list names the run first or the agent's own FAILED report on it arrives first, also when the server restarts in between. The link of that alert SHALL open the card that stands for the run, also once the report has taken the place of the card the alert names. Another run that fails SHALL raise its own alert.
 
-#### Scenario: The agent went on for long
-- **WHEN** the person answers a card, T3 sends only later progress of the agent, and its list says that no person wrote since the ask
-- **THEN** the reply goes out once and the card closes
+#### Scenario: The list comes first
+- **WHEN** T3 lists a thread whose run failed, an alert goes out, and the agent's report on that run arrives after it
+- **THEN** the report's card takes the place of the run's card and no second alert goes out
 
-#### Scenario: Answered in T3 meanwhile
-- **WHEN** the read shows a person's message or a later closing block after the ask
-- **THEN** the reply is refused
+#### Scenario: The report comes first
+- **WHEN** the agent's report on a run arrives and T3 then lists that run as failed
+- **THEN** one card is shown and one alert goes out
 
-#### Scenario: The message with the ask was taken away
-- **WHEN** the read reaches back before the ask and does not hold its message
-- **THEN** the reply is refused
+#### Scenario: Restart in between
+- **WHEN** the server restarts after the alert and before it read the report
+- **THEN** the report's card is shown without an alert
+
+#### Scenario: The link of the alert
+- **WHEN** the person opens the alert after the report took the place of the run's card
+- **THEN** the report's card opens
