@@ -141,7 +141,7 @@ export async function explainStartError(err: unknown, config: Address, dataDir =
     return `${BRAND.name} cannot write to its data folder. If another user owns it, run: sudo chown -R "$(id -un)" "${folder}"`;
   }
   if (sqlite === 11 || sqlite === 26) {
-    return `The inbox in ${dataDir} is damaged and cannot be opened. Move that folder aside, and ${BRAND.name} starts with an empty one.`;
+    return `The inbox in ${dataDir} is damaged and cannot be opened. To begin with an empty one, or with a kept copy, run: sh scripts/start-over.sh`;
   }
   if (code === 'ERR_MODULE_NOT_FOUND') {
     return `A part of ${BRAND.name} is missing. Run pnpm install and pnpm build, then start it again.`;
