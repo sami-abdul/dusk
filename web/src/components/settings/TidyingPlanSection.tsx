@@ -141,20 +141,11 @@ export function TidyingPlanSection({
           <Sparkles className="size-3.5 text-[var(--brand-ink)]" aria-hidden />
           Tidying plan
         </h3>
-        <div className="flex items-center gap-2">
-          <span role="status">
-            {saved && (
-              <ToneBadge tone="ok" icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}>
-                {saved}
-              </ToneBadge>
-            )}
-          </span>
-          {list && (
-            <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={reading} data-check-plans onClick={checkAgain}>
-              Check again
-            </Button>
-          )}
-        </div>
+        {list && (
+          <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={reading} data-check-plans onClick={checkAgain}>
+            Check again
+          </Button>
+        )}
       </div>
       <p id={ASK_ID} className="mb-3 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
         {TIDYING_ASK}
@@ -181,12 +172,22 @@ export function TidyingPlanSection({
         </NoPlans>
       )}
 
-      <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
         <p data-tidy-disclosure className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">
           {TIDYING_DISCLOSURE}
         </p>
+        {/* Said where the button was that saved it. */}
+        <span role="status" data-plan-saved className="shrink-0">
+          {saved && !change && (
+            <span className="mt-3 inline-flex sm:mt-0">
+              <ToneBadge tone="ok" icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}>
+                {saved}
+              </ToneBadge>
+            </span>
+          )}
+        </span>
         {list && (change || !inUse) && (
-          <Button type="button" size="default" variant="primary" className="shrink-0" data-save-plan disabled={!change} loading={saving} onClick={save}>
+          <Button type="button" size="default" variant="primary" className="mt-3 shrink-0 sm:mt-0" data-save-plan disabled={!change} loading={saving} onClick={save}>
             {change ? `Tidy with ${change.plan.displayName}` : 'Pick a plan first'}
           </Button>
         )}

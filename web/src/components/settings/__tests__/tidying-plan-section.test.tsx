@@ -35,7 +35,7 @@ afterEach(async () => {
 
 const answer = (plans: TidyingPlans) => ({ ...reply({ plans }), headers: new Headers({ 'content-type': 'application/json' }) });
 
-async function open(plans: TidyingPlans | null = listOf(), patch: Partial<AutomationSettingsState> = {}) {
+async function open(plans: TidyingPlans | null = listOf(), patch: Partial<AutomationSettingsState> = {}, saved?: string) {
   if (plans) http.mockResolvedValue(answer(plans));
   else http.mockRejectedValue(new Error('offline'));
   const box: { set: (patch: Partial<AutomationSettingsState>) => Promise<void> } = { set: async () => undefined };
@@ -45,7 +45,7 @@ async function open(plans: TidyingPlans | null = listOf(), patch: Partial<Automa
       await act(async () => setSettings((was) => ({ ...was, ...next })));
       await settle();
     };
-    return TidyingPlanSection({ settings, saving: false, onSave, onReload });
+    return TidyingPlanSection({ settings, saving: false, saved, onSave, onReload });
   });
   await settle();
   return { screen, ...box, set: (next: Partial<AutomationSettingsState>) => box.set(next) };
@@ -94,6 +94,14 @@ describe('the tidying plan in Settings', () => {
     await set(onCodex);
     expect(cards(screen).pick?.providerInstanceId).toBe('codex-main');
     expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
+  });
+
+  it('says that a plan is saved where the button was, and not beside a pick that is not', async () => {
+    const { screen } = await open(listOf(), onCodex, 'Plan saved');
+    expect(screen.markup()).toMatch(/role="status" data-plan-saved.*Plan saved/s);
+    await pickCard(screen, 'claude-side');
+    expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ children: 'Tidy with Claude' });
+    expect(screen.markup()).not.toContain('Plan saved');
   });
 
   it('offers a changed model of the plan in use the same way', async () => {
