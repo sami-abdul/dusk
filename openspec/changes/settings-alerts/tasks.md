@@ -20,5 +20,5 @@
 
 - [x] 3.1 Tests that fail without each fix
 - [x] 3.2 In a browser: every state, at three sizes, light and dark, with the keyboard only, with slow and failing answers, and in two windows
-- [ ] 3.3 In a browser, on the last build: typed times, a browser in New York and one in Kolkata, after a restart, and no alert for cards that wait
-- [ ] 3.4 With two real T3 servers: an agent on each asks for approval of a deploy, and each ask alerts once
+- [x] 3.3 In a browser, on the last build: typed times, a browser in New York and one in Kolkata, after a restart, and no alert for cards that wait
+- [x] 3.4 With two real T3 servers: an agent on each asks for approval of a deploy, and each ask alerts once

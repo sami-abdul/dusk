@@ -5,6 +5,7 @@ import { BRAND, brandLink } from '@dusk/shared/brand';
 import type { AlertRefusal, AlertSettings, QuietHoursConfig, TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
+import { askedAt } from '../onboarding/store.js';
 import type { LetInAs } from '../own-devices.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
@@ -68,10 +69,15 @@ function answerReason(body: unknown): string {
   return /^[\w .,:'()-]{1,120}$/.test(text) ? text : '';
 }
 
+/** Who runs the push service of a browser's address, such as `Apple`, or its host when nobody knows it. */
+function pushServiceOf(endpoint: string): string {
+  const host = new URL(endpoint).hostname.toLowerCase();
+  return PUSH_SERVICES.find(([suffix]) => host === suffix || host.endsWith(`.${suffix}`))?.[1] ?? host;
+}
+
 /** What a push service said when it did not take an alert, without the browser's own address. */
 export function alertRefusal(endpoint: string, err: unknown, at = new Date()): AlertRefusal {
-  const host = new URL(endpoint).hostname.toLowerCase();
-  const service = PUSH_SERVICES.find(([suffix]) => host === suffix || host.endsWith(`.${suffix}`))?.[1] ?? host;
+  const service = pushServiceOf(endpoint);
   const { statusCode, body } = (err ?? {}) as { statusCode?: unknown; body?: unknown };
   const answer = typeof statusCode === 'number' ? `${statusCode} ${answerReason(body)}`.trim() : null;
   return { service, answer, at: at.toISOString() };
@@ -116,12 +122,6 @@ export function isTier1PushWorthy(
   return { shouldSend: true, reason: 'tier1_alert' };
 }
 
-/** When a card was asked for. Null for a machine's sign-in card, which names the day the machine was added. */
-export function askedAt(card: InboxCard): number | null {
-  const signIn = (card.metadata?.environment as Partial<EnvironmentSource> | undefined)?.signIn;
-  return signIn ? null : Date.parse(card.askCreatedAt);
-}
-
 /** The key of a card's own alert in the push log. A card whose ask changed is a new alert. */
 export const pushKey = (card: Pick<InboxCard, 'fingerprint' | 'askCreatedAt'>) => `${card.fingerprint}:${card.askCreatedAt}`;
 
@@ -158,23 +158,26 @@ export interface AlertAccess {
   recheck(): Promise<void>;
 }
 
-/** Since when an ask about a pull request, a merge or a deploy alerts. Earlier versions left those out. */
-const REVIEWS_ALERT_SINCE_KEY = 'alerts_for_reviews_since';
+/**
+ * The first start of a version whose alerts leave nobody out. Earlier ones sent none for an ask about
+ * a pull request, a merge or a deploy, and Apple refused every one of theirs.
+ */
+const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
 
 export class PushService {
   private keys: VapidKeys | null = null;
   /** The last alert each browser's push service refused, until one gets through. */
   private readonly refusals = new Map<string, AlertRefusal>();
-  private readonly reviewsAlertSince: string;
+  private readonly nobodyLeftOutSince: string;
 
   constructor(
-    protected readonly store: Store,
+    private readonly store: Store,
     private readonly config: RuntimeConfig,
     private readonly dataDir: string | null,
     private readonly access: AlertAccess
   ) {
-    this.reviewsAlertSince = store.getMeta(REVIEWS_ALERT_SINCE_KEY) ?? new Date().toISOString();
-    store.setMeta(REVIEWS_ALERT_SINCE_KEY, this.reviewsAlertSince);
+    this.nobodyLeftOutSince = store.getMeta(NOBODY_LEFT_OUT_SINCE_KEY) ?? new Date().toISOString();
+    store.setMeta(NOBODY_LEFT_OUT_SINCE_KEY, this.nobodyLeftOutSince);
     this.initVapid();
   }
 
@@ -274,13 +277,14 @@ export class PushService {
 
   /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
   private browsersFor(card: InboxCard) {
-    const browsers = this.devices();
     const asked = askedAt(card);
-    if (asked === null) return browsers;
+    if (asked === null) return this.devices();
     const cameBefore = (time: string) => asked < Date.parse(time);
-    // What waits from before its kind alerted is an old card too, so an update does not ring for all of them.
-    if (card.kind === 'pr_review' && cameBefore(this.reviewsAlertSince)) return [];
-    return browsers.filter((sub) => !cameBefore(sub.createdAt));
+    // What was left out until the update stays so while it waits, or all of it rings at once.
+    const beforeUpdate = cameBefore(this.nobodyLeftOutSince);
+    if (beforeUpdate && card.kind === 'pr_review') return [];
+    return this.devices().filter((sub) =>
+      !cameBefore(sub.createdAt) && !(beforeUpdate && pushServiceOf(sub.endpoint) === 'Apple'));
   }
 
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */

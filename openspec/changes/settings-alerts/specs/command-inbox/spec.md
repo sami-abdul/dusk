@@ -50,6 +50,7 @@ Quiet hours SHALL be kept with the time zone, by name, of the browser they were 
 #### Scenario: Another zone
 - **WHEN** a person in London opens Settings and the quiet hours were saved in Berlin
 - **THEN** Settings says the times are Berlin times, and one press makes them London times
+- **AND** it says so too where both clocks show the same time only for a part of the year
 
 ### Requirement: Every Ask Alerts
 An ask SHALL alert because a person has to answer it, whatever words are in it and whatever kind of card it became, on this computer and on a linked one. The kinds the person turned off, quiet hours and the rule for cards of low priority SHALL still count. A card that only lists an issue or a pull request SHALL NOT alert. An ask that an earlier version left out and that already waited at the first start of this version SHALL NOT alert.
@@ -77,6 +78,11 @@ Settings SHALL show whether this browser gets alerts, from the browser's own per
 #### Scenario: Cards that wait already
 - **WHEN** a person turns alerts on in a browser while twenty cards wait
 - **THEN** none of the twenty alerts that browser, and the next card does
+- **AND** a linked computer that waits for a new sign-in alerts it all the same, because nothing comes from there until then
+
+#### Scenario: An iPhone signed up before the update
+- **WHEN** this version starts for the first time, and an iPhone signed up with an earlier one, whose alerts Apple refused
+- **THEN** none of the cards that wait alerts that iPhone, and the next one does
 
 #### Scenario: Blocked by the browser
 - **WHEN** the browser blocks notifications for this address

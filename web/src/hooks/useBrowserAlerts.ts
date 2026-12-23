@@ -137,6 +137,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
       rememberTurnedOff(false);
       await giveSignUp(sub);
       renewed?.settled();
+      setAlerts({ state: 'on', stopped: false, refusal: null });
       return null;
     }, 'Could not turn alerts on.');
 
@@ -157,6 +158,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
         }
       }
       await sub.unsubscribe().catch(() => false);
+      setAlerts({ state: 'off', stopped: false, refusal: null });
       return null;
     }, 'Could not turn alerts off.');
 

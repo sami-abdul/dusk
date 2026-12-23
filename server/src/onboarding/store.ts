@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { consentFor, mergePreferences as mergeDraft, onboardingStepNumber } from '@dusk/shared/types';
 import type { Store } from '../db.js';
-import type { CardKind } from '../types.js';
+import type { CardKind, EnvironmentSource, InboxCard } from '../types.js';
 import { EARLIER_QUIET_ZONE, quietHoursChosen } from './quiet-hours.js';
 import {
   ONBOARDING_STEP_COUNT,
@@ -166,6 +166,15 @@ export function alertSwitch(kind: CardKind): keyof AlertSettings['alerts'] {
 /** Whether the switch for a card of this kind is on. */
 export function alertAllows(alerts: AlertSettings['alerts'], kind: CardKind): boolean {
   return alerts[alertSwitch(kind)];
+}
+
+/**
+ * When a card was asked for. Null for a linked machine that waits for a new sign-in: its card names
+ * the day the machine was added, and nothing else comes from there, so it alerts in any case.
+ */
+export function askedAt(card: InboxCard): number | null {
+  const signIn = (card.metadata?.environment as Partial<EnvironmentSource> | undefined)?.signIn;
+  return signIn ? null : Date.parse(card.askCreatedAt);
 }
 
 // No 0/O, 1/I/L: the code is read off a screen and typed on a phone.

@@ -140,7 +140,10 @@ describe('which cards alert', () => {
     signUpIn(store, LAPTOP);
     vi.setSystemTime(Date.now() + HOUR);
     const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
-    return { push, alerted: () => sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId) };
+    return {
+      push, alerted: () => sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId),
+      browsers: () => sent.mock.calls.map(([sub]) => sub.endpoint),
+    };
   }
 
   it('every ask does, and what is only listed does not', async () => {
@@ -182,6 +185,19 @@ describe('which cards alert', () => {
     await push.notifyForCard({ ...waiting, askCreatedAt: new Date().toISOString() });
     // One new ask, in both browsers.
     expect(alerted()).toEqual(['card-1', 'card-1']);
+  });
+
+  it('an iPhone that never got one hears only of what comes after the update', async () => {
+    const store = new Store(':memory:');
+    signUpIn(store, PHONE, '2026-01-01T12:00:00Z');
+    signUpIn(store, LAPTOP);
+    // It waits since the quiet hours of the night before the update.
+    const waiting = card({ askCreatedAt: '2026-01-15T04:00:00.000Z' });
+    const { push, browsers } = copy(store);
+    await push.notifyForCard(waiting);
+    expect(browsers()).toEqual([LAPTOP]);
+    await push.notifyForCard({ ...waiting, askMessageId: 'ask-2', askCreatedAt: new Date().toISOString() });
+    expect(browsers().slice(1)).toEqual([PHONE, LAPTOP]);
   });
 });
 
@@ -389,10 +405,10 @@ describe('alerts of one browser', () => {
 
   it('alerts a browser for what comes after it signed up, not for what already waits', async () => {
     const store = new Store(':memory:');
+    signUpIn(store, LAPTOP, '2026-01-15T12:00:00Z');
     const config = { quietHours: NEVER_QUIET, t3EnvironmentId: 'here' } as RuntimeConfig;
     const push = new OnboardingAwarePushService(store, config, null, ANYBODY, { committedPreferences: () => null });
     const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
-    signUpIn(store, LAPTOP, '2026-01-15T12:00:00Z');
     signUpIn(store, PHONE, '2026-01-16T12:00:00Z');
 
     const asked = (at: string, over: Partial<InboxCard> = {}) => card({ id: at, fingerprint: at, askMessageId: at, askCreatedAt: `${at}:00.000Z`, ...over });

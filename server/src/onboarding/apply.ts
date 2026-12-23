@@ -1,6 +1,6 @@
 import type { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
-import { askedAt, PushService, type AlertAccess } from '../services/push.js';
+import { PushService, type AlertAccess } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import {
   defaultOnboardingPreferences,
@@ -9,7 +9,7 @@ import {
   type OnboardingPreferences,
   type QuietHoursConfig,
 } from './types.js';
-import { alertAllows, alertSwitch, type OnboardingStore } from './store.js';
+import { alertAllows, alertSwitch, askedAt, type OnboardingStore } from './store.js';
 import { quietHoursChosen, serverTimeZone } from './quiet-hours.js';
 
 /**
@@ -60,14 +60,14 @@ export class OnboardingAwarePushService extends PushService {
   private readonly switchedAt: Partial<Record<string, string[]>>;
 
   constructor(
-    store: Store,
+    private readonly saved: Store,
     private readonly runtimeConfig: RuntimeConfig,
     dataDir: string | null,
     access: AlertAccess,
     private readonly onboarding: Pick<OnboardingStore, 'committedPreferences'>
   ) {
-    super(store, runtimeConfig, dataDir, access);
-    const kept = store.getMeta(SWITCHED_KEY);
+    super(saved, runtimeConfig, dataDir, access);
+    const kept = saved.getMeta(SWITCHED_KEY);
     this.switchedAt = kept ? JSON.parse(kept) : {};
     // Nobody knows since when a kind is off that was turned off before this was kept.
     if (!kept) this.choicesChanged(new Date(0));
@@ -79,7 +79,7 @@ export class OnboardingAwarePushService extends PushService {
       const times = (this.switchedAt[name] ??= []);
       if (on === (times.length % 2 === 1)) times.push(now.toISOString());
     }
-    this.store.setMeta(SWITCHED_KEY, JSON.stringify(this.switchedAt));
+    this.saved.setMeta(SWITCHED_KEY, JSON.stringify(this.switchedAt));
   }
 
   /**

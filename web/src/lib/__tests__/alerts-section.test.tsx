@@ -174,6 +174,44 @@ describe('alerts in this browser', () => {
     expect(text()).toContain('2 other browsers get alerts too.');
   });
 
+  it('counts nobody else while the one browser that is signed up may be this one', async () => {
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    signedUp.add(HERE);
+    renewed = { ...renewed, renewing: true };
+    await mount();
+    expect(text()).toContain('Checking this browser');
+    expect(text()).not.toContain('other browser');
+    renewed = { ...renewed, renewing: false };
+    answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => receive(snapshot()));
+    expect(text()).toContain('Could not check whether alerts are on');
+    expect(text()).not.toContain('other browser');
+    browser.permission = 'denied';
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(text()).toContain('Your browser blocks notifications from');
+    expect(text()).not.toContain('other browser');
+  });
+
+  it('shows the switch where it was put, also when a live update makes it ask the server again', async () => {
+    await mount();
+    const real = answer.getMockImplementation()!;
+    onTestFinished(() => void answer.mockImplementation(real));
+    let askAgain!: () => void;
+    const askedAgain = new Promise<void>((resolve) => { askAgain = resolve; });
+    // The update arrives before the first answer, and the answer to the second question takes its time.
+    answer.mockImplementation(async (url, body) => {
+      if (url !== '/api/push/status') return real(url, body);
+      if (sent(url).length > 1) { askAgain(); return new Promise(() => {}); }
+      receive(snapshot());
+      await askedAgain;
+      return real(url, body);
+    });
+    await flip('browser-alerts', true);
+    await act(async () => askedAgain);
+    expect([isOn('browser-alerts'), control('dataAttr', 'browser-alerts')!.busy]).toEqual([true, false]);
+    expect(text()).toContain('On. An alert appears when a card needs you');
+  });
+
   it.each([
     ['made with another key', 'BPk-older', () => signedUp.add(EARLIER)],
     ['the server no longer has', KEY, () => {}],
@@ -348,6 +386,21 @@ describe('what alerts the person, and when', () => {
     await act(async () => (control('variant', 'tertiary', button.children)!.onClick as () => void)());
     expect(sent('/api/alerts')).toEqual([{ quietHours: { timezone: here } }]);
     expect(markup()).not.toContain('data-quiet-zone');
+  });
+
+  it.each([
+    // Both show the same time in winter, and Berlin is an hour ahead in summer.
+    ['Africa/Lagos', '2026-12-15T12:00:00Z', true],
+    // The same in summer, and Berlin is an hour behind in winter, also seen from the first day of summer time.
+    ['Africa/Johannesburg', '2026-03-30T12:00:00Z', true],
+    ['Europe/Paris', '2026-12-15T12:00:00Z', false],
+  ])('tells a browser in %s whose clock counts when the two only agree for now', async (zone, now, differs) => {
+    vi.stubEnv('TZ', zone);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now));
+    onTestFinished(() => clock.mockRestore());
+    settings.quietHours.timezone = 'Europe/Berlin';
+    await mount();
+    expect(text().includes('Berlin time')).toBe(differs);
   });
 
   it('shows two quick choices at once and saves them in their order', async () => {

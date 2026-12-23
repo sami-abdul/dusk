@@ -29,9 +29,11 @@ const STATE_TEXT: Record<BrowserAlertState, string> = {
   unknown: 'Could not check whether alerts are on in this browser.',
 };
 
-function zoneClock(zone: string, at: Date): string | null {
+/** What a clock in this zone shows now and in each quarter of the year ahead, because summer time moves some clocks. */
+function zoneClocks(zone: string, now: number): string | null {
   try {
-    return new Intl.DateTimeFormat('en-GB', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' }).format(at);
+    const clock = new Intl.DateTimeFormat('en-GB', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' });
+    return [0, 91, 182, 273].map((days) => clock.format(now + days * 86_400_000)).join();
   } catch {
     return null;
   }
@@ -209,7 +211,9 @@ export function AlertsSection({
     : null;
   const saved = getConfirmation('saved');
   const on = browser.state === 'on';
-  const others = Math.max(0, pushStatus.subscriptionCount - (on ? 1 : 0));
+  // In these states the server may still count this browser, so nobody can say how many others there are.
+  const uncounted = browser.stopped || ['checking', 'unknown', 'blocked'].includes(browser.state);
+  const others = uncounted ? 0 : Math.max(0, pushStatus.subscriptionCount - (on ? 1 : 0));
   const refused = browser.refusal && {
     tone: 'high' as const,
     text: `The last alert did not get through. ${refusalText(browser.refusal)}`,
@@ -247,7 +251,7 @@ export function AlertsSection({
           text={
             <span data-alert-state={browser.state}>
               {browser.stopped ? 'Alerts stopped coming to this browser. Turn them on again.' : STATE_TEXT[browser.state]}
-              {others > 0 && !browser.stopped && ` ${others === 1 ? 'One other browser gets' : `${others} other browsers get`} alerts${on ? ' too' : ''}.`}
+              {others > 0 && ` ${others === 1 ? 'One other browser gets' : `${others} other browsers get`} alerts${on ? ' too' : ''}.`}
             </span>
           }
           control={
@@ -339,8 +343,8 @@ function QuietHours({ settings, onSave, failure, onRetry }: {
   const here = browserTimeZone();
   /** Whoever sets these hours means the clock on their own wall, so its zone is saved with every change. */
   const save = (patch: NonNullable<AlertSettingsPatch['quietHours']>) => onSave(here ? { ...patch, timezone: here } : patch);
-  const now = new Date();
-  const elsewhere = timezone && here && zoneClock(timezone, now) !== zoneClock(here, now) ? timezone : null;
+  const now = Date.now();
+  const elsewhere = timezone && here && zoneClocks(timezone, now) !== zoneClocks(here, now) ? timezone : null;
   return (
     <Row
       title="Quiet hours"
@@ -369,7 +373,7 @@ function QuietHours({ settings, onSave, failure, onRetry }: {
             <TimeField label="Quiet hours start" value={start} dataAttr="start" onSave={(next) => save({ start: next })} />
           </span>
           <span className="flex items-center gap-2">
-            <span aria-hidden className="max-sm:w-8">to</span>
+            <span aria-hidden className="max-sm:w-8 max-sm:first-letter:uppercase">to</span>
             <TimeField label="Quiet hours end" value={end} dataAttr="end" onSave={(next) => save({ end: next })} />
           </span>
           {elsewhere && (
