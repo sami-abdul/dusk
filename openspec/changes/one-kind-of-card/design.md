@@ -13,13 +13,35 @@ They part at the store. Everything after it follows from that.
 
 ## How they become one
 
-1. **One store.** Each ask a link reports becomes a row in `cards`, with the thread key `@machine/thread`. All routes, lists, alerts and pages read that row.
-2. **Two readers, one builder.** The builder leaves the history reader's file and words the asks of both.
-3. **Each table keeps what it knows.** `environment_asks` still decides from T3's messages whether an ask is open. Those rules are reviewed and stay. The row in `cards` keeps what the person did. News goes one way, from the ask to the row: opened, reworded, closed. A row the person finished, hid or snoozed is never opened by it, unless the thread asks something new.
-4. **One reply path, two ways out.** The card routes ask one object for a thread's messages, its state, and to send. It picks the link or this computer's own functions by the thread key. The message ID sent to T3 comes from the card and the browser's request ID, so a second try is the same message to T3. T3 drops the copy.
-5. **This computer.** When the history reader works, its row is the only one, as today, since it also knows pull requests, lanes and several open asks in one thread. Without it, the link's row is the card, with the same buttons. What the person did on the link's row moves to the reader's row if the reader comes back.
+1. **One store.** Each ask a link reports becomes a row in `cards`. All routes, lists, alerts and pages read that row.
+2. **Two readers, one builder.** The builder is `server/src/collectors/closing-card.ts`. It words the asks of both.
+3. **Each table keeps what it knows.** `environment_asks` still decides from T3's messages whether an ask is open. Those rules are reviewed and stay. The row in `cards` keeps what the person did. News goes one way, from the ask to the row: opened, reworded, closed.
+4. **One reply path, two ways out.** The card routes ask one object for a thread's messages, its state, and to send. It picks the link or this computer's own functions by the thread. The message ID sent to T3 comes from the card and the browser's request ID, so a second try is the same message to T3, and T3 drops the copy.
 
 Rejected: a second table for what a person did to a linked ask. Every route, list, alert and rule would need a second version, which is the fault we have now. Rejected for now: the history reader's rule of several open asks per thread for linked threads. A linked thread shows the latest one, as today.
+
+## Same ask or new ask
+
+- A row found by the message it came from is the same ask. What the person did stays: done, snoozed, hidden, priority. It opens again only when the thread had closed it, never when the person had.
+- A row found by its words, with another message, is a question asked again. It stays one card. It opens as a new ask when the person had finished the earlier one, and stays as it is while it is open, snoozed or hidden.
+- Clocks of two machines are never compared to decide this.
+- A failed run is named by the run, so a later failure is a new card.
+- One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run failed.
+
+## This computer, with and without the history reader
+
+The reader can be absent, fail for an hour and come back. Both readers name a thread of this computer by its plain T3 ID, so both give one ask the same fingerprint and find the same row. The row keeps its ID, and with it typed text, Done, Snooze, Hide and priority.
+
+- While the reader works, it keeps the rows of this computer. It also knows pull requests, lanes and several open asks in one thread.
+- While it does not, the link keeps them.
+- An ask that alerted by one way does not alert again by the other.
+- An ask that the link closed by inference opens again, without an alert, when the reader still lists it.
+
+Threads of other machines are named `@machine/thread`, as today.
+
+## One machine, two routes, removed and paired again
+
+Rows are named by the machine and not by the route, so two routes give one card. Removing a machine takes its cards off the list, and Closed says that the machine was removed. Pairing it again opens the ones that are still asked and that the person had not finished.
 
 ## When a person updates
 
@@ -29,11 +51,15 @@ Rejected: a second table for what a person did to a linked ask. Every route, lis
 - Rows of this computer do not change. An open old page can still send through the old route, which shares the guard against a second send.
 - A row is filed once per ask. When Closed drops it after 30 days it does not come back.
 
+## When an answer leaves over a link
+
+The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
+
 ## What a link cannot do
 
 | | What the card says and offers |
 | --- | --- |
-| Machine asleep or off | that the machine cannot be reached and since when. Typed text stays. Done, Snooze and Hide work. Nothing is sent later on its own |
+| Machine asleep or off | that the machine cannot be reached and since when. Typed text stays. Done, Snooze and Hide work. An answer that could not leave stays under the card as not sent |
 | Link that may only read | that this link may read but not answer, and a button to Connections. The rest works |
 | T3 too old to be asked for the words | that the question is in T3, with a button that opens the thread there |
 | Model, lane and file choices | shown only where they work |
