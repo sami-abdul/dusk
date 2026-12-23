@@ -7,7 +7,7 @@ import { pairingSteps } from '@/lib/machines';
 
 export interface PairOptions {
   /** The machine the link must belong to. A link of another machine is refused. */
-  machine?: Pick<SetupMapMachine, 'environmentId' | 'label' | 'paired'>;
+  machine?: Pick<SetupMapMachine, 'environmentId' | 'label' | 'paired' | 'connection'>;
   /** One link per line, for several machines. */
   several?: boolean;
 }
@@ -19,6 +19,8 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
   onClose(added?: boolean): void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // A paired machine that needs a link has lost its access. Any other already has a route that works.
+  const another = machine?.paired && machine.connection.fix !== 'link';
   const [kind, setKind] = useState<'link' | 'code'>('link');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -72,14 +74,14 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
       <header className="mb-4 flex items-center justify-between gap-4">
         <h2 id="env-dialog-title" className="break-words text-lg font-semibold">
           {several ? 'Add several machines' : !machine ? 'Add a machine'
-            : machine.paired ? `Add another address for ${machine.label}` : `Pair ${machine.label}`}
+            : another ? `Add another address for ${machine.label}` : `Pair ${machine.label}`}
         </h2>
         <button className="env-icon" type="button" aria-label="Close" disabled={busy} onClick={() => onClose()}><X /></button>
       </header>
       <form onSubmit={submit} autoComplete="off">
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <p>{pairingSteps(several ? 'link' : kind, machine?.label)}</p>
-          {machine?.paired && <p>{BRAND.name} finds most addresses by itself. Add one here only when it is missing.</p>}
+          {another && <p>{BRAND.name} finds most addresses by itself. Add one here only when it is missing.</p>}
           {several ? <label>Pairing links, one per line<textarea name="links" rows={5} spellCheck={false} required autoFocus /></label>
             : kind === 'link' ? <label key="link">Pairing link
               <input name="link" type="password" required maxLength={8192} autoComplete="off" autoFocus /></label>

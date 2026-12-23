@@ -26,12 +26,16 @@ export const ROUTE_BOUNDS = {
   reserveMs: 60_000,
   /** How long the first route that answers waits for a better one still being asked. */
   betterMs: 400,
+  /** The least time between two checks of every route that a lost connection starts. */
+  recheckMs: 5_000,
 };
 
 export class RouteManager {
   private checking?: { force: boolean; done: Promise<void> };
   private pending = new Map<Route, AbortController>();
   private watching = false;
+  private recheckedAt = -Infinity;
+  private recheckLater?: NodeJS.Timeout;
 
   /**
    * `probe` checks a route with the machine's session. `look` only asks whether the machine answers
@@ -56,7 +60,22 @@ export class RouteManager {
     this.pending.delete(route);
     this.record(route, unauthorized ? 'unauthorized' : 'offline', null);
     this.select();
-    if (news && this.others(route).length) void this.refresh(true);
+    if (news && this.others(route).length) this.recheck();
+  }
+
+  /**
+   * Checks every route after a lost connection. A T3 that says it is well and refuses each socket
+   * would otherwise be asked without a pause, one route after the other.
+   */
+  private recheck() {
+    if (this.recheckLater) return;
+    const wait = this.recheckedAt + ROUTE_BOUNDS.recheckMs - performance.now();
+    if (wait > 0) {
+      this.recheckLater = setTimeout(() => { this.recheckLater = undefined; this.recheck(); }, wait).unref();
+      return;
+    }
+    this.recheckedAt = performance.now();
+    void this.refresh(true);
   }
 
   private others(route: Route) {
@@ -171,6 +190,8 @@ export class RouteManager {
   }
 
   stop() {
+    clearTimeout(this.recheckLater);
+    this.recheckLater = undefined;
     for (const controller of this.pending.values()) controller.abort();
     this.pending.clear();
   }

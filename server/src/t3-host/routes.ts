@@ -191,7 +191,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const connector = new Connector({
     config, closing: closing.signal, machine: (id) => hosts.get(id),
     link: (id) => links().find((link) => link.environmentId === id),
-    connectHere: () => pair({ mode: 'local' }),
+    connectHere: (dropped) => pair({ mode: 'local' }, undefined, dropped),
     store: (to, info, session) => join({ to, info, session, startedAt: performance.now(), operator: true }),
     changed: (id, linksToo) => {
       if (linksToo) {
@@ -352,7 +352,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     }
   }
 
-  async function pair(input: PairRequest, auto?: Automatic) {
+  /** `dropped` says that the operator disconnected the machine while this ran, so nothing is stored. */
+  async function pair(input: PairRequest, auto?: Automatic, dropped: () => boolean = () => false) {
     const abort = auto ? AbortSignal.any([signal(PAIRING_MS), auto.signal]) : signal(PAIRING_MS);
     const start = performance.now();
     // A new record of this device turns the local fallback on when the reader reads, so a pairing
@@ -402,8 +403,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (to && session) session.scopes = await verifySession(to, session, abort);
     await reading;
     abort.throwIfAborted();
-    // A disconnect the operator made while the check ran stands: the check adds nothing back.
-    if (auto && (sessions.removed(id) || placeholderRemoved())) throw new HostError('This device was disconnected.', 409);
+    // A disconnect the operator made while the check or the press ran stands: neither adds anything back.
+    if (dropped() || (auto && (sessions.removed(id) || placeholderRemoved()))) throw new HostError('This device was disconnected.', 409);
     const adapter = join({ to, info, session, startedAt: start, name: input.name, machineKind: input.kind, operator: !auto });
     // A press on this device that runs is this pairing. One on another machine is overtaken by its link.
     if (input.mode === 'direct') connector.forget(id);

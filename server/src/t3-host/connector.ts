@@ -28,6 +28,7 @@ const SAY = {
   expired: 'The link to it in T3 has ended. Link it again there, or pair it with a link.',
   local: 'Needs T3 open on this device.',
   code: 'T3 did not accept its own code. Try again.',
+  silent: 'It did not answer. Try again.',
   failed: 'It could not be connected. Try again.',
 } as const;
 
@@ -68,8 +69,8 @@ export interface ConnectorDeps {
   machine(id: string): T3HostAdapter | undefined;
   /** The machine as this device's T3 links to it. */
   link(id: string): Linked | undefined;
-  /** Connects this device, as setup has always done. */
-  connectHere(): Promise<unknown>;
+  /** Connects this device, as setup has always done. Stores nothing once `dropped` says so. */
+  connectHere(dropped: () => boolean): Promise<unknown>;
   /** Stores a machine that was reached at `to` and gave this app a session. */
   store(to: Target, info: Descriptor, session: AuthSession): T3HostAdapter;
   /** A press began or ended, or T3's links may have changed. */
@@ -186,12 +187,12 @@ export class Connector {
       // Its session works no more or may only read, so it is paired again. Else it does not answer at all.
       if (!here && paired.status !== 'online' && paired.status !== 'sign_in') throw new LinkRefused('unreachable');
     }
-    const machine = here ? await this.connectHere(id) : await this.connectLinked(id, attempt);
+    const machine = here ? await this.connectHere(id, attempt) : await this.connectLinked(id, attempt);
     if (machine) await this.online(machine);
   }
 
-  private async connectHere(id: string) {
-    await this.deps.connectHere();
+  private async connectHere(id: string, attempt: Attempt) {
+    await this.deps.connectHere(() => attempt.dropped === true);
     // T3 may have named itself on the way, so the ID is read again.
     return this.deps.machine(this.deps.config.t3EnvironmentId) ?? this.deps.machine(id);
   }
@@ -250,7 +251,7 @@ export class Connector {
 
   /** Why a press failed, in words the person can act on. */
   private explain(id: string, here: boolean, error: unknown): Failure {
-    if (error instanceof LinkRefused) return error.refusal === 'unreachable' ? this.asleep(this.kinds(id)) : REFUSED[error.refusal];
+    if (error instanceof LinkRefused) return error.refusal === 'unreachable' ? this.silent(id) : REFUSED[error.refusal];
     if (here) {
       const problem = this.hereProblem();
       if (problem) return problem;
@@ -260,7 +261,12 @@ export class Connector {
     if (error instanceof AuthError) return refused(SAY.code);
     if (error instanceof HostError && error.message === SAY.local) return NEEDS_HERE;
     if (error instanceof HostError) return refused(error.message, error.message === SAY.address ? 'link' : 'press');
-    return this.asleep(this.kinds(id));
+    return this.silent(id);
+  }
+
+  /** Nothing answered a press. A machine that can be read all the same does not sleep, so it is not said to. */
+  private silent(id: string): Failure {
+    return this.deps.machine(id)?.status === 'online' ? refused(SAY.silent) : this.asleep(this.kinds(id));
   }
 
   private kinds(id: string): ReadonlySet<RouteKind> {
@@ -295,7 +301,13 @@ export class Connector {
     const here = this.key(id) === '';
     const state = this.state(machine);
     if (state === 'off') return { state, route: null, reason: SAY.off, fix: null };
-    const attempt = this.attempt(id);
+    let attempt = this.attempt(id);
+    // It answers now, so a press that found it asleep says nothing about it any more.
+    if (attempt?.failure && (state === 'connected' ||
+        (state === 'read_only' && attempt.failure.state === 'asleep' && attempt.failure !== NEEDS_HERE))) {
+      this.attempts.delete(this.key(id));
+      attempt = undefined;
+    }
     if (state === 'connected') {
       return { state, route, reason: machine.status === 'compatibility' ? SAY.history : null, fix: null };
     }

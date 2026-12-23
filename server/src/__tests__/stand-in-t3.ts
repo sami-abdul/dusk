@@ -43,8 +43,8 @@ export interface Link {
   urls: string[];
   /** The stand-in that machine is, which T3 asks for a pairing code. Without one, nothing answers there. */
   peer?: Peer;
-  /** Why that machine gives no code although it answers: its T3 is too old, or says no. */
-  refuses?: 'version' | 'refused';
+  /** Why that machine gives no code although it answers: its T3 is too old, says no, or cannot be reached from this T3. */
+  refuses?: 'version' | 'refused' | 'unreachable';
   [field: string]: unknown;
 }
 

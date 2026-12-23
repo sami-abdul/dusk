@@ -31,7 +31,8 @@ const base = '/api/environments';
 /** How long the server may take to say how the machines stand, before it counts as not answering. */
 const ANSWER_MS = 15_000;
 const path = (id: string) => '/' + encodeURIComponent(id);
-const post = <T>(url: string, body: unknown = {}) => apiFetch<T>(base + url, { method: 'POST', body: JSON.stringify(body) });
+const post = <T>(url: string, body: unknown = {}, signal?: AbortSignal) =>
+  apiFetch<T>(base + url, { method: 'POST', body: JSON.stringify(body), signal });
 export const environmentsApi = {
   list: () => apiFetch<MachineList>(base),
   pair: (input: PairRequest) => post<{ environment: Machine }>('/pair', input),
@@ -39,7 +40,7 @@ export const environmentsApi = {
   setupMap: () => apiFetch<SetupMap>(base + '/setup-map', { signal: AbortSignal.timeout(ANSWER_MS) }),
   scanTailnet: () => post<SetupMap>('/scan-tailnet'),
   /** Starts connecting machines and answers at once. The map then says how each one stands. */
-  connect: (environmentIds: readonly string[]) => post<SetupMap>('/connect', { environmentIds }),
+  connect: (environmentIds: readonly string[]) => post<SetupMap>('/connect', { environmentIds }, AbortSignal.timeout(ANSWER_MS)),
   patch: (id: string, patch: Patch) => apiFetch<{ environment: Machine }>(base + path(id), {
     method: 'PATCH', body: JSON.stringify(patch),
   }),

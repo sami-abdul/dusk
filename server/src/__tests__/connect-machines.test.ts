@@ -508,6 +508,46 @@ describe('A machine that was paired before', () => {
     await dusk.until('studio', 'connected');
   });
 
+  it('leaves this device disconnected too, when the person disconnects it while a press on it runs', async () => {
+    const d = await desk();
+    stored(d.dbPath, d.laptop, ['orchestration:read'], { local: 'http://127.0.0.1:' + d.laptop.port });
+    const dusk = await d.open();
+    await dusk.until('laptop', 'read_only');
+    d.laptop.state.sessionDelayMs = 400;
+    await dusk.press('laptop');
+    await vi.waitFor(() => expect(d.laptop.state.codesTried).toHaveLength(1), PATIENT);
+    expect((await dusk.call('DELETE', '/laptop')).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(await dusk.environment('laptop')).toBeUndefined();
+  });
+
+  it('forgets that a press found it asleep once it answers again', async () => {
+    const d = await desk();
+    const studio = await standInT3('studio', cleanup);
+    await d.net.lead(TAILSCALE, studio);
+    stored(d.dbPath, studio, ['orchestration:read']);
+    d.net.shut(TAILSCALE);
+    const dusk = await d.open();
+    await dusk.until('studio', 'asleep');
+    await dusk.press('studio');
+    await dusk.until('studio', 'asleep');
+    d.net.open(TAILSCALE);
+    await dusk.call('POST', '/studio/probe');
+    await dusk.until('studio', 'read_only');
+    expect(await dusk.stands('studio')).toMatchObject({ reason: 'It can be read, but not answered.', fix: 'link' });
+  }, 15_000);
+
+  it('says that a press got no answer from a machine that can be read all the same, and does not call it asleep', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE], { refuses: 'unreachable' });
+    stored(d.dbPath, studio, ['orchestration:read']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'read_only');
+    await dusk.press('studio');
+    await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(
+      { state: 'read_only', route: 'tailscale', reason: 'It did not answer. Try again.', fix: 'press' }), PATIENT);
+  });
+
   it('leaves no session in T3 when Dusk closes while a press runs', async () => {
     const d = await desk();
     await d.link('studio', [TAILSCALE]);
@@ -679,6 +719,24 @@ describe('Watching the route in use', () => {
     const single = set(machine(['tailscale'], 'tailscale'), new Set());
     await single.manager.watch();
     expect(single.asked).toEqual([]);
+  });
+
+  it('does not spin between two routes that answer and whose connections both end at once', async () => {
+    vi.useFakeTimers();
+    const host = machine(['tailscale', 'lan'], 'tailscale');
+    let asked = 0;
+    const manager: RouteManager = new RouteManager(host, async () => { asked++; }, () => {
+      // As a T3 does that says it is well and refuses every socket.
+      const route = host.routes.find((r) => r.kind === host.activeRoute);
+      if (route) setTimeout(() => { if (host.activeRoute === route.kind) manager.drop(route); }, 10);
+    });
+    manager.drop(host.routes[0]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(asked).toBeLessThanOrEqual(4);
+    // They are checked again all the same, without the server's own pass.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(asked).toBeGreaterThan(2);
+    manager.stop();
   });
 
   it('gives a better route a moment to answer before the first one that did is used', async () => {

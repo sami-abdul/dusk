@@ -228,6 +228,11 @@ describe('Connections', () => {
       expect(onClose).not.toHaveBeenCalled();
       const more = await mount(() => AddEnvironmentModal({ machine: paired, pair, onClose }));
       expect(more.markup()).toContain('Add another address for Studio');
+      // One whose T3 ended the connection is paired again, which no other address would do.
+      const ended = { ...paired, connection: { state: 'refused', route: null, reason: 'Its T3 ended this connection.', fix: 'link' } } as const;
+      const again = await mount(() => AddEnvironmentModal({ machine: ended, pair, onClose }));
+      expect(again.markup()).toContain('Pair Studio');
+      expect(again.markup()).not.toContain('only when it is missing');
     });
 
     it('keeps the links that failed, with the first reason', async () => {
