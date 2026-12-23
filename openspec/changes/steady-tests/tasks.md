@@ -6,7 +6,7 @@
 
 ## 2. Make them steady, a file or two per pull request
 
-- [ ] 2.1 Answer history reads inside the test process in every server test that is not about the process
+- [x] 2.1 Answer history reads inside the test process in every server test that is not about the process
 - [ ] 2.2 Split the tests that hold many promises, and give each a name that says what a person gets
 - [ ] 2.3 Replace each sleep with the event it stood for, or with a clock the test moves
 - [ ] 2.4 Turn each stopwatch check into a count of work, and put its old fault back to see it fail
