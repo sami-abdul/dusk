@@ -1,0 +1,115 @@
+## ADDED Requirements
+
+### Requirement: The next card in the list opens
+When the open card leaves the list, the Inbox SHALL open the card that stood right below it in the order the person last saw, or the nearest one above when none is left below, and SHALL scroll the list until the open card's row is in view. A card that replaces the open one in the same thread SHALL open instead.
+
+#### Scenario: Done in the middle of the list
+- **WHEN** a person marks the third card of a list done
+- **THEN** the card that was the fourth opens, its row is marked and in view, and the rows above it stay where they are
+
+#### Scenario: Last card of the list
+- **WHEN** a person snoozes the last card of a list
+- **THEN** the card above it opens
+
+#### Scenario: An answer far down the list
+- **WHEN** a person has scrolled down, answers a card, and the card leaves once the answer has arrived
+- **THEN** the next card opens and its row is in view
+
+### Requirement: Every list keeps its place
+Each tab SHALL keep its open card and its scroll position for each workspace while the person looks at another, and a reload of the page SHALL bring back the tab, the workspace and the open card. Reopening a card SHALL show the Open tab with that card open.
+
+#### Scenario: To Closed and back
+- **WHEN** a person has scrolled down in Open with a card open, looks at Closed, and returns to Open
+- **THEN** the same card is open and the list stands where it stood, and Closed started at its top
+
+#### Scenario: Reload
+- **WHEN** a person reloads the page with the last card of Later open
+- **THEN** Later shows with that card open and its row in view
+
+#### Scenario: Reopen
+- **WHEN** a person presses Reopen on a closed card
+- **THEN** the Open tab shows with that card open
+
+### Requirement: Rows make room at once
+A row that leaves SHALL NOT keep its space while it fades, and headings SHALL move together with the rows. Choosing a row SHALL NOT change the height of any row. Another tab, workspace, thread or filter SHALL show its list without moving rows.
+
+#### Scenario: The last card under a heading leaves
+- **WHEN** the only card under Urgent is marked done
+- **THEN** the card and its heading fade, and the rows below take their place without a gap and without words over words
+
+#### Scenario: Another workspace
+- **WHEN** a person presses another workspace
+- **THEN** the list of that workspace is there at once, with no gap where cards of the other one stood
+
+### Requirement: A notice names the action, the card and the way back
+After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what happened and to which card or how many cards, and SHALL offer Undo. Undo SHALL put each card back exactly as it was, with its earlier tab, snooze time and closing note, and SHALL open the card. Undo SHALL stay possible with a key after the notice is gone. A card that changed in the meantime SHALL stay as it is, and the notice SHALL say so.
+
+#### Scenario: Undo after Snooze
+- **WHEN** a person snoozes a card and presses Undo in the notice
+- **THEN** the card is back in Open and open on the screen
+
+#### Scenario: Undo of Done on a snoozed card
+- **WHEN** a person marks a card in Later done and presses Undo
+- **THEN** the card is back in Later with the same return time
+
+#### Scenario: Batch
+- **WHEN** a person marks two selected cards done
+- **THEN** the notice says "2 cards marked done" and offers Undo
+
+### Requirement: Notices leave the work in view
+A notice SHALL NOT draw or bend the page as it arrives. On a computer it SHALL NOT cover the list, the open card's actions or the reply field.
+
+#### Scenario: Notice on a computer
+- **WHEN** a notice arrives while the list and a card are on the screen
+- **THEN** it stands in the sidebar above the sidebar's buttons, and every row, action and field of the Inbox can be pressed
+
+### Requirement: A failed action is told in plain words
+When Done, Snooze, Hide, Priority, Reopen or Undo fails, the notice SHALL say that the card was not changed, why in plain words, and SHALL offer to try again when trying again can help. It SHALL NOT show the browser's or the server's own error text for a lost connection.
+
+#### Scenario: No connection
+- **WHEN** a person marks a card done while the browser is offline
+- **THEN** the notice says that the card is still open and that there is no connection, and offers Try again
+
+### Requirement: Listed keys work everywhere in the Inbox
+Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone.
+
+#### Scenario: After an answer from the keyboard
+- **WHEN** a person sends an answer with Enter and the card leaves
+- **THEN** J, K, E, the digits and ? work without a click or Esc
+
+#### Scenario: The field goes while the person types
+- **WHEN** a card leaves while a person is typing in its reply field
+- **THEN** the letters that follow do nothing, and keys work again after a short pause
+
+#### Scenario: Select mode
+- **WHEN** a person presses J, Space and E in Select mode
+- **THEN** the next row takes the focus, is ticked, and the ticked cards are marked done
+
+### Requirement: The list filter says what is true
+A filter without a hit SHALL say so once, with the words that were typed, SHALL offer the other tabs that do have a hit, and SHALL NOT look as if everything were done. Esc SHALL clear the filter. The open card SHALL stay open while a person types in the filter.
+
+#### Scenario: Hit in another tab
+- **WHEN** a person types a word that only a snoozed card contains
+- **THEN** the list says that no open card matches, and a button shows the one in Later
+
+### Requirement: Search finds every card
+Search SHALL find open, snoozed and closed cards, SHALL say where each one is, and SHALL open it in its tab. Pressing Enter on any result SHALL visibly do something.
+
+#### Scenario: Snoozed card
+- **WHEN** a person searches for a word in a snoozed card and presses Enter on it
+- **THEN** the Later tab shows with that card open
+
+#### Scenario: Thread without a card
+- **WHEN** a person presses Enter on a thread that has no card
+- **THEN** Dusk opens the thread in T3, or shows it under Workstreams when it has no link
+
+### Requirement: A row says what sets its card apart
+A row SHALL show the thread and the machine as two things, a deadline only when the card has one, for a snoozed card when it returns, and for a closed card when and how it was closed. The open card SHALL say the same in full, and SHALL say when its thread has a newer question with a way to go to it.
+
+#### Scenario: Closed
+- **WHEN** a person opens a card in Closed that they marked done at 14:30
+- **THEN** its row shows the time since 14:30 and no deadline, and the card says that they marked it done and when
+
+#### Scenario: Newer question
+- **WHEN** the thread of the open card gets a newer question
+- **THEN** the open card says so, and a press opens the card of the newer question

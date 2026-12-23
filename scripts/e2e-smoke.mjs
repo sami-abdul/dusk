@@ -390,6 +390,35 @@ async function main() {
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
     });
 
+    await section('queue: the next card opens after Done, and a tab or a reload keeps the place', async () => {
+      const ids = await js(`[...document.querySelectorAll('[data-queue-row]')].map((n) => n.getAttribute('data-card-id'))`);
+      const heights = `[...document.querySelectorAll('[data-queue-row]')].map((n) => n.getBoundingClientRect().height)`;
+      const isOpen = (id) => `(() => {
+        const row = document.querySelector('[data-queue-row][aria-current="true"]');
+        const list = row?.closest('[role="tabpanel"]').getBoundingClientRect();
+        const box = row?.getBoundingClientRect();
+        return row?.getAttribute('data-card-id') === ${q(id)} && box.top >= list.top && box.bottom <= list.bottom &&
+          document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(id)};
+      })()`;
+      // A short window: only the first rows fit, so the row of the open card has to be brought into view.
+      await cdp.setViewport({ width: 1100, height: 420, scale: 1 });
+      await openCard(ids[0]);
+      const before = await js(heights);
+      await openCard(ids[2]);
+      equal(await js(heights), before, 'the open row is as high as the others');
+      await cdp.press('e');
+      await until(isOpen(ids[3]), 'the next card in the list opens after Done, with its row in view');
+      await cdp.clickText('Undo');
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+      await cdp.selectTab('Closed', '[data-inbox-queue]');
+      await waitText('Completed staging verification', 'done card');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+      await until(isOpen(ids[3]), 'Open comes back with the same card');
+      await browser.navigate(synthetic.baseUrl);
+      await until(isOpen(ids[3]), 'a reload comes back to the same card');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+    });
+
     await section('reload: missing attachments stay visible above four decisions and quota stays quiet', async () => {
       await cdp.setViewport({ width: 1376, height: 836, scale: 1 });
       const reminder = { askMessageId: ASK.urgent, attachments: [{ name: 'rehearsal.csv', status: 'ready' }] };
