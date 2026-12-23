@@ -14,6 +14,7 @@ After setup a reminder in the side bar leads to the same code. A person who foll
 - When no address of this Dusk reaches a phone, which is so on a new install, one line says what is needed and where the README explains it.
 - The phone in the picture shows an alert as it really looks.
 - The reminder in the side bar says "Dusk on your phone" and opens the same steps.
+- Settings names the button that turns alerts on as the steps do: "Turn on alerts", under "Alerts and voice".
 - The two kinds of alert are named as questions, approvals and sign-ins, and failed runs and broken connections.
 
 The code for a phone comes back when it opens something: see the change `phone-sign-in`. The server's routes for codes stay for it.

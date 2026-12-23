@@ -1,12 +1,12 @@
 import { BRAND } from '@dusk/shared';
-import { onDuskComputer } from '@/components/connectors/tool-words';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 
 /** How this Dusk gets on a phone, or what is missing for that. `address` comes from `phoneAddress`. */
 export function PhoneSteps({ address }: { address: string | null }) {
-  // On the phone itself the address is open already.
-  const onPhone = useTouchPrimary() && !onDuskComputer();
+  const touch = useTouchPrimary();
+  const phone = usePhoneLayout() && touch;
   if (!address) {
     return (
       <p className="onb-phone-how" data-onb-phone="unreachable">
@@ -15,21 +15,25 @@ export function PhoneSteps({ address }: { address: string | null }) {
       </p>
     );
   }
+  const secure = address.startsWith('https:');
   return (
-    <ol className="onb-phone-how" data-onb-phone="address">
-      {!onPhone && (
+    <>
+      <ol className="onb-phone-how" data-onb-phone="address">
+        {!(phone && window.location.origin === address) && (
+          <li>
+            Open this address in your phone&apos;s browser:
+            <span className="onb-phone-address">
+              <span>{address}</span>
+              <CopyAction label="Copy" getText={() => address} />
+            </span>
+          </li>
+        )}
         <li>
-          Open this address in your phone&apos;s browser:
-          <span className="onb-phone-address">
-            <span>{address}</span>
-            <CopyAction label="Copy" getText={() => address} />
-          </span>
+          Put it on the Home Screen. On an iPhone: Share, then Add to Home Screen. On Android: the menu, then Add to Home screen.
         </li>
-      )}
-      <li>
-        Put it on the Home Screen. On an iPhone: Share, then Add to Home Screen. On Android: the menu, then Add to Home screen.
-      </li>
-      {address.startsWith('https:') && <li>Open it from there and turn on alerts in Settings.</li>}
-    </ol>
+        {secure && <li>Open it from there and turn on alerts in Settings.</li>}
+      </ol>
+      {!secure && <p className="onb-phone-how">Alerts reach a phone only over an address that starts with https.</p>}
+    </>
   );
 }

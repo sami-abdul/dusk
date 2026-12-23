@@ -64,7 +64,7 @@ Before anything is saved, Dusk SHALL show the workspaces it found in T3, grouped
 - **THEN** the preview shows a sample and says so
 
 ### Requirement: Quiet Alerts and Phone Pairing
-The last screen SHALL turn on alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The screen SHALL offer a QR code and a short typed code that pair a phone. Each code SHALL work once, expire after ten minutes, and stop working when a newer code is issued.
+The last screen SHALL turn on alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The server SHALL make a QR code and a short typed code that pair a phone, and no screen SHALL show them until a phone has something that takes them. Each code SHALL work once, expire after ten minutes, and stop working when a newer code is issued.
 
 #### Scenario: Default alerts
 - **WHEN** the operator accepts the suggested alerts

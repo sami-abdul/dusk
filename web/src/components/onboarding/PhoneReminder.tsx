@@ -56,7 +56,7 @@ export function PhoneReminder({ address, onDismiss }: { address: string | null; 
           <Smartphone aria-hidden="true" />
           <span className="min-w-0">
             <span className="block truncate">{BRAND.name} on your phone</span>
-            <span className="onb-phone-sub">Blockers reach you there</span>
+            <span className="onb-phone-sub">How to open it there</span>
           </span>
         </button>
         <button type="button" className="onb-icon-btn" aria-label="Hide this reminder" data-onb-phone-dismiss onClick={onDismiss}>

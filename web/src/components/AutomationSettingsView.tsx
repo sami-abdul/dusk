@@ -479,7 +479,7 @@ export interface AutomationSettingsViewProps {
  * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
  *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
  * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
- * - Push & Local Voice notifications and faster-whisper status
+ * - Alerts, voice and faster-whisper status
  * - Priority & Noise Rules management
  */
 export function AutomationSettingsView({
@@ -1202,7 +1202,7 @@ export function AutomationSettingsView({
           >
             <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
               <Bell className="size-4 text-[var(--brand)]" aria-hidden />
-              Push &amp; Local Voice
+              Alerts and voice
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
               Alerts fire only on unresolved human asks, faulty connectors, and subscriptions needing
@@ -1239,7 +1239,7 @@ export function AutomationSettingsView({
                 ) : (
                   <BellRing className="size-3.5" aria-hidden />
                 )}
-                Enable Push ({snapshot.pushStatus.subscriptionCount})
+                Turn on alerts ({snapshot.pushStatus.subscriptionCount})
               </button>
               <button
                 type="button"

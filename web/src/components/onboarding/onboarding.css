@@ -972,6 +972,7 @@
 }
 .onb-phone-panel h2 { font-size: 13px; font-weight: 650; margin-bottom: 6px; }
 .onb-phone-how { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-secondary); }
+ol.onb-phone-how + .onb-phone-how { margin-top: 6px; }
 ol.onb-phone-how { list-style: decimal; padding-left: 17px; display: flex; flex-direction: column; gap: 5px; }
 .onb-phone-how li::marker { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
 /* One step alone needs no number. */

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
+import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { ToolList } from '../../connectors/ToolRow';
 import type { Tools, ToolsApi } from '../../connectors/useTools';
 import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
@@ -566,6 +567,7 @@ describe('screen 6: alerts, quiet hours and mobile', () => {
   it('promises no alerts over an address where a browser allows none', async () => {
     const { screen } = await mountAlerts({ phoneAddress: 'http://192.168.1.20:8470' });
     expect(screen.markup()).toContain('Add to Home Screen');
+    expect(screen.markup()).toContain('only over an address that starts with https');
     expect(screen.markup()).not.toContain('turn on alerts');
   });
 
@@ -828,7 +830,8 @@ describe('screen 2: T3 Connect sign-in', () => {
 describe('Dusk on a phone', () => {
   it.each([
     ['the address in the settings', 'https://studio.example.ts.net', 'http://127.0.0.1:8470', 'https://studio.example.ts.net'],
-    ['the address this page is open at first', 'https://old.example.ts.net', 'https://studio.example.ts.net', 'https://studio.example.ts.net'],
+    ['the one in the settings first, since only that one may change things', 'https://studio.example.ts.net', 'http://studio.example.ts.net:8470', 'https://studio.example.ts.net'],
+    ['the address this page is open at', 'http://127.0.0.1:8470', 'https://studio.example.ts.net', 'https://studio.example.ts.net'],
     ['nothing on a new install', 'http://127.0.0.1:8470', 'http://localhost:8470', null],
     ['nothing for a server that listens everywhere', 'http://0.0.0.0:8470', 'http://[::1]:8470', null],
     ['nothing without a word in the settings', undefined, 'http://127.0.0.1:8470', null],
@@ -837,12 +840,20 @@ describe('Dusk on a phone', () => {
     expect(phoneAddress(configured, page)).toBe(expected);
   });
 
-  it('starts with the Home Screen on the phone itself', async () => {
-    Object.assign(win, { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), location: { hostname: 'studio.example.ts.net' } });
+  it.each([
+    ['the phone itself', true, 'https://studio.example.ts.net', false],
+    ['a phone that opened another address', true, 'http://studio.example.ts.net:8470', true],
+    ['a tablet', false, 'https://studio.example.ts.net', true],
+  ])('on %s, asks to open the address: %s', async (_, phone, origin, asked) => {
+    const matches = (query: string) => query === '(pointer: coarse)' || (phone && query === PHONE_QUERY);
+    Object.assign(win, {
+      matchMedia: (query: string) => ({ matches: matches(query), addEventListener() {}, removeEventListener() {} }),
+      location: { origin },
+    });
     vi.stubGlobal('navigator', { maxTouchPoints: 5 });
     const steps = await mount(() => PhoneSteps({ address: 'https://studio.example.ts.net' }));
     expect(steps.markup()).toContain('Add to Home Screen');
-    expect(steps.markup()).not.toContain('https://studio.example.ts.net');
+    expect(steps.markup().includes('https://studio.example.ts.net')).toBe(asked);
   });
 
   it('opens the steps from the reminder, and hides the reminder on request', async () => {
