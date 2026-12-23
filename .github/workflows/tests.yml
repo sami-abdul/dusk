@@ -1,0 +1,102 @@
+# Type check, every test and the build, for each push to any branch.
+#
+# The answer is the commit status `dusk/tests` on the pushed commit, with the failing tests by name in
+# the run's `answer` file.
+#
+# FAILED_TESTS_FAIL_THE_RUN is the one setting. GitHub mails the owner whenever a run fails, and work in
+# progress fails often. So a run ends as successful even when a test fails, and only the status turns
+# red. Set this repository variable to `true` for a normal red run:
+#   gh variable set FAILED_TESTS_FAIL_THE_RUN --body true
+#
+# Nothing here starts for a fork's pull request, or while the repository is private.
+name: tests
+
+on:
+  push:
+    branches: ['**']
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  part:
+    name: ${{ matrix.name }}
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: server 1 of 2, id: server-1, parts: 'server:1/2' }
+          - { name: server 2 of 2, id: server-2, parts: 'server:2/2' }
+          - { name: 'types, build, web, shared', id: rest, parts: types build web packages/shared }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install pnpm
+        run: |
+          npm install --global --prefix "$HOME/.local" pnpm@10.34.7
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      # A limit of its own, shorter than the job's: what finished before it is still uploaded.
+      - name: Run
+        timeout-minutes: 7
+        env:
+          PARTS: ${{ matrix.parts }}
+        run: node scripts/ci/run-part.mjs results "$PARTS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: result-${{ github.run_attempt }}-${{ matrix.id }}
+          path: results
+          retention-days: 7
+
+  answer:
+    needs: part
+    if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      # What does not arrive counts as not finished, so the answer goes out either way.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: result-${{ github.run_attempt }}-*
+          path: results
+      - name: Publish the answer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STATUS_NAME: dusk/tests
+          NEEDS: types build packages/shared server web
+        run: node scripts/ci/publish.mjs results answer.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: answer
+          path: answer.json
+          retention-days: 7
+          overwrite: true
