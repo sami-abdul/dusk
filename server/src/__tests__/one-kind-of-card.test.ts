@@ -84,7 +84,7 @@ describe('A card of a paired machine', () => {
     const d = await dusk(t3);
     await have(d, 'Done', 'Snoozed', 'Hidden', 'Raised');
     const before = await d.board();
-    expect(d.alerts).toHaveLength(4);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(4));
     const until = tomorrow();
     expect((await press(d, before.Done, 'done')).status).toBe(200);
     expect((await press(d, before.Snoozed, 'snoozed', { snoozedUntil: until })).status).toBe(200);
@@ -186,7 +186,7 @@ describe('A card of a paired machine', () => {
     expect(cards.Finished).toMatchObject({ status: 'open', summary: expect.stringContaining('Choose the footer') });
     expect(cards.Later).toMatchObject({ id: before.Later.id, status: 'snoozed', snoozedUntil: until, askMessageId: 'later-again' });
     expect(d.store.listCards().filter((c) => c.threadTitle === 'Later')).toHaveLength(1);
-    expect(d.alerts).toHaveLength(3);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(3));
   });
 
   it('comes back with Undo as the question that is open now, when the hidden one was asked again word for word', async () => {
@@ -274,7 +274,7 @@ describe('A card of a paired machine', () => {
     expect(cards.map((c: InboxCard) => [c.threadId, c.status]).sort()).toEqual([['@laptop/asks', 'open'], ['@laptop/same', 'open'], ['same', 'open']]);
     expect(workstreams.map((w: { threadId: string }) => w.threadId).sort()).toEqual(['@laptop/asks', '@laptop/same', 'same']);
     expect(counts.needsYou).toBe(3);
-    expect(d.alerts).toHaveLength(3);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(3));
   });
 
   it('moves to the context its thread\'s name belongs to when the contexts change', async () => {
@@ -326,7 +326,7 @@ describe('One turn is one card', () => {
     await vi.waitFor(async () => expect((await d.board())['Nightly build'].askMessageId).toBe('build-report'), { timeout: 5000 });
     expect((await d.board())['Nightly build']).toMatchObject({ id: before.id, status: 'open', summary: expect.stringContaining('Free some space') });
     expect(stored(d)).toHaveLength(1);
-    expect(d.alerts).toEqual([before.id]);
+    await vi.waitFor(() => expect(d.alerts).toEqual([before.id]));
   });
 
   it('for a run that failed and ends with a question, also after a restart that lists no messages', async () => {
@@ -413,7 +413,7 @@ describe('One turn is one card', () => {
     await vi.waitFor(() => expect(d.store.listCards('open').map((c) => c.id)).not.toContain(first.id), { timeout: 5000 });
     expect(d.store.listCards('open')).toMatchObject([{ kind: 'failed_run', askMessageId: null }]);
     expect(d.store.getCardById(first.id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
-    expect(d.alerts).toHaveLength(2);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
   });
 });
 
