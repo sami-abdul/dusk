@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowUpRight, ChevronRight, GitPullRequest, UserRound } from 'lucide-react';
 import { ToneBadge, TONE_STYLES, type Tone } from '@/components/ToneBadge';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { ToolLogo } from '@/components/logos/Logo';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
 import { formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import { spring } from '@/lib/springs';
@@ -132,6 +133,7 @@ export function WorkstreamRow({ row, index, registerItem, expanded, onToggle, co
   useRegisterFluidHoverItem(registerItem, index, ref);
   const reduced = useReducedMotion();
   const id = useId();
+  const tracker = { plane: 'Plane', linear: 'Linear', github: 'GitHub' }[row.tracker];
   const { reviews, states } = summarize(row);
   const origin = [row.workspaceLabel !== row.contextLabel && row.workspaceLabel, row.parent].filter(Boolean).join(' · ');
   return (
@@ -151,7 +153,7 @@ export function WorkstreamRow({ row, index, registerItem, expanded, onToggle, co
                   <span data-workstream-title className="[overflow-wrap:anywhere]">{row.title}</span>
                 </button>
               </h2>
-              <ToneBadge tone="neutral">{{ plane: 'Plane', linear: 'Linear', github: 'GitHub' }[row.tracker]}</ToneBadge>
+              <ToneBadge tone="neutral" icon={<ToolLogo id={row.tracker} name={tracker} size={14} />}>{tracker}</ToneBadge>
               <ContextPicker row={row} contexts={contexts} onAssign={onAssign} />
             </div>
             {origin && <p className="text-caption text-ink-secondary [overflow-wrap:anywhere]">{origin}</p>}

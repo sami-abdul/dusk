@@ -2,24 +2,30 @@
 /*
  * Runs parts of the checks and writes what happened to a folder, one small file per part.
  *
- *   node scripts/ci/run-part.mjs <folder> <part> [<part> ...]
+ *   [MACHINE=<name>] node scripts/ci/run-part.mjs <folder> <part> [<part> ...]
  *
- * A part is `types`, `build`, a package with tests (`packages/shared`, `web`, `server`), or a share of
- * a package's test files, such as `server:1/2`. Ends with 1 when a part failed, after running them all.
+ * A part is `types`, `build`, a package with tests (`packages/shared`, `web`, `server`), a share of a
+ * package's test files, such as `server:1/2`, `ui`, the look at the built app in a real browser, or
+ * `install` and `start`, the commands of the README. Ends with 1 when a part failed, after running them
+ * all. Only a failed install ends it at once. MACHINE is the name in front of every result, for when
+ * several machines run the same parts.
  *
  * The log on GitHub is public. It gets test names, counts and short error messages. What the program
- * under test prints goes to a file on the machine and stays there.
+ * under test prints goes to a file on the machine and stays there, except a few lines of a failed `start`.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { faults, share, shortText, withSecondTry } from './answer.mjs';
+import { faults, share, shortText, uiFaults, withSecondTry } from './answer.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'checks-'));
+const { MACHINE } = process.env;
 
 const [folder, ...rest] = process.argv.slice(2);
 const parts = rest.join(' ').split(' ').filter(Boolean);
@@ -29,22 +35,101 @@ if (!folder || parts.length === 0) {
 }
 fs.mkdirSync(folder, { recursive: true });
 
+const commands = { types: () => command('typecheck'), build: () => command('build'), install, start, ui };
+let built = true;
 for (const part of parts) {
   const started = Date.now();
-  const result = { part, ...(part === 'types' ? command('typecheck') : part === 'build' ? command('build') : testPackage(part)) };
+  const result = { part: MACHINE ? `${MACHINE} ${part}` : part, ...await (commands[part]?.() ?? testPackage(part)) };
+  if (MACHINE) for (const list of ['failed', 'secondTry']) result[list] = result[list]?.map((fault) => ({ ...fault, name: `${MACHINE}: ${fault.name}` }));
   result.seconds = Math.round((Date.now() - started) / 1000);
-  fs.writeFileSync(path.join(folder, `${part.replace(/[^a-z0-9]+/gi, '-')}.json`), JSON.stringify(result));
+  fs.writeFileSync(path.join(folder, `${result.part.replace(/[^a-z0-9]+/gi, '-')}.json`), JSON.stringify(result));
   if (!result.ok) process.exitCode = 1;
   print(result);
+  if (part === 'install' && !result.ok) break;
+  if (part === 'build') built = result.ok;
 }
 fs.rmSync(scratch, { recursive: true, force: true });
+
+/** `pnpm install` as a person types it. On a machine for tests pnpm is stricter, unless CI is `false`. */
+function install() {
+  const { code, output } = quietly('pnpm', ['install'], root, { CI: 'false' });
+  // pnpm 11 warns about a setting for pnpm 12 before it says its version.
+  const versions = `Node ${process.version} and pnpm ${quietly('pnpm', ['--version'], root).output.trim().split('\n').at(-1)}`;
+  return code === 0 ? { ok: true, details: [versions] } : { ok: false, trouble: 'pnpm install failed', details: [versions, ...errorsIn(output)] };
+}
+
+/** `pnpm start` as a person types it, in a home folder without settings: the page opens, and Ctrl+C ends it. */
+async function start() {
+  const home = fs.mkdtempSync(path.join(scratch, 'home-'));
+  const file = path.join(scratch, 'start.log');
+  const out = fs.openSync(file, 'w');
+  const port = await freePort();
+  // In a process group of its own, as a terminal does it. Ctrl+C reaches all of them.
+  const env = { PATH: process.env.PATH, HOME: home, COMMAND_INBOX_PORT: String(port) };
+  const program = spawn('pnpm', ['start'], { cwd: root, detached: true, stdio: ['ignore', out, out], env });
+  fs.closeSync(out);
+  let ended = false;
+  program.on('error', () => (ended = true)).on('exit', () => (ended = true));
+  const failed = (trouble) => ({ ok: false, trouble, details: errorsIn(fs.readFileSync(file, 'utf8')) });
+  const open = (route) => fetch(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(5_000) }).then((answer) => answer.ok, () => false);
+  try {
+    for (const end = Date.now() + 60_000; !(await open('/api/health')); await pause(250)) {
+      if (ended) return failed('pnpm start ended by itself');
+      if (Date.now() > end) return failed('pnpm start did not answer within a minute');
+    }
+    if (!(await open('/'))) return failed('the page does not open');
+    if (!tell(program, 'SIGINT')) return failed('pnpm start ended by itself');
+    for (const end = Date.now() + 20_000; !ended || (await open('/api/health')); await pause(100)) {
+      if (Date.now() > end) return failed('Ctrl+C did not end it within 20 seconds');
+    }
+    return { ok: true };
+  } finally {
+    tell(program, 'SIGKILL');
+  }
+}
+
+/** Sends a signal to a program and all it started. Says whether anything of it still ran. */
+function tell(program, signal) {
+  try {
+    return process.kill(-program.pid, signal);
+  } catch {
+    return false;
+  }
+}
+
+function freePort() {
+  return new Promise((resolve) => {
+    const server = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
 
 /** One of the commands the README names, such as `pnpm build`. */
 function command(script) {
   const { code, output } = quietly('pnpm', ['run', script], root);
-  if (code === 0) return { ok: true };
-  const details = output.split('\n').filter((line) => /error|ERR_/i.test(line)).slice(0, 10).map((line) => shortText(inside(line)));
-  return { ok: false, trouble: `pnpm ${script} failed`, details };
+  return code === 0 ? { ok: true } : { ok: false, trouble: `pnpm ${script} failed`, details: errorsIn(output) };
+}
+
+/** `pnpm test:ui`. It gets a second try, as a test file does, and leaves a picture of where it failed. */
+function ui() {
+  if (!built) return { ok: false, trouble: 'not tried, because the build failed' };
+  const file = 'scripts/e2e-smoke.mjs';
+  let tries = 0;
+  const { faults: failed, secondTry } = withSecondTry([file], () => {
+    const picture = path.resolve(folder, `screen-where-try-${++tries}-failed.png`);
+    const { code, output } = quietly('pnpm', ['run', 'test:ui'], root, { E2E_FAILED_PICTURE: picture });
+    return { faults: code === 0 ? [] : uiFaults(inside(output), file) };
+  });
+  return { ok: failed.length === 0, failed, secondTry };
+}
+
+/** The lines that name an error, and the last ones, because Dusk says a known fault in a plain sentence. */
+function errorsIn(output) {
+  const lines = output.split('\n').filter((line) => line.trim());
+  const errors = lines.filter((line) => /error|ERR_/i.test(line)).slice(0, 10);
+  return [...new Set([...errors, ...lines.slice(-5)])].map((line) => shortText(inside(line)));
 }
 
 function testPackage(part) {
