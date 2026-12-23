@@ -57,8 +57,8 @@ async function open(service = LINEAR, first: Partial<SignInStatus> = {}, patch: 
     }),
     status: vi.fn(async (_id: string, _attempt: string) => now.status),
     paste: vi.fn(async (_id: string, _attempt: string, _address: string) => now.status),
-    ...patch,
   };
+  Object.assign(api, patch);
   const onSignedIn = vi.fn();
   const screen = await mount(() => BrowserSignIn({ service, onSignedIn, api }));
   await settle();
