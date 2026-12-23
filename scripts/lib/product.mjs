@@ -1,0 +1,41 @@
+/**
+ * What the scripts need to know before anything is installed or built, so only Node's own modules
+ * are used here.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** The folder this file's copy of the product sits in. */
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
+
+/** The product name, read from the source of the brand file because the built one may not exist yet. */
+export const APP = /^\s*name: '([^']+)'/m.exec(read('packages/shared/src/brand.ts'))[1];
+
+const MIN_NODE = Number(/\d+/.exec(JSON.parse(read('package.json')).engines.node)[0]);
+
+/** The line for a Node.js that is too old, or null. */
+export function nodeProblem(command, version = process.versions.node) {
+  if (parseInt(version, 10) >= MIN_NODE) return null;
+  return `${APP} needs Node.js ${MIN_NODE} or newer, and this is Node.js ${version}. ` +
+    `Install Node.js ${MIN_NODE} or newer, then run ${command} again.`;
+}
+
+/** The line for a system it does not run on, or null. */
+export function systemProblem(platform = process.platform) {
+  return platform === 'win32' ? `${APP} runs on macOS and Linux. On Windows, run it inside WSL.` : null;
+}
+
+/** The line for packages that are not there, or null. */
+export function packagesProblem() {
+  const installed = ['packages/shared', 'server', 'web'].every((part) => fs.existsSync(path.join(ROOT, part, 'node_modules')));
+  return installed ? null : `The packages ${APP} needs are not installed. Run pnpm install, then pnpm build.`;
+}
+
+/** Ends the command with one line instead of a stack trace. */
+export function stop(line) {
+  console.error(line);
+  process.exit(1);
+}
