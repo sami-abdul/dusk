@@ -8,7 +8,7 @@ Setup asks when Dusk may alert a person and saves the answer. Afterwards nothing
 - Quiet hours keep their minutes. Settings shows the times that were saved, and names their time zone when the browser is in another one.
 - When this browser cannot show alerts, the page says why and what to do: alerts are blocked, the address is not secure, or an iPhone needs Dusk on its Home Screen first.
 - The alerts carry a contact address on a real domain, which Apple accepts.
-- A browser gets alerts for what comes after it was turned on. Today it gets one for every card that waits, 24 at once in a full inbox. The same holds for a kind of alert that is turned on again.
+- A browser gets alerts for what comes after it was turned on. Today it gets one for every card that waits, 22 at once from an inbox with 34 cards. The same holds for a kind of alert that is turned on again.
 - "Send a test" sends to this browser only. When it does not get through, the page says who refused it and why.
 - A browser that was signed up with an earlier Dusk on the same address can be turned on again.
 - A pressed alert opens its card at the address the browser itself uses, not at the one the server was set up with.
