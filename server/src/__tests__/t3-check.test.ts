@@ -143,7 +143,7 @@ describe('a run at GitHub', () => {
   });
 
   /** What each job left: one point, "It connects", which holds unless `states` says otherwise for that job. */
-  const run = (states: Record<string, string> = {}) => new Map(JOBS.map(({ name }: { name: string }) => (
+  const run = (states: Record<string, string> = {}) => new Map<string, { finished: boolean; points: object[] }>(JOBS.map(({ name }: { name: string }) => (
     [name, { finished: true, points: [{ title: 'It connects', state: states[name] ?? 'ok' }] }])));
   const [here, there] = setups.map((setup: string) => JOBS.filter((job: { setup: string }) => job.setup === setup).map(({ name }: { name: string }) => name));
 
