@@ -985,6 +985,59 @@ describe('onboarding scan preview', () => {
     expect(off.notes).toContain('Build server is turned off in Connections. Turn it on to include its threads.');
   });
 
+  it('never keeps a scan that found a machine in another state than when it started', async () => {
+    const machine = (state: MachineThreadList['state']): MachineThreadList => ({
+      environmentId: 'env-lab', label: 'Home lab', state, threads: [{ id: 'a', title: 'Fix login' }],
+    });
+    let lists = [machine('read')];
+    let drops = true;
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      // The machine drops out just before the first scan reads its list.
+      machinesSettled: async () => { if (drops) lists = [machine('offline')]; drops = false; },
+      cacheTtlMs: 60_000,
+    });
+    expect((await scanner.preview()).machines).toMatchObject([{ state: 'offline' }]);
+    // Back in the state it had when that scan started: an ordinary read says so.
+    lists = [machine('read')];
+    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ state: 'read' }] });
+    expect((await scanner.preview()).source).toBe('cached');
+  });
+
+  it.each([['with', true], ['without', false]] as const)('says that a signed out machine must be paired again, %s the history reader', async (_label, reads) => {
+    const machine = (label: string, state: MachineThreadList['state'], threads = 0): MachineThreadList => ({
+      environmentId: 'env-' + label, label, state, threads: Array.from({ length: threads }, (_, n) => ({ id: label + n, title: 'Thread ' + n })),
+    });
+    let lists = [machine('Home lab', 'signed_out')];
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: null }),
+      readerReads: async () => reads,
+      machineThreads: () => lists,
+    });
+    const pairAgain = 'Home lab must be paired again in Connections to include its threads.';
+    // Nothing more comes by itself, so the import step is not told to wait for it.
+    const alone = await scanner.preview();
+    expect(alone).toMatchObject({ source: 'live', t3Connected: reads, totals: { userThreads: 0 } });
+    expect(alone.connecting).toBeUndefined();
+    expect(alone.notes).toEqual([pairAgain]);
+    lists = [machine('Home lab', 'signed_out'), machine('Build server', 'sending')];
+    const beside = await scanner.preview();
+    expect(beside.notes).toContain(pairAgain);
+    expect(beside.notes.join(' ')).not.toMatch(/Home lab(, Build server)? (has|have) not sent/);
+    // It sent its list before: its threads count, and the note on them would be wrong.
+    lists = [machine('Home lab', 'signed_out', 2)];
+    const before = await scanner.preview();
+    expect(before.totals.userThreads).toBe(2);
+    expect(before.notes).not.toContain(pairAgain);
+  });
+
   it('refuses any statement that could write', () => {
     for (const sql of [
       'UPDATE orchestration_v2_projection_threads SET title = 1',

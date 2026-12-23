@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Scan Names Every Machine
-The scan's answer SHALL list this device when its T3 was read and every machine in Connections, each with its name, the number of its threads in the scan and its state: read, still sending, offline, signed out or turned off. The numbers SHALL add up to the scan's total. The sample SHALL list no machine. A scan taken while a machine was still sending SHALL NOT be reused, and a kept scan SHALL NOT be reused after a machine changed its state.
+The scan's answer SHALL list this device when its T3 was read and every machine in Connections, each with its name, the number of its threads in the scan and its state: read, still sending, offline, signed out or turned off. The numbers SHALL add up to the scan's total. The sample SHALL list no machine. A scan taken while a machine was still sending SHALL NOT be reused, and a kept scan SHALL NOT be reused after a machine changed its state. The answer SHALL NOT say of a machine that is signed out or turned off that its threads are on the way.
 
 #### Scenario: Two machines
 - **WHEN** this device has 12 threads and a second machine sent 5
@@ -17,7 +17,11 @@ The scan's answer SHALL list this device when its T3 was read and every machine 
 
 #### Scenario: Pairing no longer accepted
 - **WHEN** the person ended the pairing in that machine's T3
-- **THEN** it is listed as signed out, not as offline
+- **THEN** it is listed as signed out, not as offline, and when it brought no threads the answer says that it must be paired again
+
+#### Scenario: State that changes during a scan
+- **WHEN** a machine goes offline while a scan runs and is back right after it
+- **THEN** the next read scans again and lists it as read
 
 #### Scenario: Machine turned off
 - **WHEN** a machine is turned off in Connections
