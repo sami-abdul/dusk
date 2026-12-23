@@ -33,7 +33,8 @@ The first `up` on a host builds the image and needs the internet. After that a s
 minute and about 1 GB of memory. Every rig has its own name, networks, ports and data, so three can
 run at once. They start one after another, and a fourth `up` waits until one of them is down.
 
-A rig that nobody used for 20 minutes goes down by itself. Its data stays, and `up` starts it again.
+A rig that nobody used for 20 minutes goes down by itself. Its data stays, and `up` starts it
+again. Give `up` the same options as before: it does not remember them.
 
 ## What you get
 

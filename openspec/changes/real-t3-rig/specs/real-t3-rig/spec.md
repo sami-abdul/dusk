@@ -52,6 +52,10 @@ Rigs SHALL start one after another, and no more SHALL run on one host at once th
 - **WHEN** no command uses a rig, and nothing is sent to it from the host, for 20 minutes
 - **THEN** all its containers end, and the next start brings the same threads, pairing and setup back
 
+#### Scenario: Used while it ends
+- **WHEN** a request or a command comes after the first container of a forgotten rig has ended
+- **THEN** the others end too, and a command says that the rig is down and how to start it again
+
 ### Requirement: Real T3 Test Suite
 `pnpm test:real-t3` SHALL run Dusk's main flows against the rig on each T3 version it is given, and SHALL say in one line that it was skipped when no T3 program is given.
 

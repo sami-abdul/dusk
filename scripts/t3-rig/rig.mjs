@@ -103,8 +103,8 @@ const route = (name) => {
 };
 const said = (text) => (opt.needs ? `${text}\n\n${closing('NEEDS YOU', opt.needs, opt.default ?? 'none')}` : text);
 
-const isDown = async (rig) => !(await Rig.active()).includes(rig.name);
-const DOWN = 'is down. "up" starts it again with its data.';
+const isDown = async (rig) => rig.over || !(await Rig.active()).includes(rig.name);
+const DOWN = 'is down. "up" with the same options as before starts it again with its data.';
 
 async function status(rig) {
   const { t3, cut, dusk, insecureLan, reader } = rig.info;
@@ -229,9 +229,9 @@ const commands = {
   dusk: async (rig, source) => {
     if (!source) throw new RigError('Name a built folder or a commit.');
     // First, so a wrong name or a failed build leaves the one that runs alone.
-    await duskBuild(source, out);
+    const build = await duskBuild(source, out);
     await rig.stopDusk();
-    await rig.installDusk(source, out);
+    await rig.installDusk(build);
     await rig.startDusk();
     out(rig.duskUrl);
   },
@@ -258,6 +258,8 @@ try {
       rig = new Rig(opt.rig ?? process.env.T3_RIG);
       if (opens) {
         void rig.info;
+        // Some commands only write a file, and would say nothing about a rig that is not there to read it.
+        if (command !== 'status' && await isDown(rig)) throw new RigError(`Rig ${rig.name} ${DOWN}`);
         rig.use();
       }
     }

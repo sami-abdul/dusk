@@ -251,14 +251,22 @@ export class Rig {
 
   /* ---------- Start ---------- */
 
+  /** Whether nobody used the rig for so long that its containers end, within seconds of each other. */
+  get over() {
+    const { idle } = this.info;
+    return idle > 0 && Date.now() - (fs.statSync(path.join(this.dir, 'used'), { throwIfNoEntry: false })?.mtimeMs ?? 0) > idle * 60_000;
+  }
+
   /**
-   * Notes that somebody uses the rig, now and for as long as this program has it open. Its containers
-   * end when nobody did for a while.
+   * Notes that somebody uses the rig, now and for as long as this program has it open. Once its time
+   * is over a use comes too late, or it would keep the containers that have not ended yet. Only a
+   * start, `fresh`, begins the time again.
    */
-  use() {
+  use({ fresh = false } = {}) {
     const file = path.join(this.dir, 'used');
-    const note = () => {
+    const note = (anew) => {
       try {
+        if (!anew && this.over) return;
         // In place: the containers hold this very file.
         fs.closeSync(fs.openSync(file, 'a'));
         fs.utimesSync(file, new Date(), new Date());
@@ -266,9 +274,9 @@ export class Rig {
         // Somebody deleted the rig meanwhile.
       }
     };
-    note();
+    note(fresh);
     // Well below the shortest limit, so the rig does not end during a long step of a command.
-    this.using ??= setInterval(note, 15_000).unref();
+    this.using ??= setInterval(() => note(false), 15_000).unref();
   }
 
   /**
@@ -304,10 +312,11 @@ export class Rig {
     const version = await docker(['version', '--format', '{{.Server.Version}}']);
     if (Number.parseInt(version, 10) < 28) throw new RigError(`The rig needs Docker 28 or newer to keep its machines away from this host. This is ${version}.`);
     const wanted = Object.fromEntries(names.map((machine) => [machine, keep(program(t3[machine]))]));
-    // Before anything changes, so a wrong name or a failed build leaves the rig as it is.
-    if (dusk) await duskBuild(dusk, say);
+    // Before anything changes, so a wrong name or a failed build leaves the rig as it is. And before
+    // the wait for room, as HEAD can name another commit after it.
+    const build = dusk ? await duskBuild(dusk, say) : null;
     const image = await ensureImage(say);
-    await this.#inTurn(say, () => this.#raise({ names, wanted, image, dusk, reader, insecureLan, idle, say }));
+    await this.#inTurn(say, () => this.#raise({ names, wanted, image, dusk: build, reader, insecureLan, idle, say }));
   }
 
   /** Picks the number that this rig's ports and networks come from. */
@@ -331,7 +340,7 @@ export class Rig {
       image, machines: names, t3: wanted, reader: reader ? historyReader() : null, insecureLan, idle,
       cut: Object.fromEntries(names.map((machine) => [machine, []])),
     });
-    this.use();
+    this.use({ fresh: true });
     forgetPrograms();
 
     say(`Rig ${this.name}: ${names.map((machine) => `T3 ${wanted[machine].version} on ${label(machine)}`).join(', ')}`);
@@ -487,6 +496,7 @@ export class Rig {
   /* ---------- Programs on a machine ---------- */
 
   exec(machine, args, options) {
+    this.use();
     return docker(['exec', '-w', HOME, this.container(machine), ...args], options);
   }
 
@@ -597,8 +607,9 @@ export class Rig {
 
   /* ---------- Dusk ---------- */
 
+  /** `source` is a folder or a commit, or what `duskBuild` returned for one. */
   async installDusk(source, say = () => undefined) {
-    const { folder, label } = await duskBuild(source, say);
+    const { folder, label } = typeof source === 'string' ? await duskBuild(source, say) : source;
     const target = path.join(this.home('laptop'), 'dusk');
     fs.mkdirSync(target, { recursive: true });
     for (const name of fs.readdirSync(target)) if (name !== 'data') fs.rmSync(path.join(target, name), { recursive: true, force: true });
