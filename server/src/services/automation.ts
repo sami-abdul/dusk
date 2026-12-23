@@ -823,7 +823,7 @@ async function reconcileComms({ store, config, settings, signal, permit, comms }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
 async function summarizeComms({ store, config, settings, planName, signal, permit, comms }: TaskContext): Promise<TaskResult> {
-  if (!comms || !configured(settings)) return { summary: 'No new summary.' };
+  if (!comms || !configured(settings)) return { summary: 'Pick a plan to get summaries.' };
   return summarizeWhoWaits(store, comms, {
     name: planName, permit, signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
