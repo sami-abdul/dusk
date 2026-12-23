@@ -4080,13 +4080,15 @@ export interface DispatchedReplyRecord {
   resolveOnEcho?: boolean;
   messageHash: string;
   messageId: string | null;
+  /** The ID this app gives the reply. It is `messageId` when the reply went over the connection. */
+  replyId?: string | null;
   createdAtMs: number;
 }
 
 export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
 
-const DISPATCH_MATCH_BACKWARD_MS = 15_000;
-const DISPATCH_MATCH_FORWARD_MS = 10 * 60_000;
+/** How long after a send the `t3` command's message is still looked for by its words. */
+export const DISPATCH_MATCH_MS = 10 * 60_000;
 const THREAD_MSG_WINDOW_SIZE = 60;
 const THREAD_DEEP_MSG_CEILING = 500;
 const T3_SQL_FLAT_BATCH_MAX_ROWS = 1000;
@@ -4291,7 +4293,10 @@ async function runWithConcurrency<T, R>(
 }
 type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
 
-/** One receipt per echo. A receipt with a T3 ID can never claim a different turn by text. */
+/**
+ * One receipt per message. T3 knows a reply by its ID. Only the `t3` command leaves one without, and it
+ * writes as an agent, so what a person typed in T3 is never taken for a reply of ours that says the same.
+ */
 export function matchDispatchedReplies(
   messages: DispatchTurn[],
   dispatched: DispatchedReplyRecord[] | undefined,
@@ -4312,16 +4317,12 @@ export function matchDispatchedReplies(
       byId.delete(m.message_id);
       continue;
     }
-    if (!remaining.length || (m.created_by !== 'user' && m.created_by !== 'agent')) continue;
+    if (!remaining.length || m.created_by !== 'agent') continue;
     const at = Date.parse(m.created_at);
     if (!Number.isFinite(at) || !m.text?.trim()) continue;
     const hash = hashReplyText(m.text);
-    const candidates = remaining.filter((r) => {
-      // New CLI echoes are local and must follow reservation. Retain clock skew tolerance
-      // for older native user rows, but never relabel a preceding agent turn.
-      const skew = m.created_by === 'agent' || r.clientRequestId ? 0 : DISPATCH_MATCH_BACKWARD_MS;
-      return r.messageHash === hash && at >= r.createdAtMs - skew && at <= r.createdAtMs + DISPATCH_MATCH_FORWARD_MS;
-    });
+    const candidates = remaining.filter((r) =>
+      r.messageHash === hash && at >= r.createdAtMs && at <= r.createdAtMs + DISPATCH_MATCH_MS);
     // Two outstanding identical sends cannot safely verify each other, even on the same card.
     if (candidates.length !== 1) continue;
     matched.set(i, candidates[0]);

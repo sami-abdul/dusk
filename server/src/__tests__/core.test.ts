@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { extractStartedThreadId, isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
 import {
   classifyCommsAttention,
@@ -940,6 +940,10 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
   });
 
   it('filters no-op asks safely, enforces outbound_draft gates, matches dispatched replies by time window, and preserves sibling asks', () => {
+    // The replies below are from 16 December, and the store looks 14 days back from today.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-18T12:00:00.000Z') });
+    onTestFinished(() => { vi.useRealTimers(); });
+
     // 1. No-op Needs operator lines require a clause boundary; real asks starting with None/Nothing/No action stay intact
     expect(isNoOpAsk('None; the growth thread stays fully autonomous.')).toBe(true);
     expect(isNoOpAsk('None right now; wait roughly 10 minutes for transcript.')).toBe(true);
@@ -1009,7 +1013,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     const matched = findDispatchedMessageIndices(
       [
         // Index 0: delayed 5-minute inbox echo of "Proceed." -> matched & consumed
-        { message_id: 'm1', role: 'user', created_by: 'user', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
+        { message_id: 'm1', role: 'user', created_by: 'agent', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
         // Index 1: operator types "Proceed." directly in T3 2 minutes later -> NOT matched (already consumed!)
         { message_id: 'm2', role: 'user', created_by: 'user', created_at: '2026-12-16T10:07:00.000Z', text: 'Proceed.' },
         // Index 2: exact message_id match even hours later -> matched unconditionally
@@ -3051,6 +3055,32 @@ describe('Human-waiting Comms attention filter', () => {
     ]) {
       expect(isClosingAcknowledgment(text), text).toBe(false);
     }
+  });
+
+  it('reads thanks and goodbyes in other languages as closing, only when the other side wrote them', () => {
+    for (const text of ['Danke dir!', 'Vielen Dank, schönes Wochenende', '¡Perfecto, muchas gracias!', 'Merci beaucoup 🙏', 'Obrigada!',
+      'شكراً جزيلاً', 'धन्यवाद!', 'ありがとうございます！', 'Спасибо большое', 'Danke scho\u0308n', 'İyi günler', 'Danke, bis morgen!', 'Bis bald!']) {
+      expect(isClosingAcknowledgment(text, [], true), text).toBe(true);
+      expect(isClosingAcknowledgment(text), text).toBe(false);
+    }
+    // Each of these can answer a question, or holds more than thanks.
+    for (const text of ['Vale', 'Passt', 'Perfecto', 'Alles klar', 'Ja, danke', 'Gracias. El logo no funciona', 'Danke, und wann kommt das Logo',
+      'Bis morgen', 'Hasta mañana', 'Bis morgen, danke']) {
+      expect(isClosingAcknowledgment(text, [], true), text).toBe(false);
+    }
+  });
+
+  it('takes a short answer in another language for the answer it is', () => {
+    const last = (...lines: string[]) => {
+      const parsed = extractLastMessages(whatsappLog('Contact A', lines.map((line, index) => `[2026-12-18 14:1${index}:00 +05:00] [id A${index}] ${line}`)), 'WhatsApp', ['Operator'])!;
+      return classifyCommsAttention({ channel: 'WhatsApp', parsed, operatorNames: ['Operator'] }).waitReason;
+    };
+    expect(last('Contact A: ¿Te mando el logo el lunes?', 'Operator: Vale, gracias')).toBe('operator_replied');
+    expect(last('Contact A: Soll ich das Logo am Montag schicken?', 'Operator: Ja, danke')).toBe('operator_replied');
+    expect(last('Contact A: ¿Te mando el logo?', 'Operator: Vale, gracias', 'Contact A: ¡Gracias a ti!')).toBeNull();
+    expect(last('Operator: El logo está listo.', 'Contact A: ¡Muchas gracias!')).toBe('acknowledged');
+    // The other side's thanks answer nothing they asked before.
+    expect(last('Contact A: ¿Me mandas el logo?', 'Contact A: ¡Gracias!')).toBeNull();
   });
 
   it('classifies who is waiting: person, operator, machine, acknowledgment, or call', () => {
