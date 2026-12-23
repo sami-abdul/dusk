@@ -22,7 +22,8 @@ describe('a failed look at the app in a browser', () => {
   });
 
   it('is a failure too when it never came to a flow', () => {
-    expect(uiFaults('file:///x.mjs:3\nError: Cannot find the shared package\n', 'ui.mjs')).toMatchObject([{ message: 'Error: Cannot find the shared package' }]);
+    const unloaded = 'file:///x.mjs:3\n  throw new Error(said);\n  ^\n\nTypeError: it cannot be loaded\n    at x.mjs:3\n';
+    expect(uiFaults(unloaded, 'ui.mjs')).toMatchObject([{ message: 'TypeError: it cannot be loaded' }]);
     expect(uiFaults('', 'ui.mjs')).toMatchObject([{ file: 'ui.mjs', message: 'no message' }]);
   });
 });

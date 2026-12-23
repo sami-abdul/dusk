@@ -38,7 +38,6 @@ fs.mkdirSync(folder, { recursive: true });
 const commands = { types: () => command('typecheck'), build: () => command('build'), install, start, ui };
 let built = true;
 for (const part of parts) {
-  if (part === 'ui' && !built) continue; // There is nothing to look at, and its faults would hide the reason.
   const started = Date.now();
   const result = { part: MACHINE ? `${MACHINE} ${part}` : part, ...await (commands[part]?.() ?? testPackage(part)) };
   if (MACHINE) for (const list of ['failed', 'secondTry']) result[list] = result[list]?.map((fault) => ({ ...fault, name: `${MACHINE}: ${fault.name}` }));
@@ -115,6 +114,7 @@ function command(script) {
 
 /** `pnpm test:ui`. It gets a second try, as a test file does, and leaves a picture of where it failed. */
 function ui() {
+  if (!built) return { ok: false, trouble: 'not tried, because the build failed' };
   const file = 'scripts/e2e-smoke.mjs';
   let tries = 0;
   const { faults: failed, secondTry } = withSecondTry([file], () => {
@@ -125,11 +125,11 @@ function ui() {
   return { ok: failed.length === 0, failed, secondTry };
 }
 
-/** The lines that name an error, or the last ones when none does. */
+/** The lines that name an error, and the last ones, because Dusk says a known fault in a plain sentence. */
 function errorsIn(output) {
   const lines = output.split('\n').filter((line) => line.trim());
   const errors = lines.filter((line) => /error|ERR_/i.test(line)).slice(0, 10);
-  return (errors.length > 0 ? errors : lines.slice(-5)).map((line) => shortText(inside(line)));
+  return [...new Set([...errors, ...lines.slice(-5)])].map((line) => shortText(inside(line)));
 }
 
 function testPackage(part) {

@@ -57,7 +57,7 @@ export function faults(report, root) {
 /** What went wrong in a failed run of scripts/e2e-smoke.mjs, from what it printed. */
 export function uiFaults(output, file) {
   const name = output.match(/^FAILED +(.+)$/m)?.[1] ?? '(outside any flow)';
-  const message = output.match(/^E2E_UI_SMOKE_FAILED: (.+)$/m)?.[1] ?? output.match(/^.*Error.*$/m)?.[0] ?? 'no message';
+  const message = output.match(/^E2E_UI_SMOKE_FAILED: (.+)$/m)?.[1] ?? output.match(/^\w*Error\b.*$/m)?.[0] ?? 'no message';
   return [{ file, where: file, name: `the app in a browser > ${name}`, message: shortText(message) }];
 }
 

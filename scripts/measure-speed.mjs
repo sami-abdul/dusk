@@ -144,7 +144,8 @@ function listen(baseUrl, { stall = false } = {}) {
 }
 
 async function main() {
-  const { dir, line, remove } = tempFolder('inbox-speed-');
+  // It goes when this script has ended and not before, because after Ctrl+C the measuring runs on for a moment.
+  const { dir, line } = tempFolder('inbox-speed-');
   const cleanups = [];
   // Ctrl+C and a stop from outside end what was started too, and keep the numbers so far.
   let signal = null;
@@ -155,7 +156,6 @@ async function main() {
     await Promise.race([run(dir, line, cleanups, () => signal), stopped]);
   } finally {
     for (const clean of cleanups.reverse()) await clean().catch((err) => console.error('Could not clean up:', err));
-    await remove();
     if (options.out) fs.writeFileSync(options.out, JSON.stringify(results, null, 2));
   }
   // What was being measured may still wait for something that is gone now.
