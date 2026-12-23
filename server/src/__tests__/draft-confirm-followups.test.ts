@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -450,7 +451,7 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
     const t3 = connect();
     t3.hangs = true;
     const first = await confirm(draft.id);
-    expect(first.statusCode).toBe(503);
+    expect(first.statusCode).toBe(502);
     expect(first.json()).toMatchObject({ error: expect.stringMatching(/T3 does not answer/), dispatchFailedBeforeDelivery: true });
     t3.goOn();
     expect((await confirm(draft.id)).statusCode).toBe(200);
@@ -724,6 +725,54 @@ describe('a draft is read once the agent has finished writing it', { timeout: 60
     say('m-other', 'user', 'I called Dana about the menu.');
     say('m-wa', 'assistant', DANA, { at: startedAt, finishedAt: tick() });
     expect((await start()).map((d) => d.channel)).toEqual(['WhatsApp']);
+  });
+});
+
+describe('a draft ends where the agent closes its message', { timeout: 60_000 }, () => {
+  const WORDS = 'Hi Dana, the venue is booked for Friday.';
+  const HEAD = '**Draft for Dana Reyes, WhatsApp**\n\n';
+  const ASKS = 'Needs operator: none\nDefault: none';
+
+  it.each(['RUNNING', 'FAILED'])('gives the person the draft alone after %s, and the message whole', async (word) => {
+    const text = `${HEAD}${WORDS}\n\n${word}\nNeeds operator: look at the export\nDefault: none`;
+    say('m-wa', 'assistant', text);
+    const [draft] = await start();
+    expect([draft.fullText, draft.preview]).toEqual([WORDS, WORDS]);
+    if (word === 'FAILED') expect(cardOf(draft.id)).toMatchObject({ body: text, metadata: { draftBody: WORDS } });
+    const timeline = await server.app.inject('/api/threads/th-1/messages');
+    expect(timeline.body).toContain(JSON.stringify(text).slice(1, -1));
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+    expect(inT3()).toEqual([`Sent message to Dana Reyes. ${WHICH}`]);
+  });
+
+  it.each([
+    ['the usual lines', `FAILED\n${ASKS}`, WORDS], ['a sentence of its own', 'FAILED\nI look again at 15:00.', null],
+  ])('keeps the drafts an older version stored with %s', async (_name, closing, cleaned) => {
+    const long = `${WORDS}\n\n${closing}`;
+    say('m-wa', 'assistant', `${HEAD}${long}`);
+    const dbPath = file('inbox.db');
+    const [draft] = await start(dbPath);
+    // The older version made the ID from these words, and stored them.
+    expect(draft.id).toBe(`draft_${createHash('sha1').update(`th-1|draft|dana reyes|whatsapp|${shaped('m-wa')}|${long}`).digest('hex').slice(0, 20)}`);
+    const older = () => {
+      server.store.db.prepare('UPDATE comms_items SET full_text = ?, preview = ? WHERE id = ?').run(long, long, draft.id);
+      server.store.db.prepare("UPDATE cards SET metadata_json = json_set(metadata_json, '$.draftBody', ?)").run(long);
+    };
+    const restart = async () => { await server.app.close(); await start(dbPath); };
+    // One that was closed by hand stays closed when the sync reads its message again.
+    server.store.updateCommsState(draft.id, 'archived');
+    older();
+    await restart();
+    expect(server.store.getCommsById(draft.id)).toMatchObject({ state: 'archived', fullText: WORDS });
+    // One that waits, in a thread that went on, is not read again. It can still be confirmed.
+    server.store.updateCommsState(draft.id, 'pending_review');
+    say('m-other', 'user', 'I called Dana about the menu.');
+    older();
+    await restart();
+    expect(server.store.getCommsById(draft.id)).toMatchObject({ state: 'pending_review', fullText: cleaned ?? long });
+    expect(cardOf(draft.id).metadata.draftBody).toBe(cleaned ?? long);
+    expect((await confirm(draft.id, { sendAnyway: shaped('m-other') })).statusCode).toBe(200);
+    expect(inT3()[0]).toContain(WHICH.slice(0, -2));
   });
 });
 

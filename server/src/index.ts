@@ -860,9 +860,9 @@ export async function createApp(opts?: {
     return { ...res, messageId, preDelivery: !open && res.failedBeforeDelivery === true && !res.timedOut && !messageId };
   }
 
-  /** 503: nothing went out, and the same request may be sent again. 504: it may have gone out. */
+  /** 504: no answer came, so the note may have gone out. */
   const noteFailure = ({ repeat, preDelivery, timedOut }: ReturnType<typeof outcomeOf>) =>
-    repeat && preDelivery ? 503 : repeat || timedOut ? 504 : 502;
+    timedOut || (repeat && !preDelivery) ? 504 : 502;
 
   /**
    * Posts a note about a draft. Its record names the message, so each try over the connection is the same
@@ -1097,7 +1097,7 @@ export async function createApp(opts?: {
         const liveDrafts = extractDraftBlocks(live.ask.bodyText);
         const matchingDraft = liveDrafts.find(
           (d) =>
-            d.body.trim() === expectedDraftBody &&
+            [d.body, d.raw].includes(expectedDraftBody) &&
             (!expectedDraftContact || d.contact.trim().toLowerCase() === expectedDraftContact) &&
             (!expectedDraftChannel || normalizeCommsChannel(d.channel).toLowerCase() === expectedDraftChannel)
         );

@@ -1867,8 +1867,10 @@ export function hashReplyText(text: string): string {
   return crypto.createHash('sha1').update(text.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
+const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
+
 function stripFencedCodeBlocks(text: string): string {
-  return text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
+  return text.replace(FENCED_CODE, '');
 }
 
 interface GrantSpecBlock {
@@ -2416,22 +2418,51 @@ export function parseClosingBlock(
   return { state, items, hadExplicitAskLine };
 }
 
-export function extractDraftBlocks(text: string): {
+const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
+const ASKS_LINE = /^\s*(?:\*\*)?Needs operator(?:\*\*)?:/i;
+
+/**
+ * A draft without the lines that close the agent's message: a `Needs operator:` line, a line that is only
+ * a state word with nothing or such a line below it, and all that follows. In a draft that runs to the end
+ * of the message the last state word closes it whatever follows, as `parseClosingBlock` reads it. Elsewhere
+ * the word can be the heading of a list the person is meant to send, so it stays.
+ */
+export function withoutClosingLines(draft: string, endsMessage = false): string {
+  // What stands in a code block is an example, so it counts as words.
+  const lines = draft.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
+  let end = lines.length;
+  let asks = false;
+  for (let i = end - 1; i >= 0; i--) {
+    const asksHere = ASKS_LINE.test(lines[i]);
+    if (!asksHere && !(STATE_LINE.test(lines[i]) &&
+      (asks || (endsMessage && end === lines.length) || lines.slice(i + 1, end).every((l) => !l.trim())))) continue;
+    asks = asksHere;
+    end = i;
+  }
+  return draft.split('\n').slice(0, end).join('\n').trim();
+}
+
+/** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. */
+interface DraftBlock {
   contact: string;
   channel: string;
   body: string;
-}[] {
-  const results: { contact: string; channel: string; body: string }[] = [];
+  raw: string;
+}
+
+export function extractDraftBlocks(text: string): DraftBlock[] {
+  const results: DraftBlock[] = [];
   const regex =
     /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
-    const body = m[3].trim();
+    const body = withoutClosingLines(m[3], m.index + m[0].length === text.length);
     if (body.length > 5) {
       results.push({
         contact: m[1].trim(),
         channel: m[2].trim(),
         body,
+        raw: m[3].trim(),
       });
     }
   }
@@ -2806,7 +2837,7 @@ interface CheckedDraft {
 /** Whether a message holds this draft word for word, as T3 has it or as the collector shortens it. */
 const holdsDraft = (text: string, draft: CheckedDraft) => [asCollectedText(text), text].some((t) =>
   extractDraftBlocks(t).some((d) => sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel)
-    && d.body === String(draft.fullText ?? '').trim()));
+    && [d.body, d.raw].includes(String(draft.fullText ?? '').trim())));
 
 /** The newest message of the thread that holds this draft, null when none does, or undefined when T3 cannot say. */
 async function findDraftSource(config: RuntimeConfig, draft: CheckedDraft): Promise<string | null | undefined> {
@@ -4856,13 +4887,12 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   return false;
 }
 
-/** The ID of a draft in the inbox: the same words for the same person in the same message are the same draft. */
-function draftIdFor(
-  threadId: string,
-  messageId: string | null | undefined,
-  { contact, channel, body }: { contact: string; channel: string; body: string }
-): string {
-  const key = `${threadId}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${messageId ?? ''}|${body.trim()}`;
+/**
+ * The ID of a draft in the inbox: the same words for the same person in the same message are the same draft.
+ * It is made of the raw words, so that a draft an older version stored keeps its ID.
+ */
+function draftIdFor(threadId: string, messageId: string | null | undefined, { contact, channel, raw }: DraftBlock): string {
+  const key = `${threadId}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${messageId ?? ''}|${raw}`;
   return 'draft_' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
 }
 

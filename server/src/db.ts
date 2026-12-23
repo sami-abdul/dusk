@@ -10,7 +10,7 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
-import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } from './collectors/t3.js';
+import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
@@ -593,6 +593,24 @@ export class Store {
       UPDATE comms_items SET channel = 'Missive' WHERE LOWER(channel) = 'missive' AND channel != 'Missive';
       UPDATE comms_items SET channel = 'Calls' WHERE LOWER(channel) IN ('call', 'calls') AND channel != 'Calls';
     `);
+    this.cutClosingLinesFromDrafts();
+  }
+
+  /** Older versions kept the lines that close the agent's message in a draft after RUNNING and FAILED. */
+  private cutClosingLinesFromDrafts(): void {
+    const cut = (select: string, update: string) => {
+      const write = this.db.prepare(update);
+      for (const { id, text } of this.db.prepare(select).all() as { id: string; text: string }[]) {
+        const words = withoutClosingLines(text);
+        if (words && words !== text) write.run(words, id);
+      }
+    };
+    const closed = (text: string) => `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%')`;
+    cut(`SELECT id, full_text AS text FROM comms_items WHERE direction = 'outbound_draft' AND ${closed('full_text')}`,
+      'UPDATE comms_items SET full_text = ?1, preview = substr(?1, 1, 220) WHERE id = ?2');
+    cut(`SELECT id, json_extract(metadata_json, '$.draftBody') AS text FROM cards
+      WHERE metadata_json LIKE '%"draftBody":"%' AND ${closed('metadata_json')}`,
+      `UPDATE cards SET metadata_json = json_set(metadata_json, '$.draftBody', ?1) WHERE id = ?2`);
   }
 
   getMeta(key: string): string | null {
@@ -3109,8 +3127,8 @@ export class Store {
     );
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
-    const revisedDraft = item.direction === 'outbound_draft' && existing && existing.fullText !== item.fullText;
-    const state = existing && !revisedDraft && (existing.state === 'approved' ||
+    // A draft's ID is made of its words, so a new version is another draft and a closed one stays closed.
+    const state = existing && (existing.state === 'approved' ||
       (existing.state === 'archived' && !(inbound && changed)))
       ? existing.state
       : suppressed ? 'waiting' : item.state;
@@ -3118,7 +3136,6 @@ export class Store {
       : suppressed ? 'resolved_by_reconciler' : item.waitReason ?? null;
     const effectiveUpdatedAt =
       existing &&
-      !revisedDraft &&
       (existing.state === 'approved' || existing.state === 'archived') &&
       state === existing.state &&
       Number.isFinite(Date.parse(existing.updatedAt)) &&
