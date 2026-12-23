@@ -606,9 +606,10 @@ export class Rig {
     return JSON.parse(await this.t3('laptop', ['environment', 'list', '--json']));
   }
 
-  /** A pairing code of a machine, as `t3 pair` gives a person there. */
-  async code(machine, { ttl = '5m', label: name = BRAND.name, route = 'tailscale' } = {}) {
-    return JSON.parse(await this.t3(machine, ['auth', 'pairing', 'create', '--ttl', ttl, '--label', name, '--base-url', this.address(machine, route).url, '--json']));
+  /** A pairing code of a machine, as `t3 pair` gives a person there. `scopes` limits what it is good for. */
+  async code(machine, { ttl = '5m', label: name = BRAND.name, route = 'tailscale', scopes = [] } = {}) {
+    return JSON.parse(await this.t3(machine, ['auth', 'pairing', 'create', '--ttl', ttl, '--label', name, '--base-url', this.address(machine, route).url,
+      ...scopes.flatMap((scope) => ['--scope', scope]), '--json']));
   }
 
   /** Links Laptop to another machine with a code from there, the way a person links two machines in T3. */
@@ -716,9 +717,15 @@ export class Rig {
     }
   }
 
-  /** Presses Connect for a machine Laptop's T3 links to. A build from before that button has a route of its own. */
-  async connectLinked(environmentId) {
-    await this.dusk('/api/environments/setup-map');
+  /**
+   * Presses Connect for a machine Laptop's T3 links to, once Dusk shows it. A build from before that
+   * button has a route of its own.
+   */
+  async connectLinked(environmentId, seconds = 30) {
+    const shown = async () => (await this.dusk('/api/environments/setup-map')).machines.some((one) => one.environmentId === environmentId);
+    for (const until = Date.now() + seconds * 1000; !(await shown()); await sleep(250)) {
+      if (Date.now() > until) throw new RigError(`${BRAND.name} did not show the linked machine within ${seconds} seconds.`);
+    }
     try {
       await this.dusk('/api/environments/connect', { method: 'POST', body: { environmentIds: [environmentId] } });
     } catch (error) {

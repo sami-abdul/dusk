@@ -17,5 +17,5 @@
 
 ## 3. The strict stand-in
 
-- [ ] 3.1 Compare permissions, message kinds and order, errors and limits with the real server
+- [x] 3.1 Compare permissions, message kinds and order, errors and limits with the real server, and ask real ones again every night
 - [ ] 3.2 Make the stand-in refuse what the real server refuses, and fix or list each test that breaks

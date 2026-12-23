@@ -16,6 +16,7 @@ const { Watch } = await load('t3-check/lib/watch.mjs');
 const { JOBS, lines, setups, verdict } = await load('t3-check/lib/jobs.mjs');
 const { openAlert, subscription } = await load('t3-rig/lib/alerts.mjs');
 const { fetchT3 } = await load('t3-rig/lib/fetch.mjs');
+const { Rig } = await load('t3-rig/lib/rig.mjs');
 
 /** A rig with one thread, "Paint the door" on Studio, that Dusk shows as `shown` says. */
 async function oneThread(shows = 'card') {
@@ -229,6 +230,28 @@ describe('the check on a computer', () => {
     const env = { ...process.env, T3_RIG_PROGRAM: '/no/such/t3' };
     expect(spawnSync(process.execPath, [path.join(scripts, 't3-check/check.mjs')], { encoding: 'utf8', env }))
       .toMatchObject({ status: 2, stderr: 'T3_RIG_PROGRAM names no T3 program: /no/such/t3\n' });
+  });
+});
+
+describe('Connect, as the rig presses it', () => {
+  const [button, before] = ['/api/environments/connect', '/api/environments/pair-linked'];
+  /** What a Dusk with these routes is asked. It shows the linked machine at the third look, and refuses a press before that. */
+  async function presses(...routes: string[]) {
+    let looks = 0;
+    const pressed: string[] = [];
+    await Rig.prototype.connectLinked.call({
+      dusk: async (route: string) => {
+        if (route.endsWith('/setup-map')) return { machines: ++looks < 3 ? [] : [{ environmentId: 'studio' }] };
+        pressed.push(route);
+        if (looks < 3 || !routes.includes(route)) throw Object.assign(new Error('Not found'), { status: 404 });
+      },
+    }, 'studio');
+    return pressed;
+  }
+
+  it('waits until Dusk shows the machine, and takes the older way only where there is no button', async () => {
+    expect(await presses(button, before)).toEqual([button]);
+    expect(await presses(before)).toEqual([button, before]);
   });
 });
 

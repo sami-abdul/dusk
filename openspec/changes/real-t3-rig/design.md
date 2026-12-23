@@ -1,0 +1,71 @@
+# Design: what T3 does, and how the tests hold to it
+
+`scripts/t3-rig/README.md` explains the rig and `scripts/t3-check/README.md` the check. This page is about T3's own interface: what Dusk relies on there, and how that is kept true.
+
+## One list of checks
+
+`server/src/__tests__/t3-contract.ts` is a list of checks that run against any T3 server. The part `contract` of the check runs them against both T3 servers of the rig, so a new T3 that answers differently is found there first. The stand-in of the tests has to pass the same list, so it cannot be kinder than T3 is. The file imports nothing of the repository, so Node runs it as it is.
+
+Rejected: a stand-in made from T3's own code, because that code is not ours to hand out. Rejected: recorded answers of a real T3, because they cannot refuse a request that nobody recorded.
+
+## What a real T3 does
+
+Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where another version is named, that one was asked too.
+
+### Access
+
+- `/.well-known/t3/environment` has `environmentId`, `label`, `platform`, `serverVersion`, `orchestrationProtocolVersion: 2` and `capabilities`, among them `peerLinks` and `linkClientPairing`.
+- `/oauth/token` takes a code once. A wrong or used one gives 401, `auth_invalid`, `invalid_credential`. A client that asks for more scopes than the code has gets 200 and only the scopes of the code. Only a request for nothing but scopes the code lacks is refused: 400, `invalid_request`, `scope_not_granted`. A session lasts 30 days.
+- `/api/auth/session` always answers 200, with `authenticated: false` when the token is not good.
+- A socket ticket is good for five minutes and for more than one socket. Without a token it is refused with 401.
+- `/api/auth/clients/revoke` needs `access:write`: 403, `insufficient_scope`, and `requiredScope` names it. It ends the open sockets of that session too.
+- The socket refuses a wrong ticket with 401, and another protocol or none with 426, `orchestration_protocol_incompatible`.
+
+### Methods and what they need
+
+| Scope | Methods |
+|---|---|
+| `orchestration:read` | `server.getConfig`, `peerLinks.names`, `subscribeServerConfig`, `getThreadProjection`, `subscribeShell`, `subscribeThread` |
+| `orchestration:operate` | `dispatchCommand` |
+| `access:read` | `peerLinks.list` |
+| `access:write` | `peerLinks.pairClient` |
+
+- Without the scope: a `Fail` with `EnvironmentAuthorizationError` and `requiredScope`.
+- An unknown method and a payload with a missing or wrong field: a `Die`. Something that is not JSON: a `Defect`. The socket stays open after all three.
+- A thread that is unknown or deleted is an `OrchestrationV2GetThreadProjectionError`.
+
+### Linked machines
+
+- `peerLinks.pairClient` gives a code, or `unsupported` with `link_access`, `unreachable`, `version` or `refused`. An unknown link, one that has ended and a T3 with linking turned off are a `PeerLinkError` with `unknown_link`, `expired` or `disabled`.
+- T3 looks in this order: turned off, unknown, ended, less than full access, not reached, other T3 too old.
+- T3 0.1.11 and older offer `peerLinks` and answer `peerLinks.list`. They do not know `peerLinks.names` and `peerLinks.pairClient`, which came with 0.1.12 and `linkClientPairing`, and answer them as any unknown method.
+
+### The list of threads
+
+- `subscribeShell` sends the whole list once. After that come `thread.updated`, `thread.removed`, `project.updated` and `project.removed`.
+- Later messages of the kind `snapshot` bring `resolvedRepositoryIdentityRoots` and **no threads**. T3 sends one to everybody when any client opens the list more than a minute after it last read the repositories. A client that takes them for the whole list loses every thread.
+- Archiving and deleting both arrive as `thread.removed`.
+- A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started.
+- `latestVisibleMessage` is always `null`. A thread's own messages come from reading the thread.
+- `pendingRuntimeRequest` holds one request at most.
+
+### One thread
+
+- `getThreadProjection` always has `thread`, without the status fields of the list, and every other list, empty when nobody asked for it.
+- Turns come in the order they were asked for. Messages come in the order they were begun, and by ID within one moment, so two of them never change places between two reads.
+- Every message of the agent names its turn in `runId`, but in the thread of a subagent, where it is `null`. An older copy of a message has the same `createdAt`, an earlier `updatedAt` and `streaming: true`.
+- `subscribeThread` sends a `snapshot` with `projection`, then one `event` for each step.
+- The steps of a turn: `run.created` with starting, the person's `message.updated`, `run.updated` with running, the agent's `message.updated` while it writes and when it is done, `run.updated` with completed. `checkpoint.captured` and one more `run.updated` follow later.
+
+### Commands
+
+- The same `commandId` again gives the same `sequence` and no second message, whatever the second command says.
+- T3 tells of the turn that a message starts before it answers the command.
+- A text above 120,000 characters is refused with `OrchestrationV2DispatchCommandError`. A blank one is taken.
+- `start_immediately` during a turn waits in the queue. A settled thread is taken up again and runs.
+- An archived, a deleted and an unknown thread take no message, each with its own words.
+
+### Streams and restarts
+
+- T3 sends at most eight messages of a stream that the client has not acknowledged, then waits. One acknowledgement lets one more through.
+- After T3 restarts, a question that was open stays open while its run is cancelled. An approval does not.
