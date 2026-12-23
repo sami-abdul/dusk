@@ -76,10 +76,10 @@ export const DEFAULT_CONNECTOR_NUDGE_RULES: readonly ConnectorNudgeDefinition[] 
   },
   {
     connectorId: 'outlook-zoho',
-    mentionLabel: 'Outlook / Zoho',
-    ctaLabel: 'Connect Outlook / Zoho (draft-only)',
+    mentionLabel: 'Outlook',
+    ctaLabel: 'Connect Outlook (draft-only)',
     accessSummary: 'draft-only',
-    patterns: [/\boutlook\b/i, /\bzoho(?:\s+mail)?\b/i],
+    patterns: [/\boutlook\b/i],
   },
 ];
 

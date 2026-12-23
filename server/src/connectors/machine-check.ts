@@ -173,8 +173,9 @@ export class ConnectorSetup {
     if (isSettingsFileService(id) && this.fileKeyInUse(id) && !(authMode === 'settings_file' && status === 'expired')) {
       [status, authMode, accountLabel] = ['connected', 'settings_file', `${id}.env`];
     }
-    // Some sign-in answers name no account, and the store then keeps a stand-in name.
-    if (accountLabel === `${entry.name} OAuth`) accountLabel = null;
+    // Some sign-in answers name no account, and the store then keeps the tool's name of that day
+    // with "OAuth" behind it.
+    if (authMode === 'oauth_pkce' && accountLabel?.endsWith(' OAuth')) accountLabel = null;
     let intake: ToolIntake | null = null;
     if (status === 'connected' || status === 'error') {
       const read = this.deps.read?.(id) ?? null;

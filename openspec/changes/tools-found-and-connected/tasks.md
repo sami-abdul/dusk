@@ -11,7 +11,7 @@
 
 ## 2. Outlook, and real logos
 
-- [ ] 2.1 Outlook under the old id with its own name, no Zoho Mail, and stored connections, rules and cards that keep working
+- [x] 2.1 Outlook under the old id with its own name, no Zoho Mail, and stored connections, rules and cards that keep working
 - [ ] 2.2 Real artwork for every tool and plan, with source and terms in one file next to it
 - [ ] 2.3 A test that fails when a tool in the catalog or a plan Dusk knows falls back to letters
 - [ ] 2.4 Look at every logo large and at its real size, in light and dark

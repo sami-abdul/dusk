@@ -25,6 +25,16 @@ const KIND_BONUS: Record<InboxCard['kind'], number> = {
   linked_item: 6,
 };
 
+/** Tools whose name changed. A rule saved from a card in the old days holds the former name. */
+const FORMER_NAMES: ReadonlyMap<string, string> = new Map([['outlook', 'outlook / zoho mail']]);
+
+/** A card's sender or channel for matching, with the former name when it is a renamed tool. */
+function named(text: string | null | undefined): string {
+  const low = (text ?? '').toLowerCase();
+  const former = FORMER_NAMES.get(low);
+  return former ? `${low}\n${former}` : low;
+}
+
 export function ruleMatchesCard(
   rule: PreferenceRule,
   card: Pick<
@@ -44,12 +54,9 @@ export function ruleMatchesCard(
     case 'thread_id':
       return (card.threadId ?? '').toLowerCase() === target;
     case 'sender':
-      return (card.sender ?? '').toLowerCase().includes(target);
+      return named(card.sender).includes(target);
     case 'source':
-      return (
-        (card.sourceRef ?? '').toLowerCase().includes(target) ||
-        (card.channel ?? '').toLowerCase().includes(target)
-      );
+      return (card.sourceRef ?? '').toLowerCase().includes(target) || named(card.channel).includes(target);
     case 'kind':
       return card.kind.toLowerCase() === target;
     case 'keyword': {

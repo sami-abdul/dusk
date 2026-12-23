@@ -321,12 +321,15 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     },
   },
   // WhatsApp has no OAuth sign-in. On the Mac it is read from the desktop app: see `server/src/whatsapp`.
+  // This entry was once "Outlook / Zoho Mail". It only ever signed in to Microsoft, and stored
+  // connections, routes, rules and cards hold its id, so the id and the client ID setting stay.
+  // Zoho Mail has no sign-in and no reader, so it is not a tool here.
   {
     id: 'outlook-zoho',
-    name: 'Outlook / Zoho Mail',
+    name: 'Outlook',
     category: 'client_and_team_comms',
     description:
-      'Read incoming mail and save reply drafts in Outlook or Zoho Mail. The draft permission can also move or delete mail, and it cannot send.',
+      'Read incoming mail and save reply drafts in Outlook. The draft permission can also move or delete mail, and it cannot send.',
     scopes: ['Mail.Read', 'Mail.ReadWrite', 'offline_access'],
     scopeDetails: [
       { scope: 'Mail.Read', label: 'Read incoming client and team email threads', access: 'read' },
@@ -355,10 +358,10 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
       label: 'Mail API /me',
     },
     nudge: {
-      mentionLabel: 'Outlook / Zoho',
-      ctaLabel: 'Connect Outlook / Zoho (draft-only)',
-      keywords: ['outlook', 'zoho'],
-      regexSources: ['\\boutlook\\b', '\\bzoho(\\s+mail)?\\b'],
+      mentionLabel: 'Outlook',
+      ctaLabel: 'Connect Outlook (draft-only)',
+      keywords: ['outlook'],
+      regexSources: ['\\boutlook\\b'],
     },
   },
 ] as const;

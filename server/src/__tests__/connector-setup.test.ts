@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentMcpFilePaths, parseCodexToml, parseJsonMcp, readAgentMcpFiles } from '../adapters/agent-mcp-files.js';
 import { ghSignIn, parseGhAuthStatus } from '../adapters/gh-cli.js';
 import {
+  CONNECTOR_CATALOG,
   ConnectorStore,
   createConnectorRuntime,
   matchService,
@@ -15,6 +16,8 @@ import {
   type HealthProbeTransport,
   type OAuthHttpTransport,
 } from '../connectors/index.js';
+import { linkedItemCard, signInAlertCard } from '../linked-accounts/cards.js';
+import { ruleMatchesCard } from '../services/preferences.js';
 
 const SECRET = 'lin_api_SECRET_SHOULD_NEVER_LEAVE_1234567890';
 const tmpDirs: string[] = [];
@@ -224,6 +227,53 @@ describe('the list of tools and the scan', () => {
     expect((await list()).scanDue).toBe(true);
     await runtime.setup.scan();
     expect(files).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Outlook, which was once one tool with Zoho Mail', () => {
+  const formerName = 'Outlook / Zoho Mail';
+
+  it('shows a connection an earlier build stored as Outlook, still connected, with its routing and dismissed hint', async () => {
+    const { runtime, list } = setup();
+    const { connectorStore: store, tokenStore } = runtime;
+    tokenStore.setToken({
+      connectorId: 'outlook-zoho', accessToken: 'fake', refreshToken: 'fake', tokenType: 'Bearer',
+      scope: 'Mail.Read Mail.ReadWrite', scopes: ['Mail.Read', 'Mail.ReadWrite'], expiresAt: null, accountLabel: `${formerName} OAuth`,
+      authMode: 'oauth_pkce', obtainedAt: '2026-12-01T09:00:00.000Z',
+    });
+    store.upsertConnector({ id: 'outlook-zoho', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce', accountLabel: `${formerName} OAuth` });
+    store.setWorkspaceRoute('outlook-zoho', 'selected', ['studio']);
+    store.dismissNudge('outlook-zoho');
+    const body = await list();
+    // Nobody has to sign in again, and the stand-in for a missing account name is not shown as an account.
+    expect(toolState(tool(body, 'outlook-zoho'))).toBe('connected');
+    expect(tool(body, 'outlook-zoho')).toMatchObject({ name: 'Outlook', accountLabel: null });
+    expect(store.getWorkspaceRoute('outlook-zoho')).toMatchObject({ mode: 'selected', workspaceIds: ['studio'] });
+    expect(store.listDismissedNudges()).toContain('outlook-zoho');
+  });
+
+  it('offers no Zoho Mail, and does not take a Zoho server in an agent app for Outlook', async () => {
+    expect(CONNECTOR_CATALOG.map((entry) => [entry.name, entry.description, JSON.stringify(entry.nudge)].join(' ')).join('\n')).not.toMatch(/zoho/i);
+    expect(matchService('zoho-mail', 'mcp.zoho.example')).toBeNull();
+    expect(matchService('outlook', null)).toBe('outlook-zoho');
+    const { scan } = setup({ files: () => [agent('Claude Code', 'zoho-mail', 'linear')] });
+    expect((await scan()).lastCheck!.sources[1].summary).toBe('Uses Linear and 1 more');
+  });
+
+  it('still applies the rules saved under the former name, and to nothing more than before', () => {
+    const rule = (matchField: 'sender' | 'source', matchValue: string) =>
+      ({ id: 'r', ruleType: 'demote', matchField, matchValue, priorityOverride: 'low', reason: '', active: true, createdAt: '' }) as const;
+    const now = '2026-12-23T09:00:00.000Z';
+    const alert = signInAlertCard('outlook-zoho', 'Sign in again.', 'studio', now);
+    const item = (from: string | null) =>
+      linkedItemCard({ connectorId: 'outlook-zoho', externalId: 'm-1', reason: 'Reply', title: 'Review date', where: null, from, url: null, updatedAt: now }, 'studio', now);
+    expect(alert.sender).toBe('Outlook');
+    expect(ruleMatchesCard(rule('sender', formerName), alert)).toBe(true);
+    expect(ruleMatchesCard(rule('source', formerName), item('Dana Reyes'))).toBe(true);
+    expect(ruleMatchesCard(rule('source', 'outlook-zoho'), item('Dana Reyes'))).toBe(true);
+    // A rule about the tool itself never reached the people who write through it.
+    expect(ruleMatchesCard(rule('sender', formerName), item('dana@outlook.example'))).toBe(false);
+    expect(ruleMatchesCard(rule('sender', formerName), signInAlertCard('slack', 'Sign in again.', 'studio', now))).toBe(false);
   });
 });
 
