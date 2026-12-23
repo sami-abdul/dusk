@@ -176,6 +176,25 @@ need_build() {
   fi
 }
 
+# Whether this copy runs in a terminal now, as the server notes next to the inbox. The service cannot
+# start before that one is stopped, and it tries again every few seconds. $1 is the Node.js to ask with.
+runs_in_terminal() {
+  "$1" -e 'const { pid, parent } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    if (!parent) process.exit(1);
+    process.kill(pid, 0);
+    process.kill(parent, 0);' "$ROOT/data/running.json" 2>/dev/null
+}
+
+# $1 is the Node.js, and $2 what this system calls the service.
+say_installed() {
+  if runs_in_terminal "$1"; then
+    echo "The $2 $NAME starts $APP when you log in."
+    echo "$APP still runs in a terminal now. Press Ctrl+C there, and the service takes over within a few seconds."
+  else
+    echo "$APP now runs as the $2 $NAME and starts when you log in."
+  fi
+}
+
 xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
 }
@@ -220,7 +239,7 @@ EOF
   "$SYSTEMCTL" --user enable "$NAME.service"
   # A restart, not a start: a running copy would otherwise keep the old command after a reinstall.
   "$SYSTEMCTL" --user restart "$NAME.service"
-  echo "$APP now runs as the systemd user service $NAME and starts when you log in."
+  say_installed "$node" "systemd user service"
   echo "Logs: journalctl --user -u $NAME -f"
   echo "To keep it running after you log out too, run: loginctl enable-linger $(id -un)"
 }
@@ -294,7 +313,7 @@ install_mac() {
 </plist>
 EOF
   load_mac "$plist"
-  echo "$APP now runs as the launchd agent $NAME and starts when you log in."
+  say_installed "$node" "launchd agent"
   echo "Logs: $log"
 }
 

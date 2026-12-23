@@ -17,6 +17,8 @@ import {
 
 /** The screen that asks which plan runs tidying. */
 export const TIDYING_STEP = onboardingStepNumber('tidying');
+/** The screen that connects tools. */
+export const TOOLS_STEP = onboardingStepNumber('connectors');
 
 /** The flow's state: where the operator is, the choices so far, the scan and the final save. */
 export interface FlowState {

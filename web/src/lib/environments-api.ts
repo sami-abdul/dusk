@@ -27,6 +27,9 @@ export function openThread(link: string, source: unknown) {
   return 'https://app.t3.codes/threads/' + encode(parts[1]) + '/' + encode(parts[2]);
 }
 
+/** The ID of the ask a card shows, for a reply to it. A card keeps its own ID when another ask takes it over. */
+export const askKey = (source: Source) => `@${source.environmentId}/${source.threadId}/${source.askId}`;
+
 const base = '/api/environments';
 /** How long the server may take to say how the machines stand, before it counts as not answering. */
 const ANSWER_MS = 15_000;

@@ -1081,6 +1081,19 @@ describe('the setup flow', () => {
     expect(scans()).toBe(atFour + 2);
   });
 
+  it('saves what was picked on the tools screen before it moves on, and stays there when that fails', async () => {
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    const save = vi.fn(async () => false);
+    (byType(flow.view(), ConnectorsStep).saver as { current: unknown }).current = save;
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await press(win, 'keydown', { key: 'Enter' });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(step(flow)).toBe(5);
+    save.mockResolvedValue(true);
+    await press(win, 'keydown', { key: 'Enter' });
+    expect(step(flow)).toBe(6);
+  });
+
   it('jumps back through the step dashes but not ahead', async () => {
     const flow = await mountFlow('first-run');
     await call(byType(flow.view(), SampleInboxStep).onContinue);

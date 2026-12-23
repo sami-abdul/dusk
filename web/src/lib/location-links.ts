@@ -4,10 +4,10 @@
  */
 
 export type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings';
-export type SettingsSectionId = 'general' | 'connections' | 'connectors';
+export type SettingsSectionId = 'general' | 'connections' | 'connectors' | 'about';
 
 /** Tab order in the Settings header. */
-export const SETTINGS_SECTIONS: readonly SettingsSectionId[] = ['general', 'connections', 'connectors'];
+export const SETTINGS_SECTIONS: readonly SettingsSectionId[] = ['general', 'connections', 'connectors', 'about'];
 const VIEWS: readonly ViewId[] = ['inbox', 'workstreams', 'comms', 'health', 'settings'];
 
 /** The view a `?view=` link names, or the inbox. */

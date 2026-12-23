@@ -111,6 +111,24 @@ export function withNote(
   return next;
 }
 
+/** Whether an answer in the person's own words is being written for an item. */
+const isWritten = (row: RowDraft) => row.choice === 'override' && row.text.trim() !== '';
+
+/**
+ * Everything typed for a card as one text, for a page with a single box: the answers written for its
+ * items, each with the item's number when there are several, and then the note.
+ */
+export function typedText(draft: DecisionDraft, items: InboxCard['items']): string {
+  const answers = Object.entries(draft.rows).filter(([, row]) => isWritten(row))
+    .map(([index, { text }]) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${text}` : text));
+  return [...answers, draft.note].filter(Boolean).join('\n');
+}
+
+/** The draft once that one text was edited. All of it is the note then, so no answer is in it twice. */
+export function withTypedText(draft: DecisionDraft, text: string): DecisionDraft {
+  return withNote({ ...draft, rows: Object.fromEntries(Object.entries(draft.rows).filter(([, row]) => !isWritten(row))) }, text, undefined);
+}
+
 export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
 
 export function emptyDraft(askMessageId: string | null): DecisionDraft {

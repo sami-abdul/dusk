@@ -8,6 +8,7 @@ import { useMachines } from '@/hooks/use-machines';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { isRead } from '@/lib/machines';
 import { spring } from '@/lib/springs';
+import type { Saver } from '../whatsapp/WhatsAppSetupRow';
 import { connectPlan, REPLAY_PLAN } from './connect-step';
 import { ConnectorsStep } from './ConnectorsStep';
 import { ConnectT3Step } from './ConnectT3Step';
@@ -26,6 +27,7 @@ import {
   takeNewer,
   tidyingAnswer,
   TIDYING_STEP,
+  TOOLS_STEP,
   withTimeZone,
   type SeenPlan,
 } from './flow-state';
@@ -441,6 +443,14 @@ export function OnboardingFlow({
     if (flow.step === TIDYING_STEP && flowRef.current.scan.stale) void loadScan();
   }, [flow.step, loadScan]);
 
+  // Chats picked on the tools screen count when the person goes on, also without a press on the list's
+  // own button. When they could not be saved, the screen stays and says why.
+  const toolsSaver = useRef<Saver | null>(null);
+  const leaveTools = useCallback(async () => {
+    if (toolsSaver.current && !(await toolsSaver.current())) return;
+    next(TOOLS_STEP);
+  }, [next]);
+
   const finish = useCallback(async () => {
     if (done.current || finishing.current) return;
     if (!firstRun) {
@@ -512,6 +522,7 @@ export function OnboardingFlow({
         event.preventDefault();
         if (step === 2) leaveConnect();
         else if (step === TIDYING_STEP) leaveTidying();
+        else if (step === TOOLS_STEP) void leaveTools();
         else if (step < ONBOARDING_STEP_COUNT) go(step + 1);
         else void finish();
       }
@@ -568,7 +579,7 @@ export function OnboardingFlow({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [go, skip, finish, leaveConnect, leaveTidying]);
+  }, [go, skip, finish, leaveConnect, leaveTidying, leaveTools]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   // After the connect screen, a first run that went on without this device, or without its replies, says so on every screen.
@@ -619,13 +630,14 @@ export function OnboardingFlow({
         />
       );
       break;
-    case 5:
+    case TOOLS_STEP:
       screen = (
         <ConnectorsStep
           mode={mode}
           touch={touch}
-          onContinue={() => next(5)}
-          onBack={() => back(5)}
+          onContinue={() => void leaveTools()}
+          onBack={() => back(TOOLS_STEP)}
+          saver={toolsSaver}
         />
       );
       break;
@@ -683,8 +695,8 @@ export function OnboardingFlow({
                       aria-label={`Step ${n}: ${s.crumb}`}
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={!canOpen(flow, n) || flow.finishing}
-                      // Going on from the connect screen does what its main button does.
-                      onClick={() => (flow.step === 2 && n > 2 ? leaveConnect(n) : go(n))}
+                      // Going on from the connect screen or the tools screen does what its main button does.
+                      onClick={() => (flow.step === 2 && n > 2 ? leaveConnect(n) : flow.step === TOOLS_STEP && n === TOOLS_STEP + 1 ? void leaveTools() : go(n))}
                     >
                       <span />
                     </button>

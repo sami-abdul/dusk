@@ -175,8 +175,8 @@ function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session
 }
 
 /**
- * Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine.
- * `history`: this device also reads T3's history, which it goes on doing while the connection is away.
+ * Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine, so its
+ * history is here to read. `history`: it goes on reading that while the connection is away.
  * `scopes`: what the code it was paired with allows. With `dbPath` it starts again on what it had.
  */
 async function startInbox(t3: FakeT3, { own = false, history = false, dbPath = '', cli = 'missing-cli', scopes = t3.session.scopes } = {}) {
@@ -195,13 +195,13 @@ case "$last" in
 esac
 `, { mode: 0o755 });
   const data = path.join(path.dirname(dbPath), 'userdata');
-  if (history) {
+  if (own) {
     mkdirSync(data, { recursive: true });
     writeFileSync(path.join(data, 'environment-id'), t3.id);
     writeFileSync(path.join(data, 'statev2.sqlite'), '');
   }
   const { app, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
-    t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: history ? data : path.join(none, 'userdata'), t3CliBin: cli, t3HistoryBin: reader, apiToken: null,
+    t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: own ? data : path.join(none, 'userdata'), t3CliBin: cli, t3HistoryBin: reader, apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
   } });
   let open = true;
