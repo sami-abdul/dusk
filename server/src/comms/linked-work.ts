@@ -12,8 +12,8 @@ const THREAD_STATES: Record<Workstream['status'], string> = {
   needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
 };
 
-/** The live threads of the machines Dusk is paired with, held in memory. */
-export type ThreadsTitled = (passes: (title: string) => boolean) => LiveThread[];
+/** The live threads of the machines Dusk is paired with, this device among them, held in memory. */
+export type LiveThreads = (passes: (thread: { id: string; title: string }) => boolean) => LiveThread[];
 
 /** How to recognise one person where somebody else wrote their name. */
 export interface PersonNames {
@@ -54,7 +54,7 @@ export class LinkedWork {
   private readonly spell = kept(spelledForNames);
   private readonly fullName = kept((name) => commsFullName(name) ?? '');
 
-  constructor(private readonly store: Store, private readonly threadsTitled: ThreadsTitled = () => []) {}
+  constructor(private readonly store: Store, private readonly liveThreads: LiveThreads = () => []) {}
 
   private titlesOf(workspace: string): { threads: Titled[]; issues: Titled[] } {
     const mark = this.store.writeMark();
@@ -95,14 +95,23 @@ export class LinkedWork {
     const { db } = this.store;
     const titles = this.titlesOf(workspace);
     const wrote = new Set(own.flatMap(({ threadId }) => threadId ?? []));
+    const live = this.liveThreads(({ id, title }) => wrote.has(id) || names.isIn(this.spell(title)));
+    const here = new Map(live.filter((thread) => thread.isThisDevice).map((thread) => [thread.nativeThreadId, thread]));
     const pulls: CommsLinkedWork[] = [];
     const threads: CommsLinkedWork[] = [];
     for (const [rowid, threadId, spelledTitle] of titles.threads) {
       const isNamed = names.isIn(spelledTitle);
       if (!isNamed && !wrote.has(threadId)) continue;
-      type Row = { title: string; status: Workstream['status']; thread_link: string; last_activity_at: string; open_prs_json: string };
-      const row = db.prepare('SELECT title, status, thread_link, last_activity_at, open_prs_json FROM workstreams WHERE rowid = ?').get(rowid) as Row;
-      threads.push({ kind: 'thread', title: row.title, state: THREAD_STATES[row.status] ?? '', link: row.thread_link, at: row.last_activity_at, threadId });
+      type Row = { title: string; status: Workstream['status']; thread_link: string; last_activity_at: string; open_prs_json: string; asks: number };
+      const row = db.prepare(`SELECT title, status, thread_link, last_activity_at, open_prs_json, blocked_on_me_count AS asks
+        FROM workstreams WHERE rowid = ?`).get(rowid) as Row;
+      // Stored threads are read every so often. A connected T3 says at once how they are, as in the list of threads.
+      const now = here.get(threadId);
+      const current = now && !now.offline ? now : null;
+      threads.push({
+        kind: 'thread', title: row.title, state: THREAD_STATES[current && row.asks === 0 ? current.status : row.status] ?? '',
+        link: row.thread_link, at: current?.lastActivityAt ?? row.last_activity_at, threadId,
+      });
       // A thread that only wrote them a draft may work on anything. One named after them works for them.
       for (const pull of isNamed ? JSON.parse(row.open_prs_json) as OpenPullRequest[] : []) {
         pulls.push({
@@ -113,10 +122,10 @@ export class LinkedWork {
     }
 
     // The database holds this device's threads, when something reads its history. Every other one is live only.
-    for (const live of this.threadsTitled((title) => names.isIn(this.spell(title)))) {
-      if (live.workspace !== workspace || (live.isThisDevice && titles.threads.some(([, threadId]) => threadId === live.nativeThreadId))) continue;
-      const state = live.offline ? `${live.offline} is offline` : THREAD_STATES[live.status];
-      threads.push({ kind: 'thread', title: live.title, state, link: live.threadLink, at: live.lastActivityAt, threadId: live.threadId });
+    for (const thread of live) {
+      if (thread.workspace !== workspace || (thread.isThisDevice && titles.threads.some(([, threadId]) => threadId === thread.nativeThreadId))) continue;
+      const state = thread.offline ? `${thread.offline} is offline` : THREAD_STATES[thread.status];
+      threads.push({ kind: 'thread', title: thread.title, state, link: thread.threadLink, at: thread.lastActivityAt, threadId: thread.threadId });
     }
 
     const issues: CommsLinkedWork[] = [];

@@ -4,7 +4,7 @@ import type { ContextService } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { CommsItemResponse, RuntimeConfig } from '../types.js';
 import { aboutPerson } from './about.js';
-import { LinkedWork, type ThreadsTitled } from './linked-work.js';
+import { LinkedWork, type LiveThreads } from './linked-work.js';
 import type { CommsPeople } from './people.js';
 
 export interface CommsPeopleRouteDeps {
@@ -12,14 +12,14 @@ export interface CommsPeopleRouteDeps {
   people: CommsPeople;
   contexts: ContextService;
   config: Pick<RuntimeConfig, 'operatorNames'>;
-  threadsTitled: ThreadsTitled;
+  liveThreads: LiveThreads;
 }
 
 /** Comms as people. Every route sits behind the server's sign-in hook, like the rest of `/api`. */
 export function registerCommsPeopleRoutes(
-  app: FastifyInstance, { store, people, contexts, config, threadsTitled }: CommsPeopleRouteDeps
+  app: FastifyInstance, { store, people, contexts, config, liveThreads }: CommsPeopleRouteDeps
 ): void {
-  const linkedWork = new LinkedWork(store, threadsTitled);
+  const linkedWork = new LinkedWork(store, liveThreads);
   const isHidden = (workspace: string) => contexts.getState().hiddenWorkspaceIds.includes(workspace);
 
   // The snapshot carries the conversations that wait and the newest others. This has the rest.

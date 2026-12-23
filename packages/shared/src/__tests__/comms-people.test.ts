@@ -397,6 +397,9 @@ it('knows a full name inside a title', () => {
   for (const title of ['Dana Reyes', 'Reply to Dana Reyes: logo', "Dana Reyes's offer", "Dana Reyes' offer", "'Dana Reyes' offer", '“Dana Reyes”, website', 'DANA-REYES/site']) {
     expect(names(title, 'Dana Reyes'), title).toBe(true);
   }
+  for (const title of ['Offer (Dana Reyes)', 'Dana Reyes - invoice', 'Dana Reyes, Ida Holm: poster', 'Northwind/Dana Reyes']) expect(names(title, 'Dana Reyes'), title).toBe(true);
+  // Two names next to each other are not one.
+  for (const title of ['Call Dana / Reyes Studio: invoice', 'Dana, Reyes and Ida', 'Call Dana - Reyes Studio', 'Mail for Dana (Reyes Studio)']) expect(names(title, 'Dana Reyes'), title).toBe(false);
   for (const title of ['Dana', 'Dana and Reyes', 'Jordana Reyes', 'Dana Reyeson', '']) expect(names(title, 'Dana Reyes'), title).toBe(false);
   expect(names('Angebot für Jürgen Groß', 'Juergen Gross')).toBe(false);
   expect(names('Angebot für JÜRGEN GROSS', 'Jürgen Groß')).toBe(true);

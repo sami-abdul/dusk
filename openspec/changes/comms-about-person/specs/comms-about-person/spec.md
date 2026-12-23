@@ -98,6 +98,14 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 - **WHEN** a thread title names "Dana Reyes Lopez", and both Dana Reyes and Dana Reyes Lopez are in the workspace
 - **THEN** the thread is linked to Dana Reyes Lopez only
 
+#### Scenario: A quoted mail
+- **WHEN** a mail quotes the one it answers, and the quoted part holds a question
+- **THEN** only what its sender wrote counts, on both sides
+
+#### Scenario: A thread that has finished since
+- **WHEN** a stored thread was running at the last read, and this device's T3 says that it has finished
+- **THEN** the panel shows the state T3 gives, as the list of threads does
+
 #### Scenario: A thread on another machine
 - **WHEN** a thread on a paired machine names the person in its title
 - **THEN** the panel links to it with its state there

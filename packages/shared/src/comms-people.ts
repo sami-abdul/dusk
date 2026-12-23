@@ -93,6 +93,9 @@ export function clipLine(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
 }
 
+/** A draft without the marks of the code block an agent put it in. */
+export const withoutCodeMarks = (draft: string): string => draft.replace(/^[ \t]*(?:```|~~~).*$/gm, '');
+
 export function emailAddressIn(text: string): string | null {
   return EMAIL_RE.exec(text)?.[0].toLowerCase().replace(/\.+$/, '') ?? null;
 }
@@ -152,13 +155,17 @@ export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'O
   return names.length > 1 && !all.some((word) => NOT_A_NAME.has(word)) ? all.join(' ') : null;
 }
 
+/** What a title sets apart. "Call Dana / Reyes Studio" names no Dana Reyes. */
+const TITLE_PARTS_RE = /[,;:/|\\()[\]{}<>=@&+!?•·→–—]|\s-+\s/u;
+
 /**
- * A title in the spelling of `commsFullName`, with a space around each word. " reply to dana reyes " names
- * someone in full when it holds " dana reyes ".
+ * A title in the spelling of `commsFullName`, with a space around each word and a slash between its parts.
+ * " reply to dana reyes / logo " names someone in full when it holds " dana reyes ".
  */
 export function spelledForNames(title: string): string {
   // "Dana Reyes's offer", "Dana Reyes' offer" and "'Dana Reyes' offer".
-  return ` ${wordsIn(fold(title)).map((word) => word.replace(/^'+|'+s?$/g, '')).join(' ')} `;
+  const parts = fold(title).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|'+s?$/g, '')).join(' '));
+  return ` ${parts.filter(Boolean).join(' / ')} `;
 }
 
 /** Whether some of these names cannot be one person's. "Dana", "D. Reyes" and "Dana Reyes" can be. */
@@ -169,7 +176,7 @@ function tellsTwoPeople(names: readonly (readonly string[])[]): boolean {
 }
 
 /** In a Slack channel only messages that mention the operator are read, so nobody knows whether someone answered. */
-const isSlackChannel = (item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction'>) => normalizeChannelGroup(item.channel) === 'Slack' &&
+export const isSlackChannel = (item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction'>) => normalizeChannelGroup(item.channel) === 'Slack' &&
   (item.direction === 'outbound_draft' ? item.contact.trim().startsWith('#') : !item.conversationKey?.startsWith('D'));
 
 export function commsNextMove(
@@ -237,7 +244,7 @@ function lastLineOf(
   item: CommsItem, name: string, isGroup: boolean, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean
 ): CommsLastLine | null {
   if (item.direction === 'outbound_draft') {
-    return { fromYou: true, text: clipLine(item.fullText || item.preview, LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
+    return { fromYou: true, text: clipLine(withoutCodeMarks(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
   }
   if (item.linkedReply?.answer) {
     return { fromYou: true, text: clipLine(item.linkedReply.answer.text, LAST_LINE_CHARS), sender: null, unsent: false };

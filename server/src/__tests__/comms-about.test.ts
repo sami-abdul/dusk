@@ -281,6 +281,12 @@ describe('what you asked that they did not answer', () => {
     expect(about(item)).toMatchObject({
       status: { line: 'You answered. Dusk sees only messages here that mention you.', since: null, tone: 'calm' }, waitingOnYou: [], waitingOnThem: [],
     });
+    // A new mention waits for you. What they said to your question in between is still not known.
+    chat('Dana Reyes', [[30, '@Dana Reyes: Operator, can you check the poster?']], {
+      id: 'linked:10', channel: 'Slack', conversationKey: 'C1', subject: '#launch', linkedReply: { connectorId: 'slack', generation: 1, recipient: 'C1', subject: '' },
+    });
+    const later = about(item);
+    expect([texts(later.waitingOnYou), texts(later.waitingOnThem)]).toEqual([['Dana Reyes: Operator, can you check the poster?'], []]);
   });
 
   it('leaves out small talk and offers, and nothing else', () => {
@@ -296,6 +302,25 @@ describe('what you asked that they did not answer', () => {
       'Please send me the logo and let me know if you have any questions.']) expect(unanswered(`> ${ask}`), ask).toEqual([ask]);
     expect(texts(about(chat('Dana Reyes', ['The logo is done. Do you have any feedback on the colours?'])).waitingOnYou))
       .toEqual(['The logo is done. Do you have any feedback on the colours?']);
+  });
+
+  it('reads what someone wrote, not the mail quoted below it', () => {
+    const quoted = '> Can you send the invoice for March?';
+    const sent = chat('Dana Reyes', [`> The invoice is attached.\n\n-----Original Message-----\n${quoted}`], { channel: 'Email' });
+    expect(about(sent)).toMatchObject({ status: { line: 'You wrote last. They have not answered.' }, waitingOnThem: [] });
+    for (const [name, text] of [
+      ['Ida Holm', `Here it is. Is it the right one?\n\nOn Tue, 1 Dec 2026 at 09:00, Operator wrote:\n${quoted}`], ['Max Vogel', `${quoted}\nHere it is. Is it the right one?`],
+    ] as const) expect(texts(about(chat(name, [text], { channel: 'Email', messages: said(name, [`@${name}: ${text}`]) })).waitingOnYou), name).toEqual(['Here it is. Is it the right one?']);
+  });
+
+  it('takes no link and no plain statement for a question', () => {
+    const link = 'https://pay.example/invoice?id=1042';
+    for (const statement of [`Here is the invoice: ${link}`, 'We need two more days for the poster.', 'I need to check this with the printer first.']) {
+      expect(unanswered(`> ${statement}`), statement).toEqual([]);
+    }
+    for (const ask of ['I need your signature by Friday.', `Did you see ${link}?`]) expect(unanswered(`> ${ask}`), ask).toEqual([ask]);
+    expect(unanswered('> Can you send me the invoice?', `Here it is: ${link}`)).toEqual([]);
+    expect(about(chat('Dana Reyes', [`The invoice is at ${link} now`])).status.line).toBe(`They wrote: “The invoice is at ${link} now” You have not answered.`);
   });
 
   it('knows an answer they gave on another channel', () => {
@@ -350,6 +375,17 @@ describe('drafts', () => {
     });
   });
 
+  it('shows a draft without the marks of the code block it came in', () => {
+    const item = draft('Dana Reyes', '```text\nHallo Dana, passt der Freitag?\n```', 10, { state: 'approved', updatedAt: at(12) });
+    expect(people.list()[0].lastLine?.text).toBe('Hallo Dana, passt der Freitag?');
+    expect(about(item)).toMatchObject({
+      status: { line: 'You asked: “Hallo Dana, passt der Freitag?” They have not answered.' }, waitingOnThem: [{ text: 'Hallo Dana, passt der Freitag?' }],
+    });
+    // The chat has the message too, once it is read again.
+    chat('Dana Reyes', [[11, '> Hallo Dana, passt der Freitag?']]);
+    expect(texts(about(item).waitingOnThem)).toEqual(['Hallo Dana, passt der Freitag?']);
+  });
+
   it('counts a draft confirmed as sent as your last word, until they write again', () => {
     const item = draft('Dana Reyes', 'Der Entwurf ist fertig. Passt der Freitag?', 10);
     store.updateCommsState(item.id, 'approved');
@@ -391,6 +427,8 @@ describe('facts, calls and work', () => {
   });
 
   it('says nothing about a side that never wrote, and shows no address of a machine', () => {
+    const odd = about(chat('dana?bcc=ida@holm.example', ['Hello'], { channel: 'Email' }));
+    expect(odd.facts.find(({ label }) => label === 'Email')).toEqual({ label: 'Email', value: 'dana?bcc=ida@holm.example', href: 'mailto:dana%3Fbcc%3Dida@holm.example' });
     const said = about(chat('Dana Reyes', ['Kannst du das prüfen?'], { channel: 'Email', conversationKey: 'email:ops@studio.example:issue 7:notifications@tracker.example' }));
     expect(said.facts.map(({ label }) => label)).toEqual(['You answer from', 'They last wrote', 'In Dusk since']);
   });
@@ -465,22 +503,25 @@ describe('facts, calls and work', () => {
     const studio = machine('studio-1', 'Studio', [
       row('s1', 'Offer for Dana Reyes', 30, { status: 'running', activeRunId: 'run-1' }), row('s2', 'Poster for Dana', 31), row('s3', 'Northwind: Dana Reyes', 32),
     ]);
-    machine('laptop', 'Laptop', [row('l1', 'Dana Reyes: invoice', 20), row('l2', 'Call Dana Reyes', 10)]);
+    const laptop = machine('laptop', 'Laptop', [row('l1', 'Dana Reyes: invoice', 20), row('l2', 'Call Dana Reyes', 10)]);
     store.replaceWorkstreams([thread('l1', 'Dana Reyes: invoice', { status: 'running', lastActivityAt: at(20) })]);
-    linkedWork = new LinkedWork(store, (passes) => live.threadsTitled(passes));
+    linkedWork = new LinkedWork(store, (passes) => live.liveThreads(passes));
 
     const item = chat('Dana Reyes', ['Hello?']);
     const listed = () => about(item).work.map(({ title, state, threadId, link }) => [title, state, threadId, link]);
-    // The thread that the store has too is listed once.
+    // The thread that the store has too is listed once, as it is now.
     expect(listed()).toEqual([
       ['Offer for Dana Reyes', 'Running', '@studio-1/s1', 't3-thread://v2/studio-1/s1'],
-      ['Dana Reyes: invoice', 'Running', 'l1', 't3-thread://v2/env/l1'],
+      ['Dana Reyes: invoice', 'Quiet', 'l1', 't3-thread://v2/env/l1'],
       ['Call Dana Reyes', 'Quiet', '@laptop/l2', 't3-thread://v2/laptop/l2'],
     ]);
     studio.status = 'offline';
     expect(listed()[0].slice(0, 2)).toEqual(['Offer for Dana Reyes', 'Studio is offline']);
     studio.host.enabled = false;
     expect(listed().map(([title]) => title)).toEqual(['Dana Reyes: invoice', 'Call Dana Reyes']);
+    // Without a connection to it, this device's history says how its thread is.
+    laptop.status = 'offline';
+    expect(listed().map(([, state]) => state)).toEqual(['Running', 'Laptop is offline']);
   });
 
   it('sees work that came or changed since the last look, also when another program wrote it', () => {

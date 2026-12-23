@@ -2426,8 +2426,23 @@ export function openMessages(
   const { pending, statements } = conversationReplies(messages, teamMemberNames, operatorNames);
   const open = new Map<number, string[]>(statements.map((index) => [index, []]));
   for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
-  return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => ({ message: messages[index], asks }));
+  return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => {
+    const text = ownWords(messages[index].text);
+    return { message: { ...messages[index], text }, asks: asks.filter((ask) => text.includes(ask)) };
+  });
 }
+
+/** What someone wrote themselves, without the mail they answer or forward. */
+function ownWords(text: string): string {
+  const own = stripForwardedAndQuoted(text);
+  return own.replace(/^[ \t]*>.*$/gm, '').trim() || own;
+}
+
+/** Stands for a "?" inside a link, which asks nothing: "https://northwind.example/invoice?id=7". */
+const LINK_MARK = '\uE000';
+const LINK_RE = /\b(?:https?:\/\/|www\.)\S*[^\s?？؟!.,;:)\]]/gi;
+/** The text with as many characters as before, and with question marks only where something is asked. */
+export const withoutLinkMarks = (text: string): string => text.replace(LINK_RE, (link) => link.replace(/[?？؟]/g, LINK_MARK));
 
 const REQUEST_RE = /[?？؟]|\b(?:please|let me know|(?:can|could|would|will) you|(?:i|we) (?:still )?need)\b/i;
 // "How are you?" waits for nothing. "How are you getting on with the logo?" does.
@@ -2471,7 +2486,7 @@ export const withoutSmallTalk = (text: string): string => text.split(SENTENCE_BR
 
 /** The sentences of a text that ask for something. */
 export const askingParts = (text: string): string[] =>
-  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(besidesSmallTalk(part).replace(POLITE_STATEMENT_RE, ' ')));
+  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(besidesSmallTalk(withoutLinkMarks(part)).replace(POLITE_STATEMENT_RE, ' ')));
 
 /** Words of four letters or more in which two messages agree that are about different things. */
 const WORDS_OF_ASKING = new Set((`could would should please send sent share shared give given tell know need want like look check make take
@@ -2503,8 +2518,11 @@ const statementsIn = (text: string, names: string[] = []): string =>
 const ASKS_TO_DO_RE = new RegExp(`\\b(?:please|(?:can|could|would|will) you|(?:i|we) (?:still )?need)\\b` +
   `(?!\\W+(?:(?:please|just|maybe|also|kindly|to)\\W+)*(?:tell|say|know|explain|confirm|advise|remember|let (?:me|us) know|be|come|join|make it|like|want|prefer|think)\\b)`, 'i');
 
+/** "We need two more days" asks for nothing. "I need your signature" does. */
+const CLEAR_REQUEST_RE = /[?？؟]|\b(?:please|let me know|(?:can|could|would|will) you|need\b.*\byou(?:rs?)?)\b/i;
+
 /** Whether a message on another channel says something about what was asked. "Which contract do you mean?" only asks back. */
-export const speaksAbout = (ask: string, text: string): boolean => sharesTopicWithAsk(ask, statementsIn(text), WORDS_OF_ASKING);
+export const speaksAbout = (ask: string, text: string): boolean => sharesTopicWithAsk(ask, statementsIn(ownWords(text)), WORDS_OF_ASKING);
 
 /**
  * What the operator asked and nobody on the other side answered: the same rules, seen from the other
@@ -2515,9 +2533,11 @@ export function openQuestions(
   item: Pick<CommsItem, 'conversationKey' | 'messages'>, names: string[] = [], teamMemberNames: string[] = []
 ): { message: CommsMessage; asks: string[] }[] {
   const isSomeoneElse = teamOrMachine(teamMemberNames);
-  const said = messagesForAttention(item.conversationKey, item.messages ?? []).filter((message) => message.external !== false &&
-    (message.isOperator || (!isSomeoneElse(message.sender) && !ONLY_GREETING_RE.test(message.text))));
-  const asked = said.map(({ isOperator, text }) => (isOperator ? askingParts(text) : []));
+  const said = messagesForAttention(item.conversationKey, item.messages ?? [])
+    .map((message) => ({ ...message, text: withoutLinkMarks(ownWords(message.text)) }))
+    .filter((message) => message.external !== false && (message.isOperator || (!isSomeoneElse(message.sender) && !ONLY_GREETING_RE.test(message.text))));
+  const asksIn = (text: string) => askingParts(text).filter((part) => CLEAR_REQUEST_RE.test(part));
+  const asked = said.map(({ isOperator, text }) => (isOperator ? asksIn(text) : []));
   if (asked.every((parts) => parts.length === 0)) return [];
   const turned = said.map((message) => ({ ...message, isOperator: !message.isOperator }));
   // What each of their messages says, read once for all questions. "Thanks" says nothing about any of them.
@@ -2560,10 +2580,11 @@ export function openQuestions(
   };
   const open = new Map<number, string[]>();
   for (const ask of conversationReplies(turned, [], names, true).pending) {
-    const asks = askingParts(ask.text);
+    const asks = asksIn(ask.text);
     if (asks.length > 0 && !mayBeAnswered(ask)) open.set(ask.messageIndex, [...(open.get(ask.messageIndex) ?? []), ...asks]);
   }
-  return [...open].map(([index, asks]) => ({ message: said[index], asks }));
+  const shown = (text: string) => text.replaceAll(LINK_MARK, '?');
+  return [...open].map(([index, asks]) => ({ message: { ...said[index], text: shown(said[index].text) }, asks: asks.map(shown) }));
 }
 
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {

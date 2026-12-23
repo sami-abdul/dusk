@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
-import { clipLine, commsDisplayName, isRelayAddress } from '@dusk/shared/comms-people';
+import { clipLine, commsDisplayName, isRelayAddress, isSlackChannel, withoutCodeMarks } from '@dusk/shared/comms-people';
 import {
-  askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutSmallTalk,
+  askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutLinkMarks, withoutSmallTalk,
 } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type { CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, RuntimeConfig } from '../types.js';
@@ -38,7 +38,7 @@ function clipAsk(text: string, max: number): string {
   if (Array.from(whole).length <= max) return whole;
   const asks = clipLine(askingParts(whole).join(' '), Infinity) || whole;
   const chars = Array.from(asks);
-  const end = chars.findIndex((char) => '?？؟'.includes(char)) + 1;
+  const end = Array.from(withoutLinkMarks(asks)).findIndex((char) => '?？؟'.includes(char)) + 1;
   if (end <= max) return clipLine(asks, max);
   // One long sentence says at its end what they want to know.
   const tail = chars.slice(end - max + 1, end).join('');
@@ -91,7 +91,7 @@ function statusOf(
     const drafted = draft ? ' A draft is ready.' : '';
     const answered = wroteSince ? 'You wrote since, but this is still open.' : 'You have not answered.';
     const line = !first ? `They wrote. ${answered}`
-      : onYou.length === 1 ? `${first.sender ?? 'They'} ${/[?？؟]/.test(first.text) ? 'asked' : 'wrote'}: ${quoted(first.text)} ${answered}`
+      : onYou.length === 1 ? `${first.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(first.text)) ? 'asked' : 'wrote'}: ${quoted(first.text)} ${answered}`
       : `${onYou.length > 9 ? 'Many' : onYou.length} things ${isGroup ? 'in this chat' : 'from them'} wait for your answer.`;
     return { line: line + drafted, since: person.waitingSince, tone: 'attention' };
   }
@@ -170,8 +170,7 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
     itemId: draftItem.id,
     state: wasSentBack(store, draftItem.id) ? DRAFT_SENT_BACK : DRAFT_READY,
     madeAt: draftItem.updatedAt,
-    // An agent that puts a draft in a code block leaves the marks of the block in it.
-    line: clipLine((draftItem.fullText || draftItem.preview).replace(/^[ \t]*(?:```|~~~).*$/gm, ''), LINE_CHARS),
+    line: clipLine(withoutCodeMarks(draftItem.fullText || draftItem.preview), LINE_CHARS),
   } : null;
   // Also on another channel, or with a draft confirmed as sent that the chat does not show yet.
   const askedAt = onYou.length === 1 ? ms(onYou[0].at) : 0;
@@ -212,7 +211,9 @@ function askedOfThem(
     if (!item) continue;
     const key = `${channelGroup}:${item.conversationKey ?? itemId}`;
     // Newest first, so the first one says whether the thread is over. "Thanks" and a sticker answer nothing.
-    const open = next === 'you' || next === 'them' || item.waitReason === 'acknowledged' || item.waitReason === 'bridge_stub';
+    // An answer in a Slack channel may not have reached Dusk.
+    const open = !isSlackChannel(item) &&
+      (next === 'you' || next === 'them' || item.waitReason === 'acknowledged' || item.waitReason === 'bridge_stub');
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;
@@ -236,7 +237,7 @@ function askedOfThem(
   for (const { itemId, next, channelGroup, kind } of person.conversations) {
     const item = kind === 'draft' && next === 'them' ? items.get(itemId) : undefined;
     if (!item) continue;
-    const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: item.fullText };
+    const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: withoutCodeMarks(item.fullText).trim() };
     const said = all.flatMap(({ messages }) => messages);
     const yours = said.filter(({ isOperator }) => isOperator).map(({ text }) => clipLine(text, Infinity));
     const since = all.filter((thread) => thread.channelGroup === channelGroup).flatMap(({ messages }) => messages).filter(({ sentAt }) => ms(sentAt) > ms(message.sentAt));
@@ -259,7 +260,8 @@ function factsOf(
   for (const { row } of [...own].reverse()) {
     for (const address of row.addresses) {
       if (address.includes('@')) {
-        if (!isRelayAddress(address)) addresses.set(address, { label: 'Email', value: address, href: `mailto:${address}` });
+        // The sender chose the address, and a "?" in it would add a copy to somebody else.
+        if (!isRelayAddress(address)) addresses.set(address, { label: 'Email', value: address, href: `mailto:${encodeURIComponent(address).replace('%40', '@')}` });
       } else if (row.channelGroup === 'WhatsApp') {
         // WhatsApp knows every number with its country. Elsewhere it can be a local one.
         addresses.set(address, { label: 'Phone', value: `+${address}`, href: `tel:+${address}` });

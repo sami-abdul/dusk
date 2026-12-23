@@ -697,11 +697,11 @@ export class EnvironmentAggregator {
       } : { environmentId: adapter.host.id, label: adapter.host.name, connected: false, off: true, threads: [] });
   }
 
-  /** Every machine's threads with a title that passes. Only those are put together, because a click waits for them. */
-  threadsTitled(passes: (title: string) => boolean): LiveThread[] {
+  /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
+  liveThreads(passes: (thread: { id: string; title: string }) => boolean): LiveThread[] {
     return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).flatMap(({ adapter, threads }) => {
       const { environmentId, environmentName, stale } = tags(adapter);
-      return [...threads.values()].filter(({ row }) => passes(row.title)).map((state) => {
+      return [...threads.values()].filter(({ row }) => passes(row)).map((state) => {
         const { row } = state;
         const open = this.asks.open(environmentId, row.id).filter((ask) => !snoozed(ask, state) && this.wait(ask) === 0);
         return {
