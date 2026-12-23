@@ -121,11 +121,11 @@ describe('screen 3: import preview', () => {
     const laptop = { id: 'env-A', name: 'Laptop', thisDevice: true, threads: 12, state: 'read' } as const;
     const studio = { id: 'env-B', name: 'Studio', thisDevice: false, threads: 3, state: 'read' } as const;
     const scanned = (patch: Parameters<typeof scanResult>[0]): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
-    const lines = (html: string) => [...html.matchAll(/data-onb-machine="[^"]*".*?<\/li>/g)].map((m) => m[0].replace(/<[^>]*>/g, ' ').replace(/^.*?>/, '').replace(/\s+/g, ' ').trim());
+    const lines = (html: string) => [...html.matchAll(/data-onb-origin="[^"]*".*?<\/li>/g)].map((m) => m[0].replace(/<[^>]*>/g, ' ').replace(/^.*?>/, '').replace(/\s+/g, ' ').trim());
 
     it('lists none for one machine whose threads are here', async () => {
-      expect((await mountImport(scanned({ machines: [laptop] }))).screen.markup()).not.toContain('onb-machine');
-      expect((await mountImport(scanned({ source: 'synthetic', machines: [] }))).screen.markup()).not.toContain('onb-machine');
+      expect((await mountImport(scanned({ machines: [laptop] }))).screen.markup()).not.toContain('onb-origin');
+      expect((await mountImport(scanned({ source: 'synthetic', machines: [] }))).screen.markup()).not.toContain('onb-origin');
     });
 
     it('names each one with its threads, and one that sent none with the reason', async () => {
