@@ -163,6 +163,10 @@ export function databaseHeldTables(dbPath: string, key: string, value: string): 
 export class Store {
   readonly db: DatabaseSync;
   private txDepth = 0;
+  /** Conversations written since `takeChangedComms` last ran. */
+  private readonly changedComms = new Set<string>();
+  /** Counts what other processes wrote to the database file. */
+  private commsDataVersion: number | null = null;
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -180,6 +184,7 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
+    this.watchComms();
     if (dbPath !== ':memory:') {
       for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
         try {
@@ -2741,6 +2746,48 @@ export class Store {
   }
 
   // ---- Comms ----
+
+  /** Triggers see every write, so no path that changes a conversation can forget to say so. */
+  private watchComms(): void {
+    this.db.function('comms_changed', (id) => {
+      this.changedComms.add(String(id));
+      return null;
+    });
+    const shown = ['workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json',
+      'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json'];
+    const all = (row: string) => shown.map((column) => `${row}.${column}`).join(', ');
+    this.db.exec(`
+      CREATE TEMP TRIGGER comms_added AFTER INSERT ON main.comms_items BEGIN SELECT comms_changed(NEW.id); END;
+      CREATE TEMP TRIGGER comms_edited AFTER UPDATE ON main.comms_items WHEN (${all('OLD')}) IS NOT (${all('NEW')})
+        BEGIN SELECT comms_changed(NEW.id); END;
+      CREATE TEMP TRIGGER comms_removed AFTER DELETE ON main.comms_items BEGIN SELECT comms_changed(OLD.id); END;
+    `);
+  }
+
+  /** The conversations that changed since the last call. `all` the first time, and after another process wrote. */
+  takeChangedComms(): ReadonlySet<string> | 'all' {
+    const { data_version: version } = this.db.prepare('PRAGMA data_version').get() as { data_version: number };
+    const changed = new Set(this.changedComms);
+    // Inside a transaction they stay noted: a rollback takes the rows back without a trigger.
+    if (this.txDepth === 0) this.changedComms.clear();
+    if (version === this.commsDataVersion) return changed;
+    this.commsDataVersion = version;
+    return 'all';
+  }
+
+  /** Each conversation with its place in the order they were stored, which no later write changes. */
+  *readCommsInOrder(ids: ReadonlySet<string> | 'all'): Generator<{ order: number; item: CommsItem }> {
+    const row = (r: Record<string, unknown>) => ({ order: Number(r.stored_order), item: this.rowToComms(r) });
+    if (ids === 'all') {
+      for (const r of this.db.prepare('SELECT rowid AS stored_order, * FROM comms_items').iterate()) yield row(r);
+      return;
+    }
+    const one = this.db.prepare('SELECT rowid AS stored_order, * FROM comms_items WHERE id = ?');
+    for (const id of ids) {
+      const r = one.get(id);
+      if (r) yield row(r);
+    }
+  }
 
   getCommsById(id: string): CommsItem | null {
     const r = this.db.prepare('SELECT * FROM comms_items WHERE id = ?').get(id) as
