@@ -151,10 +151,10 @@ Afterwards you can delete `~/dusk-new`. Your inbox stays in `~/dusk/data`.
 
 Each of these commands says what it will do and asks before it changes anything. Run it in Dusk's folder.
 
-To move Dusk with its inbox, name a folder that is not there yet. The login service then starts it from there.
+To move Dusk with its inbox, name a folder that is not there yet, in one that is. The login service then starts it from there.
 
 ```bash
-sh scripts/move.sh ~/apps/dusk
+sh scripts/move.sh ~/dusk-moved
 ```
 
 To begin with an empty inbox, run this. The inbox you have now goes to `backups/`, and your settings stay. It ends with the command that takes the old inbox back.
