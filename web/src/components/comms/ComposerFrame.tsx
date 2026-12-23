@@ -33,7 +33,14 @@ export function ComposerFrame({ chip, to, menu, children, hint, then, left, righ
       {...props}
     >
       <div className="flex min-h-6 items-center gap-2">
-        <ToneBadge tone={chip.tone} data-composer-chip icon={<Icon className="size-3" strokeWidth={2} aria-hidden />} className="shrink-0">
+        <ToneBadge
+          tone={chip.tone}
+          data-composer-chip
+          icon={<Icon className="size-3" strokeWidth={2} aria-hidden />}
+          className="shrink-0"
+          // The quiet one stands on the grey frame, where its own grey would not show
+          style={chip.tone === 'neutral' ? { backgroundColor: 'var(--surface-raised)' } : undefined}
+        >
           {chip.label}
         </ToneBadge>
         <span className="min-w-0 flex-1 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)]">{to}</span>
@@ -43,7 +50,7 @@ export function ComposerFrame({ chip, to, menu, children, hint, then, left, righ
       {/* On a phone on its side the two rows are one, under the hint */}
       <div className="low:sm:mt-1.5 low:sm:flex low:sm:flex-wrap low:sm:items-center low:sm:justify-end low:sm:gap-x-3">
         <div className="mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 low:sm:contents">
-          <p data-composer-hint className="min-w-[200px] flex-1 text-[12px] leading-[17px] text-[var(--ink-secondary)] low:sm:order-first low:sm:basis-full">
+          <p data-composer-hint className="min-w-[200px] flex-1 px-0.5 text-[12px] leading-[17px] text-[var(--ink-secondary)] low:sm:order-first low:sm:basis-full">
             {hint}
           </p>
           <div className="empty:hidden low:sm:order-1">{then}</div>
