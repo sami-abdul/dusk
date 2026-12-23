@@ -16,7 +16,8 @@ import {
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
 import {
-  arrayOf, EFFORT_PATTERN, objectSchema, prompt, runStructuredLlm, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck,
+  arrayOf, EFFORT_PATTERN, INTERRUPTED, objectSchema, prompt, runStructuredLlm, stringSchema, withoutLinksAndKeys,
+  type LlmResult, type SendCheck,
 } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
@@ -616,7 +617,7 @@ function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, summary: string
   if (result.ok && !signal.aborted) return null;
   // Stopped by the send check before anything started: quiet, with the reason.
   if (!result.ok && result.refused && !signal.aborted) return { summary: summary + ' ' + result.error };
-  return { summary, error: result.ok ? 'Automation was interrupted.' : result.error };
+  return { summary, error: result.ok ? INTERRUPTED : result.error };
 }
 
 async function reconcileOpenCards({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {

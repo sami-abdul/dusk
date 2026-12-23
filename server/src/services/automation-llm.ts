@@ -19,6 +19,10 @@ export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
  */
 export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; refused?: true; sent?: true; unusable?: true };
 
+/** What the list of runs says of one that ended early. */
+export const INTERRUPTED = 'Tidying was stopped before it was done.';
+const NO_ANSWER = 'The plan gave no answer in time, or its program stopped with an error.';
+
 /** Why a call may not go out now, or null when it may. Called right before the process starts. */
 export type SendCheck = () => string | null;
 
@@ -82,7 +86,7 @@ const CODEX_SYSTEM_SETTINGS: [file: string, words: RegExp][] = [
 ];
 
 const managedTools = (name: string) =>
-  `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another subscription.`;
+  `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another plan.`;
 
 /** What to tell the person about a program that would not start with these options, or null. Its own words stay out of it. */
 function whyItRefused(stderr: string, name: string): string | null {
@@ -169,7 +173,7 @@ export async function runStructuredLlm<T>(
   if (refused) return { ok: false, error: refused, refused: true };
   const profile = resolveProviderHomePath(config, provider);
   if (!profile?.binaryPath || !['claudeAgent', 'claude', 'codex'].includes(profile.driver)) {
-    return { ok: false, error: 'The selected automation provider is unavailable or unsupported.' };
+    return { ok: false, error: 'T3 no longer has the plan you picked, or tidying cannot run on it. Pick another plan.' };
   }
 
   const codex = profile.driver === 'codex';
@@ -190,7 +194,7 @@ export async function runStructuredLlm<T>(
       }
       const routing = codexRouting(await codexSettings(path.join(profile.homePath, 'config.toml')));
       if (!routing) {
-        return { ok: false, error: 'This Codex uses a model provider or address that tidying cannot use. Pick another subscription.' };
+        return { ok: false, error: 'This Codex uses a model provider or address that tidying cannot use. Pick another plan.' };
       }
       const file = path.join(directory, 'schema.json');
       await writeFile(file, schemaJson, { mode: 0o600 });
@@ -205,12 +209,12 @@ export async function runStructuredLlm<T>(
     }
     // The last check, after every await of the preparation: the T3 folder is read again, since it may
     // have been replaced while the schema was written, then the caller's own check runs.
-    const late = (signal?.aborted ? 'Automation was interrupted.' : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
+    const late = (signal?.aborted ? INTERRUPTED : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
     if (late) return { ok: false, error: late, refused: true };
     const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
     if (!run.ok) {
       const why = signal?.aborted ? null : whyItRefused(run.stderr, codex ? 'Codex' : 'Claude Code');
-      const error = signal?.aborted ? 'Automation was interrupted.' : why ?? 'The automation provider failed or timed out.';
+      const error = signal?.aborted ? INTERRUPTED : why ?? NO_ANSWER;
       return { ok: false, error, ...(run.started && !why ? { sent: true } : {}) };
     }
     let answered = false;
@@ -224,10 +228,10 @@ export async function runStructuredLlm<T>(
     } catch {
       // Invalid or non-JSON results fail closed.
     }
-    return { ok: false, error: 'The model returned an invalid structured response.', sent: true, ...(answered ? { unusable: true } : {}) };
+    return { ok: false, error: 'The answer of the plan could not be read.', sent: true, ...(answered ? { unusable: true } : {}) };
   } catch {
-    if (signal?.aborted) return { ok: false, error: 'Automation was interrupted.' };
-    return { ok: false, error: 'The automation provider failed or timed out.' };
+    if (signal?.aborted) return { ok: false, error: INTERRUPTED };
+    return { ok: false, error: NO_ANSWER };
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }

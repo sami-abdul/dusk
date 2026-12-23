@@ -111,7 +111,7 @@ describe('A tidying run can only answer', () => {
     profile('claudeAgent');
     fs.writeFileSync(at('refuse'), 'You cannot use --strict-mcp-config when an enterprise MCP config is present\n');
     expect(await run()).toEqual({ ok: false,
-      error: 'A company sets the tools of this Claude Code, and tidying cannot switch them off. Pick another subscription.' });
+      error: 'A company sets the tools of this Claude Code, and tidying cannot switch them off. Pick another plan.' });
   });
 
   // Codex reads these files on every start. The last four beat the options that switch the tools off.
@@ -130,7 +130,7 @@ describe('A tidying run can only answer', () => {
     fs.rmSync(at('started.json'));
     fs.appendFileSync(at(file), line + '\n');
     expect(await run()).toEqual({ ok: false,
-      error: 'A company sets the tools of this Codex, and tidying cannot switch them off. Pick another subscription.' });
+      error: 'A company sets the tools of this Codex, and tidying cannot switch them off. Pick another plan.' });
     expect(fs.existsSync(at('started.json'))).toBe(false);
   });
 
@@ -147,13 +147,13 @@ describe('A tidying run can only answer', () => {
     profile('codex');
     fs.writeFileSync(at('refuse'), 'user\nMy printer says unknown option, can you help?\n'
       + 'It also says: You cannot use --strict-mcp-config\nERROR: network unreachable\n');
-    expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.', sent: true });
+    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
   });
 
   it('says nothing went out when the program would not even start', async () => {
     profile('claudeAgent');
     fs.writeFileSync(at('program.cjs'), '#!/no/such/program\n');
-    expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.' });
+    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.' });
   });
 });
 
@@ -191,7 +191,7 @@ describe('The folder a program signs in from', () => {
     expect((await run('codex')).ok).toBe(true);
     expect(settings(started().args)).toContain('cli_auth_credentials_store="keyring"');
     fs.writeFileSync(at('.codex/config.toml'), 'model_provider = "office"\n');
-    expect(await run('codex')).toEqual({ ok: false, error: expect.stringContaining('Pick another subscription') });
+    expect(await run('codex')).toEqual({ ok: false, error: expect.stringContaining('Pick another plan') });
   });
 });
 
@@ -221,7 +221,7 @@ describe('What the person\'s Codex settings say about where a request goes', () 
     ['an address of another kind', 'chatgpt_base_url = "file:///tmp/x"'],
   ])('sends nothing when requests go to a place of the person\'s own: %s', async (_where, text) => {
     profile('codex', text);
-    expect(await run()).toEqual({ ok: false, error: expect.stringContaining('Pick another subscription') });
+    expect(await run()).toEqual({ ok: false, error: expect.stringContaining('Pick another plan') });
     expect(fs.existsSync(at('started.json'))).toBe(false);
   });
 
