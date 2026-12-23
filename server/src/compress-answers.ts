@@ -30,9 +30,8 @@ export function compressAnswers(app: FastifyInstance): void {
       reply.header('Content-Encoding', 'gzip');
       answer = await pack(payload, { level: 5 });
     }
-    if (reply.hasHeader('content-encoding')) {
-      reply.header('Vary', [reply.getHeader('vary'), 'Accept-Encoding'].filter(Boolean).join(', '));
-    }
+    // Also on an answer that goes as it is: another browser may get the same address compressed.
+    reply.header('Vary', [reply.getHeader('vary'), 'Accept-Encoding'].filter(Boolean).join(', '));
     return answer;
   });
 }

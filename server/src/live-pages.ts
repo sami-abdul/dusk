@@ -66,7 +66,7 @@ class Page {
   private busy = false;
   private movedAt = 0;
   private stateDue = false;
-  private readonly waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
+  private waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
   /** The last two states sent. A page that goes away has the newer one, or the older when that one was cut off. */
   had: DashboardSnapshot | null = null;
 
@@ -120,21 +120,20 @@ class Page {
     });
   }
 
-  /** The connection took everything: what came up meanwhile goes now. */
+  /**
+   * The connection took everything: all that came up meanwhile goes now, so on a slow connection the
+   * next long state does not keep the short events back again and again.
+   */
   private next(): void {
+    const messages: Buffer[] = Object.entries(this.waiting).map(([event, payload]) => asMessage(event, payload));
+    this.waiting = {};
     const next = this.stateDue ? this.state(this.has) : null;
     if (next) {
       this.stateDue = false;
       if (this.takesChanges) [this.had, this.has] = [this.has, next.state];
-      this.write(next.bytes);
-      return;
+      messages.push(next.bytes);
     }
-    for (const event of Object.keys(this.waiting) as (keyof LiveEvents)[]) {
-      const payload = this.waiting[event];
-      delete this.waiting[event];
-      this.write(asMessage(event, payload));
-      return;
-    }
+    if (messages.length > 0) this.write(messages.length === 1 ? messages[0] : Buffer.concat(messages));
   }
 }
 
