@@ -105,6 +105,7 @@ describe('Updating under a login service', () => {
     expect(installed.code).toBe(0);
     const service = path.join(product.home, '.config/systemd/user/command-inbox.service');
     const written = read(service);
+    const oldest = git(folder, 'rev-parse', 'HEAD');
     const newest = product.release(2);
 
     const updated = await product.run(folder, 'update', '--yes');
@@ -125,6 +126,8 @@ describe('Updating under a login service', () => {
     expect(back.code).toBe(0);
     expect(product.used(folder)).toEqual([1, 1]);
     expect(copies(folder)).toEqual([copy, expect.stringMatching(/-before-going-back$/)]);
+    // Each copy names the version that used it last.
+    expect(copies(folder).map((name) => JSON.parse(read(folder, 'backups', name, 'version.json')).commit)).toEqual([oldest, newest]);
     expect((await product.run(folder, 'update', '--back', '--yes')).out).toContain('There is no version to go back to.');
   });
 

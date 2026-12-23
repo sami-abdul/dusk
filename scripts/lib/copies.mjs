@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { settingsFolders } from './settings.mjs';
 import { run } from './shell.mjs';
+import { buildOf, currentVersion, folderOf } from './versions.mjs';
 
 const KEPT = 3;
 
@@ -23,6 +24,13 @@ const settings = () => [...settingsFolders(), process.env.COMMAND_INBOX_CONFIG].
 const copyInside = (from, to) => run('cp', ['-RPp', `${from}/.`, to]);
 const toDisk = () => run('sync', []).catch(() => {});
 
+/** Says in a copy which version used that inbox last, because an older one must never open it. */
+function sign(p, folder) {
+  const version = currentVersion(p);
+  const { commit, time } = buildOf(version ? folderOf(p, version) : p.root) ?? {};
+  if (commit) fs.writeFileSync(path.join(folder, 'version.json'), JSON.stringify({ commit, time }));
+}
+
 /** Copies the inbox and the settings while nothing has the inbox open. Until it is whole it has another name. */
 export async function keepCopy(p, name) {
   const folder = path.join(p.backups, name);
@@ -33,6 +41,7 @@ export async function keepCopy(p, name) {
   if (fs.existsSync(p.data)) await copyInside(p.data, path.join(making, 'data'));
   fs.rmSync(path.join(making, 'data', 'running.json'), { force: true });
   for (const from of settings()) await run('cp', ['-RPp', from, path.join(making, `settings-${path.basename(from)}`)]);
+  sign(p, making);
   await toDisk();
   fs.renameSync(making, folder);
   return folder;
@@ -52,6 +61,7 @@ export async function putBack(p, copy, reason) {
   fs.renameSync(`${waiting}.part`, waiting);
   const newer = path.join(p.backups, nameCopy(reason));
   fs.mkdirSync(newer, { mode: 0o700 });
+  sign(p, newer);
   if (fs.existsSync(p.data)) fs.renameSync(p.data, path.join(newer, 'data'));
   fs.renameSync(waiting, p.data);
   return newer;
