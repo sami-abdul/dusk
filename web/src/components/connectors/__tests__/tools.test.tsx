@@ -375,6 +375,25 @@ describe('disconnecting from a row', () => {
     expect(await list.html('github')).toContain('Use this sign-in');
   });
 
+  it('never says that it connects while it disconnects', async () => {
+    const revoked = held<void>();
+    let answers = 0;
+    const on = connectedGitHub();
+    // The list is asked for while the Disconnect is out, and says already that it is done. The next answer never comes.
+    const getSetup = vi.fn(() => ((answers += 1) > 2 ? new Promise<never>(() => {}) : Promise.resolve(setupOf([answers === 1 ? on : foundGitHub()]))));
+    const list = await open({ getSetup, revoke: vi.fn(() => revoked.promise) });
+    await list.press('github', 'data-onb-disconnect');
+    await list.press('github', 'data-onb-disconnect-now');
+    await later(1500);
+    expect(await list.html('github')).toContain('Disconnecting…');
+    expect(await list.html('github')).not.toContain('Connecting…');
+    await act(async () => revoked.give());
+    await settle();
+    const html = await list.html('github');
+    expect(html).toContain('Use this sign-in');
+    expect(html).not.toContain('onnecting…');
+  });
+
   it('keeps the row connected when it could not be disconnected, with the reason', async () => {
     const list = await open({ getSetup: vi.fn(async () => setupOf([connectedGitHub(null)])), revoke: vi.fn(async () => Promise.reject(new Error('HTTP 500'))) });
     await list.press('github', 'data-onb-disconnect');

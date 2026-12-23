@@ -125,7 +125,9 @@ export class ConnectorSetup {
       const others = ids.filter((id) => !id || !(tools as readonly string[]).includes(id)).length;
       sources.push({ source: 'agent_app', label: file.agent, ...agentWords(file, tools.map(toolName), others) });
     }
-    this.last = { checkedAt: new Date(this.now()).toISOString(), sources, ghLogin: gh.login, usedBy };
+    // No answer is not a sign-out, so the login the scan before found is still offered.
+    const ghLogin = gh.login ?? (gh.unknown ? (this.last?.ghLogin ?? null) : null);
+    this.last = { checkedAt: new Date(this.now()).toISOString(), sources, ghLogin, usedBy };
   }
 
   /** What `gh` says about its sign-in. An answer that cannot be read is not a sign-out. */
@@ -178,6 +180,10 @@ export class ConnectorSetup {
     else if (!meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
     // A local demo stand-in is not an account.
     if (authMode === 'local_demo') [status, authMode, accountLabel] = ['disconnected', null, null];
+    // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
+    if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
+      [status, authMode, accountLabel] = ['disconnected', null, null];
+    }
     // The key in linear.env or plane.env wins over any other way in, so while Dusk reads with it,
     // it is the connection, also when nobody pressed Connect.
     if (isSettingsFileService(id) && this.fileKeyInUse(id) && !(authMode === 'settings_file' && status === 'expired')) {
@@ -300,7 +306,6 @@ export class ConnectorSetup {
     assertSameAccount();
     const nowIso = new Date(this.now()).toISOString();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
-    this.holdFileKey(id);
     this.deps.tokenStore.setToken({
       connectorId: id,
       accessToken: key,
@@ -330,6 +335,8 @@ export class ConnectorSetup {
       metadata: {},
       updatedAt: nowIso,
     });
+    // Only once the key is stored: if that fails, the settings file is still read.
+    this.holdFileKey(id);
     this.deps.connectorStore.recordHealthEvent({
       connectorId: id,
       eventType: 'reauthenticated',

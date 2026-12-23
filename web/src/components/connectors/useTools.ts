@@ -344,7 +344,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         const left = answer?.note;
         if (left) setNotes((prev) => ({ ...prev, [service.id]: left }));
         change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
-        await refresh();
+        // Not waited for: the row is done, and a busy row that is not connected says "Connecting…".
+        void refresh();
       }),
     [api, change, refresh, work]
   );

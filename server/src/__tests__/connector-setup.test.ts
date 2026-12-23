@@ -332,8 +332,9 @@ describe('connecting on the spot', () => {
     setGh({ installed: true, login: null, unknown: true });
     const unsure = await connect('github', { method: 'gh_cli' });
     expect([unsure.statusCode, unsure.json().error]).toEqual([502, 'The GitHub CLI did not answer. Try again.']);
-    // No answer is not a sign-out, so the sign-in is still offered.
+    // No answer is not a sign-out, so the sign-in is still offered, also after another scan.
     expect(toolState(tool(await list(), 'github'))).toBe('found');
+    expect(tool(await scan(), 'github')).toMatchObject({ methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' });
     setGh({ installed: true, login: null });
     const gone = await connect('github', { method: 'gh_cli' });
     expect(gone.statusCode).toBe(409);
@@ -363,6 +364,14 @@ describe('connecting on the spot', () => {
     expect(runtime.connectorStore.isFileKeyIgnored('linear')).toBe(true);
     // The other tracker's file is still in use.
     expect(tool(await list(), 'plane')).toMatchObject({ status: 'connected', authMode: 'settings_file' });
+  });
+
+  it('goes on reading with the settings file when the pasted key cannot be stored', async () => {
+    const { runtime, connect, list } = setup({ settings: (id) => id === 'linear' });
+    vi.spyOn(runtime.tokenStore, 'setToken').mockImplementation(() => { throw new Error('disk full'); });
+    expect((await connect('linear', { method: 'api_key', values: { apiKey: SECRET } })).statusCode).toBe(500);
+    expect(runtime.connectorStore.isFileKeyIgnored('linear')).toBe(false);
+    expect(tool(await list(), 'linear')).toMatchObject({ status: 'connected', authMode: 'settings_file' });
   });
 
   it('notes nothing about a settings file that holds no key, since that would read as a Disconnect', async () => {
