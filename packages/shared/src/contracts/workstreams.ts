@@ -55,6 +55,8 @@ export interface TrackerSnapshot {
   configured: Tracker[];
   syncedAt: string | null;
   unavailable: (Tracker | 'github')[];
+  /** Those of `unavailable` that stay so until the person connects them again. Left out when there are none. */
+  signedOut?: Tracker[];
   /** Those of hidden contexts too. The tab leaves them out, so they are ready when shown again. */
   workstreams: TrackerWorkstream[];
 }

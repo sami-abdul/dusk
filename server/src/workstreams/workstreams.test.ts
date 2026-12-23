@@ -887,6 +887,16 @@ describe('Workstreams after a failed read', () => {
     expect(retrySoon).toHaveBeenCalledTimes(1);
   });
 
+  it('does not ask again soon for an account that waits for a new sign-in or key', async () => {
+    const [retrySoon, warn, request] = [vi.fn(), vi.fn(), vi.fn<typeof fetch>()];
+    const { get } = createTrackerWorkstreamsService({
+      config, readKey: () => null, request, runGh: async () => noPrs(), warn, retrySoon,
+      linkedAccess: () => ({ linear: { waiting: true, generation: 3 }, plane: null }),
+    });
+    expect(await get()).toEqual({ configured: ['linear'], unavailable: ['linear'], signedOut: ['linear'], workstreams: [], syncedAt: null });
+    for (const quiet of [retrySoon, warn, request]) expect(quiet).not.toHaveBeenCalled();
+  });
+
   it('keeps the full cache time when the failed source still shows its last good rows', async () => {
     let now = Date.parse(timestamp);
     const { state, request } = flaky();

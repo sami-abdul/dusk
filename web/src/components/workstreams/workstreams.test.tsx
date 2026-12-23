@@ -151,6 +151,23 @@ describe('tracker tab', () => {
     expect(partial).not.toMatch(/t3-thread:|Settle|workers running|Open in T3|New workstream/i);
   });
 
+  it('says what to do for a tracker that waits for a new sign-in, which a refresh cannot help', () => {
+    const waits = (over: Partial<TrackerSnapshot>, shown = contexts) =>
+      render(<WorkstreamsBoard {...board} contexts={shown} data={{ ...data, unavailable: ['linear'], signedOut: ['linear'], ...over }} />);
+    const words = 'Dusk can no longer read Linear. Connect it again in Settings, Connectors.';
+    const kept = waits({});
+    expect(kept).toContain(`${words} Its issues here may be out of date.`);
+    expect(kept).toContain('Payments');
+    // As after a restart, when nothing of it is kept.
+    const none = waits({ workstreams: [] });
+    expect(none).toContain(words);
+    for (const page of [kept, none]) expect(page).not.toMatch(/Could not refresh|Try refreshing|No issue tracker|No active issues/);
+    expect(none).not.toContain('out of date');
+    expect(waits({ workstreams: [sibling] })).not.toContain('Its issues here');
+    expect(waits({ unavailable: ['linear', 'github'] })).toContain('Could not refresh GitHub.');
+    expect(waits({}, contextsHiding('one', 'care'))).toContain('No matching workstreams');
+  });
+
   it('expands a single row and toggles all from the board controls', async () => {
     let view: ReactNode;
     function Capture() {

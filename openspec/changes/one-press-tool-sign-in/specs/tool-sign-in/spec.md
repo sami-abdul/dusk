@@ -85,11 +85,15 @@ The return address SHALL be Dusk's own address as the person has it open when th
 - **THEN** the sign-in works from the tab they used, and only once
 
 ### Requirement: Checks Before a Session Is Taken
-Dusk SHALL accept a return only with a state it issued for that service in the last minutes, used once, from the browser that started it or pasted into the panel of the same sign-in. It SHALL use PKCE with S256, SHALL check the issuer that comes back against the one in the metadata, and SHALL require it when the service says it sends one. It SHALL send requests only to addresses that the service's metadata names, over `https`, on the company's own domain, and SHALL follow no redirect. Every answer SHALL have a limit on size and time. Tokens, codes and secrets SHALL NOT appear in a log, an address Dusk makes, an error or a page, and SHALL be kept only in the encrypted store.
+Dusk SHALL accept a return only with a state it issued for that service in the last minutes, used once, from the browser that started it or pasted into the panel of the same sign-in. It SHALL use PKCE with S256, SHALL check the issuer that comes back against the one in the metadata, and SHALL require it when the service says it sends one. It SHALL send requests only to addresses that the service's metadata names, over `https`, on the company's own domain, and SHALL follow no redirect. Every answer SHALL have a limit on size and time. Tokens, codes and secrets SHALL NOT appear in a log, an address Dusk makes, an error or a page, and SHALL be kept only in the encrypted store. The page behind the button and the return page SHALL answer a browser that Dusk has not let in, because the browser of a phone or the way back from a company may hold no session. The first SHALL do something only with the secret in the panel's link, and the second only with the state and the cookie of its trip. Nothing else about a sign-in SHALL answer such a browser.
 
 #### Scenario: Forged return
 - **WHEN** a return carries an unknown, used or old state, or another service's state
 - **THEN** nothing is exchanged and nothing is connected
+
+#### Scenario: A device that Dusk does not let in
+- **WHEN** somebody else's device on the same tailnet opens one of the two pages
+- **THEN** the page only says to go back to Dusk, nothing is connected, and every other request about a sign-in is refused
 
 #### Scenario: Wrong issuer
 - **WHEN** the return names another issuer than the metadata, or names none although the service says it always does
@@ -121,6 +125,7 @@ Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL stor
 #### Scenario: Renewal refused
 - **WHEN** the service refuses to renew
 - **THEN** the row says to sign in again and shows the sign-in at once, one alert appears in Needs You, and what was read stays on screen
+- **AND** Workstreams keeps its Linear and Plane issues and says which tool to connect again, also when Dusk was started again and has none of them left
 
 #### Scenario: Signed in again
 - **WHEN** the person signs in again

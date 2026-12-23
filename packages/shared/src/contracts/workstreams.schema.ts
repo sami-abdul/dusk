@@ -56,6 +56,7 @@ export const trackerSnapshotSchema = z.object({
   configured: z.array(tracker),
   syncedAt: z.string().nullable(),
   unavailable: z.array(source),
+  signedOut: z.array(tracker).optional(),
   workstreams: z.array(trackerWorkstreamSchema),
 }) satisfies z.ZodType<TrackerSnapshot>;
 

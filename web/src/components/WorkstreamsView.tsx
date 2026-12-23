@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronsDownUp, ChevronsUpDown, ListChecks, RefreshCw, Search, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ViewSkeleton } from '@/components/LoadingSkeleton';
@@ -154,10 +155,13 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
     workspaceFilter, contexts, query, tracker, focus,
   }), [data, workspaceFilter, contexts, query, tracker, focus]);
   const allExpanded = rows.length > 0 && rows.every(row => expanded.has(row.id));
-  const unavailable = data?.unavailable.map(s => sourceNames[s]).join(', ');
+  // Refreshing does nothing for these. The person has to connect them again.
+  const signedOut: string[] = data?.signedOut ?? [];
+  const unavailable = data?.unavailable.filter(s => !signedOut.includes(s)).map(s => sourceNames[s]).join(', ');
   const configured = !!data?.configured.length;
   const filtered = !!query || tracker !== 'all' || focus !== 'active';
   const error = failed || !!unavailable;
+  const notice = 'mt-5 rounded-xl bg-[var(--u-high-soft)] px-4 py-3 text-[var(--u-high-ink)]';
   return (
     <div className="ci-view-reveal h-full overflow-y-auto px-4 py-5 text-ink sm:px-8 sm:py-7">
       <div className="@container mx-auto max-w-5xl pb-8">
@@ -172,8 +176,14 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={busy} onClick={refresh}>Refresh</Button>
           </div>
         </div>
+        {data?.signedOut?.map(source => (
+          <p key={source} role="status" className={notice}>
+            {BRAND.name} can no longer read {sourceNames[source]}. Connect it again in Settings, Connectors.
+            {rows.some(row => row.tracker === source) && ' Its issues here may be out of date.'}
+          </p>
+        ))}
         {error && (
-          <p role="status" className="mt-5 rounded-xl bg-[var(--u-high-soft)] px-4 py-3 text-[var(--u-high-ink)]">
+          <p role="status" className={notice}>
             Could not refresh {failed ? 'workstreams' : unavailable}. {rows.length > 0 && 'Some results may be out of date. '}Try refreshing again.
           </p>
         )}
@@ -209,7 +219,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
         {rows.length ? (
           <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setExpanded(ids => toggleStream(ids, id))}
             contexts={contexts ?? []} onAssign={assign} />
-        ) : !error && (
+        ) : !error && (!signedOut.length || !!data?.workstreams.length) && (
           <div role="status" className="mt-6 rounded-2xl border border-hairline bg-surface-subtle px-5 py-12 text-center">
             <ListChecks className="mx-auto mb-3 size-6 text-brand" aria-hidden />
             <h2 className="text-title font-semibold">{configured ? 'No matching workstreams' : 'No issue tracker set up'}</h2>

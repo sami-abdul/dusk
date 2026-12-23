@@ -128,9 +128,12 @@ describe('when a session cannot be renewed', () => {
     expect(before.length).toBeGreaterThan(0);
     const board = async () => {
       await browser.ask('POST', '/api/workstreams/tracker/refresh');
-      return (await browser.ask<TrackerSnapshot>('GET', '/api/workstreams/tracker')).body.workstreams.flatMap(({ issues }) => issues.map(({ issueKey }) => issueKey)).sort();
+      const { workstreams, signedOut = [] } = (await browser.ask<TrackerSnapshot>('GET', '/api/workstreams/tracker')).body;
+      return { signedOut, issues: workstreams.flatMap(({ issues }) => issues.map(({ issueKey }) => issueKey)).sort() };
     };
-    const shown = await board();
+    const isOnBoard = id === 'linear' || id === 'plane';
+    const issues = isOnBoard ? ['WEB-1', 'WEB-2'] : [];
+    expect(await board()).toEqual({ signedOut: [], issues });
 
     dusk.companies[id].endSessions();
     for (let round = 0; round < 3; round++) {
@@ -140,17 +143,26 @@ describe('when a session cannot be renewed', () => {
     expect((await browser.connector(id)).status).toBe('expired');
     expect(signInCards()).toEqual([expect.stringMatching(/^Sign in to (Linear|Jira|Plane|GitLab)/)]);
     expect(cards()).toEqual(before);
-    if (id === 'linear' || id === 'plane') {
-      expect(rows(id)).toEqual(['WEB-1', 'WEB-2']);
-      expect(shown).toEqual(['WEB-1', 'WEB-2']);
-      expect(await board()).toEqual(shown);
-    }
+    if (isOnBoard) expect(rows(id)).toEqual(issues);
+    expect(await board()).toEqual({ signedOut: isOnBoard ? [id] : [], issues });
 
     expect((await browser.signIn(id)).page.body).toContain('is connected');
     await sync();
     expect((await browser.connector(id)).status).toBe('connected');
     expect(signInCards()).toEqual([]);
     expect(cards()).toEqual(before);
+  });
+
+  it('after a restart Workstreams has nothing of it left, and says so instead of naming no tracker', async () => {
+    await start({ keep: true });
+    const browser = new Browser(dusk);
+    await browser.signIn('linear');
+    dusk.companies.linear.endSessions();
+    dusk.pass(2 * MINUTE);
+    await sync();
+    await dusk.restart();
+    const { body } = await browser.ask<TrackerSnapshot>('GET', '/api/workstreams/tracker');
+    expect(body).toMatchObject({ configured: ['linear'], unavailable: ['linear'], signedOut: ['linear'], workstreams: [] });
   });
 
   it('a service that hands out no way to renew: the row knows the end beforehand and says it then', async () => {

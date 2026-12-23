@@ -2,7 +2,7 @@
 
 ### Requirement: The token check follows the matched route
 
-When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route, the sign-in route and the redemption of a phone's one-time pairing code SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request to the API SHALL be refused, and a route added later SHALL need the token unless it is added to that short list. Two kinds of answers need no token, because they hold nothing of the person's and never run a route's own code: the files of the page itself, and the answer to a browser's CORS preflight.
+When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route, the sign-in route, the redemption of a phone's one-time pairing code and the two pages of a tool's sign-in, which each check a secret of their own, SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request to the API SHALL be refused, and a route added later SHALL need the token unless it is added to that short list. Two kinds of answers need no token, because they hold nothing of the person's and never run a route's own code: the files of the page itself, and the answer to a browser's CORS preflight.
 
 #### Scenario: No token on any other route
 
