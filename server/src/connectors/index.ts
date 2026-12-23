@@ -50,7 +50,7 @@ const BLOCKED_SEND_STATUSES: Partial<Record<ConnectorConnectionStatus, (name: st
 export interface CreateConnectorRuntimeOptions {
   /** Called after the person disconnects a connector, so what read through it can be refreshed. */
   onDisconnected?: (connectorId: string) => void;
-  /** Called after the person connects an account, so what waits there is read at once. */
+  /** Called after the person connects an account or gives it another workspace, so what waits there is read at once. */
   onConnected?: (connectorId: string) => void;
   /** The workspace that takes what no other one claims, for the page that says where messages go. */
   defaultWorkspaceId?: () => string;

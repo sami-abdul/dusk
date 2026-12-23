@@ -314,7 +314,7 @@ export function App() {
     setSettingsFocus('tidying-plan');
     setView('settings');
   }, []);
-  const openConnectors = useCallback((toolId: string) => {
+  const openConnectors = useCallback((toolId: string | null) => {
     setSettingsSection('connectors');
     setToolToConnect(toolId);
     setView('settings');
@@ -1344,7 +1344,7 @@ export function App() {
                     syncing={syncing}
                     onSync={() => void handleSync()}
                     onWorkspaceFilter={setWorkspaceFilter}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
                   />
