@@ -1,6 +1,6 @@
 # The system a rig's machines run on. T3's own program is never part of it: a rig mounts that one
 # file read-only when it starts. Do not push an image made from a container that ran one.
-ARG BASE=node:24-bookworm-slim
+ARG BASE=node:24-trixie-slim
 FROM ${BASE}
 
 # git: T3 reads repository details with it. python3: the t3-history reader is written in it.

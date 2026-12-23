@@ -1,4 +1,4 @@
-// Two real, linked T3 servers in containers, with a Dusk next to the first. See README.md.
+// Real, linked T3 servers in containers, with a Dusk next to the first. See README.md.
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -12,9 +12,10 @@ import { T3Client } from './t3.mjs';
 const exec = promisify(execFile);
 const HERE = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const STATE = process.env.T3_RIG_HOME ?? path.join(os.homedir(), '.cache', 't3-rig');
-export const MACHINES = ['laptop', 'studio'];
+/** The machines a rig can have, in this order. Every rig has the first two. */
+export const MACHINES = ['laptop', 'studio', 'office', 'attic'];
 export const ROUTES = ['lan', 'tailscale', 'connect'];
-const LABELS = { laptop: 'Laptop', studio: 'Studio' };
+export const label = (machine) => machine[0].toUpperCase() + machine.slice(1);
 const HOME = '/home/dana';
 const T3_PORT = 3773;
 const TAILNET = 'example-rig.ts.net';
@@ -143,10 +144,13 @@ export class Rig {
   home(machine) { return path.join(this.dir, machine, 'home'); }
   agentDir(machine) { return path.join(this.dir, machine, 'agent'); }
 
+  /** This rig's machines. Laptop is the one Dusk runs on. */
+  get machines() { return this.info.machines ?? ['laptop', 'studio']; }
+
   /** Where a machine is reached, by route. Each rig has networks of its own, picked by its number. */
   address(machine, route) {
     const { slot } = this.info;
-    const last = machine === 'laptop' ? 11 : 12;
+    const last = 11 + MACHINES.indexOf(machine);
     if (route === 'lan') return { ip: `10.213.${slot}.${last}`, host: `10.213.${slot}.${last}`, url: `http://10.213.${slot}.${last}:${T3_PORT}` };
     if (route === 'tailscale') return { ip: `100.97.${slot}.${last}`, host: `${machine}.${TAILNET}`, url: `https://${machine}.${TAILNET}` };
     // A public address, as T3 Connect's are. It exists only on this rig's own closed network.
@@ -154,23 +158,32 @@ export class Rig {
     return { ip: `29.213.${slot}.${last}`, host: `prod-${id}.t3coderelay.com`, url: `https://prod-${id}.t3coderelay.com` };
   }
 
-  door(machine) { return `198.18.${this.info.slot}.${machine === 'laptop' ? 11 : 139}`; }
+  /** Each machine has one more closed network, which only it and the rig's door are on. */
+  door(machine) { return `${this.#doorPart(machine)}.${MACHINES.indexOf(machine) % 2 ? 139 : 11}`; }
+  #doorPart(machine) { return `198.${18 + Math.floor(MACHINES.indexOf(machine) / 2)}.${this.info.slot}`; }
   subnet(which) {
     const { slot } = this.info;
-    return {
-      lan: `10.213.${slot}.0/24`, tailscale: `100.97.${slot}.0/24`, connect: `29.213.${slot}.0/24`,
-      'door-laptop': `198.18.${slot}.0/25`, 'door-studio': `198.18.${slot}.128/25`,
-    }[which];
+    if (which.startsWith('door-')) {
+      const machine = which.slice(5);
+      return `${this.#doorPart(machine)}.${MACHINES.indexOf(machine) % 2 ? 128 : 0}/25`;
+    }
+    return { lan: `10.213.${slot}.0/24`, tailscale: `100.97.${slot}.0/24`, connect: `29.213.${slot}.0/24` }[which];
   }
+  get networks() { return [...ROUTES, ...this.machines.map((machine) => `door-${machine}`)]; }
 
   /** The host's own address of a machine's T3, for tools and tests. */
-  t3Url(machine) { return `http://127.0.0.1:${this.info.ports[machine]}`; }
+  port(name) { return this.info.ports[name] ?? this.info.ports.dusk + 1 + MACHINES.indexOf(name); }
+  t3Url(machine) { return `http://127.0.0.1:${this.port(machine)}`; }
   get duskUrl() { return `http://127.0.0.1:${this.info.ports.dusk}`; }
 
   /* ---------- Start ---------- */
 
-  async up({ laptopT3, studioT3, dusk, reader = true, insecureLan = false, say = () => undefined } = {}) {
-    const wanted = { laptop: program(laptopT3), studio: program(studioT3) };
+  /** `t3` names T3's version for each machine, `machines` says how many there are. */
+  async up({ t3 = {}, machines, dusk, reader = true, insecureLan = false, say = () => undefined } = {}) {
+    const count = machines ?? (fs.existsSync(this.file) ? this.machines.length : 2);
+    if (!(count >= 2 && count <= MACHINES.length)) throw new RigError(`A rig has 2 to ${MACHINES.length} machines.`);
+    const names = MACHINES.slice(0, count);
+    const wanted = Object.fromEntries(names.map((machine) => [machine, program(t3[machine])]));
     const image = await ensureImage(say);
     await locked('slots', async () => {
       if (fs.existsSync(this.file)) return;
@@ -179,7 +192,7 @@ export class Rig {
         ? docker(['network', 'inspect', ...ids.split('\n'), '--format', '{{range .IPAM.Config}}{{.Subnet}} {{end}}']) : ''));
       for (let slot = 1; slot < 250; slot++) {
         if (taken.has(slot) || subnets.includes(`10.213.${slot}.`) || subnets.includes(`198.18.${slot}.`)) continue;
-        const ports = { dusk: 28000 + slot * 10, laptop: 28001 + slot * 10, studio: 28002 + slot * 10 };
+        const ports = Object.fromEntries(['dusk', ...MACHINES].map((one, i) => [one, 28000 + slot * 10 + i]));
         if (!(await Promise.all(Object.values(ports).map(freePort))).every(Boolean)) continue;
         this.save({ name: this.name, slot, ports, createdAt: new Date().toISOString() });
         return;
@@ -187,20 +200,20 @@ export class Rig {
       throw new RigError('This host has no room for another rig. Stop one with: down --rig <name>');
     });
     this.save({
-      image, t3: { laptop: wanted.laptop, studio: wanted.studio }, reader: reader ? historyReader() : null, insecureLan,
-      cut: { laptop: [], studio: [] }, stopped: false,
+      image, machines: names, t3: wanted, reader: reader ? historyReader() : null, insecureLan,
+      cut: Object.fromEntries(names.map((machine) => [machine, []])), stopped: false,
     });
 
-    say(`Rig ${this.name}: T3 ${wanted.laptop.version} on Laptop, ${wanted.studio.version} on Studio`);
+    say(`Rig ${this.name}: ${names.map((machine) => `T3 ${wanted[machine].version} on ${label(machine)}`).join(', ')}`);
     await this.#certificates();
-    for (const which of [...ROUTES, 'door-laptop', 'door-studio']) await this.#network(which);
-    for (const machine of MACHINES) this.#prepareHome(machine);
+    for (const which of this.networks) await this.#network(which);
+    for (const machine of names) this.#prepareHome(machine);
     if (dusk) await this.installDusk(dusk, say);
-    for (const machine of MACHINES) await this.#createMachine(machine);
+    for (const machine of names) await this.#createMachine(machine);
     await this.#createDoor();
-    await Promise.all(MACHINES.map((machine) => this.startT3(machine)));
-    for (const machine of MACHINES) await this.#name(machine);
-    await this.link(say);
+    await Promise.all(names.map((machine) => this.startT3(machine)));
+    for (const machine of names) await this.#name(machine);
+    for (const machine of names.slice(1)) await this.link(machine, say);
     if (dusk) await this.startDusk();
   }
 
@@ -256,16 +269,17 @@ export class Rig {
   /** An authority of the rig's own, and one certificate for each machine's https names. */
   async #certificates() {
     const dir = path.join(this.dir, 'tls');
-    if (fs.existsSync(path.join(dir, 'studio', 'cert.pem'))) return;
-    for (const machine of MACHINES) {
+    const missing = this.machines.filter((machine) => !fs.existsSync(path.join(dir, machine, 'cert.pem')));
+    if (!missing.length) return;
+    for (const machine of missing) {
       fs.mkdirSync(path.join(dir, machine), { recursive: true });
       const names = [this.address(machine, 'tailscale').host, this.address(machine, 'connect').host, `${machine}.local`, machine];
       fs.writeFileSync(path.join(dir, `${machine}.cnf`), `subjectAltName=${names.map((name) => `DNS:${name}`).join(',')}\n`);
     }
     await docker(['run', '--rm', ...userArgs(await rootless()), '--network', 'none', '-v', `${dir}:/tls`, this.info.image, 'sh', '-ec', `
       cd /tls
-      openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=T3 rig authority" -keyout ca-key.pem -out ca.pem 2>/dev/null
-      for m in ${MACHINES.join(' ')}; do
+      [ -f ca.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=T3 rig authority" -keyout ca-key.pem -out ca.pem 2>/dev/null
+      for m in ${missing.join(' ')}; do
         openssl req -newkey rsa:2048 -nodes -subj "/CN=$m" -keyout $m/key.pem -out $m.csr 2>/dev/null
         openssl x509 -req -in $m.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 3650 -extfile $m.cnf -out $m/cert.pem 2>/dev/null
         cp ca.pem $m/ca.pem
@@ -276,7 +290,7 @@ export class Rig {
     const name = this.container(machine);
     await docker(['rm', '-f', name]).catch(() => undefined);
     const { t3, reader, ports } = this.info;
-    const hosts = MACHINES.flatMap((m) => [
+    const hosts = this.machines.flatMap((m) => [
       ...['tailscale', 'connect'].map((route) => `${this.address(m, route).host}:${this.address(m, route).ip}`),
       `${m}.local:${this.address(m, 'lan').ip}`,
     ]);
@@ -288,7 +302,7 @@ export class Rig {
       `${this.agentDir(machine)}:/rig-agent`,
       ...(machine === 'laptop' && reader ? reader.map((file) => `${file}:/opt/t3-history/wattson_rulebook/${path.basename(file)}:ro`) : []),
     ];
-    const other = machine === 'laptop' ? 'studio' : 'laptop';
+    const onTailnet = (one) => ({ name: one, dns: this.address(one, 'tailscale').host, ip: this.address(one, 'tailscale').ip });
     const front = { t3Port: T3_PORT, doorAddress: this.door(machine), duskPort: machine === 'laptop' ? ports.dusk : null };
     await docker([
       'create', '--init', '--name', name, '--hostname', machine, '--label', `dusk.t3rig=${this.name}`,
@@ -301,10 +315,7 @@ export class Rig {
       ...Object.entries({
         HOME, USER: 'dana', LANG: 'C.UTF-8', PATH: `${HOME}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
         T3CODE_TELEMETRY_ENABLED: 'false', RIG_FRONT: JSON.stringify(front),
-        RIG_TAILNET: JSON.stringify({
-          self: { name: machine, dns: this.address(machine, 'tailscale').host, ip: this.address(machine, 'tailscale').ip },
-          peers: [{ name: other, dns: this.address(other, 'tailscale').host, ip: this.address(other, 'tailscale').ip }],
-        }),
+        RIG_TAILNET: JSON.stringify({ self: onTailnet(machine), peers: this.machines.filter((one) => one !== machine).map(onTailnet) }),
       }).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
       this.info.image, 'node', '/rig/front.mjs',
     ]);
@@ -318,19 +329,17 @@ export class Rig {
   async #createDoor() {
     const name = this.container('door');
     await docker(['rm', '-f', name]).catch(() => undefined);
-    const { ports } = this.info;
     const passes = [
-      { listen: 1, host: this.door('laptop'), port: ports.dusk },
-      { listen: 2, host: this.door('laptop'), port: T3_PORT },
-      { listen: 3, host: this.door('studio'), port: T3_PORT },
-    ].map((pass) => ({ ...pass, listen: 9000 + pass.listen }));
+      { published: this.port('dusk'), host: this.door('laptop'), port: this.port('dusk') },
+      ...this.machines.map((machine) => ({ published: this.port(machine), host: this.door(machine), port: T3_PORT })),
+    ].map((pass, i) => ({ ...pass, listen: 9001 + i }));
     await docker([
       'create', '--init', '--name', name, '--label', `dusk.t3rig=${this.name}`,
-      '-p', `127.0.0.1:${ports.dusk}:9001`, '-p', `127.0.0.1:${ports.laptop}:9002`, '-p', `127.0.0.1:${ports.studio}:9003`,
+      ...passes.flatMap((pass) => ['-p', `127.0.0.1:${pass.published}:${pass.listen}`]),
       '-v', `${path.join(HERE, 'machine', 'door.mjs')}:/rig/door.mjs:ro`, '-e', `RIG_DOOR=${JSON.stringify(passes)}`,
       this.info.image, 'node', '/rig/door.mjs',
     ]);
-    for (const machine of MACHINES) await docker(['network', 'connect', this.network(`door-${machine}`), name]);
+    for (const machine of this.machines) await docker(['network', 'connect', this.network(`door-${machine}`), name]);
     await docker(['start', name]);
   }
 
@@ -365,7 +374,7 @@ export class Rig {
 
   async startT3(machine) {
     if (!(await this.running(machine, 't3'))) await this.#start(machine, 't3', `t3 serve --host 0.0.0.0 --port ${T3_PORT} ${HOME}`);
-    await this.#answers(`${this.t3Url(machine)}/.well-known/t3/environment`, 90, `T3 on ${LABELS[machine]}`, machine, 't3');
+    await this.#answers(`${this.t3Url(machine)}/.well-known/t3/environment`, 90, `T3 on ${label(machine)}`, machine, 't3');
     this.clients.get(machine)?.then((client) => client.close(), () => undefined);
     this.clients.delete(machine);
   }
@@ -389,8 +398,8 @@ export class Rig {
   }
 
   async #name(machine) {
-    if ((await this.identity(machine)).label === LABELS[machine]) return;
-    await this.t3(machine, ['environment', 'name', LABELS[machine]]);
+    if ((await this.identity(machine)).label === label(machine)) return;
+    await this.t3(machine, ['environment', 'name', label(machine)]);
   }
 
   async identity(machine) {
@@ -415,16 +424,29 @@ export class Rig {
     this.clients.clear();
   }
 
-  /** Links Laptop to Studio with a code from Studio, the way a person links two machines in T3. */
-  async link(say = () => undefined) {
-    const list = JSON.parse(await this.t3('laptop', ['environment', 'list', '--json']));
-    const links = Array.isArray(list) ? list : list.environments ?? list.links ?? [];
-    const { environmentId } = await this.identity('studio');
-    if (links.some((link) => link.environmentId === environmentId)) return;
-    const { credential } = JSON.parse(await this.t3('studio', ['auth', 'pairing', 'create', '--ttl', '5m', '--label', 'Laptop', '--json']));
-    // T3 refuses a plain http address here, so the link carries the two https ones.
-    const urls = ['tailscale', 'connect'].map((route) => this.address('studio', route).url);
+  /** The machines Laptop's T3 is linked to, as T3 lists them. */
+  async links() {
+    return JSON.parse(await this.t3('laptop', ['environment', 'list', '--json']));
+  }
+
+  /** A pairing code of a machine, as `t3 pair` gives a person there. */
+  async code(machine, { ttl = '5m', label: name = 'Dusk', route = 'tailscale' } = {}) {
+    return JSON.parse(await this.t3(machine, ['auth', 'pairing', 'create', '--ttl', ttl, '--label', name, '--base-url', this.address(machine, route).url, '--json']));
+  }
+
+  /** Links Laptop to another machine with a code from there, the way a person links two machines in T3. */
+  async link(machine, say = () => undefined, routes = ['tailscale', 'connect']) {
+    const { environmentId } = await this.identity(machine);
+    if ((await this.links()).some((link) => link.environmentId === environmentId)) return;
+    const { credential } = await this.code(machine, { label: 'Laptop' });
+    // T3 refuses a plain http address here, so a link carries https ones.
+    const urls = routes.map((route) => this.address(machine, route).url);
     say(await this.t3('laptop', ['environment', 'link', urls[0], ...urls.slice(1).flatMap((url) => ['--url', url]), '--pairing-code', credential, '--access', 'full-access']));
+  }
+
+  /** Removes the link in Laptop's T3, as a person does in its settings. */
+  async unlink(machine) {
+    await this.t3('laptop', ['environment', 'unlink', (await this.identity(machine)).environmentId]);
   }
 
   /* ---------- Dusk ---------- */
@@ -488,20 +510,22 @@ export class Rig {
       if (environments.find((one) => one.id === environmentId)?.status === 'online') return environmentId;
       await sleep(250);
     }
-    throw new RigError(`Dusk did not show ${LABELS[machine]} as online within ${seconds} seconds.`);
+    throw new RigError(`Dusk did not show ${label(machine)} as online within ${seconds} seconds.`);
   }
 
-  /** Finishes Dusk's setup the way its page does: setup ends, this machine pairs, then Studio. */
+  /** Finishes Dusk's setup the way its page does: setup ends, this machine pairs, then the linked ones. */
   async ready() {
     const { state } = await this.dusk('/api/onboarding/state');
     if (state.status !== 'completed') await this.dusk('/api/onboarding/complete', { method: 'POST', body: { expectedVersion: state.version } });
     await this.duskOnline('laptop');
-    const { environmentId } = await this.identity('studio');
-    const { environments } = await this.dusk('/api/environments');
-    if (!environments.some((one) => one.id === environmentId)) {
-      await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+    for (const machine of this.machines.slice(1)) {
+      const { environmentId } = await this.identity(machine);
+      const { environments } = await this.dusk('/api/environments');
+      if (!environments.some((one) => one.id === environmentId)) {
+        await this.dusk('/api/environments/pair-linked', { method: 'POST', body: { environmentId } });
+      }
+      await this.duskOnline(machine);
     }
-    await this.duskOnline('studio');
   }
 
   /* ---------- Faults ---------- */
@@ -521,23 +545,60 @@ export class Rig {
     this.save({ cut: { ...cut, [machine]: cut[machine].filter((one) => one !== route) } });
   }
 
+  /** Makes a machine's https addresses pass at most `kb` kilobytes a second. Zero ends that. */
+  slow(machine, kb) {
+    fs.writeFileSync(path.join(this.agentDir(machine), 'slow'), String(kb));
+  }
+
   async down({ keep = false } = {}) {
     this.close();
-    for (const name of [...MACHINES, 'door']) await docker(['rm', '-f', this.container(name)]).catch(() => undefined);
-    for (const which of [...ROUTES, 'door-laptop', 'door-studio']) await docker(['network', 'rm', this.network(which)]).catch(() => undefined);
+    // By label, so nothing is left behind by a rig whose file is gone or whose start stopped halfway.
+    const mine = ['--filter', `label=dusk.t3rig=${this.name}`];
+    const containers = (await docker(['ps', '-aq', ...mine])).split('\n').filter(Boolean);
+    if (containers.length) await docker(['rm', '-f', ...containers]);
+    const networks = (await docker(['network', 'ls', '-q', ...mine])).split('\n').filter(Boolean);
+    if (networks.length) await docker(['network', 'rm', ...networks]);
     if (keep) this.save({ stopped: true });
     else fs.rmSync(this.dir, { recursive: true, force: true });
     this.cached = undefined;
   }
 
+  /* ---------- Plans ---------- */
+
+  /**
+   * Adds an agent with a paid plan to a machine's T3, or changes how much of it is left. `used` is
+   * the share of the short window, `week` of the week, both in percent.
+   */
+  async plan(machine, name, { used, week, signedOut } = {}) {
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const dir = path.join(this.agentDir(machine), 'plans', id);
+    const file = path.join(dir, 'plan.json');
+    fs.mkdirSync(dir, { recursive: true });
+    const before = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries({ ...before, used, week, signedOut }).map(([key, value]) => [key, value ?? before[key]]))));
+    const client = await this.client(machine);
+    const { providerInstances } = await client.call('server.getSettings');
+    if (!providerInstances?.[id]) {
+      await client.call('server.updateSettings', {
+        patch: { providerInstances: { ...providerInstances, [id]: {
+          driver: 'codex', displayName: name, enabled: true,
+          config: { enabled: true, binaryPath: '/rig/codex.mjs', homePath: `/rig-agent/plans/${id}` },
+        } } },
+      });
+    }
+    // T3 reads limits when it starts, after a turn and every few minutes. This is its Refresh button.
+    await client.call('server.refreshProviders', { instanceId: id }, 60_000);
+    return id;
+  }
+
   /* ---------- Threads ---------- */
 
   /** Writes what the agent will do on this thread's next turn, or on the turn that starts with `prompt`. */
-  script(machine, threadId, steps, prompt) {
+  script(machine, threadId, steps, prompt, always) {
     const dir = path.join(this.agentDir(machine), ...(threadId ? ['threads', encodeURIComponent(threadId)] : ['prompts']));
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `${Date.now()}-${randomUUID()}`);
-    fs.writeFileSync(file, JSON.stringify({ prompt, steps }));
+    fs.writeFileSync(file, JSON.stringify({ prompt, always, steps }));
     fs.renameSync(file, `${file}.json`);
   }
 
@@ -568,31 +629,33 @@ export class Rig {
    * the way T3's own page makes one. An agent's comes from T3's command, as T3 takes every thread
    * made through its page's interface for a person's.
    */
-  async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', approvals = false, wait = true }) {
+  async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', plan, approvals = false, wait = true }) {
     const client = await this.client(machine);
     const projectId = await this.project(machine, project);
+    const [instanceId, model] = plan ? [await this.plan(machine, plan), 'gpt-5.6'] : ['agent', 'default'];
     if (by !== 'user') {
       if (steps) this.script(machine, null, steps, text);
-      const started = JSON.parse(await this.t3(machine, ['thread', 'start', projectId, text, '--title', title, '--provider', 'agent', '--model', 'default', '--json']));
+      const started = JSON.parse(await this.t3(machine, ['thread', 'start', projectId, text, '--title', title, '--provider', instanceId, '--model', model, '--json']));
       if (wait) await this.settled(machine, started.threadId);
       return started.threadId;
     }
     const threadId = randomUUID();
     await client.command({
       type: 'thread.create', threadId, projectId, title, createdBy: 'user', creationSource: 'web',
-      modelSelection: { instanceId: 'agent', model: 'default' }, runtimeMode: approvals ? 'approval-required' : 'full-access',
+      modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access',
       interactionMode: 'default', branch: null, worktreePath: null,
     });
-    if (steps) this.script(machine, threadId, steps);
-    await this.message(machine, threadId, text, { wait });
+    await this.message(machine, threadId, text, { steps, wait });
     return threadId;
   }
 
   /** Sends a message to a thread, from a person or from another agent, and waits for the answer. */
   async message(machine, threadId, text, { by = 'user', steps, wait = true } = {}) {
     const client = await this.client(machine);
-    if (steps) this.script(machine, threadId, steps);
-    const before = wait ? (await client.thread(threadId)).runs.length : 0;
+    const { thread, runs } = await client.thread(threadId);
+    // T3 does not tell an agent with a plan which thread it is in, so its script goes by the prompt.
+    if (steps) this.script(machine, thread.modelSelection.instanceId === 'agent' ? threadId : null, steps, text);
+    const before = runs.length;
     if (by === 'user') {
       await client.command({
         type: 'message.dispatch', threadId, messageId: randomUUID(), text, attachments: [], createdBy: 'user', creationSource: 'web',
@@ -613,7 +676,45 @@ export class Rig {
         !['queued', 'preparing', 'starting', 'running', 'waiting'].includes(last.status))) return now;
       await sleep(150);
     }
-    throw new RigError(`The turn in ${threadId} on ${LABELS[machine]} did not end within ${seconds} seconds.`);
+    throw new RigError(`The turn in ${threadId} on ${label(machine)} did not end within ${seconds} seconds.`);
+  }
+
+  /** Waits until no thread of project "Old work" has a turn that runs, so its rows are final. */
+  async quiet(machine, seconds = 60) {
+    const client = await this.client(machine);
+    const until = Date.now() + seconds * 1000;
+    for (let still = 0; still < 4 && Date.now() < until; await sleep(500)) {
+      const { threads, projects } = await client.list();
+      const old = projects.find((one) => one.title === 'Old work')?.id;
+      still = threads.some((one) => one.projectId === old && one.activeRunId) ? 0 : still + 1;
+    }
+  }
+
+  /** Answers what a thread asks for in T3 itself: `allow` or `deny` a command, or a question's answer. */
+  async answer(machine, threadId, text) {
+    const client = await this.client(machine);
+    const { runtimeRequests, turnItems, runs } = await client.call('orchestration.getThreadProjection', { threadId, fields: ['runtimeRequests', 'turnItems', 'runs'] });
+    const open = runtimeRequests.find((one) => one.status === 'pending');
+    if (!open) throw new RigError('That thread asks for nothing.');
+    const questions = turnItems.find((one) => one.type === 'user_input_request' && one.requestId === open.id)?.questions ?? [];
+    if (!questions.length && !['allow', 'deny'].includes(text)) throw new RigError('Say allow or deny.');
+    await client.command({
+      type: 'runtime-request.respond', threadId, requestId: open.id, createdBy: 'user', creationSource: 'web',
+      ...(questions.length ? { answers: Object.fromEntries(questions.map((one) => [one.id, text])) } : { decision: text === 'allow' ? 'accept' : 'decline' }),
+    });
+    await this.settled(machine, threadId, runs.length - 1);
+  }
+
+  /** Changes a thread's place in T3's list, as a person does there. */
+  async mark(machine, threadId, state) {
+    const commands = {
+      settled: { type: 'thread.settle' }, unsettled: { type: 'thread.unsettle', reason: 'user' },
+      archived: { type: 'thread.archive' }, unarchived: { type: 'thread.unarchive' },
+      snoozed: { type: 'thread.snooze', snoozedUntil: new Date(Date.now() + 72 * 3_600_000).toISOString() },
+      unsnoozed: { type: 'thread.unsnooze', reason: 'user' }, deleted: { type: 'thread.delete' },
+    };
+    if (!Object.hasOwn(commands, state)) throw new RigError(`Name a state: ${Object.keys(commands).join(', ')}.`);
+    await (await this.client(machine)).command({ ...commands[state], threadId });
   }
 
   /** Posts a message from the agent of an existing thread. Another agent's message starts the turn. */
@@ -626,7 +727,7 @@ export class Rig {
     const all = [...threads, ...archivedThreads];
     const hits = all.filter((one) => one.id === wanted || one.title.toLowerCase() === wanted.toLowerCase());
     const near = hits.length ? hits : all.filter((one) => one.id.startsWith(wanted) || one.title.toLowerCase().includes(wanted.toLowerCase()));
-    if (near.length !== 1) throw new RigError(near.length ? `"${wanted}" fits ${near.length} threads on ${LABELS[machine]}. Use the full title or the ID.` : `No thread "${wanted}" on ${LABELS[machine]}.`);
+    if (near.length !== 1) throw new RigError(near.length ? `"${wanted}" fits ${near.length} threads on ${label(machine)}. Use the full title or the ID.` : `No thread "${wanted}" on ${label(machine)}.`);
     return near[0];
   }
 }

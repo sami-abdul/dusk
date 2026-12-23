@@ -13,7 +13,7 @@ The rig SHALL start two real T3 servers in containers, each with its own data fo
 
 #### Scenario: No outside service
 - **WHEN** the rig runs
-- **THEN** no container can reach the internet, the host's own T3 or a real account
+- **THEN** no machine of it can reach the internet, the host's own T3 or a real account
 
 ### Requirement: Content From T3's Own Runs
 The rig SHALL fill its machines through T3's interfaces with a scripted agent, so every thread, run, approval, question and failure is one T3 made.
@@ -22,8 +22,16 @@ The rig SHALL fill its machines through T3's interfaces with a scripted agent, s
 - **WHEN** the rig is filled
 - **THEN** it holds threads a person started, threads an agent started, a subagent, settled, archived and snoozed threads, closing blocks for each state, a pending approval, a pending question and a failed run, in projects that are git repositories
 
+#### Scenario: Thousands of threads
+- **WHEN** a machine is filled with 5,000 threads
+- **THEN** T3 lists them, opens them and goes on with them, and each is a copy of a thread T3 made on that machine
+
+#### Scenario: Paid plans
+- **WHEN** a plan is added to a machine with a share of its limits used
+- **THEN** T3 itself reads that share and reports it, and a turn on a plan that is out of room fails as T3 reports a reached limit
+
 ### Requirement: Faults On Demand
-The rig SHALL cut and restore one address of a machine, take a machine offline and bring it back, and restart T3 or Dusk, each with one command.
+The rig SHALL cut and restore one address of a machine, slow a machine's connection, take a machine offline and bring it back, and restart T3 or Dusk, each with one command.
 
 #### Scenario: One address cut
 - **WHEN** one address of a machine is cut

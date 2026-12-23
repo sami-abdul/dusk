@@ -203,6 +203,8 @@ The root scripts build `packages/shared` first. After editing it, run `pnpm buil
 
 `pnpm test:ui` needs a build and a local Chrome. It boots the built server against synthetic data in a temporary folder, drives the app in headless Chrome and never touches real threads or messages. `node scripts/capture-screens.mjs [--out <dir>] [--prefix <name>]` uses the same synthetic data to write 2x screenshots of the main screens, to `data/screens` by default.
 
+`node scripts/t3-rig/rig.mjs up` starts two real, linked T3 servers in containers with made-up threads, and Dusk next to one of them. See [scripts/t3-rig/README.md](scripts/t3-rig/README.md). It needs Docker and your own copy of T3's program for Linux.
+
 ## Settings
 
 Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each file is looked up on its own, in this order:

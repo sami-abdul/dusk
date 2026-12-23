@@ -94,11 +94,17 @@ export class T3Client {
     return this.call('orchestration.dispatchCommand', { commandId: randomUUID(), ...command });
   }
 
-  /** Every thread T3 lists, open and archived. */
-  threads() {
+  /** T3's own list, with the archived threads T3 keeps apart from it. */
+  async threads() {
+    const [list, archived] = await Promise.all([this.list(), this.call('orchestration.getArchivedShellSnapshot', {}, 60_000)]);
+    return { ...list, archivedThreads: archived.threads };
+  }
+
+  /** The first full list T3 sends to a page that opens. */
+  list(options = {}) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('T3 sent no thread list.')), 60_000);
-      const stop = this.subscribe('orchestration.subscribeShell', {}, (item) => {
+      const stop = this.subscribe('orchestration.subscribeShell', options, (item) => {
         if (item.kind !== 'snapshot' || item.resolvedRepositoryIdentityRoots) return;
         clearTimeout(timer);
         stop();

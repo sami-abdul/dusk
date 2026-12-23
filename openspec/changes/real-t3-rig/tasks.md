@@ -1,10 +1,10 @@
 ## 1. The rig
 
-- [ ] 1.1 Two T3 servers in containers from one program file each, with their own data, names and three addresses
-- [ ] 1.2 Link them through T3's own commands, and run Dusk from a commit or a folder next to "Laptop"
-- [ ] 1.3 A scripted agent and made-up content for every state the inbox shows
-- [ ] 1.4 Commands to add a thread, post an agent message, cut an address, take a machine offline, restart T3 and Dusk, and choose each machine's T3 version
-- [ ] 1.5 Several rigs at once, and a machine with 5,000 threads
+- [x] 1.1 Two T3 servers in containers from one program file each, with their own data, names and three addresses
+- [x] 1.2 Link them through T3's own commands, and run Dusk from a commit or a folder next to "Laptop"
+- [x] 1.3 A scripted agent and made-up content for every state the inbox shows
+- [x] 1.4 Commands to add a thread, post an agent message, cut an address, take a machine offline, restart T3 and Dusk, and choose each machine's T3 version
+- [x] 1.5 Several rigs at once, and a machine with 5,000 threads
 - [ ] 1.6 The guide, followed word for word from an empty start
 
 ## 2. The suite

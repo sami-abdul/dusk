@@ -8,8 +8,30 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { Transform } from 'node:stream';
 
 const { t3Port, doorAddress, duskPort } = JSON.parse(process.env.RIG_FRONT);
+
+/** Kilobytes a second that leave this machine over https, or 0 for no limit. `slow` in the rig sets it. */
+let limit = 0;
+setInterval(() => {
+  try {
+    limit = Number(fs.readFileSync('/rig-agent/slow', 'utf8')) || 0;
+  } catch {
+    limit = 0;
+  }
+}, 300);
+const slowLine = () => new Transform({
+  async transform(chunk, _encoding, done) {
+    for (let at = 0; at < chunk.length;) {
+      const piece = chunk.subarray(at, at + (limit ? Math.max(256, limit * 100) : chunk.length));
+      this.push(piece);
+      at += piece.length;
+      if (limit) await new Promise((resolve) => setTimeout(resolve, piece.length / limit));
+    }
+    done();
+  },
+});
 
 function pass(req, res) {
   const upstream = http.request({
@@ -17,7 +39,7 @@ function pass(req, res) {
     headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host ?? '', 'x-forwarded-for': req.socket.remoteAddress ?? '' },
   }, (answer) => {
     res.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
-    answer.pipe(res);
+    answer.pipe(slowLine()).pipe(res);
   });
   // T3 is stopped or starting: the proxies in front of a real T3 answer 502 then.
   upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
@@ -31,12 +53,12 @@ front.on('upgrade', (req, socket, head) => {
     for (let i = 0; i < req.rawHeaders.length; i += 2) headers.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
     upstream.write(`${req.method} ${req.url} HTTP/1.1\r\n${headers.join('\r\n')}\r\nX-Forwarded-Proto: https\r\n\r\n`);
     if (head.length) upstream.write(head);
-    socket.pipe(upstream).pipe(socket);
+    socket.pipe(upstream).pipe(slowLine()).pipe(socket);
   });
   const end = () => { socket.destroy(); upstream.destroy(); };
   upstream.on('error', end);
   socket.on('error', end);
-  upstream.on('close', end);
+  upstream.on('close', () => socket.end());
   socket.on('close', end);
 });
 front.on('clientError', (_error, socket) => socket.destroy());

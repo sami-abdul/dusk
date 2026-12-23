@@ -2,9 +2,8 @@
 // T3 itself, from commands T3's page sends and turns the rig's agent plays. All names are invented.
 const block = (state, needs, fallback) => `\n\n${state}\nNeeds operator: ${needs}\nDefault: ${fallback}`;
 export const closing = (state, needs = 'none', fallback = 'none') => block(state, needs, fallback).trimStart();
-const hours = (n) => new Date(Date.now() + n * 3_600_000).toISOString();
 
-export const PROJECTS = { laptop: ['Website', 'Mobile app', 'Invoices'], studio: ['Data pipeline', 'Docs'] };
+export const PROJECTS = { laptop: ['Website', 'Mobile app', 'Invoices'], studio: ['Data pipeline', 'Docs'], office: ['Backups'], attic: ['Photos'] };
 
 /** What a rig starts with. `key` names a thread for the guide and the tests. */
 export const CONTENT = [
@@ -81,6 +80,16 @@ export const CONTENT = [
     ],
   },
   {
+    key: 'office-ask', machine: 'office', project: 'Backups', title: 'Sort the backups by date',
+    text: 'Sort the backups by date.',
+    steps: [{ say: `The backups are sorted. The oldest ones take 40 GB.${block('NEEDS YOU', 'Say if backups older than a year may go', 'they stay')}` }],
+  },
+  {
+    key: 'attic-ask', machine: 'attic', project: 'Photos', title: 'Find the double photos',
+    text: 'Find the double photos.',
+    steps: [{ say: `I found 312 double photos.${block('NEEDS YOU', 'Choose which copy to keep: the newest or the largest', 'the largest')}` }],
+  },
+  {
     key: 'running', machine: 'studio', project: 'Docs', title: 'Translate the guide to Spanish', wait: false,
     text: 'Translate the guide to Spanish.',
     steps: [{ say: 'I am on page 3 of 40.' }, { wait: 24 * 3_600_000 }],
@@ -90,16 +99,51 @@ export const CONTENT = [
 /** Makes the threads that are not there yet. Returns the thread ID of each key. */
 export async function addContent(rig, say = () => undefined) {
   const made = { ...(rig.info.threads ?? {}) };
-  for (const [machine, projects] of Object.entries(PROJECTS)) for (const title of projects) await rig.project(machine, title);
+  for (const machine of rig.machines) for (const title of PROJECTS[machine]) await rig.project(machine, title);
   for (const { key, machine, state, ...one } of CONTENT) {
-    if (made[key]) continue;
-    const id = made[key] = await rig.thread(machine, one);
-    const client = await rig.client(machine);
-    if (state === 'settled') await client.command({ type: 'thread.settle', threadId: id });
-    if (state === 'archived') await client.command({ type: 'thread.archive', threadId: id });
-    if (state === 'snoozed') await client.command({ type: 'thread.snooze', threadId: id, snoozedUntil: hours(72) });
+    if (made[key] || !rig.machines.includes(machine)) continue;
+    made[key] = await rig.thread(machine, one);
+    if (state) await rig.mark(machine, made[key], state);
     rig.save({ threads: made });
     say(`  ${one.title}`);
   }
   return made;
+}
+
+const TITLES = [
+  'Update the price list', 'Check the sign-up form', 'Shorten the welcome mail', 'Look at the slow report', 'Rename the old folders',
+  'Test the search box', 'Fix the date on the receipt', 'Compare two map services', 'Write the release notes', 'Clean the customer list',
+  'Draw the new menu', 'Read the error log', 'Move the pictures', 'Count the open orders', 'Translate the error messages',
+];
+const task = (n) => ({
+  tool: 'delegate_task', input: { task: `Read part ${n} of the old code and list what it does.` },
+  script: [{ command: `wc -l part-${n}.js`, output: '412' }, { say: `Part ${n} reads the orders and sorts them by date.${block('DONE', 'none', 'none')}` }],
+});
+
+/**
+ * Gives a machine about `count` threads, as T3 has after months: most are settled or are subagents,
+ * some are open and quiet, and one in a hundred waits on the person.
+ */
+export async function addMany(rig, machine, count, say = () => undefined) {
+  const project = 'Old work';
+  const done = { say: `That is finished.${block('DONE', 'none', 'none')}` };
+  const kinds = [
+    { share: 0.8, days: 120, state: 'settled', steps: [task(1), task(2), task(3), task(4), done] },
+    { share: 0.14, days: 120, state: 'settled', steps: [{ command: 'npm test', output: '14 passed' }, done] },
+    { share: 0.05, days: 20, steps: [done] },
+    { share: 0.01, days: 6, steps: [{ say: `I need one thing before I go on.${block('NEEDS YOU', 'Say yes or no', 'I go on tomorrow')}` }] },
+  ];
+  const families = [];
+  for (const [i, { share, days, state, steps }] of kinds.entries()) {
+    const title = `Old thread ${'ABCD'[i]}`;
+    const root = await rig.thread(machine, { title, project, text: `${title}: do this, please.`, steps });
+    // The subagents end after the thread that started them, and T3 then wakes that thread once more.
+    if (steps.length > 2) await rig.quiet(machine);
+    if (state) await rig.mark(machine, root, state);
+    families.push({ root, share, days });
+  }
+  say(`Filling ${machine} with ${count} threads`);
+  await rig.stopT3(machine);
+  await rig.exec(machine, ['node', '--disable-warning=ExperimentalWarning', '/rig/many.mjs', JSON.stringify({ count, families, titles: TITLES })]);
+  await rig.startT3(machine);
 }
