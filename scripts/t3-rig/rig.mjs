@@ -121,10 +121,7 @@ const commands = {
       t3: versions(), machines: opt.machines === undefined ? undefined : Number(opt.machines), dusk: opt['no-dusk'] ? null : opt.dusk ?? 'HEAD',
       reader: !opt['no-reader'], insecureLan: Boolean(opt['allow-insecure-lan']), say: out,
     });
-    if (!opt['no-content']) {
-      out('Adding made-up threads');
-      await addContent(rig, out);
-    }
+    if (!opt['no-content']) await addContent(rig, out);
     if (opt.ready) await rig.ready();
     await status(rig);
   },

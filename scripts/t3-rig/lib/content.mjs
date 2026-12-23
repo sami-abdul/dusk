@@ -100,8 +100,9 @@ export const CONTENT = [
 export async function addContent(rig, say = () => undefined) {
   const made = { ...(rig.info.threads ?? {}) };
   for (const machine of rig.machines) for (const title of PROJECTS[machine]) await rig.project(machine, title);
-  for (const { key, machine, state, ...one } of CONTENT) {
-    if (made[key] || !rig.machines.includes(machine)) continue;
+  const missing = CONTENT.filter(({ key, machine }) => !made[key] && rig.machines.includes(machine));
+  if (missing.length) say('Adding made-up threads');
+  for (const { key, machine, state, ...one } of missing) {
     made[key] = await rig.thread(machine, one);
     if (state) await rig.mark(machine, made[key], state);
     rig.save({ threads: made });

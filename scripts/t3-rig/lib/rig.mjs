@@ -314,6 +314,8 @@ export class Rig {
       ...mounts.flatMap((mount) => ['-v', mount]),
       ...Object.entries({
         HOME, USER: 'dana', LANG: 'C.UTF-8', PATH: `${HOME}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+        // The rig's authority, for programs that read Node's own list: Dusk, and T3 before 0.1.18.
+        NODE_EXTRA_CA_CERTS: '/rig-tls/ca.pem',
         T3CODE_TELEMETRY_ENABLED: 'false', RIG_FRONT: JSON.stringify(front),
         RIG_TAILNET: JSON.stringify({ self: onTailnet(machine), peers: this.machines.filter((one) => one !== machine).map(onTailnet) }),
       }).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
@@ -321,7 +323,7 @@ export class Rig {
     ]);
     for (const route of ROUTES) await docker(['network', 'connect', '--ip', this.address(machine, route).ip, this.network(route), name]);
     await docker(['start', name]);
-    // The rig's authority joins the system's own, where T3, git and curl look.
+    // It joins the system's list too, where T3, git and curl look.
     await docker(['exec', '-u', '0', name, 'sh', '-ec',
       'cp /rig-tls/ca.pem /usr/local/share/ca-certificates/rig.crt; update-ca-certificates >/dev/null 2>&1; ln -sf /rig/tailscale.mjs /usr/local/bin/tailscale']);
   }
@@ -476,7 +478,7 @@ export class Rig {
   async startDusk() {
     if (await this.running('laptop', 'dusk')) return;
     await this.#start('laptop', 'dusk', 'sh -c "cd dusk && exec node server/dist/start.js"', {
-      COMMAND_INBOX_PORT: String(this.info.ports.dusk), NODE_EXTRA_CA_CERTS: '/rig-tls/ca.pem',
+      COMMAND_INBOX_PORT: String(this.info.ports.dusk),
       ...(this.info.insecureLan ? { COMMAND_INBOX_ALLOW_INSECURE_LAN: '1' } : {}),
     });
     await this.#answers(`${this.duskUrl}/api/health`, 60, 'Dusk', 'laptop', 'dusk');
