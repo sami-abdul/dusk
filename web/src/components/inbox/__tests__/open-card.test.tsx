@@ -168,15 +168,15 @@ describe('which card opens', () => {
     expect(queue().activeCardId).toBe('import/report');
   });
 
-  it('keeps the open card of a linked machine while cards are being ticked', async () => {
+  it('keeps the card of a machine that must be paired again open while the others are being ticked', async () => {
     const machine = { metadata: { environment: {} } };
-    await mount(cards(['a'], ['m', machine], ['n', machine]));
-    await press('m');
+    await mount(cards(['a'], ['m', machine], ['pair', { metadata: { environment: { signIn: true } } }]));
+    await press('pair');
     await act(async () => queue().onToggleSelectMode());
-    expect(queue().cards.map((card) => card.id)).toEqual(['a']);
-    expect(queue().activeCardId).toBe('m');
+    expect(queue().cards.map((card) => card.id)).toEqual(['a', 'm']);
+    expect(queue().activeCardId).toBe('pair');
     await act(async () => queue().onToggleSelectMode());
-    expect(queue().activeCardId).toBe('m');
+    expect(queue().activeCardId).toBe('pair');
   });
 
   it('keeps the open card in every tab and every workspace', async () => {

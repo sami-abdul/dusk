@@ -37,6 +37,12 @@ export interface AskContent {
    * held for the report: any other run that fails gets its own card.
    */
   untiedReport?: string | null;
+  /** When the message with the ask was written, as T3 says. A deadline such as "18:00" counts from it. */
+  writtenAt?: string | null;
+  /** How many messages the agent wrote after the ask. */
+  buriedTurns?: number;
+  /** For a closing block: the run that ended with it failed, so this one card says both. */
+  runFailed?: boolean;
 }
 
 /**
@@ -74,6 +80,8 @@ export interface StoredAsk {
   resolutionNote: string | null;
   /** How it closed, when it closed on evidence. */
   closure: Closure | null;
+  /** The card that shows it, once one was filed. That card may be gone since. */
+  cardId: string | null;
   /** Until when the thread is snoozed in T3, as T3's list last said while the ask was open. */
   snoozedUntil: string | null;
   createdAt: string;
@@ -133,6 +141,7 @@ function rowToAsk(row: Row): StoredAsk {
     resolvedAt: row.resolved_at == null ? null : String(row.resolved_at),
     resolutionNote: row.resolution_note == null ? null : String(row.resolution_note),
     closure: readClosure(row.closure_json),
+    cardId: row.card_id == null ? null : String(row.card_id),
     snoozedUntil: row.snoozed_until == null ? null : String(row.snoozed_until),
     createdAt: String(row.created_at), updatedAt: String(row.updated_at),
   };
@@ -164,6 +173,29 @@ function reopenable(ask: StoredAsk, listedFirst: ReadonlySet<string>): boolean {
   return REOPENABLE.has(ask.resolutionNote ?? '');
 }
 
+/**
+ * Marks each ask whose card has yet to say what the ask says now. The database does it itself, whichever
+ * statement opens an ask, words it anew or closes it. Asks that closed before cards were kept for them
+ * get no card, so an update does not fill Closed with asks a person never saw there.
+ */
+function followWithCards(db: DatabaseSync, known: boolean) {
+  if (!known) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE environment_asks ADD COLUMN card_id TEXT;
+      ALTER TABLE environment_asks ADD COLUMN card_due INTEGER NOT NULL DEFAULT 1;
+      UPDATE environment_asks SET card_due = 0 WHERE status = 'done';
+      COMMIT;
+    `);
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_environment_asks_due ON environment_asks(card_due) WHERE card_due = 1;
+    CREATE TRIGGER IF NOT EXISTS environment_asks_changed AFTER UPDATE OF status, content_json, resolution_note ON environment_asks
+      WHEN (OLD.status, OLD.content_json, OLD.resolution_note) IS NOT (NEW.status, NEW.content_json, NEW.resolution_note)
+      BEGIN UPDATE environment_asks SET card_due = 1 WHERE id = NEW.id; END;
+  `);
+}
+
 export class EnvironmentAskStore {
   constructor(private readonly db: DatabaseSync) {
     db.exec(`
@@ -191,6 +223,7 @@ export class EnvironmentAskStore {
     for (const name of ['closure_json', 'snoozed_until']) {
       if (!columns.some((c) => c.name === name)) db.exec(`ALTER TABLE environment_asks ADD COLUMN ${name} TEXT`);
     }
+    followWithCards(db, columns.some((c) => c.name === 'card_due'));
   }
 
   get(id: string): StoredAsk | null {
@@ -274,6 +307,22 @@ export class EnvironmentAskStore {
       .run(until, environmentId, nativeThreadId, until);
   }
 
+  /** Until when an ask's thread is snoozed in T3, as last stored with it. */
+  snoozedUntil(id: string): string | null {
+    const row = this.db.prepare('SELECT snoozed_until AS until FROM environment_asks WHERE id = ?').get(id) as { until: string | null } | undefined;
+    return row?.until ?? null;
+  }
+
+  /**
+   * Gives a thread's open asks the name their thread has now. A list without message bodies renames a
+   * thread whose ask it does not show, and the name decides the context of the ask's card.
+   */
+  rename(environmentId: string, nativeThreadId: string, title: string): void {
+    this.db.prepare(`UPDATE environment_asks SET content_json = json_set(content_json, '$.title', ?, '$.threadTitle', ?)
+      WHERE environment_id = ? AND native_thread_id = ? AND status = 'open' AND json_extract(content_json, '$.threadTitle') IS NOT ?`)
+      .run(title, title, environmentId, nativeThreadId, title);
+  }
+
   /**
    * Records that a reply from this inbox answered an ask. An open ask closes. One that a read closed
    * meanwhile by inference, or by an answer of its own moment, is answered all the same: the reply
@@ -353,10 +402,14 @@ export class EnvironmentAskStore {
       .filter((ask) => (ask.closure?.answered ? ask.closure.tie : REOPENABLE.has(ask.resolutionNote ?? '')));
   }
 
-  /** A thread's failed-run asks that a person answered, in T3 or through a reply from this inbox. */
+  /**
+   * A thread's failed runs that a person answered, in T3 or through a reply from this inbox. A run that
+   * failed and ended with an ask is answered through that ask.
+   */
   answeredFailures(environmentId: string, nativeThreadId: string): StoredAsk[] {
     return (this.db.prepare(
-      `SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'failed'
+      `SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ?
+         AND (kind = 'failed' OR json_extract(content_json, '$.runFailed') = 1)
          AND status = 'done' AND resolution_note IN (${ANSWERED.map(() => '?').join(', ')}) ORDER BY ask_at, rowid`
     ).all(environmentId, nativeThreadId, ...ANSWERED) as Row[]).map(rowToAsk);
   }
@@ -401,19 +454,51 @@ export class EnvironmentAskStore {
   }
 
   /**
-   * Whether this device's own card store already holds a card for the same ask, in any state. Asked
-   * of the cards table itself, ahead of the snapshot's limits and hidden contexts, so a card the
-   * operator snoozed, finished or hid never comes back as an open duplicate, while a newer ask on
-   * the same thread still shows.
+   * The asks whose card has yet to say what they say now. Open ones come first: a question asked again
+   * then keeps the card of the ask it replaced, before that ask closes it.
    */
-  heldLocally(nativeThreadId: string, askId: string): boolean {
-    return Boolean(this.db.prepare(
-      `SELECT 1 FROM cards WHERE thread_id = ? AND (
-         ask_message_id = ?
-         OR json_extract(metadata_json, '$.t3RuntimeRequest.requestId') = ?
-         OR json_extract(metadata_json, '$.t3RuntimeRequest.turnItemId') = ?
-       ) LIMIT 1`
-    ).get(nativeThreadId, askId, askId, askId));
+  due(): StoredAsk[] {
+    return (this.db.prepare("SELECT * FROM environment_asks WHERE card_due = 1 ORDER BY status = 'open' DESC, ask_at, rowid")
+      .all() as Row[]).map(rowToAsk);
+  }
+
+  /** The ask's card says what the ask says now. `cardId` names it, once there is one. */
+  filed(id: string, cardId: string | null): void {
+    this.db.prepare('UPDATE environment_asks SET card_due = 0, card_id = coalesce(?, card_id) WHERE id = ?').run(cardId, id);
+  }
+
+  /** Has the card of every open ask, or of one machine's, looked at again, such as when the contexts changed. */
+  refile(environmentId?: string): void {
+    this.db.prepare(`UPDATE environment_asks SET card_due = 1 WHERE status = 'open' AND environment_id = coalesce(?, environment_id)`)
+      .run(environmentId ?? null);
+  }
+
+  /** The machines with an open ask. */
+  machines(): string[] {
+    return (this.db.prepare("SELECT DISTINCT environment_id AS id FROM environment_asks WHERE status = 'open'").all() as { id: string }[])
+      .map((row) => row.id);
+  }
+
+  /**
+   * The IDs of the open and snoozed cards of paired machines that show no open ask of one of these
+   * machines: a person opened a card again whose thread no longer waits, or its machine is gone. The
+   * database compares them itself, so that a full inbox is not read card by card.
+   */
+  cardsWithoutAsk(machines: readonly string[]): string[] {
+    const source = (name: string) => `json_extract(cards.metadata_json, '$.environment.${name}')`;
+    return (this.db.prepare(`SELECT id FROM cards WHERE status IN ('open', 'snoozed') AND ${source('threadId')} != '' AND ${source('askId')} != ''
+      AND NOT EXISTS (SELECT 1 FROM environment_asks ask
+        WHERE ask.id = '@' || ${source('environmentId')} || '/' || ${source('threadId')} || '/' || ${source('askId')}
+          AND ask.status = 'open' AND ask.environment_id IN (SELECT value FROM json_each(?)))`)
+      .all(JSON.stringify(machines)) as { id: string }[]).map((row) => row.id);
+  }
+
+  /** The thread's failed-run asks that have a card, newest first. */
+  failuresWithCard(environmentId: string, nativeThreadId: string): StoredAsk[] {
+    return (this.db.prepare(
+      `SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'failed' AND card_id IS NOT NULL
+         ORDER BY rowid DESC`
+    ).all(environmentId, nativeThreadId) as Row[]).map(rowToAsk);
   }
 
   /**
@@ -457,9 +542,13 @@ export interface MessageMark {
   id: string;
   /** T3's own timestamp, kept as sent. */
   updatedAt: string;
+  /** When it was written, as T3 says. */
+  writtenAt: string;
   at: number;
   /** A person wrote it. Messages an agent or the system posted as the user do not count. */
   human: boolean;
+  /** The thread's agent wrote it. */
+  agent: boolean;
   streaming: boolean;
   closing: ReturnType<typeof parseClosingBlock>;
   /** The text of a message with a closing block, which a card shows. */
@@ -501,11 +590,12 @@ export function emptyEvidence(): ThreadEvidence {
 export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system';
   const finished = message.role === 'assistant' && !message.streaming;
-  const closing = finished ? parseClosingBlock(message.text, message.updatedAt) : null;
+  const writtenAt = message.createdAt ?? message.updatedAt;
+  const closing = finished ? parseClosingBlock(message.text, writtenAt) : null;
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
-    id: message.id, updatedAt: message.updatedAt, at: time(human ? message.createdAt ?? message.updatedAt : message.updatedAt),
-    human, streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
+    id: message.id, updatedAt: message.updatedAt, writtenAt, at: time(human ? writtenAt : message.updatedAt),
+    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
     runId: message.runId ?? null,
   };
 }
@@ -598,13 +688,17 @@ export function noteHuman(evidence: ThreadEvidence, at: string | null | undefine
   evidence.humanAt = Math.max(evidence.humanAt, time(at));
 }
 
-/** The closing-block ask the thread waits on: the latest finished closing block, if it says NEEDS YOU and nobody answered. */
+/** Whether a closing block asks a person for something. One that says NEEDS YOU and then that nothing is needed does not. */
+const asksForSomething = (closing: MessageMark['closing']) =>
+  closing?.state === 'NEEDS YOU' && !(closing.hadExplicitAskLine && !closing.items.length);
+
+/** The closing-block ask the thread waits on: the latest finished closing block, if it asks for something and nobody answered. */
 export function openClosingAsk(evidence: ThreadEvidence): MessageMark | null {
   for (let i = evidence.marks.length - 1; i >= 0; i--) {
     const mark = evidence.marks[i];
     if (mark.human) return null;
     if (mark.streaming || !mark.closing) continue;
-    if (mark.closing.state !== 'NEEDS YOU' || evidence.humanAt > mark.at) return null;
+    if (!asksForSomething(mark.closing) || evidence.humanAt > mark.at) return null;
     return mark;
   }
   return null;
@@ -730,7 +824,11 @@ export function sameFailure(a: Pick<StoredAsk, 'askId'> & { closure?: Closure | 
   b: Pick<StoredAsk, 'askId'> & { closure?: Closure | null; content?: RunOf }, runs: Iterable<RunStart> = []): boolean {
   const reportA = anchorOf(a);
   const reportB = anchorOf(b);
-  if (reportA && reportB) return reportA === reportB;
+  return reportA && reportB ? reportA === reportB : onOneRun(a, b, runs);
+}
+
+/** Whether two asks are known to come from one run of their thread. */
+export function onOneRun(a: { content?: RunOf }, b: { content?: RunOf }, runs: Iterable<RunStart> = []): boolean {
   const list = [...runs];
   return sameRun(resolveRun(failedRunOf(a), list), resolveRun(failedRunOf(b), list));
 }
@@ -801,7 +899,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
   if (index >= 0) {
     const own = marks[index];
     // The ask message itself was edited into something else.
-    if (!own.streaming && own.closing?.state !== 'NEEDS YOU') return { note: 'superseded_in_t3' };
+    if (!own.streaming && !asksForSomething(own.closing)) return { note: 'superseded_in_t3' };
     for (let at = index + 1; at < marks.length; at++) {
       const later = marks[at];
       if (answers(later, at)) return answered(later, askAt, null);
