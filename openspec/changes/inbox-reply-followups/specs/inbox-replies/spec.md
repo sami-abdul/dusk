@@ -75,7 +75,7 @@ The question before a draft is sent SHALL name a later DONE only for a message t
 - **THEN** the question names the message with the closing block
 
 ### Requirement: A Request Listed Again Keeps Its Snooze
-When T3 drops a pending request and lists the same request again, its card SHALL return to the state it had: open, snoozed until the same time, or hidden by the person. Whether a rule hides it SHALL follow the rules as they are now. A different request SHALL open as a new one.
+When T3 drops a pending request and lists the same request again, its card SHALL return to the state it had: open, snoozed until the same time, or hidden by the person. Whether a rule hides it SHALL follow the rules as they are now. A different request SHALL open as a new one, and so SHALL a request whose thread was settled or archived and brought back.
 
 #### Scenario: Snoozed until tomorrow
 - **WHEN** a request card is snoozed until tomorrow and T3 drops and lists its request again within the hour

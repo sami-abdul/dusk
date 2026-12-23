@@ -3013,9 +3013,12 @@ export type DraftCheck =
  * when the list is full and none of it matches, an older row might, so the check asks.
  */
 const LATER_CANDIDATES = 100;
-/** What `trim()` removes in JavaScript, and the stars of bold text. SQLite's own trim takes spaces only. */
+/**
+ * What the reader of closing blocks drops around a line: all that `trim()` removes in JavaScript, the
+ * stars of bold text and the marks of a code fence. SQLite's own trim takes spaces only.
+ */
 const LINE_PADDING = [
-  9, 11, 12, 13, 32, 42, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
+  9, 11, 12, 13, 32, 42, 96, 126, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
   0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
 ];
 /**

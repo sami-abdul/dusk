@@ -1075,12 +1075,12 @@ export class Store {
         computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
           computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
       );
-      // A request closed because its row was gone comes back when T3 lists it as active again, and the
-      // same request as the person left it: hidden, or snoozed while its time has not come. Whether a
-      // rule hides it is for the rules of today, which the input already went through.
-      const wasRemoved = closedRequest && existing.resolutionNote === 't3_request_removed';
-      const replacedRequest = input.status === 'open' ? requestDiffers || wasRemoved : wasRemoved && input.status === 'hidden';
-      const before = wasRemoved && !requestDiffers && input.status === 'open'
+      // A request closed because its row was gone or its thread archived comes back when T3 lists it as
+      // active again. One whose row was gone comes back as the person left it: hidden, or snoozed while
+      // its time has not come. What a rule hid is for the rules of today, which the input went through.
+      const wasGone = closedRequest && /^t3_request_(removed|archived)$/.test(existing.resolutionNote ?? '');
+      const replacedRequest = input.status === 'open' ? requestDiffers || wasGone : wasGone && input.status === 'hidden';
+      const before = wasGone && !requestDiffers
         ? previousRequest.before as { status?: CardStatus; snoozedUntil?: string | null; note?: string | null } | undefined
         : undefined;
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
