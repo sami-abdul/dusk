@@ -75,11 +75,14 @@ export interface DecisionDraft {
   /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
   baseQuestionsHash?: string | null;
   /**
-   * Set when this note was written for an earlier ask and kept when a newer one arrived. The
-   * composer says so until the person edits, sends or clears the note. It is never sent by itself.
+   * Set when this note was written for an earlier ask and kept when a newer one arrived: `text`
+   * for typed text, `reply` for a reply that may already have reached the agent. The composer
+   * says so until the person edits, sends or clears the note. It is never sent by itself.
    */
-  askChanged?: true;
+  askChanged?: AskChangedMark;
 }
+
+export type AskChangedMark = 'text' | 'reply';
 
 /**
  * The draft with a new composer note. Any new note drops the `askChanged` mark, since the person
@@ -89,12 +92,12 @@ export function withNote(
   current: DecisionDraft,
   note: string,
   baseQuestionsHash: string | null | undefined,
-  askChanged = false
+  askChanged?: AskChangedMark
 ): DecisionDraft {
   const next: DecisionDraft = { ...current, note };
   if (baseQuestionsHash !== undefined) next.baseQuestionsHash = baseQuestionsHash;
   else delete next.baseQuestionsHash;
-  if (askChanged && note.trim() !== '') next.askChanged = true;
+  if (askChanged && note.trim() !== '') next.askChanged = askChanged;
   else delete next.askChanged;
   return next;
 }
@@ -842,7 +845,8 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     // its answers go. Its text stays, marked, so nothing the person typed is lost.
     if ((parsed.askMessageId ?? null) !== askMessageId) {
       const kept = typeof parsed.note === 'string' ? parsed.note : '';
-      return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged: true } : emptyDraft(askMessageId);
+      const mark: AskChangedMark = parsed.askChanged === 'reply' ? 'reply' : 'text';
+      return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged: mark } : emptyDraft(askMessageId);
     }
     const rows: Record<string, RowDraft> = {};
     const valid: DecisionChoice[] = ['default', 'approve', 'override', 'hold', 'done'];
@@ -881,7 +885,9 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       reopened,
       note: typeof parsed.note === 'string' ? parsed.note : '',
       ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
-      ...(parsed.askChanged === true && typeof parsed.note === 'string' && parsed.note.trim() ? { askChanged: true as const } : {}),
+      ...((parsed.askChanged === 'text' || parsed.askChanged === 'reply') && typeof parsed.note === 'string' && parsed.note.trim()
+        ? { askChanged: parsed.askChanged }
+        : {}),
     };
   } catch {
     return emptyDraft(askMessageId);

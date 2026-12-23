@@ -18,6 +18,7 @@ import {
   rowDefaultAction,
   rowRevision,
   selectSafeDefaults,
+  type AskChangedMark,
   type DecisionDraft,
   withNote,
   type RowDraft,
@@ -195,7 +196,7 @@ export function useDecisionDraft(card: InboxCard | null) {
    * `askChanged` marks text put back under a newer ask. `keepAskChanged` keeps the mark the note
    * already has, for text added to it by something other than the person's own editing.
    */
-  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null; askChanged?: boolean; keepAskChanged?: boolean }) => {
+  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null; askChanged?: AskChangedMark; keepAskChanged?: boolean }) => {
     const liveQuestionsHash = currentQuestionsHashRef.current;
     setDraft((current) => {
       const nextHash =
@@ -204,8 +205,8 @@ export function useDecisionDraft(card: InboxCard | null) {
           : opts && opts.baseQuestionsHash !== undefined
             ? opts.baseQuestionsHash
             : (liveQuestionsHash ?? undefined);
-      const mark = opts?.keepAskChanged ? Boolean(current.askChanged) : Boolean(opts?.askChanged);
-      if (current.note === note && current.baseQuestionsHash === nextHash && Boolean(current.askChanged) === mark) return current;
+      const mark = opts?.keepAskChanged ? current.askChanged : opts?.askChanged;
+      if (current.note === note && current.baseQuestionsHash === nextHash && current.askChanged === mark) return current;
       return withNote(current, note, nextHash, mark);
     });
   }, []);

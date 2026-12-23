@@ -219,12 +219,12 @@ describe('text that Go back put back', () => {
     const underB = parseStoredDraft(stored(typed), askB);
     expect(underB.note).toBe('Make it shorter.');
     expect(underB.rows).toEqual({});
-    expect(underB.askChanged).toBe(true);
+    expect(underB.askChanged).toBe('text');
     // The mark is stored, so it survives a reload under the same ask, and another newer ask.
-    expect(parseStoredDraft(stored(underB), askB).askChanged).toBe(true);
+    expect(parseStoredDraft(stored(underB), askB).askChanged).toBe('text');
     expect(parseStoredDraft(stored(underB), t3Id('ask-c', 163)).note).toBe('Make it shorter.');
     expect(withNote(underB, 'Make it much shorter.', undefined).askChanged).toBeUndefined();
-    expect(withNote(underB, '', undefined, true).askChanged).toBeUndefined();
+    expect(withNote(underB, '', undefined, 'text').askChanged).toBeUndefined();
     expect(parseStoredDraft(stored(emptyDraft(askA)), askB)).toEqual(emptyDraft(askB));
   });
 

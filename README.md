@@ -2,7 +2,7 @@
 
 Every agent decision, in one calm inbox.
 
-Dusk is a working name. The repository is `sami-abdul/dusk`. The service and the settings folder are still called `command-inbox`, and a rename never touches them.
+Dusk is a working name. The repository is called `dusk`. The service and the settings folder are still called `command-inbox`, and a rename never touches them.
 
 Decision-first control plane and triage inbox sitting over unmodified T3 Code servers, host health probes, issue trackers, and local message logs.
 

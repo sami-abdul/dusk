@@ -65,7 +65,7 @@ describe('Go back on a retried reply, kept on the reply itself', () => {
     expect(page.seen.reply!.unconfirmed).toBeNull();
     expect(page.seen.decision!.draft.note).toBe(text);
     // The text was written for the older ask, so the composer says so.
-    expect(page.seen.decision!.draft.askChanged).toBe(true);
+    expect(page.seen.decision!.draft.askChanged).toBe('reply');
     await page.close();
   });
 
@@ -86,7 +86,7 @@ describe('Go back on a retried reply, kept on the reply itself', () => {
     await page.show(card('card-1', askB));
     expect(page.seen.reply!.unconfirmed).toBeNull();
     expect(page.seen.decision!.draft.note).toBe(text);
-    expect(page.seen.decision!.draft.askChanged).toBe(true);
+    expect(page.seen.decision!.draft.askChanged).toBe('reply');
     await page.close();
   });
 });

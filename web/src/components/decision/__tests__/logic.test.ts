@@ -395,7 +395,7 @@ describe('stored drafts', () => {
       reopened: [0],
       note: 'half a thought',
     });
-    expect(parseStoredDraft(stored, 'msg_2')).toEqual({ ...emptyDraft('msg_2'), note: 'half a thought', askChanged: true });
+    expect(parseStoredDraft(stored, 'msg_2')).toEqual({ ...emptyDraft('msg_2'), note: 'half a thought', askChanged: 'text' });
     expect(parseStoredDraft('{not json', 'msg_1')).toEqual(emptyDraft('msg_1'));
     expect(parseStoredDraft(null, null)).toEqual(emptyDraft(null));
   });

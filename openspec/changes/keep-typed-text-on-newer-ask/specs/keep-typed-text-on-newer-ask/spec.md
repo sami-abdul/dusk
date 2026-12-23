@@ -11,12 +11,12 @@ When a newer ask arrives on an Inbox card, the composer SHALL keep its text, and
 - **WHEN** a card's ask changes while another card is open or during a reload
 - **THEN** the text typed on it is in the composer when it opens again
 
-#### Scenario: Kept reply dropped while closed
-- **WHEN** the person pressed Go back on a retried reply and its ask changes while the card is closed
-- **THEN** the reply's text is in the empty composer when the card opens again, and nothing is sent
+#### Scenario: Unconfirmed reply dropped while closed
+- **WHEN** a reply was not confirmed and its ask changes while the card is closed
+- **THEN** its text is in the empty composer when the card opens again, with the stronger line, and nothing is sent or read
 
 ### Requirement: The Composer Says The Ask Changed
-While the composer holds text kept across an ask, it SHALL show "The ask changed. Check your text before you send it." The line SHALL go when the person edits, sends or clears the text.
+While the composer holds text kept across an ask, it SHALL show "The ask changed. Check your text before you send it.", or for an unconfirmed reply "The ask changed, and your last reply may already have reached the agent. Check the thread before you send it." The line SHALL go when the person edits, sends or clears the text.
 
 #### Scenario: The person edits the text
 - **WHEN** the line is shown and the person changes the text

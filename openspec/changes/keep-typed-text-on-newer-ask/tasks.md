@@ -2,12 +2,12 @@
 
 - [x] 1.1 Keep the note with an `askChanged` mark when a draft is read for a newer ask, in place of `carryNote`
 - [x] 1.2 Drop the mark on edit, send and clear
-- [x] 1.3 Put a kept reply's text in an empty composer when its record is dropped for an older ask, also at a card switch or a page load
+- [x] 1.3 Put an unconfirmed reply's text in an empty composer, or keep it, with the stronger line when its record is dropped, also at a card switch or a page load
 
 ## 2. Screen
 
-- [x] 2.1 One compact line at the composer while the mark is set
-- [x] 2.2 README names the repository `sami-abdul/dusk`
+- [x] 2.1 One compact line at the composer while the mark is set, stronger for an unconfirmed reply
+- [x] 2.2 README and `CLAUDE.md` say the repository is called `dusk`
 
 ## 3. Tests
 

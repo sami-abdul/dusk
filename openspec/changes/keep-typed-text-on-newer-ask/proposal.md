@@ -7,8 +7,9 @@ Text a person typed in an Inbox card is deleted when a newer ask or draft arrive
 - When a newer ask arrives on a card, the composer keeps its text in every case. Answers, files, lane and the unconfirmed record are still cleared, and kept text is never sent by itself.
 - Kept text carries a mark, and while it does the composer shows one short line: "The ask changed. Check your text before you send it." The line goes when the person edits, sends or clears the text. Enter still sends only what the person sees.
 - The mark replaces the carry mark that "Go back" set, which kept text across one change of ask only.
-- A reply the person kept with "Go back" whose ask changed while the card was closed, or during a reload, puts its text in an empty composer the next time the card opens, with the same line.
-- The README names the repository `sami-abdul/dusk`. The service and folder names are unchanged.
+- An unconfirmed reply loses its record, and its guard against a second send, when its ask or question changes. Its text goes into an empty composer, or stays if it is already there, with a stronger line: "The ask changed, and your last reply may already have reached the agent. Check the thread before you send it." Newer text in the composer is left alone. Dusk reads nothing and removes nothing; the person decides.
+- A reply confirmed sent after its ask moved leaves the composer and the stored draft.
+- The README and `CLAUDE.md` say the repository is called `dusk`. The service unit, settings folder and database keep `command-inbox`.
 
 ## Capabilities
 
