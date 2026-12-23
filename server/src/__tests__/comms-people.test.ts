@@ -8,7 +8,7 @@ import { collectVaultComms } from '../collectors/comms.js';
 import { CommsPeople } from '../comms/people.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
-import type { CommsItem, CommsItemResponse, DashboardSnapshot, WorkspaceDefinition } from '../types.js';
+import type { CommsItem, CommsItemResponse, CommsMessage, DashboardSnapshot, WorkspaceDefinition } from '../types.js';
 
 const workspace = (id: string): WorkspaceDefinition => ({
   id, label: id, description: '', threadTitlePatterns: [`^${id}`], commsFilePatterns: [id], trackerSources: [],
@@ -123,6 +123,33 @@ describe('people in the snapshot', () => {
     const messages = [say(1, 'Lee Park', 'Der Plan ging am Montag raus.'), say(5, 'Dana Reyes', 'Wir brauchen auch noch die Rechnung.')];
     const item = stored({ state: 'needs_reply', waitReason: null, conversationKey: 'whatsapp:dana-reyes', messages });
     expect(findCommsPerson(await people(), item.id)!.person).toMatchObject({ kind: 'person', waitingSince: at(5) });
+
+    // A question a teammate left in a shared inbox waits too, but not since then for the person.
+    const asked = { ...say(1, 'Lee Park', 'Operator, can you approve the budget?'), external: false };
+    const missive = async (...own: CommsMessage[]) => {
+      const { id } = stored({ contact: `Person${made} Family`, channel: 'Missive', conversationKey: null, state: 'needs_reply', waitReason: null, messages: own });
+      return findCommsPerson(await people(), id)!.person;
+    };
+    expect((await missive(asked, { ...say(5, 'Dana Reyes', 'The login is broken.'), external: true })).waitingSince).toBe(at(5));
+    expect((await missive({ ...say(1, 'Dana Reyes', 'Thanks!'), external: true }, { ...asked, sentAt: at(3) })).waitingSince).toBe(at(3));
+    // What a machine posted is named as such.
+    expect(await missive({ ...say(1, 'Dana Reyes', 'The login is broken.'), external: true }, { ...say(2, 'no-reply@tracker.example', 'Issue 7 was opened'), external: true }))
+      .toMatchObject({ kind: 'person', waitingSince: at(1), lastLine: { sender: 'no-reply@tracker.example' } });
+  });
+
+  it('sends the newest conversations of a person who has many, and all that wait', async () => {
+    const slack = (patch: Partial<CommsItem> = {}) =>
+      stored({ channel: 'Slack', conversationKey: 'D100', contact: 'dana', subject: 'Direct message', ...patch });
+    const first = slack();
+    const waits = slack({ state: 'needs_reply', waitReason: null });
+    for (let index = 0; index < 30; index++) slack();
+    const [dana] = await people();
+    expect([dana.conversations.length, dana.olderConversations, dana.next]).toEqual([11, 21, 'you']);
+    expect(findCommsPerson([dana], waits.id)?.conversation).toMatchObject({ next: 'you' });
+    // The rest is there on request.
+    expect(findCommsPerson([dana], first.id)?.conversation).toBeUndefined();
+    const { person } = (await get<CommsItemResponse>(`/api/comms/items/${dana.id}`)).body;
+    expect([person!.id, person!.conversations.length]).toEqual([dana.id, 32]);
   });
 
   it('reads everything again after a read that failed', () => {

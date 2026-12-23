@@ -1041,10 +1041,12 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
   let pending: PendingAsk[] = [];
   let lastExternal: CommsMessage | undefined;
   let resolution: 'handled_by_team' | 'acknowledged' | null = null;
-  // What they said without asking, since the last answer that `lastExternal` knows of.
+  // What they said without asking, since the last answer they got.
   let statements: number[] = [];
+  const takeBackStatements = (sender: string) => {
+    statements = statements.filter((index) => senderIdentity(messages[index].sender) !== senderIdentity(sender));
+  };
   for (const [messageIndex, message] of messages.entries()) {
-    if (!lastExternal) statements = [];
     const { text, sender, isOperator } = message;
     if (isBridgeStubText(text)) continue;
     if (!isOperator && (isAutomatedSender(sender) || message.automatedEvidence)) continue;
@@ -1104,7 +1106,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
           const withdrawn = new Set(matches);
           pending = pending.filter((ask) => !withdrawn.has(ask));
         }
-        statements = statements.filter((index) => senderIdentity(messages[index].sender) !== senderIdentity(sender));
+        takeBackStatements(sender);
         // A withdrawal only takes back what its sender said. Someone else's message still waits.
         const othersWaiting = Boolean(lastExternal && senderIdentity(lastExternal.sender) !== senderIdentity(sender));
         if (!othersWaiting) {
@@ -1117,6 +1119,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       // the operator's own decision must survive another teammate's response.
       const { asks, selfWithdrawn } = analyzeMessageAsks(message, messageIndex, teammate, operatorNames);
       if (selfWithdrawn) {
+        takeBackStatements(sender);
         if (lastExternal && senderIdentity(lastExternal.sender) === senderIdentity(sender) && !pending.length) {
           lastExternal = undefined;
         }
@@ -1139,7 +1142,10 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       }
     }
 
-    if (isOperator && !isInternalComment) lastExternal = undefined;
+    if (isOperator && !isInternalComment) {
+      lastExternal = undefined;
+      statements = [];
+    }
     if (scope === 'both' || exception || APPROVAL_REPLY_RE.test(answerText) || DECISION_VERDICT_RE.test(answerText)) {
       pending = pending.flatMap((ask) => canAnswerAsk(ask)
         ? splitApprovalObjects(ask, exception?.[1] ?? answerText, scope === 'both')
@@ -1164,6 +1170,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       if (!isInternalComment) {
         resolution = teammate ? 'handled_by_team' : null;
         lastExternal = undefined;
+        statements = [];
       } else if (!lastExternal) {
         resolution = teammate ? 'handled_by_team' : null;
       }
@@ -1212,6 +1219,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       if (!isInternalComment) {
         resolution = teammate ? 'handled_by_team' : null;
         lastExternal = undefined;
+        statements = [];
       } else if (!lastExternal) {
         resolution = teammate ? 'handled_by_team' : null;
       }
@@ -1244,7 +1252,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     }
   }
   return {
-    pending, resolution, statements: lastExternal ? statements : [], hasUnansweredExternal: Boolean(lastExternal),
+    pending, resolution, statements, hasUnansweredExternal: Boolean(lastExternal),
     lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1,
     lastExternalSender: lastExternal?.sender ?? null,
   };

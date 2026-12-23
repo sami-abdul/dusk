@@ -1,11 +1,26 @@
 import { commsItemIdOf, groupCommsRows, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
 import { isWaitingOnOperator } from '@dusk/shared/sorting';
-import { isOperatorSender, openMessages } from '../collectors/comms.js';
+import { isAutomatedSender, isOperatorSender, openMessages } from '../collectors/comms.js';
 import type { Store } from '../db.js';
-import type { CommsItem, CommsPerson, RuntimeConfig } from '../types.js';
+import type { CommsItem, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
+/** The same for one person's conversations on each channel. Slack files one per message. */
+const LISTED_ON_CHANNEL = 10;
+
+const isOpen = ({ next }: CommsPersonConversation) => next === 'you' || next === 'draft';
+
+function listed(person: CommsPerson): CommsPerson {
+  const onChannel = new Map<string, number>();
+  const conversations = person.conversations.filter((entry) => {
+    const count = onChannel.get(entry.channelGroup) ?? 0;
+    onChannel.set(entry.channelGroup, count + 1);
+    return count < LISTED_ON_CHANNEL || isOpen(entry);
+  });
+  const older = person.conversations.length - conversations.length;
+  return older > 0 ? { ...person, conversations, olderConversations: older } : person;
+}
 
 /**
  * The people in Comms, over every stored conversation. Kept in memory and brought up to date from
@@ -40,19 +55,21 @@ export class CommsPeople {
 
   private read(item: CommsItem): CommsRow {
     const team = this.config.workspaces.find((workspace) => workspace.id === item.workspace)?.teamMemberNames ?? [];
-    const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
-    return readCommsRow(item, {
-      waitingSince: open.find(({ message }) => message.sentAt)?.message.sentAt,
-      isTeammate: (sender) => isOperatorSender(sender, team),
-    });
+    const isSomeoneElse = (sender: string) => isOperatorSender(sender, team) || isAutomatedSender(sender);
+    const open = !isWaitingOnOperator(item) ? [] : openMessages(item, this.config.operatorNames, team)
+      .map(({ message }) => message).filter((message) => message.sentAt);
+    // A question a teammate left for the operator is no word of the person. Alone it still waits.
+    const theirs = open.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? open[0];
+    return readCommsRow(item, { waitingSince: theirs?.sentAt, isSomeoneElse });
   }
 
   /** The people of the workspaces that are shown, newest first. */
   list(hiddenWorkspaces: readonly string[] = [], limit = LISTED_PEOPLE): CommsPerson[] {
     const hidden = new Set(hiddenWorkspaces);
     let others = limit;
-    return this.current().people.filter((person) => !hidden.has(person.workspace) &&
-      (person.conversations.some(({ next }) => next === 'you' || next === 'draft') || others-- > 0));
+    return this.current().people
+      .filter((person) => !hidden.has(person.workspace) && (person.conversations.some(isOpen) || others-- > 0))
+      .map(listed);
   }
 
   /**

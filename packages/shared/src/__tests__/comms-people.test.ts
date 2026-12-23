@@ -89,6 +89,33 @@ describe('who is one person', () => {
     expect(commsFullName('Dana Reyes of Northwind')).toBe('dana reyes');
   });
 
+  it('knows one name from two', () => {
+    // A title, a name of two parts, and words that belong to a name.
+    for (const contact of [
+      'Jean-Pierre', 'Dana_Northwind', 'Dana:Northwind', 'Dana: Northwind', '[External] Dana', 'Dr. Khan', 'Dr.Khan', 'Mr Smith', 'Frau Müller',
+      'Señor García', 'Uncle Bob', 'Ahmed bhai', 'Abdul Rahman', 'van Dyke', 'the designer', 'la diseñadora', 'أبو علي', 'my designer',
+    ]) expect(commsFullName(contact), contact).toBeNull();
+    expect(commsFullName('Dr. Dana Khan')).toBe(commsFullName('Dana Khan'));
+    expect(commsFullName('[External] Dana Khan')).toBe(commsFullName('Khan, Dr. Dana', 'Email'));
+    expect(commsFullName('Jean-Pierre Dupont')).toBe(commsFullName('Jean Pierre DUPONT'));
+    expect(commsFullName('Abdul Rahman Khan')).toBe('abdul rahman khan');
+    expect(names(
+      item({ contact: 'Jean-Pierre', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Jean-Pierre', ...chat('491700000002@s.whatsapp.net') }),
+    )).toHaveLength(2);
+  });
+
+  it('reads a name with and without its accents as one', () => {
+    expect(names(
+      item({ contact: 'José Silva', ...mail('jose@northwind.example') }), item({ contact: 'Jose Silva', ...mail('jose@northwind.example', 'plan') }),
+      item({ contact: 'JOSE SILVA', ...draft }),
+    )).toHaveLength(1);
+    expect(names(
+      item({ contact: 'Søren Groß', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Soren Gross', ...mail('soren@northwind.example') }),
+    )).toHaveLength(1);
+    // Vowel signs tell these two names apart.
+    expect(commsFullName('रमा शर्मा')).not.toBe(commsFullName('राम शर्मा'));
+  });
+
   it('keeps every word of a name that looks like an article', () => {
     expect(names(
       item({ contact: 'An Nguyen Van', ...chat('491700000001@s.whatsapp.net') }),
@@ -189,8 +216,8 @@ describe('who is one person', () => {
   });
 
   it('sees a group in a chat log, also when the first to write has no name', () => {
-    const read = (messages: CommsMessage[], isTeammate?: (sender: string) => boolean) => groupCommsRows([readCommsRow(
-      item({ contact: 'Launch crew', conversationKey: 'whatsapp:launch-crew', messages }), { isTeammate }
+    const read = (messages: CommsMessage[], isSomeoneElse?: (sender: string) => boolean) => groupCommsRows([readCommsRow(
+      item({ contact: 'Launch crew', conversationKey: 'whatsapp:launch-crew', messages }), { isSomeoneElse }
     )]).people[0];
     const kind = (...messages: CommsMessage[]) => read(messages).kind;
     expect(kind(said('+49 170 0000001', 'Hi'), said('Dana Reyes', 'In?'), said('Lee Park', 'Yes'))).toBe('group');
@@ -201,7 +228,9 @@ describe('who is one person', () => {
     expect(kind(said('dana@northwind.example', 'Hi'), said('lee@northwind.example', 'Hi'))).toBe('group');
     expect(kind(said('Dana Reyes <dana@northwind.example>', 'Hi'), said('Lee Park <lee@northwind.example>', 'Hi'))).toBe('group');
     expect(kind(said('dana@northwind.example', 'Hi'), said('Dana@Northwind.example', 'Hi'))).toBe('person');
-    // A teammate who answers makes no group, and the line says who wrote it.
+    expect(kind(said('José', 'Hi'), said('Jose', 'Hi'))).toBe('person');
+    expect(kind(said('Dana Reyes', 'Hi'), said('Tracker', 'Issue 7 was closed', { automatedEvidence: true }))).toBe('person');
+    // A teammate or a machine that writes there makes no group, and the line says who wrote it.
     const answered = [said('Dana Reyes', 'Is it fixed?', { external: true }), said('Lee Park', 'Yes', { external: true })];
     expect(read(answered, (sender) => sender === 'Lee Park')).toMatchObject({
       kind: 'person', lastLine: { fromYou: false, sender: 'Lee Park', text: 'Yes' },
@@ -213,6 +242,14 @@ describe('who is one person', () => {
       item({ contact: 'Dana', ...chat('1203630000@g.us') }), item({ contact: 'Dana', ...chat('491700000001@s.whatsapp.net') }),
       item({ contact: 'Dana', ...draft }),
     ])).toHaveLength(3);
+  });
+
+  it('gives a draft to the person of that full name, not to a group named after them', () => {
+    const people = groupCommsPeople([
+      item({ contact: 'Dana Reyes', ...chat('1203630000@g.us') }), item({ contact: 'Dana Reyes', ...mail('dana@northwind.example') }),
+      item({ contact: 'Dana Reyes', ...draft }),
+    ]);
+    expect(people.map((person) => [person.kind, person.next]).sort()).toEqual([['group', 'none'], ['person', 'draft']]);
   });
 
   it('keeps the messages of one Slack chat together', () => {

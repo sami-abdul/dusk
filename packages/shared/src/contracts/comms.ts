@@ -42,7 +42,7 @@ export interface CommsPersonConversation {
 export interface CommsLastLine {
   fromYou: boolean;
   text: string;
-  /** Who wrote it, in a group. Also set for a teammate's comment that the person never saw. */
+  /** Who wrote it, when that is not the person: in a group, and for a teammate or a machine. */
   sender: string | null;
   /** The person has nothing but a draft, and this is its first line. Nobody has sent it. */
   unsent: boolean;
@@ -55,8 +55,10 @@ export interface CommsPerson {
   kind: 'person' | 'group';
   name: string;
   workspace: string;
-  /** Newest first. */
+  /** Newest first. All that wait or are drafts to check, and the newest others on each channel. */
   conversations: CommsPersonConversation[];
+  /** How many older ones the snapshot leaves out. `GET /api/comms/items/<this ID>` has them all. */
+  olderConversations?: number;
   lastActivityAt: string | null;
   lastLine: CommsLastLine | null;
   next: CommsNextMove;
