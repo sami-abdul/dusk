@@ -23,8 +23,9 @@ function program(file: string, lines: string[]) {
 
 describe('A tool that came after the login service', () => {
   it('is looked for in the usual folders, after the ones on PATH', () => {
-    expect(commandPath({ HOME: '/Users/dana', PATH: '/Users/dana/tools:/usr/local/bin:/usr/bin' }).split(':')).toEqual([
-      '/Users/dana/tools', '/usr/local/bin', '/usr/bin', '/Users/dana/.local/bin', '/opt/homebrew/bin', '/home/linuxbrew/.linuxbrew/bin',
+    const homebrew = process.platform === 'darwin' ? '/opt/homebrew/bin' : '/home/linuxbrew/.linuxbrew/bin';
+    expect(commandPath({ HOME: '/Users/dana', PATH: '.:/Users/dana/tools::/usr/local/bin:node_modules/.bin:/usr/bin' }).split(':')).toEqual([
+      '/Users/dana/tools', '/usr/local/bin', '/usr/bin', '/Users/dana/.local/bin', homebrew,
     ]);
     expect(commandPath({ HOME: '/Users/dana' }).split(':').slice(0, 3)).toEqual(['/usr/bin', '/bin', '/Users/dana/.local/bin']);
   });

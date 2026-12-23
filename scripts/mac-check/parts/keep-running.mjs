@@ -138,7 +138,7 @@ export default async function run(report, { repo, out, home, temp }) {
           const seconds = await waitFor(true, { seconds: 60 });
           const story = `${APP} is gone. launchd: ${JSON.stringify(now)}\nThe script's status says:\n${said(status)}\nInstall again: ${said(again)}\nThe first answer came ${after(seconds)}.`;
           check(seconds !== null, story);
-          check(/its Node\.js is gone from .*install/.test(status.output), story);
+          check(/the Node\.js of the .* is gone from .*install/.test(status.output), story);
           return story;
         } finally {
           await window.run(UNINSTALL, { timeoutMs: 90_000 });

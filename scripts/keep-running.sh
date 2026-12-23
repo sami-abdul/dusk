@@ -338,9 +338,9 @@ status_mac() {
   if [ -n "$node" ] && [ ! -x "$node" ]; then
     # What runs goes on without the file it was started from, until it is started again.
     if grep -Eq '^[[:space:]]*state = running' <<<"$job"; then
-      echo "$APP still runs, but the $NAME service cannot start it again: its Node.js is gone from $node. Run: $INSTALL"
+      echo "$APP still runs, but it cannot start again: the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
     else
-      echo "The $NAME service cannot start $APP: its Node.js is gone from $node. Run: $INSTALL"
+      echo "$APP cannot start: the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
     fi
     echo "Logs: $(mac_log)"
   elif [ -n "$loaded" ]; then

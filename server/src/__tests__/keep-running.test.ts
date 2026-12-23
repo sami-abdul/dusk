@@ -146,12 +146,12 @@ describe('Keeping Dusk running', () => {
     const plist = path.join(s.home, 'Library', 'LaunchAgents', 'second-copy.plist');
     const body = readFileSync(plist, 'utf8').replace(process.execPath, '/gone/R&amp;D/node');
     writeFileSync(plist, body);
-    const again = 'its Node.js is gone from /gone/R&D/node. Run: scripts/keep-running.sh install --name second-copy';
+    const again = 'the Node.js of the second-copy service is gone from /gone/R&D/node. Run: scripts/keep-running.sh install --name second-copy';
     // The process goes on without the file it was started from.
-    expect(status()).toMatch(/still runs, but the second-copy service cannot start it again: /);
+    expect(status()).toMatch(/ still runs, but it cannot start again: /);
     expect(status()).toContain(again);
     writeFileSync(s.state, 'spawn scheduled');
-    expect(status()).toMatch(/^The second-copy service cannot start /);
+    expect(status()).toMatch(/ cannot start: /);
     expect(status()).toContain(again);
     // In a file someone else wrote the program can be anything, and install would refuse it.
     writeFileSync(plist, body.replace('Written by scripts/keep-running.sh', 'Written by hand'));
