@@ -1817,7 +1817,7 @@ export class SyncEngine {
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
-    const whatsappComms = this.whatsapp?.collect().items ?? [];
+    const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
     // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
     // accounts do, so the dead key is not sent again on every pass. Its one sign-in card is the
     // linked account's, so the tracker's own health stays quiet. A refusal of a key the user replaced

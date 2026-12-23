@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp';
+import { createGuardedOpen, isRefusal } from './guarded-open.js';
 
 /**
  * Reads the WhatsApp desktop app's own database on the Mac, read-only.
@@ -12,11 +13,19 @@ import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp'
  * checks them first and reads nothing when this WhatsApp version lacks one.
  *
  * The file is opened read-only for one short read and closed in the same call. Nothing here writes
- * to it, checkpoints it or changes its journal mode, so WhatsApp keeps writing undisturbed.
+ * to it, checkpoints it or changes its journal mode, so WhatsApp keeps writing undisturbed. Each read
+ * opens it off the main thread first, because macOS can hold that open while it asks the user.
  */
 
 /** Core Data counts seconds from 1 January 2001. */
 const CORE_DATA_EPOCH_S = 978_307_200;
+
+/** Reads run on the main thread, so a file that WhatsApp has locked is left for the next try soon. */
+const BUSY_WAIT_MS = 250;
+/** SQLite's own result codes, in the low byte of `errcode`. */
+const SQLITE_BUSY = 5;
+const SQLITE_LOCKED = 6;
+const SQLITE_AUTH = 23;
 
 export const WHATSAPP_CONTAINER = path.join('Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared');
 export const WHATSAPP_DB_NAME = 'ChatStorage.sqlite';
@@ -61,8 +70,7 @@ export interface WhatsAppConversation {
 }
 
 export type WhatsAppReadFailure =
-  | { ok: false; reason: 'not_installed' }
-  | { ok: false; reason: 'needs_full_disk_access' }
+  | { ok: false; reason: 'not_installed' | 'not_opened' | 'asking' | 'needs_full_disk_access' | 'busy' }
   | { ok: false; reason: 'schema_mismatch'; missing: string[] }
   | { ok: false; reason: 'unreadable'; error: string };
 
@@ -74,14 +82,16 @@ export interface WhatsAppMacAdapter {
   isMac(): boolean;
   /** A few `stat` calls: the app or its data folder exists. Never opens the database. */
   installed(): boolean;
-  /** Opens the database, checks its schema and closes it. */
-  check(): WhatsAppRead<true>;
-  listChats(): WhatsAppRead<WhatsAppChat[]>;
+  /** Opens the database, checks its schema and closes it. `now`: the user pressed for this check. */
+  check(now?: boolean): Promise<WhatsAppRead<true>>;
+  listChats(now?: boolean): Promise<WhatsAppRead<WhatsAppChat[]>>;
   /**
    * The newest `perChat` messages of each chosen chat with a message since `sinceMs`. `chatIds: null` means every chat.
    * Reuses the last result while neither the database nor its write-ahead log changed.
    */
-  readConversations(chatIds: readonly string[] | null, sinceMs: number, perChat: number): WhatsAppRead<WhatsAppConversation[]>;
+  readConversations(
+    chatIds: readonly string[] | null, sinceMs: number, perChat: number
+  ): Promise<WhatsAppRead<WhatsAppConversation[]>>;
 }
 
 const exists = (file: string): boolean => {
@@ -92,11 +102,6 @@ const exists = (file: string): boolean => {
     return false;
   }
 };
-
-function isPermissionError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'EPERM' || code === 'EACCES';
-}
 
 /** An empty write-ahead log is the same as none: a reader's own open may create one. */
 function fileSignature(file: string): string {
@@ -122,6 +127,12 @@ const num = (value: unknown): number =>
 function phoneLabel(jid: string): string {
   const match = /^(\d{6,15})@s\.whatsapp\.net$/.exec(jid.trim());
   return match ? `+${match[1]}` : '';
+}
+
+/** A chat with no name and no phone number. The end of its ID tells it from the next one. */
+function namelessLabel(jid: string, kind: WhatsAppChat['kind']): string {
+  const end = jid.split('@')[0].slice(-4);
+  return kind === 'group' ? `Unnamed group ${end}` : `Unknown contact ${end}`;
 }
 
 type Columns = Map<string, Set<string>>;
@@ -160,9 +171,14 @@ interface ChatRow {
 
 function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   const optional = (column: string) => (has(columns, 'ZWACHATSESSION', column) ? column : '0');
+  // The name a person gave themselves, looked up only for a chat without one, since it may have no index.
+  const pushName = has(columns, 'ZWAPROFILEPUSHNAME', 'ZJID') && has(columns, 'ZWAPROFILEPUSHNAME', 'ZPUSHNAME')
+    ? `CASE WHEN TRIM(COALESCE(ZPARTNERNAME, '')) = ''
+         THEN (SELECT pn.ZPUSHNAME FROM ZWAPROFILEPUSHNAME pn WHERE pn.ZJID = ZCONTACTJID LIMIT 1) END`
+    : 'NULL';
   const rows = db
     .prepare(
-      `SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name, ZLASTMESSAGEDATE AS last,
+      `SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name, ${pushName} AS pushName, ZLASTMESSAGEDATE AS last,
               ZSESSIONTYPE AS type, ${optional('ZARCHIVED')} AS archived,
               ${optional('ZHIDDEN')} AS hidden, ${optional('ZREMOVED')} AS removed
        FROM ZWACHATSESSION
@@ -179,7 +195,7 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
       pk: num(row.pk),
       chat: {
         id: jid,
-        name: str(row.name).trim() || phoneLabel(jid) || jid,
+        name: str(row.name).trim() || str(row.pushName).trim() || phoneLabel(jid) || namelessLabel(jid, kind),
         kind,
         lastMessageAt: coreDataToIso(row.last),
         archived: Boolean(num(row.archived)),
@@ -249,32 +265,49 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
   return messages;
 }
 
-export function createWhatsAppMacAdapter(options: {
+export interface WhatsAppMacOptions {
   platform?: NodeJS.Platform;
   paths?: WhatsAppMacPaths;
-} = {}): WhatsAppMacAdapter {
+  /** Opens the file for reading and closes it again. Replaced in tests. */
+  open?: (file: string) => Promise<void>;
+}
+
+export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): WhatsAppMacAdapter {
   const platform = options.platform ?? process.platform;
   const paths = options.paths ?? defaultWhatsAppMacPaths();
+  const open = options.open ?? (async (file: string) => (await fs.promises.open(file, 'r')).close());
+  const guardedOpen = createGuardedOpen(() => open(paths.dbPath));
   let cache: { key: string; value: WhatsAppConversation[] } | null = null;
 
-  /** Opens the file for one read. The `fs` check first tells a macOS refusal from a missing file. */
-  function withDatabase<T>(read: (db: DatabaseSync, columns: Columns) => T): WhatsAppRead<T> {
-    try {
-      fs.closeSync(fs.openSync(paths.dbPath, 'r'));
-    } catch (err) {
-      if (isPermissionError(err)) return { ok: false, reason: 'needs_full_disk_access' };
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: false, reason: 'not_installed' };
-      return { ok: false, reason: 'unreadable', error: (err as Error).message };
+  /** There is no database: WhatsApp was never opened here, or it is not on this Mac at all. */
+  const nothingYet = (): WhatsAppReadFailure =>
+    ({ ok: false, reason: paths.appPaths.some(exists) ? 'not_opened' : 'not_installed' });
+
+  /** Opens the file for one read. The open before it tells a macOS refusal from a missing file. */
+  async function withDatabase<T>(read: (db: DatabaseSync, columns: Columns) => T, now = false): Promise<WhatsAppRead<T>> {
+    const opened = await guardedOpen(now);
+    if (opened === 'asking') return { ok: false, reason: 'asking' };
+    if (opened !== 'open') {
+      const { error } = opened;
+      if (isRefusal(error)) return { ok: false, reason: 'needs_full_disk_access' };
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return nothingYet();
+      return { ok: false, reason: 'unreadable', error: (error as Error).message };
     }
     let db: DatabaseSync | null = null;
     try {
-      db = new DatabaseSync(paths.dbPath, { readOnly: true, timeout: 2000 });
+      db = new DatabaseSync(paths.dbPath, { readOnly: true, timeout: BUSY_WAIT_MS });
       const columns = readColumns(db);
       const missing = missingColumns(columns);
-      if (missing.length > 0) return { ok: false, reason: 'schema_mismatch', missing };
+      if (missing.length > 0) {
+        // WhatsApp makes the file first and its tables a moment later.
+        if (!db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()) return nothingYet();
+        return { ok: false, reason: 'schema_mismatch', missing };
+      }
       return { ok: true, value: read(db, columns) };
     } catch (err) {
-      if (isPermissionError(err) || /authori[sz]ation denied|not permitted/i.test((err as Error).message)) {
+      const code = ((err as { errcode?: number }).errcode ?? 0) & 0xff;
+      if (code === SQLITE_BUSY || code === SQLITE_LOCKED) return { ok: false, reason: 'busy' };
+      if (isRefusal(err) || code === SQLITE_AUTH || /not permitted/i.test((err as Error).message)) {
         return { ok: false, reason: 'needs_full_disk_access' };
       }
       return { ok: false, reason: 'unreadable', error: (err as Error).message };
@@ -292,16 +325,19 @@ export function createWhatsAppMacAdapter(options: {
     paths,
     isMac: () => platform === 'darwin',
     installed: () => paths.appPaths.some(exists) || exists(path.dirname(paths.dbPath)),
-    check: () => withDatabase(() => true as const),
-    listChats: () => withDatabase((db, columns) => readChats(db, columns).map((row) => row.chat)),
-    readConversations(chatIds, sinceMs, perChat) {
+    check: (now) => withDatabase(() => true as const, now),
+    listChats: (now) => withDatabase((db, columns) => readChats(db, columns).map((row) => row.chat), now),
+    async readConversations(chatIds, sinceMs, perChat) {
       // A day boundary moves `sinceMs` slowly, so it is rounded to the hour for the cache key.
-      const key = [
+      const keyNow = () => [
         fileSignature(paths.dbPath), fileSignature(`${paths.dbPath}-wal`),
         chatIds === null ? '*' : [...chatIds].sort().join(','), Math.floor(sinceMs / 3_600_000), perChat,
       ].join('|');
-      if (cache && cache.key === key) return { ok: true, value: cache.value };
-      const result = withDatabase((db, columns) => {
+      // Before the first read nothing here looks at the file: macOS may still have to ask about it.
+      if (cache && cache.key === keyNow()) return { ok: true, value: cache.value };
+      let key = '';
+      const result = await withDatabase((db, columns) => {
+        key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
         const conversations: WhatsAppConversation[] = [];
         for (const chat of readChats(db, columns)) {
