@@ -909,7 +909,7 @@ if (args[0] === 'mcp' && args.includes('--json')) {
     expect(store.listCards('open')).toHaveLength(1);
   });
 
-  it.each(['SIGTERM', 'SIGINT'] as const)('revokes the issued session before exiting on %s', async (signal) => {
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('revokes the issued session before exiting on %s', async (signal) => {
     // An install already in use may ask T3 for the catalog. Its T3 folder is empty and it has no t3
     // command, so starting it reaches no real T3.
     const dbPath = file('in-use.sqlite');
