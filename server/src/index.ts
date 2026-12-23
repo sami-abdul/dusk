@@ -619,7 +619,7 @@ export async function createApp(opts?: {
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
-    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles' | 'computer'>;
+    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'computer'>;
     /** Whether a connect starts a sync. On with the timer. Tests that fake every outside service turn it on. */
     syncOnConnect?: boolean;
   };
