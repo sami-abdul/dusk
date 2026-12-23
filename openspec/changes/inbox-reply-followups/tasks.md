@@ -10,6 +10,10 @@
 - [x] 2.2 A repeat looks for the message by ID, then checks the ask, then sends with the same ID
 - [x] 2.3 Every failure says whether the message may have arrived and whether to repeat
 - [x] 2.4 Text typed by hand in T3 is never taken for a message of ours
+- [ ] 2.5 `/reply`, `/decide` and `/take-default` answer a card of a linked machine over its link, and the route for one machine goes
+- [ ] 2.6 A question back, or an answer to one of several items, leaves the card of a linked machine open
+- [ ] 2.7 An ask older than the messages T3 returns can be answered
+- [ ] 2.8 A default is one message in T3, however often and in however many windows it is taken
 
 ## 3. One place, in the browser
 

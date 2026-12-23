@@ -65,11 +65,31 @@ When a card closes while it holds unsent text, the text SHALL move to the box of
 - **THEN** the card stays on screen with the text and the line that the ask is closed, and no key press reaches another card
 
 ### Requirement: Cards Of Linked Machines Use The Same Reply Box
-A card read over T3's own interface SHALL have the same reply box, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload.
+A card of a linked machine SHALL have the same reply box, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer while nothing later answers it.
 
 #### Scenario: Machine offline
 - **WHEN** a person sends a reply on a card of a machine that is offline
 - **THEN** the message says which machine is offline, stays, and is sent when the machine is back while its ask is still open
+
+#### Scenario: Answered there while the machine was offline
+- **WHEN** a reply waits for a machine, and a person answered the ask on that machine before it is back
+- **THEN** the reply is not sent, and says that the ask was answered there
+
+#### Scenario: The link breaks in the middle of a send
+- **WHEN** the link breaks after the other T3 took the reply and before it said so
+- **THEN** the next try finds the message there by its ID, the card closes, and that T3 has the message once
+
+#### Scenario: One of three items answered
+- **WHEN** a person answers one item of a card of a linked machine, or asks something back
+- **THEN** the card stays open with what is left, also after T3 sent the message back
+
+#### Scenario: The same default in two windows
+- **WHEN** two windows take the default of the same ask
+- **THEN** T3 has one message
+
+#### Scenario: A link that may only read
+- **WHEN** a person answers a card of a machine whose link may only read
+- **THEN** nothing is sent, and the card says that replies are not allowed there and where to allow them
 
 ### Requirement: The Agent Has Finished Only When It Says So
 The question before a draft is sent SHALL name a later DONE only for a message that holds DONE alone on a line, as a closing block writes it. A message that only mentions the word SHALL NOT count, however many there are. When more than a hundred later messages hold such a line and none of the newest hundred closes with it, the question SHALL name the newest of them.
