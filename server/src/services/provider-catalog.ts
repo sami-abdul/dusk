@@ -601,9 +601,7 @@ export class ProviderCatalogService {
     const live = parseOrchestratorCapabilities({
       providers: t3.map((p) => ({
         providerInstanceId: p.instanceId, driver: p.driver, displayName: p.displayName, models: p.models,
-        installed: p.installed,
-        // A plan the person set up stays listed when it is off in T3, with that as its reason.
-        enabled: named.has(p.instanceId) ? undefined : p.enabled,
+        installed: p.installed, enabled: p.enabled,
       })),
     }, manifest);
     return mergeCatalogEntries(settings, manifest, store, live).map((entry) => entry.models.length ? entry : {

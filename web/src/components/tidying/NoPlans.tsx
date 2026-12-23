@@ -10,7 +10,7 @@ export function NoPlans({ offer, children }: { offer: Exclude<PlanOffer, { kind:
       <strong>{offer.kind === 'none' ? 'No plan to pick yet' : 'Your plans could not be read'}</strong>
       <p>
         {offer.kind === 'none'
-          ? `${BRAND.name} runs this on a Claude or Codex plan you use in T3. Add one or sign in to one there, then press Check again.`
+          ? `${BRAND.name} runs this on a Claude or Codex plan you use in T3. Add one or turn one on there, then press Check again.`
           : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
       </p>
       {children}

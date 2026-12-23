@@ -10,6 +10,7 @@
 - [x] 1.8 No plan, T3 not connected and T3 not answering are told apart, and an agreed plan outlives the last two
 - [x] 1.9 Another window's plan, or its going on without one, never replaces the plan agreed to here unseen, also while setup finishes
 - [x] 1.10 A list T3 did not send itself says so, keeps the agreed plan and never moves a run off a plan T3 has by itself; T3 turned off, its settings file unreadable, a plan already in use and another window's unknown plan are each said as they are
+- [x] 1.11 What T3 said last stands in while it does not answer, without the usage that has reset since; a read that fails takes no card away; a plan that is off in T3 is left out unless tidying runs on it; a run stays on the picked model while T3 is offline
 
 ## 2. Settings
 

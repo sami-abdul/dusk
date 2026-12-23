@@ -319,7 +319,7 @@ describe('screen 4: the plan for tidying', () => {
     const html = screen.markup();
     expect(screen.markup()).toContain('data-no-plan="none"');
     expect(html).toContain('No plan to pick yet');
-    expect(html).toContain('Add one or sign in to one there, then press Check again.');
+    expect(html).toContain('Add one or turn one on there, then press Check again.');
     expect(html).toContain('asks you in Needs You as soon as there is a plan.');
     expect(html).toContain('Pick a plan later');
     expect(html).not.toContain(TIDYING_DISCLOSURE.slice(0, 20));
@@ -335,6 +335,8 @@ describe('screen 4: the plan for tidying', () => {
     expect(screen.markup()).toContain('Your plans could not be read');
     expect(screen.markup()).toContain('The list did not arrive. Press Check again in a moment.');
     expect(screen.markup()).toContain('Pick a plan later');
+    // Nothing was read, so nothing is known about a plan tidying may run on already.
+    expect(byAttr(screen.view(), 'data-onb-tidy-foot').children).toBe(`You can go on. If tidying has no plan yet, ${BRAND.name} asks you in Needs You.`);
     const told = await mountTidying({ scan: plans({ candidates: [], notes: ['T3 did not send its list of plans.'] }) });
     expect(told.screen.markup()).toContain('T3 did not send its list of plans.');
     expect(told.screen.markup()).toContain('data-no-plan="unread"');

@@ -14,6 +14,9 @@ import { formatLocalTime } from '@/lib/api';
 /** Below this much room a plan still runs, but shows as low. Matches the server's planner. */
 export const LOW_ROOM_PCT = 25;
 
+/** What the list says when Dusk could not read it again. T3 not answering has its own words, from the server. */
+export const LIST_NOT_READ_AGAIN = 'The list could not be read again, so it may be out of date. Press Check again in a moment.';
+
 /** What there is to pick from, or why there is nothing. */
 export type PlanOffer =
   | { kind: 'plans'; plans: TidyingPlans }
@@ -22,8 +25,12 @@ export type PlanOffer =
   /** The plans could not be read. `why` is the server's own word on it, when it gave one. */
   | { kind: 'unread'; why: string | null };
 
-export function planOffer(plans: TidyingPlans): PlanOffer {
-  if (plans.candidates.length) return { kind: 'plans', plans };
+/** What the plans last read offer, null when none were read. `stale` says that the newest read failed. */
+export function planOffer(plans: TidyingPlans | null, stale = false): PlanOffer {
+  // A read that failed takes no card away.
+  if (plans?.candidates.length) return { kind: 'plans', plans: stale ? { ...plans, notes: [LIST_NOT_READ_AGAIN] } : plans };
+  // That an earlier read found none says nothing once a later one failed.
+  if (!plans || stale) return { kind: 'unread', why: null };
   return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none' };
 }
 

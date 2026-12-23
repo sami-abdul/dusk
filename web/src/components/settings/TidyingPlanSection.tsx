@@ -113,14 +113,13 @@ export function TidyingPlanSection({
     section.current?.scrollIntoView?.({ block: 'start' });
   }, [focus, settled]);
 
-  const offer = plans ? planOffer(plans) : failed ? { kind: 'unread' as const, why: null } : null;
+  const offer = settled ? planOffer(plans, failed) : null;
   const list = offer?.kind === 'plans' ? { ...offer.plans, inUse } : null;
   const picked = list && planOnScreen(list, pick ?? inUse);
   const change = picked && !samePlan(picked.consent.plan, inUse) ? picked : null;
   const notes = [
     settings.providerNote ?? (list && missingText(list, inUse)),
     ...(list?.notes ?? []),
-    list && failed ? 'The list could not be read again, so it may be out of date. Press Check again in a moment.' : null,
   ].filter((note): note is string => Boolean(note));
 
   const checkAgain = () => {

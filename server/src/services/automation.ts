@@ -5,7 +5,7 @@ import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../confi
 import { classifyStoredCommsItem, countsAsUserAnswer } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
-  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage, DashboardSnapshot,
+  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
 import { BRAND } from '@dusk/shared/brand';
@@ -198,7 +198,8 @@ export class AutomationService {
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
-    private readonly broadcast: () => DashboardSnapshot,
+    /** Says that a run may have changed what the open pages show. */
+    private readonly announce: () => void,
     /** Picks the subscription each run uses. Without it, runs use the saved one as it is. */
     private readonly planner?: MaintenancePlanner
   ) {
@@ -371,7 +372,7 @@ export class AutomationService {
     if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
     if (!this.planner) return this.currentPick() ?? rulesOnly;
     const asked = profileOnDisk(this.config);
-    const { candidates, live } = await this.planner.candidates();
+    const { candidates, live } = await this.planner.candidates({ inUse: () => this.currentPick()?.provider ?? null });
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
     // Plans read under a profile the folder no longer names are not offered or acted on here.
@@ -390,7 +391,7 @@ export class AutomationService {
         const pick = candidateChoice(best);
         this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
         this.closeCard(PLAN_CARD_ID);
-        this.raisePickCard(best);
+        this.raisePickCard(best, live);
         this.note(WAITING_NOTE);
       } else if (candidates.length) {
         this.suggest(null);
@@ -409,10 +410,11 @@ export class AutomationService {
     if (this.state.providerNote === WAITING_NOTE) this.note(null);
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy. The
-    // same goes for a list T3 did not send itself, when the saved plan is one that only T3 names.
+    // same goes for a list T3 did not send itself, when the saved plan is one that only T3 names, and
+    // when it names the plan without the saved model.
     const savedProvider = candidates.find((c) => c.providerInstanceId === saved.provider);
     if (candidates.length === 0 || (!live && !savedProvider && this.planner.mayHave(saved.provider))) return saved;
-    const current = candidates.find((c) => c.providerInstanceId === saved.provider && c.models.some((m) => m.id === saved.model));
+    const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
       this.raisePlanCard(ranked);
       this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
@@ -430,10 +432,11 @@ export class AutomationService {
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
   }
 
-  private raisePickCard(best: MaintenanceModelCandidate) {
+  private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {
     const title = 'Pick a plan for tidying';
     const summary = 'Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.';
-    const room = best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
+    // How much is left is said only as T3 says it now: this card stays open for days.
+    const room = !live || best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
       summary + `\n\n${TIDYING_DISCLOSURE} Each message goes with its sender's name. ` +
       `${best.displayName} ${room}, so Settings offers it first. ` +
@@ -491,10 +494,11 @@ export class AutomationService {
       runs.push(await this.runOne(task, trigger, plan, basis));
     }
     this.store.reconcileWorkstreamsFromOpenCards();
+    this.announce();
     return {
       ok: runs.every((run) => run.status === 'ok'),
       summary: runs.map((run) => run.summary).join(' ') || 'No tasks enabled.',
-      settings: this.settings, runs, run: runs[0], snapshot: this.broadcast(),
+      settings: this.settings, runs, run: runs[0],
     };
   }
 

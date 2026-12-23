@@ -11,6 +11,8 @@ export interface ScanState {
   status: 'idle' | 'loading' | 'ready' | 'error';
   result: ScanPreviewResult | null;
   error: string | null;
+  /** The last read failed, so `result` is what the one before it found, if there was one. */
+  stale?: boolean;
 }
 
 export const idleScan: ScanState = { status: 'idle', result: null, error: null };
