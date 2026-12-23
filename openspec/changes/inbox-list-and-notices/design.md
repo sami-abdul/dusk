@@ -1,0 +1,31 @@
+## Context
+
+The Inbox works out the open card on every render from the list and one chosen ID, and falls back to the first card. Nothing remembers the order the person saw, the other tabs, or how far a list was scrolled. The list animates each section on its own, and its rows do not take the ref that Motion needs to lift a leaving row out of the flow. Actions raise their notices one by one, each with its own words and its own kind of Undo.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One rule for the open card and the place of the list, used by every action, tab, reload and key.
+- One way to undo, that puts back the exact earlier state.
+- A person who only uses the keyboard, or only the mouse, never has to look for what happened.
+
+**Non-Goals:**
+- What a card says and which actions it offers.
+- The reply field, its queue and its notices about sending.
+- The phone's card layout.
+
+## Decisions
+
+- **The rule.** Each list, that is one tab in one workspace, remembers the order last shown and the open card. When the open card is gone: a card that clearly replaces it in the same thread, else the next one below in that order that is still there, else the nearest above, else the first. A first visit opens the first card.
+- **The filter does not change the open card.** The list narrows, the card stays, and Enter or the arrow keys go to the hits. Opening the first hit at every letter would change the page while a person types and could take a half-written reply out of sight.
+- **One flat list.** Headings and rows are siblings under one `AnimatePresence`, so a card that turns urgent glides to its new place and a heading leaves with its last row. The list is keyed by tab, workspace, thread and filter, so another list is simply there.
+- **One weight.** The headline of the chosen row keeps its weight. A hidden bold copy would hold the height, but leaves an empty line under each headline that only wraps when it is bold. The plate shows the choice.
+- **Undo restores states.** Every Undo sends the earlier status, snooze time and closing note through the batch restore route, guarded by the state the action left. That is exact, and a sync in between does not break it. The last one is kept after its notice is gone, for the key.
+- **Where notices stand.** On a computer they stand at the foot of the sidebar, above its buttons, as wide as the sidebar, and the workspace list gives them room when it is long. No other corner is free: the card has its actions at the top right and the reply at the foot, and the list has rows everywhere. On a phone they stay at the top. `gather` is off, which is the switch the component has for it.
+- **Keys.** S, T, F, Z, and the left and right arrows for the tabs. Brackets need a modifier on many keyboards, and the digits are taken.
+- **The guard for a field that vanishes** locks the keys only when the person was typing in it, and lets go after a short pause without a key press. A field that was empty locks nothing.
+
+## Risks / Trade-offs
+
+- Undo with a key can bring back a card long after its notice. The guard refuses when the card has changed since, and the notice then says that nothing was changed.
+- Other open changes touch the same files. The rule lives in its own file and the list keeps its props, so the parts can land in any order.

@@ -390,6 +390,35 @@ async function main() {
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
     });
 
+    await section('queue: the next card opens after Done, and a tab or a reload keeps the place', async () => {
+      const ids = await js(`[...document.querySelectorAll('[data-queue-row]')].map((n) => n.getAttribute('data-card-id'))`);
+      const heights = `[...document.querySelectorAll('[data-queue-row]')].map((n) => n.getBoundingClientRect().height)`;
+      const isOpen = (id) => `(() => {
+        const row = document.querySelector('[data-queue-row][aria-current="true"]');
+        const list = row?.closest('[role="tabpanel"]').getBoundingClientRect();
+        const box = row?.getBoundingClientRect();
+        return row?.getAttribute('data-card-id') === ${q(id)} && box.top >= list.top && box.bottom <= list.bottom &&
+          document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(id)};
+      })()`;
+      // A short window: only the first rows fit, so the row of the open card has to be brought into view.
+      await cdp.setViewport({ width: 1100, height: 420, scale: 1 });
+      await openCard(ids[0]);
+      const before = await js(heights);
+      await openCard(ids[2]);
+      equal(await js(heights), before, 'the open row is as high as the others');
+      await cdp.press('e');
+      await until(isOpen(ids[3]), 'the next card in the list opens after Done, with its row in view');
+      await cdp.clickText('Undo');
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+      await cdp.selectTab('Closed', '[data-inbox-queue]');
+      await waitText('Completed staging verification', 'done card');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+      await until(isOpen(ids[3]), 'Open comes back with the same card');
+      await browser.navigate(synthetic.baseUrl);
+      await until(isOpen(ids[3]), 'a reload comes back to the same card');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+    });
+
     await section('reload: missing attachments stay visible above four decisions and quota stays quiet', async () => {
       await cdp.setViewport({ width: 1376, height: 836, scale: 1 });
       const reminder = { askMessageId: ASK.urgent, attachments: [{ name: 'rehearsal.csv', status: 'ready' }] };
@@ -504,7 +533,7 @@ async function main() {
       check(rows[0].proposal.startsWith('Agent will, once you approve: Run the production cutover at 22:00 PKT'), 'an irreversible default waits for approval');
       check(rows[1].proposal.startsWith('Agent will: Show "Scheduled maintenance, back by 22:30 PKT"'), 'a safe default is quoted exactly');
       check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then review retention'), 'the third default is quoted exactly');
-      equal(rows[3].proposal, 'No default. Agent waits.', 'an item with no default says so');
+      equal(rows[3].proposal, 'The agent waits for your answer.', 'an item with no default says so');
       equal(rows.map((r) => r.choices), [
         ['approve', 'override', 'hold'],
         ['default', 'override', 'hold'],
@@ -960,6 +989,8 @@ async function main() {
       await cdp.click('[data-show-all-contexts]', 'Show all contexts');
       await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all contexts brings every one back');
       await waitBadge('inbox', alpha + beta + 1);
+      // A wide window shows the list next to the card. A phone would show the card that the reload above brought back.
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('inbox');
       await until(QUEUE_ON_SCREEN, 'the queue is back');
     });

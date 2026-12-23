@@ -8,7 +8,11 @@ import { afterAll } from 'vitest';
  * T3 command or the inbox's own settings. A test that builds its config from loadConfig() then reads
  * no settings file of this host, so it never reaches a real tracker, vault, kit or T3, and its speed
  * does not depend on what the host has installed.
+ *
+ * The temp folder is named by its real path. macOS names it through a link, `/var` to `/private/var`,
+ * and Dusk follows links, so a test would compare two names of one folder.
  */
+process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-test-home-'));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
