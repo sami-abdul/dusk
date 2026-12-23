@@ -237,7 +237,7 @@ describe('a connected tool in a running app', () => {
       expect([res.statusCode, res.json().error]).toEqual([409, expect.stringContaining('needs an address and a workspace')]);
       // Also when an earlier version stored that connection.
       new ConnectorStore(app.store.db).upsertConnector({ id: 'plane', tier: 'tier_b', status: 'connected', authMode: 'settings_file' });
-      expect(await app.tool('plane')).toMatchObject({ status: 'disconnected', authMode: null, methods: ['api_key'] });
+      expect(await app.tool('plane')).toMatchObject({ status: 'disconnected', authMode: null, methods: ['sign_in', 'api_key'] });
     } finally {
       await app.app.close();
     }
