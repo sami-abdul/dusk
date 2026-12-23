@@ -10,7 +10,7 @@ import { createApp } from '../index.js';
 import { PRESS_BOUNDS } from '../t3-host/connector.js';
 import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { EnvironmentStore } from '../t3-host/store.js';
-import type { Environment, Route, RouteKind } from '../t3-host/types.js';
+import type { AuthSession, Environment, Route, RouteKind } from '../t3-host/types.js';
 import type { InboxCard } from '../types.js';
 import { date, installCommand, networks, row, standInT3, type Link, type StandIn } from './stand-in-t3.js';
 
@@ -391,8 +391,9 @@ describe('A machine that cannot be connected says why', () => {
   });
 });
 
-/** A machine an earlier build stored, with one session on one route. */
-function stored(dbPath: string, studio: StandIn, scopes: string[], kinds: Partial<Record<RouteKind, string>> = { tailscale: TAILSCALE }) {
+/** A machine an earlier build stored: its routes, on one session unless a route has its own. */
+function stored(dbPath: string, studio: StandIn, scopes: string[], kinds: Partial<Record<RouteKind, string>> = { tailscale: TAILSCALE },
+  own: Partial<Record<RouteKind, AuthSession>> = {}) {
   studio.auth.scopes = scopes;
   const route = ([kind, origin]: [string, string]): Route =>
     ({ kind: kind as RouteKind, origin, latencyMs: null, mode: 'rpc', health: 'healthy', successes: 3, checkedAt: null, lastSuccessAt: null });
@@ -400,7 +401,7 @@ function stored(dbPath: string, studio: StandIn, scopes: string[], kinds: Partia
     activeRoute: null, enabled: true, localFallback: false, linkOut: 'app', addedAt: date, t3Version: null, switchedAt: 0 };
   const db = new DatabaseSync(dbPath);
   const store = new EnvironmentStore(db, dbPath);
-  for (const kind of Object.keys(kinds) as RouteKind[]) store.pair(host, kind, studio.auth);
+  for (const kind of Object.keys(kinds) as RouteKind[]) store.pair(host, kind, own[kind] ?? studio.auth);
   db.close();
 }
 
@@ -579,6 +580,18 @@ describe('The routes of one machine', () => {
     expect((await dusk.environment('studio'))?.activeRoute).toBe('tailscale');
     await dusk.until('studio', 'connected');
   }, 15_000);
+
+  it('take the session that may reply, when an earlier build paired them one by one', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE, LAN]);
+    // Pair gave Tailscale a session that only reads, and a pasted link gave the LAN one that may reply.
+    const reads = studio.signIn(['orchestration:read']);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate'], { tailscale: TAILSCALE, lan: LAN }, { tailscale: reads });
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route: 'tailscale' }), PATIENT);
+    expect((await dusk.reply('studio')).status).toBe(200);
+    expect([d.laptop.state.pairClientAsked, studio.state.codesTried]).toEqual([[], []]);
+  });
 
   it('gain T3 Connect once the machine says its own address, and the account is kept nowhere', async () => {
     const d = await desk();

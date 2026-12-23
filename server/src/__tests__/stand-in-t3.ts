@@ -298,6 +298,13 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     get code() { return makeCode(); },
     /** The session this T3 gave last. Before any, one it already knows. */
     get auth() { return sessions[sessions.length - 1]; },
+    /** One more session of this T3, such as that of a route paired on its own. */
+    signIn(scopes: string[]) {
+      const given = session(scopes);
+      sessions.unshift(given);
+      secrets.push(given.token);
+      return given;
+    },
     /** Ends every session, as removing the clients in T3 does. */
     endSessions() {
       sessions.length = 0;
