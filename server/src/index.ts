@@ -1027,7 +1027,7 @@ export async function createApp(opts?: {
   const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
   const visitor = (req: FastifyRequest) => {
     const asked = extractHostnameFromHostHeader(req.headers.host);
-    return ownDevices.visitor(req.headers, asked === null || isLoopbackHost(asked));
+    return ownDevices.visitor(req.headers, asked !== null && isLoopbackHost(asked));
   };
 
   const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });

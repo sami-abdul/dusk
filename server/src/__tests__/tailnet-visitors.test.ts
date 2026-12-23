@@ -15,14 +15,15 @@ let app: Awaited<ReturnType<typeof createApp>>['app'];
 let ran: string[] = [];
 const at = (name: string) => path.join(dir, name);
 
-/** What `tailscale status --json` says on the owner's laptop. */
-function tailnet(change: { self?: object; peers?: object } = {}) {
+/** What `tailscale status --json` says on the owner's laptop. The tailnet is named after the person who made it. */
+function tailnet(change: { self?: object; peers?: object; name?: string } = {}) {
   const peer = (UserID: number, last: number, extra = {}) => ({
     HostName: `device-${last}`, DNSName: `device-${last}.example.ts.net.`, UserID,
     TailscaleIPs: [`100.64.0.${last}`, `fd7a:115c:a1e0::${last}`], Online: true, ...extra,
   });
   return {
     BackendState: 'Running',
+    CurrentTailnet: { Name: change.name ?? 'Dana@example.com' },
     Self: { ...peer(OWNER, 1), ...change.self },
     Peer: change.peers ?? {
       phone: peer(OWNER, 2),
@@ -84,7 +85,7 @@ beforeEach(() => {
     '[ "$TAILSCALE_BE_CLI" = 1 ] || exit 3', `cat '${at('status.json')}'`,
   ].join('\n'), { mode: 0o700 });
   says(tailnet());
-  vi.stubEnv('COMMAND_INBOX_CONFIG', at('none.json'));
+  vi.stubEnv('COMMAND_INBOX_CONFIG', at('workspaces.json'));
   vi.stubEnv('TAILSCALE_BIN', at('tailscale'));
 });
 
@@ -122,6 +123,7 @@ describe('Without a token only the owner\'s devices get in', () => {
     ['a list of addresses', serve('100.64.0.2, 203.0.113.9', 'dana@example.com')],
     ['a text in place of an address', serve('dana@example.com', 'dana@example.com')],
     ['the published address without a proxy\'s headers', { host: HOST }],
+    ['a request that names no address it can read', { host: '[' }],
   ])('keeps out %s', async (_who, headers) => {
     await start();
     expect(await open(headers)).toBe(401);
@@ -145,8 +147,11 @@ describe('Without a token only the owner\'s devices get in', () => {
     expect(asked()).toBe(0);
   });
 
-  it('lets in the people the owner names, whatever the case of their login', async () => {
-    await start({ tailscaleUsers: ['Sam@Example.com'] });
+  it.each([
+    ['a list', ['Sam@Example.com']], ['one login', 'Sam@Example.com'], ['a list with a slip in it', [7, null, ' sam@example.com ']],
+  ])('lets in the people the settings name: %s', async (_how, tailscaleUsers) => {
+    fs.writeFileSync(at('workspaces.json'), JSON.stringify({ tailscaleUsers }));
+    await start();
     expect(await open(colleague)).toBe(204);
     expect(await open(serve('100.64.0.2', 'dana@example.com'))).toBe(204);
     expect(await open(serve('100.64.0.4', 'guest@example.net'))).toBe(401);
@@ -183,14 +188,36 @@ describe('Without a token only the owner\'s devices get in', () => {
 
 describe('A computer that carries a tag belongs to nobody', () => {
   const tagged = { UserID: TAGS, Tags: ['tag:server'] };
-  const { phone, colleague, server } = tailnet().Peer as Record<string, object>;
+  const { phone, colleague, guest, server } = tailnet().Peer as Record<string, object>;
 
-  it('lets in the only person on the tailnet', async () => {
+  it('never takes a guest it was shared with for the owner', async () => {
+    says(tailnet({ self: tagged, peers: { guest, server } }));
+    await start();
+    expect(await open(serve('100.64.0.4', 'guest@example.net'))).toBe(401);
+    await app.close();
+    says(tailnet({ self: tagged, peers: { phone, guest, server } }));
+    await start();
+    expect(await open(serve('100.64.0.2', 'dana@example.com'))).toBe(204);
+    expect(await open(serve('100.64.0.4', 'guest@example.net'))).toBe(401);
+  });
+
+  it('lets in the only person on a tailnet that is named after them', async () => {
     says(tailnet({ self: tagged, peers: { phone, server } }));
     await start();
     expect(await open(serve('100.64.0.2', 'dana@example.com'))).toBe(204);
     expect(await open(serve('100.64.0.1'))).toBe(204);
     expect(await open(serve('100.64.0.5'))).toBe(401);
+  });
+
+  // Tailscale lists only the devices this computer may see, so one person on the list can have company.
+  it.each([
+    ['somebody else\'s name', { colleague, server }, 'dana@example.com', serve('100.64.0.3', 'sam@example.com')],
+    ['the name of a company', { phone, server }, 'example.com', serve('100.64.0.2', 'dana@example.com')],
+    ['no name', { phone, server }, '', serve('100.64.0.2', 'dana@example.com')],
+  ])('does not take the only person it sees for the owner when the tailnet has %s', async (_what, peers, name, visitor) => {
+    says(tailnet({ self: tagged, peers, name }));
+    await start();
+    expect(await open(visitor)).toBe(401);
   });
 
   it('lets in nobody by itself when there are two people, and then those the settings name', async () => {
@@ -235,6 +262,14 @@ describe('When Tailscale does not answer', () => {
     says(tailnet());
     now += MINUTE;
     expect(await open(phone)).toBe(204);
+  });
+
+  it('keeps out a device that stopped being the owner\'s, from its first request on', async () => {
+    await start();
+    expect(await open(phone)).toBe(204);
+    says(tailnet({ peers: { phone: { UserID: TAGS, TailscaleIPs: ['100.64.0.2'], Tags: ['tag:server'] } } }));
+    now += 2 * MINUTE;
+    expect(await open(phone)).toBe(401);
   });
 
   it('asks once for many requests at the same time, and not for every try of a stranger', async () => {

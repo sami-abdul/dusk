@@ -365,7 +365,8 @@ export function loadConfig(
       env.COMMAND_INBOX_TAILSCALE_URL ??
       userOverrides.tailscaleUrl ??
       `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`,
-    tailscaleUsers: loginList(env.COMMAND_INBOX_TAILSCALE_USERS ?? userOverrides.tailscaleUsers),
+    // Written by hand, so one login without the list works too, and anything else is left out.
+    tailscaleUsers: [userOverrides.tailscaleUsers].flat().filter((login) => typeof login === 'string'),
     apiToken: env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
     allowInsecureLan: env.COMMAND_INBOX_ALLOW_INSECURE_LAN === '1' || userOverrides.allowInsecureLan === true,
     t3EnvironmentId: 'local',
@@ -416,12 +417,6 @@ export function loadConfig(
   // that folder holds none, so a folder given here is read for its own ID.
   config.t3EnvironmentId = thisDeviceIdentity(config.t3DataDir, given.t3EnvironmentId ?? userOverrides.t3EnvironmentId);
   return config;
-}
-
-/** Logins as a list, or as one text with commas. The settings file is written by hand, so other values are left out. */
-function loginList(raw: unknown): string[] {
-  const list: unknown[] = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? raw : [];
-  return list.flatMap((login) => (typeof login === 'string' && login.trim() ? [login.trim()] : []));
 }
 
 /**

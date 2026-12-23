@@ -1186,6 +1186,8 @@ export function App() {
                 <NotLetIn
                   login={lock?.login ?? null}
                   onRetry={() => {
+                    // Whoever was let in before may not be now, so the old inbox stays hidden until the answer.
+                    setSnapshotRaw(null);
                     setAuthRequired(false);
                     setAuthNonce((n) => n + 1);
                   }}

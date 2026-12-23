@@ -94,29 +94,37 @@ const device = z.object({
   UserID: z.number().int().positive(),
   TailscaleIPs: z.array(z.string()).max(8),
   Tags: z.array(z.string()).nullish(),
+  /** Set for a guest: somebody outside the tailnet with whom this machine was shared. */
+  ShareeNode: z.boolean().nullish(),
 });
 const everybody = z.object({
   Self: device,
   Peer: z.record(z.string(), z.unknown()).nullish(),
   User: z.record(z.string(), z.object({ LoginName: z.string().max(320) }).catch({ LoginName: '' })).nullish(),
+  CurrentTailnet: z.object({ Name: z.string() }).nullish().catch(null),
 });
 
 /** The people in a `tailscale status --json` answer, or null when it does not name this machine. */
 export function parseTailnetPeople(raw: unknown): TailnetPeople | null {
   const parsed = everybody.safeParse(raw);
   if (!parsed.success) return null;
-  const { Self, Peer, User } = parsed.data;
+  const { Self, Peer, User, CurrentTailnet } = parsed.data;
+  const loginOf = (id: number) => User?.[id]?.LoginName ?? '';
   const people = new Map<string, { id: number; login: string }>();
   const ids = new Set<number>();
   for (const entry of Object.values(Peer ?? {})) {
     const peer = device.safeParse(entry);
     if (!peer.success || peer.data.Tags?.length) continue;
     const id = peer.data.UserID;
-    ids.add(id);
-    for (const ip of peer.data.TailscaleIPs) people.set(ip, { id, login: User?.[id]?.LoginName ?? '' });
+    if (!peer.data.ShareeNode) ids.add(id);
+    for (const ip of peer.data.TailscaleIPs) people.set(ip, { id, login: loginOf(id) });
   }
-  // A tagged machine has no owner of its own. With one person on the tailnet it can only be theirs.
-  const owner = Self.Tags?.length ? (ids.size === 1 ? [...ids][0] : null) : Self.UserID;
+  // A tagged machine belongs to nobody. It counts as the one person's here, guests aside, only when the
+  // tailnet is named after them, because Tailscale lists just the devices that this machine may see.
+  const [one, another] = ids;
+  const name = CurrentTailnet?.Name.toLowerCase();
+  const theirs = one && !another && name && loginOf(one).toLowerCase() === name;
+  const owner = Self.Tags?.length ? (theirs ? one : null) : Self.UserID;
   return { self: new Set(Self.TailscaleIPs), people, owner };
 }
 

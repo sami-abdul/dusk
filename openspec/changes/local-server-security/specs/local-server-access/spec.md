@@ -32,7 +32,7 @@ When an access token is set, the server SHALL decide whether a request needs it 
 
 ### Requirement: Without a token only the owner's devices get in
 
-A copy without an access token listens on its own computer only, but another program there, such as Tailscale Serve, can publish it to every device of a tailnet or to the internet. The server SHALL take a request as sent from the computer itself only when it asks for a loopback address and carries no header that a proxy adds. Any other request SHALL run a route outside the short list only when Tailscale on that computer reports that it came from a device of the owner: the computer itself, a device signed in as the person who owns the computer, or a device of a person named in the `tailscaleUsers` setting. For a computer that carries a tag and so belongs to nobody, the owner is the one person with devices on the tailnet, when there is exactly one. A name or an address in the request SHALL count only as far as Tailscale confirms it, and when the server cannot find out, it SHALL refuse. The page SHALL then say that this copy is private and what its owner can do.
+A copy without an access token listens on its own computer only, but another program there, such as Tailscale Serve, can publish it to every device of a tailnet or to the internet. The server SHALL take a request as sent from the computer itself only when it asks for a loopback address and carries no header that a proxy adds. Any other request SHALL run a route outside the short list only when Tailscale on that computer reports that it came from a device of the owner: the computer itself, a device signed in as the person who owns the computer, or a device of a person named in the `tailscaleUsers` setting. A computer that carries a tag belongs to nobody. It SHALL count as a person's own only when the tailnet carries that person's login as its name and Tailscale lists nobody else on it, guests aside. A name or an address in the request SHALL count only as far as Tailscale confirms it, and when the server cannot find out, it SHALL refuse. The page SHALL then say that this copy is private and what its owner can do.
 
 #### Scenario: The owner's phone
 
@@ -59,7 +59,17 @@ A copy without an access token listens on its own computer only, but another pro
 
 - **WHEN** the server cannot ask Tailscale who a device belongs to
 - **THEN** a device it has not seen before is refused
-- **AND** a device of the owner that got in during the last hour still gets in
+- **AND** a device that Tailscale gave to the owner within the last hour still gets in
+
+#### Scenario: A device that changes hands
+
+- **WHEN** Tailscale no longer gives a device to the owner
+- **THEN** within a minute, no new request from it runs a route outside the short list
+
+#### Scenario: A computer with a tag
+
+- **WHEN** a computer with a tag sees one person's devices, but the tailnet does not carry that person's login as its name
+- **THEN** nobody gets in through Tailscale until the owner names their login in `tailscaleUsers`
 
 #### Scenario: A copy with a token
 

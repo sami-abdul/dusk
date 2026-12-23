@@ -12,9 +12,9 @@ const FROM_A_PROXY = /^(?:x-forwarded(?:-.+)?|x-real-ip|x-client-ip|true-client-
 /** The ones Tailscale Serve sends for a device of the tailnet. Any other means one more proxy, or Funnel. */
 const FROM_SERVE = /^(?:x-forwarded-(?:for|host|proto)|tailscale-(?:user-.+|headers-info|app-capabilities))$/;
 
-/** An answer from Tailscale is asked for again after this long. */
+/** An answer from Tailscale is used this long before it is asked again. */
 const FRESH_MS = 60_000;
-/** A device of the owner stays in this long when Tailscale stops answering. */
+/** When Tailscale cannot be asked, its last answer counts this long. */
 const KEEP_MS = 60 * 60_000;
 /** A stranger's requests make Dusk ask no more often than this. */
 const RETRY_MS = 5_000;
@@ -46,20 +46,18 @@ export class OwnDevices {
     if (typeof address !== 'string' || !isIP(address) || !passedOn.every((name) => FROM_SERVE.test(name))) {
       return { own: false, login: null };
     }
-    const age = Date.now() - (this.known?.at ?? -Infinity);
-    if (age < KEEP_MS) {
-      const found = this.look(address);
-      if (found.own) {
-        if (age > FRESH_MS) void this.refresh();
-        return found;
-      }
-    }
+    const found = this.look(address);
+    if (found.own && this.age() < FRESH_MS) return found;
     await this.refresh();
     return this.look(address);
   }
 
+  private age(): number {
+    return Date.now() - (this.known?.at ?? -Infinity);
+  }
+
   private look(address: string): Visitor {
-    if (!this.known || Date.now() - this.known.at >= KEEP_MS) return { own: false, login: null };
+    if (!this.known || this.age() >= KEEP_MS) return { own: false, login: null };
     const { self, people, owner } = this.known.tailnet;
     if (self.has(address)) return { own: true, login: null };
     const person = people.get(address);
@@ -70,9 +68,9 @@ export class OwnDevices {
   private refresh(): Promise<void> {
     if (this.asking) return this.asking;
     if (Date.now() - this.askedAt < RETRY_MS) return Promise.resolve();
-    this.askedAt = Date.now();
     this.asking = this.ask().then((tailnet) => {
-      if (tailnet) this.known = { at: Date.now(), tailnet };
+      this.askedAt = Date.now();
+      if (tailnet) this.known = { at: this.askedAt, tailnet };
     }).finally(() => { this.asking = null; });
     return this.asking;
   }
