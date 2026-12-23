@@ -195,6 +195,20 @@ export class Scene {
     return this.shows(title, 'card', within);
   }
 
+  /** The threads of both machines that hold a message sent to their agent with these words, once for each such message. */
+  async arrivals(words) {
+    const found = [];
+    for (const machine of this.rig.machines) {
+      const client = await this.rig.client(machine);
+      const { threads, archivedThreads } = await client.threads();
+      for (const { id } of [...threads, ...archivedThreads]) {
+        const { messages } = await client.thread(id);
+        found.push(...messages.filter((one) => one.role === 'user' && one.text.includes(words)).map(() => id));
+      }
+    }
+    return found;
+  }
+
   /* ---------- What Dusk shows ---------- */
 
   async look() {

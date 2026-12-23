@@ -1,0 +1,87 @@
+## ADDED Requirements
+
+### Requirement: Drafts of every machine show in Comms
+Dusk SHALL file every draft that an agent addressed to a person in a finished message as a draft of that person in Comms, whichever machine the thread runs on, and also on a computer without a history reader. It SHALL make an Inbox card for it when, and only when, the message ends by asking the person for something.
+
+#### Scenario: A draft in a thread of a linked machine
+- **WHEN** an agent on a linked machine writes a message with a draft for Dana Reyes on WhatsApp and asks nothing
+- **THEN** Comms shows the draft under Dana Reyes on WhatsApp, and the Inbox has no card for it
+
+#### Scenario: A draft that asks to be sent
+- **WHEN** the message with the draft ends with NEEDS YOU and a question
+- **THEN** the Inbox has one card for it, and Comms shows the draft as part of "Needs you"
+
+#### Scenario: A computer without a history reader
+- **WHEN** this computer has no history reader and is paired with its own T3
+- **THEN** a draft in one of its own threads shows the same way
+
+#### Scenario: Half a message
+- **WHEN** the agent is still writing the message
+- **THEN** nothing is filed until the message is finished
+
+### Requirement: A draft waits as long as its thread does
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, a draft SHALL leave the list once the agent says DONE after it or writes a newer one for the same person and channel, and a message of a run that was rolled back SHALL NOT count.
+
+#### Scenario: The agent finishes
+- **WHEN** the agent writes DONE after the draft
+- **THEN** the draft leaves Comms on a linked machine as it does on this computer
+
+#### Scenario: A newer draft for the same person
+- **WHEN** the agent writes a newer draft for the same person and channel
+- **THEN** Comms shows the newer one alone
+
+#### Scenario: An old thread
+- **WHEN** a linked machine is paired and one of its threads was last used a month ago
+- **THEN** a draft in that thread is not filed
+
+### Requirement: One draft counts once
+Dusk SHALL keep one row for one draft, also when the history reader and the link both bring it, one after the other or in turns, and also when one of them shows parts of it masked. Words without a mask SHALL NOT be replaced by masked ones.
+
+#### Scenario: The reader stops and comes back
+- **WHEN** the reader filed a draft with a masked link, then stops, and the link reads the same thread
+- **THEN** Comms shows one draft, with its real link, and still one after the reader reads again
+
+#### Scenario: A draft with its card
+- **WHEN** a linked card shows a draft
+- **THEN** the draft is not counted again under "Drafts" in Comms
+
+### Requirement: An answer to a draft reaches its own thread
+Confirming a draft or asking for a change SHALL write one note into the thread of the draft on the machine where it runs, under an ID of its own, and never through this computer's `t3` command for another machine. Before that, Dusk SHALL make the same checks as for a draft on this computer. A second press SHALL NOT write a second note.
+
+#### Scenario: Confirming a draft of a linked machine
+- **WHEN** a person marks a draft of a linked machine as sent
+- **THEN** the note is in that machine's thread once, and in no other thread
+
+#### Scenario: Something came after the draft
+- **WHEN** the person wrote in the thread after the draft
+- **THEN** Dusk asks before it confirms, and says what came later
+
+#### Scenario: The draft is not there any more
+- **WHEN** the message with the draft was rolled back, or no longer holds the draft
+- **THEN** Dusk refuses and writes nothing
+
+#### Scenario: T3 waits for something else
+- **WHEN** the thread waits on a question or an approval of T3's own
+- **THEN** Dusk refuses, says so and writes nothing
+
+#### Scenario: The machine is away
+- **WHEN** the machine cannot be reached
+- **THEN** nothing is sent, the draft stays, and Dusk says that the machine cannot be reached
+
+### Requirement: Drafts follow their machine
+When a person takes a machine out of Connections or turns it off there, its waiting drafts SHALL leave Comms, and they SHALL come back once the machine is read again. Drafts the person confirmed or put away SHALL NOT come back. A machine that is only offline SHALL keep its drafts.
+
+#### Scenario: A machine is turned off and on
+- **WHEN** a person turns a machine off in Connections and later on again
+- **THEN** its waiting drafts are gone in between and are back afterwards, each once
+
+#### Scenario: A machine sleeps
+- **WHEN** a linked machine goes offline
+- **THEN** its drafts stay in Comms
+
+### Requirement: A note leaves the question open
+A note about a draft SHALL leave the question of its thread open until the agent answers. A confirmed draft SHALL close its own card.
+
+#### Scenario: Asking for a change on a linked machine
+- **WHEN** a person asks for a change to a draft whose card is open
+- **THEN** the card stays until the agent answers, and the agent's newer draft takes its place

@@ -21,20 +21,6 @@ export async function run({ report, rig, scene, minutes, out }) {
   const page = await Page.open(rig.duskUrl, out);
   const watch = new Watch(scene);
 
-  /** Every message a person sent with these words, in all threads of both machines. */
-  const arrivals = async (words) => {
-    const found = [];
-    for (const machine of BOTH) {
-      const client = await rig.client(machine);
-      const { threads, archivedThreads } = await client.threads();
-      for (const { id } of [...threads, ...archivedThreads]) {
-        const { messages } = await client.thread(id);
-        found.push(...messages.filter((one) => one.role === 'user' && one.text.includes(words)).map(() => id));
-      }
-    }
-    return found;
-  };
-
   try {
     await watch.start();
     for (const machine of BOTH) {
@@ -61,7 +47,7 @@ export async function run({ report, rig, scene, minutes, out }) {
         const took = await scene.shows(name, 'thread');
         answers.push(await again());
         await sleep(2000);
-        const found = await arrivals(words);
+        const found = await scene.arrivals(words);
         check(found.length === 1 && found[0] === id, `${found.length} threads got it, ${found.filter((one) => one === id).length} times the right one. ${APP} said to the repeated ones: ${answers.join(', ')}.`);
         await scene.shows(name, 'thread');
         return `The card went ${took.toFixed(1)} s after the agent was done. The same answer sent twice more was not posted again (${answers.join(', ')})`;
