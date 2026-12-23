@@ -18,7 +18,7 @@ Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions, or g
                               this computer alone
 
   up [--dusk <folder or commit>] [--ready] [--machines 3] [--t3 studio=0.1.17]
-     [--no-dusk] [--no-content] [--no-reader] [--allow-insecure-lan] [--idle 20]
+     [--no-dusk] [--no-content] [--no-reader | --own-reader] [--allow-insecure-lan] [--idle 20]
                               --ready finishes ${BRAND.name}'s setup and pairs every machine.
                               It waits while three other rigs run, and a rig that nobody used for
                               20 minutes goes down by itself with its data kept
@@ -81,7 +81,7 @@ const { values: opt, positionals } = parseArgs({
   options: {
     rig: { type: 'string' }, dusk: { type: 'string' }, machines: { type: 'string' }, t3: { type: 'string', multiple: true },
     'laptop-t3': { type: 'string' }, 'studio-t3': { type: 'string' }, ttl: { type: 'string' }, route: { type: 'string' }, work: { type: 'string' },
-    ready: { type: 'boolean' }, 'no-dusk': { type: 'boolean' }, 'no-content': { type: 'boolean' }, 'no-reader': { type: 'boolean' }, 'allow-insecure-lan': { type: 'boolean' },
+    ready: { type: 'boolean' }, 'no-dusk': { type: 'boolean' }, 'no-content': { type: 'boolean' }, 'no-reader': { type: 'boolean' }, 'own-reader': { type: 'boolean' }, 'allow-insecure-lan': { type: 'boolean' },
     idle: { type: 'string' }, keep: { type: 'boolean' }, project: { type: 'string' }, say: { type: 'string' }, needs: { type: 'string' }, default: { type: 'string' },
     fail: { type: 'string' }, approve: { type: 'string' }, ask: { type: 'string' }, option: { type: 'string', multiple: true }, by: { type: 'string' },
     plan: { type: 'string' }, used: { type: 'string' }, week: { type: 'string' }, 'signed-out': { type: 'boolean' }, 'signed-in': { type: 'boolean' },
@@ -118,7 +118,7 @@ async function status(rig) {
   out(`Rig ${rig.name}${await isDown(rig) ? ` ${DOWN}` : ''}`);
   const up = await rig.running('laptop', 'dusk');
   out(`  ${BRAND.name.padEnd(6)}  ${rig.duskUrl}  ${dusk ? `${dusk}, ${up ? 'running' : 'stopped'}` : 'not installed'}${insecureLan ? ', plain http to a private address allowed' : ''}`);
-  out(`          T3's history reader: ${reader ? 'installed' : 'none, as on a stranger\'s machine'}`);
+  out(`          T3's history reader: ${reader === 'own' ? 'the rig\'s own' : reader ? 'installed' : 'none, as on a stranger\'s machine'}`);
   for (const one of rig.machines) {
     const running = await rig.running(one, 't3');
     const { environmentId } = running ? await rig.identity(one).catch(() => ({})) : {};
@@ -144,7 +144,7 @@ const commands = {
   up: async (rig) => {
     await rig.up({
       t3: versions(), machines: opt.machines === undefined ? undefined : Number(opt.machines), dusk: opt['no-dusk'] ? null : opt.dusk ?? 'HEAD',
-      reader: !opt['no-reader'], insecureLan: Boolean(opt['allow-insecure-lan']), idle: opt.idle === undefined ? undefined : Number(opt.idle.trim() || NaN), say: out,
+      reader: opt['own-reader'] ? 'own' : !opt['no-reader'], insecureLan: Boolean(opt['allow-insecure-lan']), idle: opt.idle === undefined ? undefined : Number(opt.idle.trim() || NaN), say: out,
     });
     if (!opt['no-content']) await addContent(rig, out);
     if (opt.ready) await rig.ready();

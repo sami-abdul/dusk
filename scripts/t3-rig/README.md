@@ -4,9 +4,10 @@ Two T3 servers, "Laptop" and "Studio", run in containers from T3's own program. 
 Studio the way a person links two machines in T3. Dusk runs on Laptop, as on a normal install. All
 threads are made up, and no machine of the rig can reach the internet.
 
-T3's program is not part of this repository. You give the rig its path. The rig mounts that one file
-read-only and never puts it into an image. It keeps a copy for itself on your computer, because T3
-updates itself and deletes older versions, also while a rig runs on one.
+T3's program is not part of this repository. You give the rig its path, or let it download one from its
+maker. The rig mounts that one file read-only and never puts it into an image. It keeps a copy for
+itself on your computer, because T3 updates itself and deletes older versions, also while a rig runs on
+one.
 
 ## Two-minute start
 
@@ -20,7 +21,10 @@ pnpm install && pnpm build
 node scripts/t3-rig/rig.mjs up --dusk . --ready     # your build, uncommitted work included
 ```
 
-It ends with the address of Dusk, such as `http://127.0.0.1:28010`. Open it. Both machines are paired
+Without a T3 on your computer, leave the second line out and run `node scripts/t3-rig/rig.mjs fetch`. It
+downloads the version T3 gives everybody, and `fetch nightly` the newest of all.
+
+`up` ends with the address of Dusk, such as `http://127.0.0.1:28010`. Open it. Both machines are paired
 and their threads are there. Without `--ready` Dusk is new, so you go through its setup yourself, as a
 person does on the first day.
 
@@ -47,8 +51,9 @@ install, with T3's history reader when this host has one. Laptop reaches Studio 
 | `connect` | `https://prod-<32 letters and digits>.t3coderelay.com` | the shape of a T3 Connect address |
 | `lan` | `http://10.213.x.12:3773` | plain http on the home network |
 
-The link in T3 carries the first two. T3 refuses to link a plain http address of another machine. The
-names answer inside the rig only. Their certificates come from the rig's own authority, which T3 and
+The link in T3 carries the first two. T3 refuses to link a plain http address of another machine. For a
+link that carries the home network too, a script gives `up` or `link` of `lib/rig.mjs` the routes, and
+T3 gets `https://studio.local`. The names answer inside the rig only. Their certificates come from the rig's own authority, which T3 and
 Dusk trust there.
 
 ### The threads
@@ -147,6 +152,8 @@ expect laptop "words in a prompt" "the answer"
 t3 laptop environment list                 # T3's own command on that machine
 sh laptop                                  # a shell there
 logs dusk                                  # also a machine's name
+alerts on                                  # turn Dusk's alerts on, as a browser does
+alerts                                     # the alerts it sent since then, as a browser shows them
 down --keep                                # stop, and keep the data for the next up
 ```
 
@@ -159,6 +166,7 @@ Options of `up`:
 | `--t3 <version>` | T3's version: the start of a version in `T3_RIG_PROGRAM`, or a path. Without it, the newest |
 | `--machines <2 to 4>` | how many machines |
 | `--no-reader` | no history reader for T3, as on a computer without that tool |
+| `--own-reader` | the rig's own small history reader, for a host that has none, such as GitHub's |
 | `--allow-insecure-lan` | start Dusk with `COMMAND_INBOX_ALLOW_INSECURE_LAN=1` |
 | `--idle <minutes>` | after how long without use the rig goes down. Without it 20, and 0 is never |
 | `--no-content`, `--no-dusk` | leave the threads or Dusk out |

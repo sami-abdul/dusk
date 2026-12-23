@@ -1,0 +1,130 @@
+/** Threads and cards of both machines for ten minutes, while a person and the agents use them. */
+import { APP } from '../../lib/product.mjs';
+import { check } from '../../mac-check/lib/report.mjs';
+import { closing } from '../../t3-rig/lib/content.mjs';
+import { label, sleep } from '../../t3-rig/lib/rig.mjs';
+import { begin } from '../lib/begin.mjs';
+import { Page } from '../lib/page.mjs';
+import { seconds } from '../lib/scene.mjs';
+import { Watch } from '../lib/watch.mjs';
+
+export const title = 'Threads and cards stay, and answers arrive';
+
+const BOTH = ['laptop', 'studio'];
+const WHERE = { laptop: `the computer ${APP} runs on`, studio: 'the linked machine' };
+
+export async function run({ report, rig, scene, minutes, out }) {
+  if (!(await begin({ report, scene }))) return;
+  await rig.wantAlerts();
+  const from = Date.now();
+  const watch = await new Watch(scene).start();
+  const page = await Page.open(rig.duskUrl, out);
+
+  /** Every message a person sent with these words, in all threads of both machines. */
+  const arrivals = async (words) => {
+    const found = [];
+    for (const machine of BOTH) {
+      const client = await rig.client(machine);
+      const { threads, archivedThreads } = await client.threads();
+      for (const { id } of [...threads, ...archivedThreads]) {
+        const { messages } = await client.thread(id);
+        found.push(...messages.filter((one) => one.role === 'user' && one.text.includes(words)).map(() => id));
+      }
+    }
+    return found;
+  };
+
+  try {
+    for (const machine of BOTH) {
+      const name = machine === 'laptop' ? 'Name the new shop' : 'Name the new boat';
+      await report.point(`An answer on a card of ${WHERE[machine]} reaches its thread exactly once`, async () => {
+        const words = `Call it ${machine === 'laptop' ? 'Harbour Lane' : 'Little Wren'}.`;
+        await scene.newAsk(machine, name);
+        await scene.alerted([name]);
+        const { id } = scene.threads.get(name);
+        const card = await scene.cardOf(name);
+        rig.script(machine, id, [{ say: `That is its name now.\n\n${closing('DONE')}` }]);
+        scene.threads.get(name).shows = null;
+        const sent = await page.answer(card.id, words, `answer-${machine}`).catch((error) => {
+          // It stays as it is, a card that nobody answered.
+          scene.threads.get(name).shows = 'card';
+          throw error;
+        });
+        // The page sends the same once more, as when the first answer got lost on the way.
+        const again = () => rig.dusk(sent.path, { method: sent.method, body: sent.body }).then(() => 'taken', (error) => error.status ?? error.message);
+        const answers = [await again()];
+        await rig.settled(machine, id, 1).catch(async (error) => {
+          throw new Error(`${error.message}\nThe card says:\n${await page.words()}`);
+        });
+        const took = await scene.shows(name, 'thread');
+        answers.push(await again());
+        await sleep(2000);
+        const found = await arrivals(words);
+        check(found.length === 1 && found[0] === id, `${found.length} threads got it, ${found.filter((one) => one === id).length} times the right one. ${APP} said to the repeated ones: ${answers.join(', ')}.`);
+        await scene.shows(name, 'thread');
+        return `The card went ${took.toFixed(1)} s after the agent was done. The same answer sent twice more was not posted again (${answers.join(', ')})`;
+      });
+    }
+
+    for (const machine of BOTH) {
+      const name = machine === 'laptop' ? 'Pack the boxes' : 'Load the van';
+      await report.point(`A run that fails on ${WHERE[machine]} has a card and alerts once`, async () => {
+        await scene.add(machine, name, [{ say: 'I have begun.' }, { fail: 'The tool stopped with code 137.' }], { alerts: 1 });
+        const took = await scene.shows(name, 'card');
+        await scene.alerted([name]);
+        return `the card came after ${took.toFixed(1)} s, with the alert "${scene.alertsOf(name)[0].title}"`;
+      });
+    }
+
+    const snoozed = [];
+    for (const machine of BOTH) {
+      const name = machine === 'laptop' ? 'Book the train' : 'Book the ferry';
+      await report.point(`A card of ${WHERE[machine]} that is snoozed in ${APP} goes away`, async () => {
+        await scene.newAsk(machine, name);
+        await scene.alerted([name]);
+        await scene.put(name, 'snoozed');
+        snoozed.push(name);
+      });
+    }
+    await report.point('A thread that is snoozed in T3 loses its card', async () => {
+      await scene.newAsk('studio', 'Order the paint');
+      await rig.mark('studio', scene.threads.get('Order the paint').id, 'snoozed');
+      const took = await scene.shows('Order the paint', 'thread');
+      snoozed.push('Order the paint');
+      return `after ${took.toFixed(1)} s`;
+    });
+
+    await report.point('A new project on each machine changes nothing else', async () => {
+      await Promise.all(BOTH.map((machine) => rig.project(machine, `Shop in ${label(machine)} street`)));
+      await sleep(5000);
+      await scene.complete(0);
+    });
+    await report.point('Restarted, everything is as it was', async () => {
+      await scene.stop('dusk');
+      await scene.start('dusk');
+      const took = await scene.complete();
+      return `${took.toFixed(1)} s after the start`;
+    });
+
+    await report.point(`Threads and cards of both machines stay for ${minutes} minutes`, async () => {
+      while (seconds(from) < minutes * 60) await sleep(1000);
+      const saw = await watch.end();
+      watch.nothingWentAway();
+      return `${scene.count()} at the end, ${saw}`;
+    });
+    await report.point('Every snoozed card stayed away', async () => {
+      check(snoozed.length > 0, 'No card could be snoozed.');
+      const look = await scene.look();
+      const back = snoozed.flatMap((name) => scene.wrong(name, look));
+      check(!back.length, back.join(', '));
+      return snoozed.join(', ');
+    });
+    await report.point('Nothing alerted twice', async () => {
+      await scene.alerted();
+      return `${rig.alerts().length} alerts`;
+    });
+  } finally {
+    watch.over = true;
+    await page.close();
+  }
+}

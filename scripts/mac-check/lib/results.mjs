@@ -27,7 +27,7 @@ export function readResults(folder, expected, attempt) {
     for (const point of points) if (point.state === 'failed') failed.push({ part, ...point });
     if (finished) continue;
     unfinished.push(part);
-    failed.push({ part, title: points.length > 0 ? `it broke off after ${points.length} points` : 'it left no result', saw: 'GitHub had no free Mac for it, or it was stopped. The page of the run says which.' });
+    failed.push({ part, title: points.length > 0 ? `it broke off after ${points.length} points` : 'it left no result', saw: 'GitHub had no free machine for it, or it was stopped. The page of the run says which.' });
   }
   const points = [...results.values()].flatMap((result) => result.points);
   const ok = points.filter((point) => point.state === 'ok').length;
@@ -43,17 +43,37 @@ export function statusName(parts) {
   return PARTS.every((part) => parts.includes(part)) ? name : `${name} (${parts.join(', ')})`;
 }
 
-/** Puts the outcome on the commit. One bad moment at GitHub must not lose it, so it is tried five times. */
-export async function publish({ repository, commit, url }, { results, failed, line }, tries = 5) {
+const cell = (text) => text.replace(/\|/g, '\\|').replace(/[<>]/g, (c) => (c === '<' ? '&lt;' : '&gt;')).replace(/\n/g, '<br>');
+const mark = { ok: '✅', failed: '❌', skipped: '➖', 'not reached': '⬜' };
+
+/** The page of a run: what failed, then every point of every part. */
+export function page(where, { results, failed, line }) {
+  const lines = [`# ${where}. ${line}`, '', ...failed.map(({ part, title }) => `- ❌ ${part}: ${cell(title)}`), ''];
+  for (const [name, { part, points }] of results) {
+    lines.push(`## ${part ?? name}`, '');
+    if (points.length > 0) lines.push('| | Point | What was seen | Time |', '|---|---|---|---|');
+    for (const point of points) {
+      lines.push(`| ${mark[point.state]} | ${cell(point.title)} | ${cell(point.saw.slice(0, 1500))} | ${point.seconds} s |`);
+    }
+    lines.push('');
+  }
+  return lines.join('\n').slice(0, 900_000);
+}
+
+/**
+ * Puts the outcome on the commit, as the status named `context` or as the Mac check's own. One bad
+ * moment at GitHub must not lose it, so it is tried five times.
+ */
+export async function publish({ repository, commit, url, context }, { results, failed, line }, tries = 5) {
   try {
     execFileSync('gh', [
       'api', `repos/${repository}/statuses/${commit}`, '--silent',
-      '-f', `state=${failed.length === 0 ? 'success' : 'failure'}`, '-f', `context=${statusName([...results.keys()])}`,
+      '-f', `state=${failed.length === 0 ? 'success' : 'failure'}`, '-f', `context=${context ?? statusName([...results.keys()])}`,
       '-f', `description=${line.slice(0, 140)}`, '-f', `target_url=${url}`,
     ], { stdio: 'inherit', timeout: 30_000 });
   } catch (err) {
     if (tries <= 1) throw err;
     await new Promise((resolve) => setTimeout(resolve, 5000));
-    await publish({ repository, commit, url }, { results, failed, line }, tries - 1);
+    await publish({ repository, commit, url, context }, { results, failed, line }, tries - 1);
   }
 }

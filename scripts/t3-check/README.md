@@ -1,0 +1,55 @@
+# Check Dusk against two real T3 servers
+
+Two T3 servers in containers, linked as a person links two machines, with Dusk next to the first. The
+check uses Dusk for some minutes as a person does, restarts everything in every order, takes a machine
+away and brings it back, and says for each point whether it holds.
+
+```sh
+pnpm check:t3                       # the commit you are on, on GitHub's machines, in under ten minutes
+pnpm check:t3 main                  # a branch or another commit
+pnpm check:t3 --with my-branch      # with the check as it is on that branch
+```
+
+You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the repository,
+and your commit pushed. The command waits and prints one line for each point, with the answer for both
+setups:
+
+| Setup | Next to Dusk | On the linked machine | History reader |
+|---|---|---|---|
+| next T3 here | the newest nightly version of T3 | the version T3 gives everybody | yes |
+| next T3 there | the version T3 gives everybody | the newest nightly version of T3 | no, as on most computers |
+
+GitHub's page of the run lists every point with what was seen, and the commit gets the status `dusk/t3`.
+No merge waits for it. Once a night it runs by itself for a `main` that was not checked yet, and then it
+watches for ten minutes instead of four.
+
+## The parts
+
+| Part | What it does |
+|---|---|
+| `connect` | Setup ends, and Dusk finds T3 and pairs by itself. The linked machine connects over each route alone, without the one it would take first, and when the one in use is cut. |
+| `restarts` | Dusk and both T3 servers restart alone and in all six orders. The linked machine goes away and comes back with an ask that was made meanwhile. Every ask alerts once. |
+| `stay` | Dusk is looked at twice a second. Answers are typed on its page and have to arrive once, in the right thread. Runs fail, cards are snoozed, projects are added, and nothing else may change. |
+| `update` | An older Dusk with threads, cards and alerts is updated to the commit. Everything stays, and nothing old alerts. |
+
+Each part is one file in `parts/`: a list of points, each with a title, what to do and what must be
+true. A point that fails stops no other. `lib/scene.mjs` knows what Dusk has to show of every thread, and
+`lib/watch.mjs` notes each moment in which something was gone. The points are reported as in
+`scripts/mac-check`, the same check on a real Mac.
+
+## On your own computer
+
+```sh
+export T3_RIG_PROGRAM=~/.t3/runtime/versions     # or: node scripts/t3-rig/rig.mjs fetch
+pnpm build && pnpm test:real-t3
+```
+
+It needs what [the rig](../t3-rig/README.md) needs. Without a T3 program it says so in one line and
+passes. `node scripts/t3-check/check.mjs restarts --keep` does one part and leaves the rig up, so you can
+look at it.
+
+## Everything is public
+
+GitHub's machines, their logs and pictures can be read by anyone, so all threads are made up and nothing
+signs in to anything. T3's program comes from its maker's releases while a job runs. It is in no artifact
+and no cache.
