@@ -333,6 +333,7 @@ export function readCommsRow(
       lastActivityAt: at,
       next,
       canSend: commsSendWay(item),
+      ...(item.state === 'archived' ? { archived: true as const } : {}),
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),
     time: Date.parse(at) || 0,

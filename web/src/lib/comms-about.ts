@@ -1,5 +1,5 @@
 import { commsDisplayName, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
-import { buildCommsChat, CHANNEL_ORDER, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
+import { buildCommsChat, CHANNEL_ORDER, draftArrived, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
 import { plainLine } from './comms-words';
 import type { CommsItem, CommsMessage } from './types';
 
@@ -42,7 +42,8 @@ export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread
     }
     // A draft that was sent waits for their answer until the conversation shows it as a message
     const sent = thread.next === 'them' ? thread.sent?.item : null;
-    const shown = sent && thread.entries.some(({ item }) => item?.messages?.some((message) => message.isOperator && timeOf(message.sentAt) >= timeOf(sent.updatedAt)));
+    const shown = sent && thread.entries.some(({ item }) =>
+      item && draftArrived(sent, (item.messages ?? []).filter((message) => message.isOperator && !isComment(item, message))));
     const [words] = sent && !shown ? buildCommsChat(sent) : [];
     if (sent && words) waitingOnThem.push({ id: words.id, text: line(words.text), at: sent.updatedAt, itemId: sent.id, messageId: words.id });
   }

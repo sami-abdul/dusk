@@ -12,6 +12,7 @@ import {
   lostConversation,
   nextToAnswer,
   ownMessageIds,
+  readDirectory,
   rowTimes,
   searchPeople,
   threadItemId,
@@ -23,7 +24,7 @@ import {
   type KeptReply,
   type ListQuery,
 } from '@/lib/comms-people';
-import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR } from './comms-builders';
+import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR, snapshotOf } from './comms-builders';
 
 const ALL: ListQuery = { tab: 'all', channel: 'all', query: '', sort: 'newest' };
 const names = (hits: readonly { person: CommsPerson }[]) => hits.map(({ person }) => person.name);
@@ -48,6 +49,20 @@ describe('who is listed', () => {
     expect(names(listPeople(directory, { ...ALL, tab: 'drafts' }))).toEqual(['Tom Becker']);
     // Someone whose only conversation is put away is not listed
     expect(names(listPeople(directory, ALL))).toEqual(['Tom Becker', 'Dana Reyes', 'Lee Park', 'Mira Holt']);
+  });
+
+  it('does not list someone who was put away when the snapshot leaves their conversation out', () => {
+    const { people } = snapshotOf([mira, old]);
+    const directory = readDirectory(snapshotOf([mira], { people }), 'all');
+    expect(countTabs(directory).all).toBe(1);
+    expect(names(listPeople(directory, ALL))).toEqual(['Mira Holt']);
+    expect(lostConversation(directory, 'old')).toMatchObject({ why: 'archived', person: null });
+  });
+
+  it('lists nobody on a channel where everything was put away', () => {
+    const directory = directoryOf([dana, { ...danaMail, state: 'archived' }]);
+    expect(names(listPeople(directory, ALL))).toEqual(['Dana Reyes']);
+    expect(names(listPeople(directory, { ...ALL, channel: 'Email' }))).toEqual([]);
   });
 
   it('keeps the counts while a search or a channel narrows the list down', () => {
@@ -194,6 +209,14 @@ describe('the conversations of a person', () => {
     expect(texts([talk, sent])).toEqual(['in: Thursday?', 'out: Thursday works.']);
     const later = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Thursday?'], [15, 'me', 'Thursday works, see you.']] });
     expect(texts([later, sent])).toEqual(['in: Thursday?', 'out: Thursday works, see you.']);
+    // It went out first, and was marked as sent ten minutes after that
+    const marked = { ...sent, updatedAt: ago(5) };
+    const reported = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Thursday?'], [15, 'me', 'Thursday works.']] });
+    expect(texts([reported, marked])).toEqual(['in: Thursday?', 'out: Thursday works.']);
+    expect(texts([later, marked])).toEqual(['in: Thursday?', 'out: Thursday works, see you.']);
+    // What was written before the draft says nothing
+    const before = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[2 * HOUR, 'me', 'Thursday works.'], [HOUR, 'them', 'Thursday?']] });
+    expect(texts([before, marked])).toEqual(['out: Thursday works.', 'in: Thursday?', 'out: Thursday works.']);
   });
 
   it('archives the open messages and the drafts, and nothing that was put away before', () => {
@@ -217,6 +240,10 @@ describe('a reply that went out from here', () => {
     expect(withSentReplies(messagesOf(talk), [reply]).map(({ text }) => text)).toEqual(['Ok', 'Thursday?', 'Ok']);
     const reported = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[HOUR, 'me', 'Ok'], [30, 'them', 'Thursday?'], [5, 'me', 'Ok']] });
     expect(withSentReplies(messagesOf(reported), [reply]).map(({ id }) => id)).toEqual(['talk-m1', 'talk-m2', 'talk-m3']);
+  });
+
+  it('draws no empty message for a reply whose words another tab holds', () => {
+    expect(withSentReplies(messagesOf(talk), [{ ...reply, text: '' }])).toHaveLength(2);
   });
 
   it('keeps the second of two replies when only the first was reported', () => {

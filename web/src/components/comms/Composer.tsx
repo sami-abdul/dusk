@@ -5,7 +5,7 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { leftReply } from '@/lib/comms-begun-replies';
 import { readReplyLock } from '@/lib/comms-reply-lock';
-import { composerChoices, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
+import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
 import { readReply } from '@/lib/comms-typed';
 import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
@@ -101,6 +101,7 @@ export function Composer({
     [person]
   );
 
+  const waiting = useMemo(() => waitingDrafts(person), [person]);
   const drafts = choices.filter(({ kind }) => kind === 'draft');
   const replies = choices.filter(({ kind }) => kind === 'reply');
   const labelOf = (entry: ComposerChoice): string => {
@@ -134,6 +135,7 @@ export function Composer({
       <DraftComposer
         key={`${choice.item.workspace}:${draftConfirmKey(choice.item)}`}
         item={choice.item}
+        waiting={waiting}
         to={person.name}
         account={accountOf(choice.item.id)}
         menu={menu}

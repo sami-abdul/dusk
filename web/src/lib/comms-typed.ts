@@ -27,50 +27,75 @@ export interface TypedForDraft {
   note: string | null;
 }
 
-function readSlot(item: Draft): TypedForDraft | null {
+interface Slot extends TypedForDraft {
+  /** What was typed for the draft before this one, until it is taken over or dropped. */
+  before: TypedForDraft | null;
+}
+
+function typedIn(saved: Partial<TypedForDraft> | null | undefined): TypedForDraft | null {
+  if (typeof saved?.itemId !== 'string') return null;
+  return {
+    itemId: saved.itemId,
+    text: typeof saved.text === 'string' ? saved.text : null,
+    note: typeof saved.note === 'string' ? saved.note : null,
+  };
+}
+
+function readSlot(item: Draft): Slot | null {
   const raw = readScopedDraft(slotKey(item), '')?.value;
   if (!raw) return null;
   try {
-    const saved = JSON.parse(raw) as Partial<TypedForDraft>;
-    if (typeof saved.itemId !== 'string') return null;
-    return {
-      itemId: saved.itemId,
-      text: typeof saved.text === 'string' ? saved.text : null,
-      note: typeof saved.note === 'string' ? saved.note : null,
-    };
+    const saved = JSON.parse(raw) as Partial<Slot>;
+    const typed = typedIn(saved);
+    return typed && { ...typed, before: typedIn(saved.before) };
   } catch {
     return null;
   }
 }
 
+const isEmpty = ({ text, note }: TypedForDraft) => text === null && note === null;
+/** What the slot holds for a draft other than this one. */
+const olderIn = (slot: Slot | null, item: Pick<Draft, 'id'>): TypedForDraft | null => {
+  if (!slot || slot.itemId === item.id) return slot?.before ?? null;
+  return isEmpty(slot) ? slot.before : { itemId: slot.itemId, text: slot.text, note: slot.note };
+};
+const NONE: ReadonlySet<string> = new Set();
+
 /** Remembers typed text beside the draft's own key, so a draft that replaces this one can offer it. */
 export function rememberTyped(item: Draft, typed: { text?: string; note?: string }): void {
   const current = readSlot(item);
   const base = current?.itemId === item.id ? current : { itemId: item.id, text: null, note: null };
-  const next: TypedForDraft = {
+  const next: Slot = {
     itemId: item.id,
     text: typed.text === undefined ? base.text : typed.text === item.fullText ? null : typed.text,
     note: typed.note === undefined ? base.note : typed.note.trim() ? typed.note : null,
+    before: olderIn(current, item),
   };
-  if (next.text === null && next.note === null) clearScopedDraft(slotKey(item));
+  if (isEmpty(next) && !next.before) clearScopedDraft(slotKey(item));
   else writeScopedDraft(slotKey(item), JSON.stringify(next), '');
 }
 
-/** What was typed for the draft before this one, or null when nothing was. */
-export function typedForOlderDraft(item: Draft): TypedForDraft | null {
-  const slot = readSlot(item);
-  if (!slot || slot.itemId === item.id) return null;
-  return slot.text === item.fullText && slot.note === null ? null : slot;
+/**
+ * What was typed for the draft before this one, or null when nothing was. `waiting` are the drafts
+ * that still wait to be checked: one of those was not replaced, and has its own text.
+ */
+export function typedForOlderDraft(item: Draft, waiting: ReadonlySet<string> = NONE): TypedForDraft | null {
+  const older = olderIn(readSlot(item), item);
+  if (!older || waiting.has(older.itemId)) return null;
+  return older.text === item.fullText && older.note === null ? null : older;
 }
 
-/** Drops everything typed for this draft, and for the one before it. */
-export function forgetTyped(item: Draft): void {
+/** Drops everything typed for this draft, and for the ones before it, but not for one that still waits. */
+export function forgetTyped(item: Draft, waiting: ReadonlySet<string> = NONE): void {
   const slot = readSlot(item);
-  if (slot && slot.itemId !== item.id) {
-    clearScopedDraft(draftKey({ id: slot.itemId, workspace: item.workspace }));
-    clearScopedDraft(noteKey({ id: slot.itemId, workspace: item.workspace }));
+  for (const id of new Set([slot?.itemId, slot?.before?.itemId])) {
+    if (id === undefined || id === item.id || waiting.has(id)) continue;
+    clearScopedDraft(draftKey({ id, workspace: item.workspace }));
+    clearScopedDraft(noteKey({ id, workspace: item.workspace }));
   }
-  clearScopedDraft(slotKey(item));
+  const other = olderIn(slot, item);
+  if (other && waiting.has(other.itemId)) writeScopedDraft(slotKey(item), JSON.stringify(other), '');
+  else clearScopedDraft(slotKey(item));
   clearScopedDraft(draftKey(item));
   clearScopedDraft(noteKey(item));
 }

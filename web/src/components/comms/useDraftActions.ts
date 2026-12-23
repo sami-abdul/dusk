@@ -61,13 +61,17 @@ export function sentNote(item: Pick<CommsItem, 'fullText' | 'threadId'>, dispatc
   return item.threadId ? `${words} The agent was told.` : words;
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
 /**
  * Everything that can be done with one draft, and the rules that keep it from being confirmed twice
  * or in a form the operator did not see. Mount it under `draftConfirmKey`: another draft is another
  * mount, so nothing typed or asked for one draft can reach the next.
  */
-export function useDraftActions({ item, onSnapshot, onConfirmed, stamp }: {
+export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed, stamp }: {
   item: CommsItem;
+  /** The IDs of this person's drafts that wait to be checked. What was typed for those stays theirs. */
+  waiting?: ReadonlySet<string>;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   /** After the server confirmed, never before. */
   onConfirmed: () => void;
@@ -80,7 +84,7 @@ export function useDraftActions({ item, onSnapshot, onConfirmed, stamp }: {
 
   // ---- Text and note ----
   const [draft, setDraft] = useState(() => readDraftText(item));
-  const [older, setOlder] = useState(() => typedForOlderDraft(item));
+  const [older, setOlder] = useState(() => typedForOlderDraft(item, waiting));
   const [uncertainRevision, setUncertainRevision] = useState<UncertainCommsRevision | null>(() =>
     readUncertainCommsRevision(item.workspace, item.id, bodyHash, true)
   );
@@ -111,25 +115,24 @@ export function useDraftActions({ item, onSnapshot, onConfirmed, stamp }: {
     },
     [item, noteKey, bodyHash, uncertainRevision]
   );
-  /** Text typed for the draft before this one: take it over, or let it go. */
-  const takeOlder = useCallback(() => {
-    if (!older) return;
-    const { text, note: olderNote } = older;
-    forgetTyped(item);
-    if (text !== null) setText(text);
-    if (olderNote !== null) setNote(olderNote);
-    setOlder(null);
-  }, [older, item, setText, setNote]);
+  /** Lets go of what was typed for the draft before this one, and keeps what was typed for this one. */
   const dropOlder = useCallback(() => {
     const [text, keptNote] = [draft.text, note];
-    forgetTyped(item);
+    forgetTyped(item, waiting);
     if (text !== item.fullText) writeDraftText(item, text);
     if (keptNote.trim()) {
       writeScopedDraft(noteKey, keptNote, bodyHash, '');
       rememberTyped(item, { note: keptNote });
     }
     setOlder(null);
-  }, [draft.text, note, item, noteKey, bodyHash]);
+  }, [draft.text, note, item, waiting, noteKey, bodyHash]);
+  /** Takes it over in place of what stands here. */
+  const takeOlder = useCallback(() => {
+    if (!older) return;
+    dropOlder();
+    if (older.text !== null) setText(older.text);
+    if (older.note !== null) setNote(older.note);
+  }, [older, dropOlder, setText, setNote]);
 
   // ---- Later activity ----
   const [laterAsk, setLaterAsk] = useState<LaterAsk | null>(null);
@@ -211,7 +214,7 @@ export function useDraftActions({ item, onSnapshot, onConfirmed, stamp }: {
         });
         clearCommsRequestId(storageKey);
         clearUncertainCommsRevision(target.workspace, target.id);
-        forgetTyped(item);
+        forgetTyped(item, waiting);
         setUncertainRevision(null);
         setUncertainConfirm(false);
         setLaterAsk(null);
@@ -235,7 +238,7 @@ export function useDraftActions({ item, onSnapshot, onConfirmed, stamp }: {
         setConfirming(false);
       }
     },
-    [item, onSnapshot, onConfirmed]
+    [item, waiting, onSnapshot, onConfirmed]
   );
 
   /** What the slider runs. The request names exactly the draft that was on screen. */

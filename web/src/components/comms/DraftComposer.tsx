@@ -16,6 +16,8 @@ import { useFieldMax } from './useFieldMax';
 
 export interface DraftComposerProps {
   item: CommsItem;
+  /** The IDs of this person's drafts that wait to be checked, this one too. */
+  waiting: ReadonlySet<string>;
   /** The person as the list names them. */
   to: string;
   /** The operator's own address or number the answer goes out from, when it is known. */
@@ -63,10 +65,10 @@ const CARE = 'flex flex-wrap items-center justify-between gap-2 rounded-xl borde
  * it yourself and confirm. Nothing here sends anything to the person.
  */
 export function DraftComposer({
-  item, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
+  item, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);
-  const draft = useDraftActions({ item, stamp, onSnapshot, onConfirmed });
+  const draft = useDraftActions({ item, waiting, stamp, onSnapshot, onConfirmed });
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useAutoHeight(fieldRef, draft.text, useFieldMax());
   const [asking, setAsking] = useState(() => draft.note.trim().length > 0 || draft.uncertainRevision !== null);

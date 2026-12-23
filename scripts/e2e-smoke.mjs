@@ -45,9 +45,6 @@ const ONE_LINE_STREAM_TITLES = `(() => {
 /** The Linear workstream of the tracker fixtures, which belongs to Alpha until it is moved. */
 const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
 
-/** A question of Comms that this server does not know yet. The page then goes on without the answer. */
-const NOT_ANSWERED_YET = /status of 404.*\/api\/comms\/[^/]+\/later-activity\)$/;
-
 async function main() {
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();
@@ -1161,7 +1158,7 @@ async function main() {
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');
-    equal(browser.consoleErrors.filter((line) => !NOT_ANSWERED_YET.test(line)), [], 'no console errors');
+    equal(browser.consoleErrors, [], 'no console errors');
     console.log(`E2E_UI_SMOKE_PASSED (${checks} checks in ${flows} flows)`);
   } catch (err) {
     if (browser.pageErrors.length) console.error('Page errors:', browser.pageErrors);

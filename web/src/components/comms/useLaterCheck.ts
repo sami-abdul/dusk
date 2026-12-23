@@ -11,7 +11,8 @@ async function ask(itemId: string): Promise<LaterCheck | null> {
   try {
     return await commsApi.laterActivity(itemId);
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return error.message === 'Not found' ? null : { state: 'gone' };
+    // "Not found" says that the route does not exist, in the spelling of this server or of its framework
+    if (error instanceof ApiError && error.status === 404) return error.message.toLowerCase() === 'not found' ? null : { state: 'gone' };
     return { state: 'unknown' };
   }
 }

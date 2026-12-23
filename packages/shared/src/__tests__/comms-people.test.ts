@@ -465,6 +465,8 @@ it('counts people who wait by the rule of the badge', () => {
   ];
   const people = groupCommsPeople(items);
   expect(countCommsPeople(people)).toEqual({ waiting: 2, drafts: 1, all: 4 });
+  // The page lists nobody who was put away, also when it does not hold their conversation
+  expect(people.filter(({ conversations }) => conversations.every(({ archived }) => archived)).map(({ name }) => name)).toEqual(['Ida Holm']);
   expect(people.flatMap((person) => person.conversations).filter((entry) => entry.next === 'you')).toHaveLength(items.filter(isWaitingOnOperator).length);
 });
 

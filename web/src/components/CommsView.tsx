@@ -440,6 +440,11 @@ export function CommsView({
               onWorkspace={onWorkspaceFilter}
               inNeedsYou={directory.inNeedsYou}
               onOpen={showPerson}
+              onOpenFirst={() => {
+                // The rows follow the words a moment later, so they can still be those of a shorter search
+                const [first] = query === shownQuery ? hits : listPeople(directory, { tab, channel, query, sort });
+                if (first) showPerson(first);
+              }}
               panelId={panelId}
               tabId={tabId}
               listRef={listRef}

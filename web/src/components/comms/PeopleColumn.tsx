@@ -29,6 +29,8 @@ export interface PeopleColumnProps {
   onWorkspace?: (workspace: string) => void;
   inNeedsYou: ReadonlySet<string>;
   onOpen: (hit: PersonHit) => void;
+  /** Enter in the search: opens the first hit for the words as they stand, also before the rows show it. */
+  onOpenFirst: () => void;
   /** Shown in place of the rows. */
   empty: ReactNode;
   /** The tab whose people these are, for assistive technology. */
@@ -40,7 +42,7 @@ export interface PeopleColumnProps {
 /** The left column: find a person, narrow the list down, open them. */
 export function PeopleColumn({
   hits, openPersonId, nowMs, query, onQuery, sort, onSort, channel, channels, onChannel,
-  workspace, workspaces, onWorkspace, inNeedsYou, onOpen, empty, panelId, tabId, listRef,
+  workspace, workspaces, onWorkspace, inNeedsYou, onOpen, onOpenFirst, empty, panelId, tabId, listRef,
 }: PeopleColumnProps) {
   const rowsRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(rowsRef, { axis: 'y' });
@@ -78,9 +80,9 @@ export function PeopleColumn({
             onChange={(event) => onQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
-              if (event.key === 'Enter' && hits[0]) {
+              if (event.key === 'Enter') {
                 event.preventDefault();
-                onOpen(hits[0]);
+                onOpenFirst();
               } else if (event.key === 'Escape' && query) {
                 event.preventDefault();
                 event.stopPropagation();

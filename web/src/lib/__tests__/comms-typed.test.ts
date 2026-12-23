@@ -68,6 +68,29 @@ describe('what was typed and not sent', () => {
     expect(typedForOlderDraft(second)).toBeNull();
   });
 
+  it('is still offered after the first letter in the new draft, and after a reload', () => {
+    writeDraftText(first, 'Thursday works, thank you.');
+    writeDraftText(second, 'Thursday works for us!');
+    expect(typedForOlderDraft(second)).toEqual({ itemId: first.id, text: 'Thursday works, thank you.', note: null });
+    // The draft after that is offered the newest of the two
+    const third = { ...second, id: `third-${thread}`, fullText: 'Friday works.' };
+    expect(typedForOlderDraft(third)).toMatchObject({ itemId: second.id, text: 'Thursday works for us!' });
+    forgetTyped(second);
+    expect(typedForOlderDraft(third)).toBeNull();
+    expect(readDraftText(first).text).toBe('Thursday works.');
+  });
+
+  it('stays with a draft that still waits when another one for the same person is confirmed or dropped', () => {
+    const waiting = new Set([first.id, second.id]);
+    writeDraftText(first, 'Thursday works, thank you.');
+    expect(typedForOlderDraft(second, waiting)).toBeNull();
+    forgetTyped(second, waiting);
+    expect(readDraftText(first).text).toBe('Thursday works, thank you.');
+    // Once the first one is replaced, its text is offered as ever
+    const third = { ...second, id: `third-${thread}` };
+    expect(typedForOlderDraft(third)).toMatchObject({ itemId: first.id, text: 'Thursday works, thank you.' });
+  });
+
   it('goes along when its workspace gets another name', () => {
     writeReply(first, 'My own answer');
     markReplyOpened(first, new Set(['m1']));

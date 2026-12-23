@@ -68,10 +68,12 @@ export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'co
   return found;
 }
 
-/** Whether a conversation was put away. A conversation nothing is known about counts as not archived. */
+/**
+ * Whether a conversation was put away. One that was read by itself says it only as of then, so the
+ * snapshot's own item counts too.
+ */
 export function isArchived(conversation: CommsPersonConversation, items: ReadonlyMap<string, CommsItem>): boolean {
-  const flag = (conversation as { archived?: boolean }).archived;
-  return flag ?? items.get(conversation.itemId)?.state === 'archived';
+  return conversation.archived ?? items.get(conversation.itemId)?.state === 'archived';
 }
 
 /** Everyone the open workspace lists. Someone whose conversations are all put away is not listed. */
@@ -101,8 +103,12 @@ export function inTab(person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlyS
   const seen = onlyOn(person.conversations, channel);
   if (tab === 'waiting_on_you') return seen.some(({ next }) => next === 'you');
   if (tab === 'drafts') return seen.some(({ next, itemId }) => next === 'draft' && !inNeedsYou.has(itemId));
-  return seen.length > 0;
+  return seen.some(({ archived }) => !archived);
 }
+
+/** The person's drafts that wait to be checked. */
+export const waitingDrafts = (person: CommsPerson): ReadonlySet<string> =>
+  new Set(person.conversations.filter(({ next }) => next === 'draft').map(({ itemId }) => itemId));
 
 /** People per tab. Search and the channel filter never change these: the badge counts the same people. */
 export function countTabs({ people, inNeedsYou }: PeopleDirectory): Record<PeopleTab, number> {
@@ -443,6 +449,18 @@ export function firstShown(item: CommsItem): string | null {
   return (item.linkedReply?.answer ? said.findLast(isOwn) : said[0])?.id ?? null;
 }
 
+/**
+ * Whether the channel shows a draft that was sent: the operator wrote there since it was drafted. They
+ * send it first, maybe in other words, and mark it as sent after that, so neither its words nor the
+ * time of the mark can tell. Until then the draft stands in for the message.
+ */
+export function draftArrived(
+  sent: Pick<CommsItem, 'createdAt' | 'updatedAt'>, own: readonly Pick<CommsMessage, 'sentAt'>[]
+): boolean {
+  const since = Math.min(timeOf(sent.createdAt), timeOf(sent.updatedAt) - CLOCK_SLACK_MS);
+  return own.some(({ sentAt }) => timeOf(sentAt) >= since);
+}
+
 /** Every message of the open conversation, oldest first. A sent draft shows until its own message arrives. */
 export function threadMessages(thread: CommsThread): ChatMessage[] {
   const seen = new Set<string>();
@@ -456,13 +474,9 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
   }
   if (thread.entries.length > 1) messages.sort((a, b) => timeOf(a.sentAt) - timeOf(b.sentAt));
   const sent = thread.sent?.item;
-  if (sent) {
-    const at = timeOf(sent.updatedAt);
-    const arrived = messages.some((m) => m.side === 'out' && m.variant !== 'note' && timeOf(m.sentAt) >= at);
-    if (!arrived) {
-      const [body] = buildCommsChat(sent);
-      if (body) placeByTime(messages, body);
-    }
+  if (sent && !draftArrived(sent, messages.filter(isOwn))) {
+    const [body] = buildCommsChat(sent);
+    if (body) placeByTime(messages, body);
   }
   return messages;
 }
@@ -488,6 +502,8 @@ export function withSentReplies(messages: ChatMessage[], replies: readonly KeptR
   if (replies.length === 0) return messages;
   const taken = new Set<string>();
   const missing = replies.filter((reply) => {
+    // Its words are gone when another tab, or this browser before it was closed, sent it
+    if (!reply.text.trim()) return false;
     const reported = messages.find((message) =>
       isOwn(message) && !reply.before.has(message.id) && !taken.has(message.id) && timeOf(message.sentAt) >= timeOf(reply.at) - CLOCK_SLACK_MS);
     if (reported) taken.add(reported.id);

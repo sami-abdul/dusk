@@ -5,6 +5,7 @@ import { CHECK_WAIT_MS, copyAfter, CopyHeld, copyDecision } from '@/components/c
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
 import { commsApi, type LaterCheck } from '@/lib/comms-api';
+import { rememberTyped } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import { draft, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { installBrowser, mount } from './harness';
@@ -105,10 +106,27 @@ describe('a draft in the composer', () => {
   });
 
   it('claims nothing with a server that has no such check', async () => {
-    check.mockRejectedValue(new ApiError('Not found', 404));
-    const { now } = await open();
-    await act(() => now().copy());
-    expect(toast.success).toHaveBeenCalledWith('Draft copied', { description: 'Paste it into WhatsApp and send it yourself.' });
+    // The second is what the server says when it serves no page, as in development
+    for (const message of ['Not found', 'Not Found']) {
+      check.mockRejectedValue(new ApiError(message, 404));
+      const { now } = await open();
+      await act(() => now().copy());
+      expect(toast.success).toHaveBeenLastCalledWith('Draft copied', { description: 'Paste it into WhatsApp and send it yourself.' });
+    }
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the changes to a new draft when only the note for the one before is taken over', async () => {
+    const before = newDraft();
+    const item = { ...before, id: `${before.id}-new`, fullText: 'Hi Dana, Friday works.' };
+    rememberTyped(before, { note: 'Mention the badges.' });
+    const { now } = await open(item);
+    await act(async () => now().setText('Hi Dana, Friday works for me.'));
+    await act(async () => now().takeOlder());
+    expect([now().text, now().note, now().older]).toEqual(['Hi Dana, Friday works for me.', 'Mention the badges.', null]);
+    // The same after a reload
+    const again = await open(item);
+    expect([again.now().text, again.now().note]).toEqual(['Hi Dana, Friday works for me.', 'Mention the badges.']);
   });
 
   it('waits three seconds for the answer and no longer', async () => {

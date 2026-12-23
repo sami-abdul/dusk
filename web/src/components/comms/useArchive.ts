@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
 import { isPendingDraft } from '@/lib/comms';
-import { itemsToArchive } from '@/lib/comms-people';
+import { itemsToArchive, waitingDrafts } from '@/lib/comms-people';
 import { clearUncertainCommsRevision } from '@/lib/comms-revision';
 import { forgetTyped } from '@/lib/comms-typed';
 import { errorWords, shortName } from '@/lib/comms-words';
@@ -37,7 +37,7 @@ export function useArchive({ view, onSnapshot, onArchived }: {
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
         });
         clearUncertainCommsRevision(item.workspace, item.id);
-        if (isPendingDraft(item)) forgetTyped(item);
+        if (isPendingDraft(item)) forgetTyped(item, waitingDrafts(view.person));
         onSnapshot(res.snapshot);
       }
       if (items.every(isPendingDraft)) toast('Draft put away', { description: `Nothing was sent to ${name}.` });
