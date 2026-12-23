@@ -844,6 +844,8 @@ export async function createApp(opts?: {
   }
 
   const openTry = (earlier: EarlierNote | null) => earlier?.state === 'missing' ? earlier.open : null;
+  /** T3 knows that try by its ID, so a second one is the same message, and nobody has to look for the first. */
+  const safeToRepeat = (earlier: EarlierNote | null) => Boolean(openTry(earlier)?.messageId);
 
   /** T3 has this note, and the operator hears so now. */
   function keepNote({ id, messageId }: { id: string; messageId: string | null }): void {
@@ -875,12 +877,12 @@ export async function createApp(opts?: {
     const ids = replyIds('note', record);
     const notSent = (stderr: string, repeat = false) =>
       outcomeOf({ ok: false, stdout: '', stderr, failedBeforeDelivery: true, repeat }, open);
+    const notYet = (why: string) => notSent(`${why} right now${open
+      ? ', so it is not known yet whether the first try arrived' : '. Nothing was sent'}. Wait a moment, then try again.`, true);
     const lookAgain = async () => {
-      if (await environments.hangs()) {
-        return notSent(`T3 does not answer right now${open
-          ? ', so it is not known yet whether the first try arrived' : '. Nothing was sent'}. Wait a moment, then try again.`, true);
-      }
+      if (await environments.hangs()) return notYet('T3 does not answer');
       const landed = open && await findOwnT3Message(config, threadId, open, words);
+      if (landed === undefined && t3HistoryAvailable(config)) return notYet('Could not read T3');
       return landed?.live ? outcomeOf({ ok: true, stdout: JSON.stringify({ messageId: landed.id }), stderr: '' }) : null;
     };
     const send = (messageId: string | null) => {
@@ -2332,7 +2334,7 @@ export async function createApp(opts?: {
         confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.now() };
       } else if (prior || confirmReceiptInfo?.status === 'uncertain') {
         // Generic draft text also needs the existing sibling and draft-version checks.
-        if (body.confirmNotDelivered && !retry?.messageId) {
+        if (safeToRepeat(prior) || (body.confirmNotDelivered && !retry?.messageId)) {
           try {
             store.assertWritable();
           } catch (err) {
@@ -4255,7 +4257,7 @@ export async function createApp(opts?: {
         keepNote(prior);
         confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.now() };
       } else if (prior || confirmReceiptInfo?.status === 'uncertain') {
-        if (body.confirmNotDelivered) {
+        if (body.confirmNotDelivered || safeToRepeat(prior)) {
           if (draftChanged()) {
             return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
           }
@@ -4350,7 +4352,9 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        const reserved = reserveRequest(commsRequestKey, { retryUncertain: body.confirmNotDelivered || Boolean(landed) });
+        const reserved = reserveRequest(commsRequestKey, {
+          retryUncertain: body.confirmNotDelivered || Boolean(landed) || safeToRepeat(asked),
+        });
         if (landed) keepNote(landed);
         else {
           if (!reserved) return reply.code(409).send(alreadyDispatched);

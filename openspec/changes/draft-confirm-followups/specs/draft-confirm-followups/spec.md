@@ -12,7 +12,7 @@ A confirm and a change request SHALL name the person, the channel and the draft'
 - **THEN** the agent gets the same words as from Comms
 
 ### Requirement: A Note Is Posted Once
-The server SHALL record a note before it sends it. Before a later try posts, the server SHALL look in T3 for the earlier one, by ID or by its exact words since that try, and SHALL finish without posting when it is there. When it is not there, the later try SHALL be the same request to T3, so that T3 takes only one of them. A confirm from Comms and one from the Inbox SHALL share the record. After T3 has taken a note, the answer SHALL NOT say that the draft changed.
+The server SHALL record a note before it sends it, and SHALL give the message an ID in T3 made from that record, so that every try over the connection is the same message and T3 takes only one of them. Before a later try posts, the server SHALL look in T3 for the earlier one, by its ID or by its exact words since that try, and SHALL finish without posting when it is there. While T3 does not answer or cannot be read, the server SHALL NOT send a note another way than its earlier try, and SHALL say so. After a try over the connection, a second press SHALL need no other answer from the operator. A confirm from Comms and one from the Inbox SHALL share the record. After T3 has taken a note, the answer SHALL NOT say that the draft changed.
 
 #### Scenario: The first try landed after all
 - **WHEN** a change request ended in a timeout, T3 has the message, and the operator presses Retry
@@ -21,6 +21,22 @@ The server SHALL record a note before it sends it. Before a later try posts, the
 #### Scenario: Retry while T3 hangs
 - **WHEN** a confirm got no answer because T3 hangs, the operator presses Retry, and T3 goes on
 - **THEN** T3 has one message
+
+#### Scenario: A plain second press
+- **WHEN** a confirm over the connection got no answer, T3 does not have it, and the operator loads the page again and confirms
+- **THEN** the note goes out without a question, as the same message
+
+#### Scenario: Dusk ends in the middle
+- **WHEN** Dusk is ended after T3 took a confirm and before the answer, is started again, and the operator confirms again
+- **THEN** the answer is a success and T3 has one message
+
+#### Scenario: T3 hangs before anything goes out
+- **WHEN** T3 does not answer and the operator confirms a draft
+- **THEN** the answer says that T3 does not answer and that nothing was sent, and a press after T3 goes on sends it
+
+#### Scenario: A settled thread
+- **WHEN** the operator settled the thread in T3 and confirms its draft
+- **THEN** the note arrives in that thread
 
 #### Scenario: A sync archives the draft while the note goes out
 - **WHEN** a sync archives the draft while T3 takes the confirm
@@ -77,6 +93,21 @@ A DONE from the agent that answers a note about a draft SHALL leave open every d
 #### Scenario: Sent back, then confirmed
 - **WHEN** the operator sends a draft back, confirms its new version, and the agent answers DONE
 - **THEN** neither version waits in Comms or in the Inbox
+
+### Requirement: A Draft Ends Where The Agent Closes Its Message
+The text of a draft SHALL end before the lines that close the agent's message: the state word NEEDS YOU, DONE, RUNNING or FAILED on its own line, the `Needs operator:` line, and what follows. The agent's message SHALL be shown whole. A state word among the draft's own words SHALL stay when more of the draft follows it. A draft stored with the closing lines SHALL lose them when the server starts, and SHALL keep its ID and its state.
+
+#### Scenario: Still running
+- **WHEN** a message holds a draft and then says RUNNING and `Needs operator: none`
+- **THEN** the draft in Comms and on its card is the text for the person alone, and the message still shows those lines
+
+#### Scenario: A list in the draft
+- **WHEN** a draft lists tests under the headings PASSED and FAILED and the message closes with DONE
+- **THEN** the draft holds the whole list
+
+#### Scenario: After the update
+- **WHEN** an archived draft was stored with the closing lines and the server starts
+- **THEN** the draft stays archived and has lost them
 
 ### Requirement: Only Finished Drafts
 The server SHALL take drafts from finished messages only. A message the operator wrote before the agent finished writing a draft SHALL NOT count as an answer to that draft.

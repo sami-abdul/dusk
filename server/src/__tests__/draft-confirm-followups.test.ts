@@ -401,6 +401,38 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
       expect(inT3()).toHaveLength(1);
     });
 
+    it('does not go another way when T3 cannot be read, and T3 has it once', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.next = 'late';
+      expect((await send(draft.id)).statusCode).toBe(504);
+      t3.there = false;
+      // The first try lands after the last look at it, and then T3's database is locked.
+      vi.mocked(server.environments.hangs).mockImplementationOnce(async () => {
+        t3.goOn();
+        fs.writeFileSync(file('fail-reads'), '');
+        return false;
+      });
+      const second = await send(draft.id, again);
+      expect([second.statusCode, second.json().dispatchFailedBeforeDelivery]).toEqual([504, false]);
+      expect(second.json().error).toMatch(/Could not read T3 .* whether the first try arrived/);
+      fs.rmSync(file('fail-reads'));
+      expect((await send(draft.id, again)).statusCode).toBe(200);
+      expect(sends()).toEqual([]);
+      expect(inT3()).toHaveLength(1);
+    });
+
+    it('goes out on a plain second press when the first try got lost, and nobody has to look first', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.next = 'lost';
+      expect((await send(draft.id)).statusCode).toBe(504);
+      expect((await send(draft.id, { clientRequestId: 'try-2' })).statusCode).toBe(200);
+      expect([t3.commands, inT3()].map((l) => l.length)).toEqual([1, 1]);
+    });
+
     it('is in T3 once after Dusk was killed between the send and the answer', async () => {
       say('m-wa', 'assistant', DANA);
       const [draft] = await start(file('inbox.sqlite'));

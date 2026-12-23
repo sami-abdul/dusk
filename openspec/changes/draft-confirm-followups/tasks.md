@@ -1,10 +1,11 @@
 ## 1. Which draft, and once
 
 - [x] 1.1 Words that name the draft, for a confirm and a change, from Comms and the Inbox
-- [x] 1.2 A record of each note before it is sent, a look in T3 for the first one before a second, and the same request for both
+- [x] 1.2 A record of each note before it is sent, which gives it its ID in T3, and a look in T3 for the first one before a second
 - [x] 1.3 The same change twice gets the question; a different one goes out
-- [x] 1.4 Notes from Comms go over the connection to this device's T3, else through the command
+- [x] 1.4 Notes from Comms go over the connection to this device's T3, also into a settled thread, else through the command
 - [x] 1.5 No "The draft changed" after T3 has the note
+- [x] 1.6 No other way for a note while T3 does not answer
 
 ## 2. Never stuck
 
@@ -14,6 +15,7 @@
 - [x] 2.4 A DONE that answers a note leaves the drafts nobody has answered, also for a sync that was reading at the time
 - [x] 2.5 Drafts from finished messages only, buried only by a message written after them
 - [x] 2.6 A draft without a source message is found in T3 by its text
+- [x] 2.7 A draft ends where the agent closes its message, and stored drafts lose those lines without coming back
 
 ## 3. For the screens
 
