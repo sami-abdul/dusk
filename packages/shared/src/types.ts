@@ -487,7 +487,10 @@ export type HostCapabilities = Record<HostCapabilityName, boolean>;
 export interface HealthResponse {
   ok: boolean;
   syncedAt: string;
+  /** Whether an access token is set. A 401 without one means this device is not one of the owner's. */
   authRequired: boolean;
+  /** The Tailscale login this very request came with, for the page of somebody who is not let in. */
+  tailscaleLogin?: string;
   /** Missing on servers older than the shared package. */
   capabilities?: HostCapabilities;
   /** A random id, new for every build, so an update can tell that the new version answers. */
