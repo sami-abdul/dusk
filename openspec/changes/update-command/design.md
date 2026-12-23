@@ -26,4 +26,4 @@ The running copy, the source and the build output share one folder. `vite build`
 
 - Two versions take more space. The one before the current is kept and older ones are deleted.
 - Going back restores the inbox as it was before the update. What came in since is kept in `backups/`, not merged.
-- launchd can only be tested with a stand-in here. The steps that need a Mac are listed in the pull request.
+- The tests use small stand-ins for the program, systemd and launchd. `scripts/ci/try-commands.mjs` runs the real program under a real systemd on a machine of GitHub's, for each push that changes a command. A real launchd needs a Mac.

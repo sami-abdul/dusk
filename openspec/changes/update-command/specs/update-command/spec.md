@@ -42,7 +42,7 @@ Before it stops the running version, `update.sh` SHALL load the new one and let 
 - **THEN** the old version is never stopped
 
 ### Requirement: Works However Dusk Runs
-An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. When Dusk does not run, the update SHALL not start it. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing.
+An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. When Dusk does not run, the update SHALL not start it. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing. A restart asked for on the page SHALL start the version in place.
 
 #### Scenario: Running in a terminal
 - **WHEN** Dusk runs through `pnpm start` in one terminal and `update.sh` runs in another
@@ -51,6 +51,10 @@ An update SHALL work while Dusk runs under launchd, under systemd, or in a termi
 #### Scenario: A service set up by hand
 - **WHEN** a user service that `keep-running.sh` did not write runs Dusk from this folder
 - **THEN** the update stops and starts that service and does not change its file
+
+#### Scenario: Restarted from the page after an update
+- **WHEN** a person presses Restart on the page of a version that an update has put in place
+- **THEN** that version starts again, and a newer one when an update has been made since
 
 ### Requirement: Files Changed By Hand Are Never Lost
 `update.sh` SHALL stop before it changes anything when files that came with Dusk were changed, and SHALL name them. For a checkout it SHALL also stop when the branch has commits of its own or follows no remote. Files the person added SHALL be left alone.
