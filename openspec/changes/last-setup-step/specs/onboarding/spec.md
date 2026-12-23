@@ -7,6 +7,10 @@ The last screen of setup SHALL say how Dusk gets on a phone in a way that works 
 - **WHEN** the settings name an address other than that of the computer itself, the one address the server takes changes from
 - **THEN** the screen shows that address to copy, and the steps for an iPhone and for Android
 
+#### Scenario: Address from Tailscale
+- **WHEN** the address belongs to a tailnet, where Dusk opens on its owner's devices only
+- **THEN** the first step says that Tailscale must be on there and signed in as the owner
+
 #### Scenario: Dusk is reachable on its own computer only
 - **WHEN** the settings name no such address, as on a new install
 - **THEN** one line says that a phone needs an address that reaches this computer, and where the README explains it

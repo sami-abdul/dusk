@@ -42,7 +42,7 @@ Before it stops the running version, `update.sh` SHALL load the new one and let 
 - **THEN** the old version is never stopped
 
 ### Requirement: Works However Dusk Runs
-An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. When Dusk does not run, the update SHALL not start it. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing. A restart asked for on the page SHALL start the version in place.
+An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. A login service that starts Dusk again and again, because it ends each time, SHALL count as running. When Dusk does not run, the update SHALL not start it. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing. A restart asked for on the page SHALL start the version in place.
 
 #### Scenario: Running in a terminal
 - **WHEN** Dusk runs through `pnpm start` in one terminal and `update.sh` runs in another
@@ -51,6 +51,10 @@ An update SHALL work while Dusk runs under launchd, under systemd, or in a termi
 #### Scenario: A service set up by hand
 - **WHEN** a user service that `keep-running.sh` did not write runs Dusk from this folder
 - **THEN** the update stops and starts that service and does not change its file
+
+#### Scenario: A service that cannot start Dusk any more
+- **WHEN** the Node.js that a login service names is gone, and a person runs `install.sh` again
+- **THEN** the service starts Dusk again with the Node.js found now
 
 #### Scenario: Restarted from the page after an update
 - **WHEN** a person presses Restart on the page of a version that an update has put in place
@@ -72,7 +76,7 @@ An update SHALL work while Dusk runs under launchd, under systemd, or in a termi
 - **THEN** all files that could be Dusk's are copied to `backups/` first, and the update says so
 
 ### Requirement: A Copy Is Kept
-Before an update switches versions, and before the inbox is replaced or removed, the commands SHALL copy the whole inbox and the settings files to a folder only the person can read, and SHALL say where it is. Copies made for updates SHALL be limited to the newest three. `start-over.sh` SHALL begin with an empty inbox, or with the one in a kept copy.
+Before an update switches versions, and before the inbox is replaced or removed, the commands SHALL copy the whole inbox and the settings files to a folder only the person can read, and SHALL say where it is. Copies made for updates SHALL be limited to the newest three. `start-over.sh` SHALL begin with an empty inbox, or with the one in a kept copy. When Dusk does not answer with it, the inbox from before SHALL come back. It SHALL refuse a copy that a newer version used. The settings of a copy SHALL come back only on a computer that has none.
 
 #### Scenario: Begin again
 - **WHEN** a person runs `start-over.sh` and agrees
@@ -82,19 +86,39 @@ Before an update switches versions, and before the inbox is replaced or removed,
 - **WHEN** a person runs `start-over.sh --with <copy>`
 - **THEN** Dusk runs with the inbox of that copy, and the inbox it had is kept too
 
+#### Scenario: A damaged inbox
+- **WHEN** the inbox is damaged, so a login service starts Dusk again and again, and the person runs `start-over.sh`
+- **THEN** Dusk runs with an empty inbox, and the damaged one is in `backups/`
+
 ### Requirement: Moving
-`move.sh <folder>` SHALL move Dusk with its inbox to another folder on the same computer, let a service that `keep-running.sh` wrote start it from there, and put it back when it does not answer from the new place.
+`move.sh <folder>` SHALL move Dusk with its inbox to another folder on the same computer, let a service that `keep-running.sh` wrote start it from there, and put it back when it does not answer from the new place. To another disk it SHALL copy the folder, and delete the old one only when Dusk answers from the new one. It SHALL refuse, before it changes anything, a folder that exists, one inside the folder that moves, one where the system lets no login service work, and a copy that a service made by hand starts.
 
 #### Scenario: Move
 - **WHEN** a person moves Dusk to a folder that does not exist yet, and agrees
 - **THEN** Dusk runs from the new folder with the same inbox, and the old folder is gone
 
+#### Scenario: It does not work there
+- **WHEN** Dusk does not answer from the new folder
+- **THEN** it runs from the old one again, nothing is left in the new place, and the command shows the last lines of the log
+
 ### Requirement: Removing Deletes Only What Belongs To Dusk
-`remove.sh` SHALL stop Dusk, remove its service and log, and delete its versions, inbox, settings and the files that came with it, after offering to keep a copy of the inbox and settings outside the folder. It SHALL NOT delete a file it does not know, a checkout with work that is not on the remote, or a service it did not write, and SHALL say what it left and what only the person can remove.
+`remove.sh` SHALL stop Dusk, remove its service and log, and delete its versions, inbox, settings and the files that came with it. Before that it SHALL copy the inbox, the settings, the files the person changed and the older copies to one folder in the home folder, which only they can read, unless they ask for no copy with `--keep-nothing`. Enter at its question SHALL mean no. It SHALL NOT delete a file it does not know, a checkout with work that is not on the remote, or a service it did not write, and SHALL say what it left and what only the person can remove. When something cannot be deleted, it SHALL delete the rest, and name what is left with the reason.
 
 #### Scenario: Remove
 - **WHEN** a person removes Dusk from a folder that holds only Dusk
-- **THEN** no file, service or process of Dusk is left on the computer except the copy they asked for
+- **THEN** no file, service or process of Dusk is left on the computer except the copy of what is theirs
+
+#### Scenario: Something cannot be deleted
+- **WHEN** another user owns a folder in the one that Dusk is removed from
+- **THEN** everything else of Dusk is gone, the copy is made, and the command names the files in that folder
+
+#### Scenario: Coming back
+- **WHEN** a person installs Dusk again and runs `start-over.sh --with` the folder that the removal made
+- **THEN** Dusk runs with the inbox and the settings from before
+
+#### Scenario: Work that is nowhere else
+- **WHEN** a checkout holds a commit, a change or a new file that no other computer has
+- **THEN** the code stays, everything else of Dusk is gone, and the command names the reason
 
 #### Scenario: The folder holds other files
 - **WHEN** the archive was unpacked into a folder with other files

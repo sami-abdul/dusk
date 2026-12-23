@@ -556,6 +556,7 @@ describe('screen 6: alerts, quiet hours and mobile', () => {
     const { screen } = await mountAlerts({ phoneAddress: 'https://studio.example.ts.net' });
     const text = screen.markup().replace(/<[^>]+>/g, ' ');
     expect(text).toContain('https://studio.example.ts.net');
+    expect(text).toContain('with Tailscale on and signed in as you');
     expect(text).toContain('Add to Home Screen');
     expect(text).toContain('turn on alerts in Settings');
     expect(text).not.toMatch(/App Store|TestFlight|code|pair|Approve|Snooze/i);
@@ -566,6 +567,7 @@ describe('screen 6: alerts, quiet hours and mobile', () => {
     const { screen } = await mountAlerts({ phoneAddress: 'http://192.168.1.20:8470' });
     expect(screen.markup()).toContain('Add to Home Screen');
     expect(screen.markup()).toContain('only over an address that starts with https');
+    expect(screen.markup()).not.toContain('Tailscale');
     expect(screen.markup()).not.toContain('turn on alerts');
   });
 

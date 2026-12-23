@@ -12,11 +12,13 @@ export function PhoneSteps({ address }: { address: string | null }) {
     );
   }
   const secure = address.startsWith('https:');
+  // Such an address opens on the owner's devices only.
+  const tailscale = new URL(address).hostname.endsWith('.ts.net');
   return (
     <>
       <ol className="onb-phone-how" data-onb-phone="address">
         <li>
-          Open this address in your phone&apos;s browser:
+          Open this address in your phone&apos;s browser{tailscale && ', with Tailscale on and signed in as you'}:
           <span className="onb-phone-address">
             <span>{address}</span>
             <CopyAction label="Copy" getText={() => address} />
