@@ -157,7 +157,9 @@ describe('where things stand with a person', () => {
     expect(texts(said.waitingOnYou)).toEqual(['Dana Reyes: Kommt das Plakat heute?', 'Ida Holm: Ich brauche es auch.']);
     expect(said.status.line).toBe('2 things in this chat wait for your answer.');
     expect(fact(said, 'Who writes here')).toEqual([['Dana Reyes, Ida Holm']]);
-    expect(said.work).toEqual([]);
+    const answer = draft('Launch crew', 'Das Plakat kommt morgen.', 60);
+    expect(about(item).work).toEqual([]);
+    store.updateCommsState(answer.id, 'archived');
     store.updateCommsState(item.id, 'archived');
     expect(about(item)).toMatchObject({ status: { line: 'This is closed. Nobody waits for an answer.', tone: 'calm' }, waitingOnYou: [] });
   });
@@ -205,11 +207,48 @@ describe('what you asked that they did not answer', () => {
     expect(unanswered('> Can you send me the logo?', '[Sticker]')).toEqual(['Can you send me the logo?']);
   });
 
-  it('leaves out small talk and offers', () => {
+  it('takes a yes for the answer it is, only to what was asked just before', () => {
+    for (const yes of ['👍', 'Perfect', 'Noted, thanks', 'Yes, thank you!', 'Perfecto, gracias', 'Alles klar, danke']) expect(unanswered('> Can we meet on Friday?', yes), yes).toEqual([]);
+    expect(unanswered('> Can we meet on Friday?', '> At ten?', '👌')).toEqual([]);
+    expect(unanswered('> Can you send me the logo?', 'Thanks for the update!')).toEqual(['Can you send me the logo?']);
+    expect(unanswered('> Kannst du mir das Logo schicken?', 'Danke dir!')).toEqual(['Kannst du mir das Logo schicken?']);
+    expect(unanswered('> Can you send me the logo?', 'The poster is great.', '> I changed its colours too.', 'Perfect')).toEqual(['Can you send me the logo?']);
+  });
+
+  it('counts the answer of a teammate the chat is with, and of anyone in a group', () => {
+    const lines: Line[] = ['> Can you send me the logo?', '@Lee Park: Just sent it.', '> Great, I will use it today.'];
+    const lee = about(chat('Lee Park', lines));
+    expect(lee.waitingOnThem).toEqual([]);
+    expect(fact(lee, 'They last wrote')).toEqual([['WhatsApp', expect.any(String)]]);
+    const group = about(chat('Launch crew', ['@Dana Reyes: Hello', ...lines], { conversationKey: 'whatsapp-mac:1203630002@g.us', subject: 'Launch crew (group)' }));
+    expect(group.waitingOnThem).toEqual([]);
+    expect(fact(group, 'Who writes here')).toEqual([['Dana Reyes, Lee Park']]);
+    // In a shared inbox a teammate answers for you, not for them.
+    const shared = said('Dana Reyes', ['> Can you send me the logo?', '@Lee Park: The poster is on its way to you.']);
+    expect(texts(about(chat('Dana Reyes', ['Hello'], { channel: 'Missive', conversationKey: 'missive:1', messages: shared, state: 'waiting', waitReason: 'acknowledged' })).waitingOnThem))
+      .toEqual(['Can you send me the logo?']);
+  });
+
+  it('claims nothing about a Slack channel, where only mentions are read', () => {
+    const item = chat('Dana Reyes', ['@Dana Reyes: Operator, which size do you need?'], {
+      id: 'linked:9', channel: 'Slack', conversationKey: 'C1', subject: '#launch', linkedReply: { connectorId: 'slack', generation: 1, recipient: 'C1', subject: '' },
+    });
+    store.markReplySent(item.id, 'The large one. When can you send it?', at(5));
+    expect(about(item)).toMatchObject({
+      status: { line: 'You answered. Dusk sees only messages here that mention you.', since: null, tone: 'calm' }, waitingOnYou: [], waitingOnThem: [],
+    });
+  });
+
+  it('leaves out small talk and offers, and nothing else', () => {
     expect(unanswered('> Hey! How are you?')).toEqual([]);
     expect(unanswered('> Hallo, wie geht’s?')).toEqual([]);
     expect(unanswered('> The plan is attached. Let me know if you have any questions.')).toEqual([]);
-    expect(unanswered('> How are you getting on with the logo?')).toEqual(['How are you getting on with the logo?']);
+    for (const offer of ['Let me know if you need anything else.', 'Do you have any questions?', 'If you have any further questions, please call me.',
+      'Please find the invoice attached.', 'Please don’t hesitate to call.', 'Let me know if I can help.']) expect(unanswered(`> ${offer}`), offer).toEqual([]);
+    for (const ask of ['How are you getting on with the logo?', 'Do you have any feedback on the contract draft?', 'If you have any time today, could you review the contract?',
+      'Let me know if you want me to start.', 'Could you please see whether the login works?', 'Let me know if we can meet on Friday.']) expect(unanswered(`> ${ask}`), ask).toEqual([ask]);
+    expect(texts(about(chat('Dana Reyes', ['The logo is done. Do you have any feedback on the colours?'])).waitingOnYou))
+      .toEqual(['The logo is done. Do you have any feedback on the colours?']);
   });
 
   it('knows an answer they gave on another channel', () => {
@@ -265,6 +304,11 @@ describe('drafts', () => {
     expect(sent.waitingOnThem).toEqual([expect.objectContaining({ text: 'Der Entwurf ist fertig. Passt der Freitag?', messageId: null })]);
     chat('Dana Reyes', [[12, '> Der Entwurf ist fertig. Passt der Freitag?'], [15, 'Ja, passt gut.']]);
     expect(about(item).waitingOnThem).toEqual([]);
+    // Sent by email, answered by WhatsApp.
+    const mail = draft('Ida Holm', 'Passt der Freitag? Und wo treffen wir uns?', 20, { channel: 'Email' });
+    store.updateCommsState(mail.id, 'approved');
+    chat('Ida Holm', [[60 * DAY, 'Freitag passt.']]);
+    expect(texts(about(mail).waitingOnThem)).toEqual(['Und wo treffen wir uns?']);
   });
 });
 

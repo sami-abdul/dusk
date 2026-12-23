@@ -3055,12 +3055,13 @@ describe('Human-waiting Comms attention filter', () => {
 
   it('reads thanks and goodbyes in other languages as closing, only when the other side wrote them', () => {
     for (const text of ['Danke dir!', 'Vielen Dank, schönes Wochenende', '¡Perfecto, muchas gracias!', 'Merci beaucoup 🙏', 'Obrigada!',
-      'شكراً جزيلاً', 'धन्यवाद!', 'ありがとうございます！', 'Спасибо большое', 'Danke scho\u0308n']) {
+      'شكراً جزيلاً', 'धन्यवाद!', 'ありがとうございます！', 'Спасибо большое', 'Danke scho\u0308n', 'İyi günler', 'Danke, bis morgen!', 'Bis bald!']) {
       expect(isClosingAcknowledgment(text, [], true), text).toBe(true);
       expect(isClosingAcknowledgment(text), text).toBe(false);
     }
     // Each of these can answer a question, or holds more than thanks.
-    for (const text of ['Vale', 'Passt', 'Perfecto', 'Alles klar', 'Ja, danke', 'Gracias. El logo no funciona', 'Danke, und wann kommt das Logo']) {
+    for (const text of ['Vale', 'Passt', 'Perfecto', 'Alles klar', 'Ja, danke', 'Gracias. El logo no funciona', 'Danke, und wann kommt das Logo',
+      'Bis morgen', 'Hasta mañana', 'Bis morgen, danke']) {
       expect(isClosingAcknowledgment(text, [], true), text).toBe(false);
     }
   });

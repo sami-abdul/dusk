@@ -1,6 +1,6 @@
 import { commsCallDay, commsItemIdOf, groupCommsRows, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
 import { isWaitingOnOperator } from '@dusk/shared/sorting';
-import { openMessages, teamOrMachine } from '../collectors/comms.js';
+import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
 
@@ -83,19 +83,21 @@ export class CommsPeople {
 
   private read(order: number, item: CommsItem): StoredRow {
     const team = this.teamOf(item.workspace);
-    const isSomeoneElse = teamOrMachine(team);
+    const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
     const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
     const dated = open.map(({ message }) => message).filter((message) => message.sentAt);
     // A question a teammate left for the operator is no word of the person. Alone it still waits.
     const theirs = dated.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? dated[0];
     const row = readCommsRow(item, { waitingSince: theirs?.sentAt, isSomeoneElse });
     const said = row.kind === 'chat' ? (item.messages ?? []).filter((message) => message.sentAt && message.external !== false) : [];
+    // In a group everyone but the operator is the other side.
+    const isNotThem = row.group ? teamOrMachine([]) : isSomeoneElse;
     const sentDraft = row.kind === 'draft' && item.state === 'approved' ? item.updatedAt : null;
     return {
       order,
       row,
       firstAt: said[0]?.sentAt ?? (row.kind === 'call' ? commsCallDay(item) : sentDraft),
-      theirsAt: said.findLast((message) => !message.isOperator && !isSomeoneElse(message.sender))?.sentAt ?? null,
+      theirsAt: said.findLast((message) => !message.isOperator && !isNotThem(message.sender))?.sentAt ?? null,
       yoursAt: item.linkedReply?.answer?.at ?? said.findLast((message) => message.isOperator)?.sentAt ?? sentDraft,
       threadId: row.kind === 'draft' ? item.threadId : null,
       open,

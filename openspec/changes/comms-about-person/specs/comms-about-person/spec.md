@@ -35,7 +35,7 @@ A person's ID SHALL stay the same over syncs, restarts and new conversations whi
 - **THEN** it leads to the person and the conversation it belongs to
 
 ### Requirement: The Next Move Is Told As It Is
-Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last or confirmed a draft as sent, else nobody. "Since when" SHALL be the time of their oldest open message, not of their last reminder. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote, and a teammate's comment SHALL NOT read as something the person said.
+Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last or confirmed a draft as sent, else nobody. An answer in a Slack channel SHALL NOT give the person the next move, because Dusk reads only the messages there that mention the operator. "Since when" SHALL be the time of their oldest open message, not of their last reminder. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote, and a teammate's comment SHALL NOT read as something the person said.
 
 #### Scenario: Waiting on two channels
 - **WHEN** a person waits for an answer since Monday by email and since Wednesday by WhatsApp
@@ -63,6 +63,19 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 #### Scenario: An answer sent from Dusk
 - **WHEN** the operator answers a message of a linked account in Dusk
 - **THEN** the next move is the person's, and that answer is the last line, until they write again
+
+#### Scenario: A yes right after the question
+- **WHEN** the operator asks "Can we meet on Friday?" and the next message is "👍" or "Perfecto, gracias"
+- **THEN** the panel does not list the question as unanswered
+- **AND** "Danke dir!" after "Kannst du mir das Logo schicken?" leaves that question listed
+
+#### Scenario: An answer in a group
+- **WHEN** the operator asks for the logo in a group, and any member sends it
+- **THEN** the panel does not list the question as unanswered
+
+#### Scenario: A Slack channel
+- **WHEN** the operator answered a message in a Slack channel, where Dusk reads only the messages that mention the operator
+- **THEN** nobody has the next move, and the panel says which messages Dusk sees there
 
 #### Scenario: Thanks in another language
 - **WHEN** the person closes with "Danke dir!" or "¡Muchas gracias!"

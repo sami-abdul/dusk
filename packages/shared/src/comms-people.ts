@@ -66,8 +66,9 @@ const NAME_LABEL_RE = /^(\S.*?)\s*(?:[([{|@•·:]|\s[-–—]\s|\s(?:via|from|a
 const LEADING_LABEL_RE = /^[([{][^)\]}]*[)\]}]\s*/;
 // Mail directories write "Reyes, Dana" and "de Vries, Anna". Elsewhere a comma starts a label or the next name.
 const LAST_FIRST_RE = /^((?:\p{Ll}+\s+)*[^\s,]+),\s*([^\s,]+(?:\s+[^\s,]+)?)$/u;
-// "Dana & Lee" and "Dana/Northwind". In "Maria E Lopez" the letter is an initial.
-const SEVERAL_NAMES_RE = /[,;/&+]|\s(?:[Aa][Nn][Dd]|und|et|y|e|en|och|og)\s/u;
+// "Dana & Lee", "Dana UND Lee" and "Dana/Northwind". In "Maria E Lopez" the letter is an initial.
+const SEVERAL_NAMES_RE = /[,;/&+]|\s(?:and|und|et|en|och|og)\s/iu;
+const SEVERAL_BY_ONE_LETTER_RE = /\s[ye]\s/u;
 const words = (list: string) => new Set(list.split(' '));
 // "the client", "Uncle Bob" and "Dana WhatsApp" say too little: two of them need not be the same person.
 const NOT_A_NAME = words('client clients customer customers contact team group everyone all inbox support office ' +
@@ -144,7 +145,7 @@ export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'O
   const own = ownName(name);
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
-  if (SEVERAL_NAMES_RE.test(plain) || ARTICLE_RE.test(plain)) return null;
+  if (SEVERAL_NAMES_RE.test(plain) || SEVERAL_BY_ONE_LETTER_RE.test(plain) || ARTICLE_RE.test(plain)) return null;
   const parts = nameParts(plain);
   const names = parts.filter((part) => !part.every((word) => NO_NAME_OF_ITS_OWN.has(word)));
   const all = parts.flat();
@@ -167,14 +168,19 @@ function tellsTwoPeople(names: readonly (readonly string[])[]): boolean {
   return names.some((name, index) => names.slice(index + 1).some((other) => !related(name, other)));
 }
 
+/** In a Slack channel only messages that mention the operator are read, so nobody knows whether someone answered. */
+const isSlackChannel = (item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction'>) => normalizeChannelGroup(item.channel) === 'Slack' &&
+  (item.direction === 'outbound_draft' ? item.contact.trim().startsWith('#') : !item.conversationKey?.startsWith('D'));
+
 export function commsNextMove(
-  item: Pick<CommsItem, 'direction' | 'state' | 'waitReason' | 'linkedReply'>
+  item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction' | 'state' | 'waitReason' | 'linkedReply'>
 ): CommsNextMove {
   if (isWaitingOnOperator(item)) return 'you';
   if (isPendingDraft(item)) return 'draft';
-  if (item.linkedReply?.answer) return 'them';
-  // An approved draft is one the operator confirmed as sent.
-  if (item.direction === 'outbound_draft') return item.state === 'approved' ? 'them' : 'none';
+  // Sent from here, or a draft the operator confirmed as sent.
+  const sent = item.linkedReply?.answer || (item.direction === 'outbound_draft' && item.state === 'approved');
+  if (sent) return isSlackChannel(item) ? 'none' : 'them';
+  if (item.direction === 'outbound_draft') return 'none';
   const wroteLast = item.direction === 'waiting_external' || item.waitReason === 'operator_replied';
   return wroteLast && item.state === 'waiting' ? 'them' : 'none';
 }

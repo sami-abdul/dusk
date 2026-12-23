@@ -100,7 +100,7 @@ describe('who is one person', () => {
     expect(commsFullName('Jean-Pierre Dupont')).toBe(commsFullName('Jean Pierre DUPONT'));
     expect(commsFullName('Abdul Rahman Khan')).toBe('abdul rahman khan');
     expect(commsFullName('Maria E Lopez')).toBe('maria lopez');
-    expect(commsFullName('Maria e Joana')).toBeNull();
+    for (const contact of ['Maria e Joana', 'Anna und Max', 'ANNA UND MAX', 'Anna Und Max', 'Anna ET Max']) expect(commsFullName(contact), contact).toBeNull();
     expect(names(
       item({ contact: 'Jean-Pierre', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Jean-Pierre', ...chat('491700000002@s.whatsapp.net') }),
     )).toHaveLength(2);
@@ -289,6 +289,9 @@ describe('a person', () => {
       messages: [said('Dana Reyes', 'Kommt das Logo?')], linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: '', answer: { text: 'Ja, morgen.', at: at(4) } } });
     expect(next(answered)).toEqual([['them', at(4)]]);
     expect(groupCommsPeople([answered])[0].lastLine).toEqual({ fromYou: true, text: 'Ja, morgen.', sender: null, unsent: false });
+    // Of a Slack channel only mentions are read. Nobody can say that no one answered there.
+    expect(next({ ...answered, conversationKey: 'C1', subject: '#launch' })).toEqual([['none', null]]);
+    expect(next(item({ contact: '#launch', channel: 'Slack', ...draft, state: 'approved' }))).toEqual([['none', null]]);
     // An old answer of ours on one channel says nothing once the talk went on and closed on another.
     expect(next(
       item({ contact: 'Dana Reyes', ...mail('dana@northwind.example'), direction: 'waiting_external', waitReason: 'operator_replied', lastActivityAt: at(1) }),

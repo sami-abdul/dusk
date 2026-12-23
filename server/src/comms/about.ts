@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import { clipLine, commsDisplayName, isRelayAddress } from '@dusk/shared/comms-people';
 import {
-  askingParts, openQuestions, sharesTopicWithAsk, teamOrMachine, withoutSmallTalk,
+  askingParts, openQuestions, sharesTopicWithAsk, teamBesides, teamOrMachine, withoutSmallTalk,
 } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type { CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, RuntimeConfig } from '../types.js';
@@ -94,6 +94,7 @@ function statusOf(
 /** Why nobody has the next move. */
 function restingLine(item: CommsItem | undefined): string {
   if (!item) return 'Nobody waits for an answer.';
+  if (item.linkedReply?.answer) return `You answered. ${BRAND.name} sees only messages here that mention you.`;
   if (item.state === 'archived') return 'This is closed. Nobody waits for an answer.';
   switch (item.waitReason) {
     case 'acknowledged': return 'Their last message needs no answer.';
@@ -126,8 +127,9 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
   const found = people.detailsOf(id);
   if (!found) return null;
   const { person, own } = found;
-  const team = people.teamOf(person.workspace);
   const isGroup = person.kind === 'group';
+  // Whoever is not the other side: in a group nobody, else the team, unless the person is one of them.
+  const team = isGroup ? [] : teamBesides(people.teamOf(person.workspace), own.map(({ row }) => row.name));
 
   const chats = person.conversations.filter(({ kind }) => kind === 'chat');
   const drafts = person.conversations.filter(({ kind }) => kind === 'draft');
@@ -156,7 +158,7 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
   const wroteSince = onYou.length === 1 && Boolean(items.get(onYou[0].itemId)?.messages?.some((message) =>
     message.isOperator && message.external !== false && ms(message.sentAt) > ms(onYou[0].at)));
 
-  const names = linkedWork.namesOf(own, found.fullNames);
+  const names = linkedWork.namesOf(isGroup ? [] : own, found.fullNames);
   // Filed under their name, or with a title that names them.
   const calls = [...own.filter(({ row }) => row.kind === 'call'), ...found.calls.filter(({ row }) => linkedWork.isNamedIn(row.name, names))];
   const shown = ({ sender, ...point }: Point): CommsOpenPoint => ({ ...point, text: sender ? `${sender}: ${point.text}` : point.text });
@@ -201,12 +203,14 @@ function askedOfThem(
   const all = [...threads.values()];
   for (const { messages } of all) messages.sort((a, b) => ms(a.sentAt) - ms(b.sentAt));
 
+  const isAnsweredIn = (theirs: CommsMessage[], ask: string, at: string | null) =>
+    theirs.some((later) => ms(later.sentAt) > ms(at) && sharesTopicWithAsk(ask, later.text));
   const points = all.filter(({ open }) => open).flatMap((thread) => {
     const asked = openQuestions({ conversationKey: thread.key, messages: thread.messages }, names, team)
       .flatMap(({ message, asks }) => toPoints((message as Placed).itemId, [{ message, asks }], () => null));
     // An answer on another channel closes the question too, when it is about the same thing.
     const elsewhere = asked.length === 0 ? [] : all.filter((other) => other !== thread).flatMap(({ messages }) => messages).filter(isTheirs);
-    return asked.filter((point) => !elsewhere.some((later) => ms(later.sentAt) > ms(point.at) && sharesTopicWithAsk(point.text, later.text)));
+    return asked.filter((point) => !isAnsweredIn(elsewhere, point.text, point.at));
   });
 
   // A draft confirmed as sent is a message too, until the channel is read again and shows it.
@@ -214,9 +218,10 @@ function askedOfThem(
     const item = kind === 'draft' && next === 'them' ? items.get(itemId) : undefined;
     if (!item || own.some(({ row, theirsAt }) => row.channelGroup === channelGroup && ms(theirsAt) > ms(item.createdAt))) continue;
     const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: item.fullText };
-    const said = all.flatMap(({ messages }) => messages).filter(({ isOperator }) => isOperator).map(({ text }) => clipLine(text, Infinity));
+    const said = all.flatMap(({ messages }) => messages);
+    const yours = said.filter(({ isOperator }) => isOperator).map(({ text }) => clipLine(text, Infinity));
     for (const { asks } of openQuestions({ messages: [message] }, names, team)) {
-      const news = asks.filter((ask) => !said.some((text) => text.includes(clipLine(ask, Infinity))));
+      const news = asks.filter((ask) => !yours.some((text) => text.includes(clipLine(ask, Infinity))) && !isAnsweredIn(said.filter(isTheirs), ask, item.updatedAt));
       if (news.length > 0) points.push(...toPoints(itemId, [{ message, asks: news }], () => null));
     }
   }

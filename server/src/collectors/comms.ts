@@ -158,6 +158,10 @@ export function isAutomatedSender(sender: string): boolean {
   return AUTOMATED_DISPLAY_NAME_RE.test(display) || NOTIFICATION_SERVICE_RE.test(display);
 }
 
+/** The team without the teammate that a conversation is with: there, they are the other side. */
+export const teamBesides = (team: string[], contacts: string[]): string[] =>
+  team.filter((member) => !contacts.some((contact) => isOperatorSender(contact, [member])));
+
 /**
  * Tells a teammate or a machine from the person a conversation is with. It keeps its answers, because a
  * conversation asks the same about every message.
@@ -405,14 +409,24 @@ const ACK_FILLERS = new Set([
   'yaar',
 ]);
 
+/** Closing words that say nothing about a question before them. The others can be a yes. */
+const THANKS_OR_GOODBYE = new Set([
+  ...THANKS_HEADS, 'much appreciated', 'appreciate it', 'appreciated', 'tysm', 'tyvm', 'talk soon', 'speak soon', 'take care', 'bye',
+  'good night', 'goodnight', 'have a good one', 'have a good day', 'have a great day', 'have a nice day', 'have a good weekend',
+  'have a great weekend', 'you too', 'likewise', 'welcome', 'youre welcome', 'you are welcome', 'my pleasure', 'shukriya', 'shukria',
+  'jazakallah', 'jazakallah khair', 'jazak allah',
+]);
+const YES_EMOJI_RE = /[👍👌✅✔☑🤝💯🫡]/u;
+const YES_WORDS = new Set(['yes', 'yeah', 'yep', 'yup', 'ya', 'ji', 'jee']);
+
 /** Thanks, wishes and goodbyes in other languages, spelled as the text is compared: without apostrophes. */
 const CLOSERS_ELSEWHERE = new Set(`danke|danke schön|dankeschön|vielen dank|besten dank|herzlichen dank|lieben dank|gern geschehen
-  |bis dann|bis morgen|bis bald|schönen tag noch|schönen abend noch|schönes wochenende
-  |gracias|muchas gracias|mil gracias|muchísimas gracias|de nada|hasta luego|hasta mañana|hasta pronto|buen fin de semana
-  |merci|merci beaucoup|merci bien|un grand merci|de rien|à bientôt|à demain|bonne journée|bonne soirée|bon week end|bon weekend
-  |grazie|grazie mille|molte grazie|a presto|a domani|buona giornata|buona serata
-  |obrigado|obrigada|muito obrigado|muito obrigada|valeu|até logo|até amanhã|bom fim de semana
-  |dank je|dankjewel|dank je wel|dank u|dank u wel|bedankt|hartelijk dank|graag gedaan|tot morgen|fijne dag|fijn weekend
+  |bis dann|bis bald|schönen tag noch|schönen abend noch|schönes wochenende
+  |gracias|muchas gracias|mil gracias|muchísimas gracias|de nada|hasta luego|hasta pronto|buen fin de semana
+  |merci|merci beaucoup|merci bien|un grand merci|de rien|à bientôt|bonne journée|bonne soirée|bon week end|bon weekend
+  |grazie|grazie mille|molte grazie|a presto|buona giornata|buona serata
+  |obrigado|obrigada|muito obrigado|muito obrigada|valeu|até logo|bom fim de semana
+  |dank je|dankjewel|dank je wel|dank u|dank u wel|bedankt|hartelijk dank|graag gedaan|fijne dag|fijn weekend
   |teşekkürler|teşekkür ederim|çok teşekkürler|sağ ol|sağol|rica ederim|iyi günler|iyi akşamlar
   |dzięki|dziękuję|dziękuję bardzo|wielkie dzięki|miłego dnia|спасибо|большое спасибо|спасибо большое|до свидания|дякую
   |شكرا|شكرا لك|شكرا جزيلا|مع السلامة|धन्यवाद|शुक्रिया|ありがとう|ありがとうございます|ありがとうございました
@@ -422,8 +436,11 @@ const CLOSERS_ELSEWHERE = new Set(`danke|danke schön|dankeschön|vielen dank|be
  * What stands beside such thanks. "Perfecto" and "alles klar" close nothing alone: they can be the
  * answer to a question.
  */
-const FILLERS_ELSEWHERE = new Set((`und sehr dir ihnen euch dann alles klar perfekt super prima passt y muy vale perfecto genial ` +
-  `et très super parfait daccord e molto va bene perfetto ottimo muito perfeito en heel çok tamam bardzo i и очень جدا बहुत`).split(' '));
+const YES_ELSEWHERE = new Set(`klar perfekt super prima passt vale perfecto genial parfait daccord bene perfetto ottimo perfeito tamam`.split(' '));
+const FILLERS_ELSEWHERE = new Set([...YES_ELSEWHERE,
+  ...`und sehr dir ihnen euch dann alles y muy et très e molto va muito en heel çok bardzo i и очень جدا बहुत`.split(' ')]);
+/** "See you tomorrow" or "by tomorrow". Only after thanks is it surely a goodbye. */
+const TOMORROW_ELSEWHERE = new Set(['bis morgen', 'hasta mañana', 'à demain', 'a domani', 'até amanhã', 'tot morgen']);
 
 const ACK_MAX_RAW_CHARS = 80;
 const ACK_MAX_WORD_CHARS = 60;
@@ -434,30 +451,36 @@ const ACK_MAX_WORD_CHARS = 60;
  * `extraFillers` are names that may trail the acknowledgment ("Thanks, <name>"). `inAnyLanguage`
  * is for what the other side wrote. The operator's own "Vale, gracias" can be the answer they gave.
  */
-export function isClosingAcknowledgment(text: string, extraFillers: string[] = [], inAnyLanguage = false): boolean {
-  const raw = text.trim();
-  if (!raw || raw.length > ACK_MAX_RAW_CHARS) return false;
-  if (/[?？؟]/.test(raw)) return false;
+export const isClosingAcknowledgment = (text: string, extraFillers: string[] = [], inAnyLanguage = false): boolean =>
+  closingOf(text, extraFillers, inAnyLanguage) !== null;
 
+/** What such a message says: only thanks or goodbye, or a yes to what came before. Null for any other message. */
+function closingOf(text: string, extraFillers: string[], inAnyLanguage: boolean): 'thanks' | 'yes' | null {
+  const raw = text.trim();
+  if (!raw || raw.length > ACK_MAX_RAW_CHARS) return null;
+  if (/[?？؟]/.test(raw)) return null;
+
+  let saysYes = YES_EMOJI_RE.test(raw);
   let hadAckEmoji = false;
   const withoutAckEmoji = raw.replace(EMOJI_JOINERS_RE, '').replace(ACK_EMOJI_RE, () => {
     hadAckEmoji = true;
     return ' ';
   });
   // Any other pictograph (a frown, a question face) is a signal, not an acknowledgment.
-  if (/\p{Extended_Pictographic}/u.test(withoutAckEmoji)) return false;
+  if (/\p{Extended_Pictographic}/u.test(withoutAckEmoji)) return null;
 
   const normalized = withoutAckEmoji
     .normalize('NFC')
     .toLowerCase()
-    .replace(/['’]/g, '')
-    // Arabic is often written without its vowel signs. In Hindi they are part of the word.
-    .replace(/[\u064b-\u0652]/g, '')
+    // The dot that lower case leaves behind of the Turkish "İ", and the vowel signs that Arabic is often
+    // written without. In Hindi such signs are part of the word.
+    .replace(/['’\u0307\u064b-\u0652]/g, '')
     .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!normalized) return hadAckEmoji;
-  if (normalized.length > ACK_MAX_WORD_CHARS) return false;
+  const result = () => (saysYes ? 'yes' : 'thanks');
+  if (!normalized) return hadAckEmoji ? result() : null;
+  if (normalized.length > ACK_MAX_WORD_CHARS) return null;
 
   const fillers = new Set(
     extraFillers
@@ -471,9 +494,12 @@ export function isClosingAcknowledgment(text: string, extraFillers: string[] = [
     let advanced = false;
     for (let len = Math.min(5, words.length - i); len >= 1; len--) {
       const phrase = words.slice(i, i + len).join(' ');
-      if (!ACK_PHRASES.has(phrase) && !(inAnyLanguage && CLOSERS_ELSEWHERE.has(phrase))) continue;
+      const closes = ACK_PHRASES.has(phrase) ||
+        (inAnyLanguage && (CLOSERS_ELSEWHERE.has(phrase) || (matchedAck && TOMORROW_ELSEWHERE.has(phrase))));
+      if (!closes) continue;
       i += len;
       matchedAck = true;
+      saysYes ||= ACK_PHRASES.has(phrase) && !THANKS_OR_GOODBYE.has(phrase);
       advanced = true;
       if (THANKS_HEADS.has(phrase)) {
         const tail = words.slice(i).join(' ').match(THANKS_TAIL_RE);
@@ -483,12 +509,13 @@ export function isClosingAcknowledgment(text: string, extraFillers: string[] = [
     }
     if (advanced) continue;
     if (ACK_FILLERS.has(words[i]) || fillers.has(words[i]) || (inAnyLanguage && FILLERS_ELSEWHERE.has(words[i]))) {
+      saysYes ||= YES_WORDS.has(words[i]) || (inAnyLanguage && YES_ELSEWHERE.has(words[i]));
       i++;
       continue;
     }
-    return false;
+    return null;
   }
-  return matchedAck;
+  return matchedAck ? result() : null;
 }
 
 /** Drops an email sign-off ("Best,", a name line, "Sent from my phone") so only the message is judged. */
@@ -1072,8 +1099,9 @@ function matchedAskSenders(replyText: string, candidates: readonly PendingAsk[])
 
 /** Resolve each named answer against its own pending ask.
  * A client can withdraw only their own ask. Plain thanks changes neither side.
+ * `turned` says that the sides are swapped, to find what the operator asked.
  */
-function conversationReplies(messages: CommsMessage[], team: string[], operatorNames: string[]) {
+function conversationReplies(messages: CommsMessage[], team: string[], operatorNames: string[], turned = false) {
   const participants = new Set<string>();
   let pending: PendingAsk[] = [];
   let lastExternal: CommsMessage | undefined;
@@ -1117,7 +1145,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     const scope = meetingAck ? 'one' : !externalSender && answerablePending.length ? affirmativeScope(answerText) : null;
     const withdrawal = !isOperator && !scope ? withdrawalScope(text) : null;
     const owned = withdrawal ? pending.filter((ask) => senderIdentity(ask.sender) === senderIdentity(sender)) : [];
-    if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames, !isOperator)) {
+    if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames, turned || !isOperator)) {
       if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
     }
     // A teammate follow-up statement after the conversation is already resolved (with no new ask
@@ -2407,21 +2435,26 @@ const SMALL_TALK_RE = new RegExp(`(?<!\\p{L})(?:how (?:are|have) (?:you|things)(
   `what['’]?s up|wie geht(?:['’]?s| es)(?: dir| euch| ihnen)?|alles (?:gut|klar)(?: bei (?:dir|euch|ihnen))?|qu[eé] tal(?: todo| est[aá]s)?|` +
   `c[oó]mo (?:est[aá][sn]?|vas?|andas|te va|vai)|(?:comment )?[çc]a va(?: bien)?|comment (?:vas|allez)[- ](?:tu|vous)|(?:tu vas|vous allez) bien|` +
   `come (?:stai|sta|va)|tutto bene|tudo (?:bem|bom)|hoe gaat het(?: met (?:je|jou|u))?|alles goed|nas[ıi]ls[ıi]n(?:[ıi]z)?|как дела)` +
-  `(?:\\s+\\p{L}+)?\\s*(?:[?？؟!.,]|$)|كيف حالك|कैसे (?:हो|हैं)|お元気|你好吗|잘 지내|` +
-  // An offer, or a way to say that a file is attached.
-  `let me know if (?:you (?:have|need|want)|there|anything|(?:i|we) can)|(?:if|do) you (?:have|need) any|feel free|hesitate|please (?:find|see|note)\\b`, 'iu');
+  `(?:\\s+\\p{L}+)?\\s*(?:[?？؟!.,]|$)|كيف حالك|कैसे (?:हो|हैं)|お元気|你好吗|잘 지내`, 'iu');
+// "Let me know if you have any questions", and a way to say that a file is attached. "Do you have any feedback?" asks.
+const OFFER_RE = new RegExp(`\\bif (?:you (?:have|need)|there(?: is| are|['’]s)) (?:(?:any|some|more|further|other|additional) )*` +
+  `(?:questions?|queries|concerns?|doubts?|issues?|problems?|trouble|help|anything|something)\\b|\\blet me know if anything\\b|` +
+  `\\bif (?:i|we) can (?:help|assist|support|do)\\b|\\bdo you (?:have (?:any )?(?:(?:more|further|other) )?(?:questions?|queries)|need (?:any (?:more |further )?help|anything))\\b|` +
+  `\\bfeel free\\b|\\b(?:do not|don['’]?t) hesitate\\b|\\bplease (?:find|see)\\b[^?]*\\b(?:attached|attachment|enclosed|below|above)\\b|\\bplease note\\b`, 'i');
 
 const GREETING_RE = new RegExp(`^\\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|hallo|moin|servus|guten (?:morgen|tag|abend)|hola|` +
   `buen[oa]s(?: d[ií]as| tardes| noches)?|salut|bonjour|bonsoir|coucou|ciao|buongiorno|buonasera|ol[áa]|oi|bom dia|boa tarde|merhaba|selam|cześć|hej|` +
   `привет|здравствуйте|مرحبا|السلام عليكم|नमस्ते|こんにちは|お疲れ様です|你好|안녕하세요)(?:[\\s,]+\\p{L}+){0,2}[^\\p{L}\\p{N}]*$`, 'iu');
 
+const isSmallTalk = (sentence: string) => SMALL_TALK_RE.test(sentence) || OFFER_RE.test(sentence);
+
 /** A text without greetings, small talk and offers. Empty when it holds nothing else. */
 export const withoutSmallTalk = (text: string): string =>
-  text.split(SENTENCE_BREAK_RE).filter((part) => !GREETING_RE.test(part) && !SMALL_TALK_RE.test(part)).join(' ');
+  text.split(SENTENCE_BREAK_RE).filter((part) => !GREETING_RE.test(part) && !isSmallTalk(part)).join(' ');
 
 /** The sentences of a text that ask for something. */
 export const askingParts = (text: string): string[] =>
-  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(part) && !SMALL_TALK_RE.test(part));
+  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(part) && !isSmallTalk(part));
 
 /**
  * What the operator asked and nobody on the other side answered: the same rules, seen from the other
@@ -2437,10 +2470,27 @@ export function openQuestions(
   if (!said.some((message) => message.isOperator && askingParts(message.text).length > 0)) return [];
   const turned = said.map((message) => ({ ...message, isOperator: !message.isOperator }));
   // One of two questions answered in Spanish, or with a photo, leaves the rules both.
-  const mayBeAnswered = ({ messageIndex, text }: PendingAsk) => turned.slice(messageIndex + 1).some((reply) => reply.isOperator && (
-    isBridgeStubText(reply.text) ? !/sticker/i.test(reply.text) : !isClosingAcknowledgment(reply.text, names) && answersAsk(text, reply.text, 'direct')));
+  const mayBeAnswered = ({ messageIndex, text }: PendingAsk) => {
+    let isNext = true;
+    let theyWrote = false;
+    for (const reply of turned.slice(messageIndex + 1)) {
+      if (!reply.isOperator) {
+        isNext &&= !theyWrote;
+        continue;
+      }
+      theyWrote = true;
+      if (isBridgeStubText(reply.text)) {
+        if (!/sticker/i.test(reply.text)) return true;
+        continue;
+      }
+      // "👍" and "Perfect" say yes to what was asked just before. "Thanks" says nothing about it.
+      const closing = closingOf(reply.text, names, true);
+      if (closing ? closing === 'yes' && isNext : answersAsk(text, reply.text, 'direct')) return true;
+    }
+    return false;
+  };
   const open = new Map<number, string[]>();
-  for (const ask of conversationReplies(turned, [], names).pending) {
+  for (const ask of conversationReplies(turned, [], names, true).pending) {
     const asks = askingParts(ask.text);
     if (asks.length > 0 && !mayBeAnswered(ask)) open.set(ask.messageIndex, [...(open.get(ask.messageIndex) ?? []), ...asks]);
   }
