@@ -103,7 +103,6 @@ import {
   resolveProviderHomePath,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { isValidPushEndpoint } from './services/push.js';
 import { readEnvValue } from './collectors/tracker-credentials.js';
 import {
   applyQuietHours,
@@ -130,6 +129,7 @@ import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
 } from './types.js';
+import { registerAlertRoutes } from './alert-routes.js';
 import { readBuildId } from './build-info.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { registerContextRoutes } from './contexts/routes.js';
@@ -4316,32 +4316,7 @@ export async function createApp(opts?: {
     return { ok: true, snapshot: sync.reapplyRules() };
   });
 
-  // ---- Push Notifications (Tier-1 VAPID) ----
-
-  app.post('/api/push/subscribe', async (req, reply) => {
-    const body = z
-      .object({
-        endpoint: z.string().url(),
-        keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
-      })
-      .parse(req.body);
-    if (!isValidPushEndpoint(body.endpoint)) {
-      return reply
-        .code(400)
-        .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
-    }
-    store.savePushSubscription({
-      endpoint: body.endpoint,
-      p256dh: body.keys.p256dh,
-      auth: body.keys.auth,
-      userAgent: req.headers['user-agent'] ?? null,
-    });
-    return { ok: true, snapshot: sync.emitSnapshot() };
-  });
-
-  app.post('/api/push/test', async () => {
-    return push.sendTest();
-  });
+  registerAlertRoutes(app, { store, config, onboarding, push, announce: () => sync.emitSnapshot() });
 
   // ---- Authenticated Uploads & Safe Local Media / Artifacts ----
 

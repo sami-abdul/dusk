@@ -43,6 +43,35 @@ export interface AlertPreferences {
   routineAgentTurnsMuted: boolean;
 }
 
+/** What may alert the person, and when not. Setup asks for it first and Settings changes it. */
+export interface AlertSettings {
+  quietHours: QuietHoursConfig;
+  alerts: Pick<AlertPreferences, 'humanBlockingAsks' | 'urgentFailures'>;
+}
+
+/** `PATCH /api/alerts`. Only the fields it names change. */
+export interface AlertSettingsPatch {
+  quietHours?: Partial<QuietHoursConfig>;
+  alerts?: Partial<AlertSettings['alerts']>;
+}
+
+/** An alert a browser's push service did not take, such as Apple's or Google's. */
+export interface AlertRefusal {
+  /** Who runs the service, such as `Apple`. */
+  service: string;
+  /** The answer in short, such as `403 BadJwtToken`, or null when the service could not be reached. */
+  answer: string | null;
+  at: string;
+}
+
+/** `POST /api/push/test`. */
+export interface TestAlertResult {
+  sent: number;
+  failed: number;
+  /** Why the last failed one failed. Null when the browser's sign-up was gone or none failed. */
+  refusal: AlertRefusal | null;
+}
+
 /** Rename a detected workspace cluster, merge it into another cluster, or both. */
 export interface WorkspaceClusterOverride {
   clusterId: string;
@@ -265,6 +294,14 @@ export function consentFor(
   plan: MaintenanceModelConfig | null
 ): MaintenanceConsent | null {
   return consent && samePlan(consent.plan, plan) ? consent : null;
+}
+
+/** Applies a change from Settings, field by field. */
+export function mergeAlertSettings(base: AlertSettings, patch: AlertSettingsPatch): AlertSettings {
+  return {
+    quietHours: { ...base.quietHours, ...patch.quietHours },
+    alerts: { ...base.alerts, ...patch.alerts },
+  };
 }
 
 /** Applies a partial edit. Lists and the maintenance model are replaced whole. */

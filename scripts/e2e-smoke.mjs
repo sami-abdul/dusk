@@ -784,12 +784,12 @@ async function main() {
       await goTo('health');
       await waitText('All connectors healthy', 'health');
       check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
-      check(!(await bodyHas('Push & Local Voice')), 'Health no longer renders Push & Local Voice');
+      check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
       check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
       await goTo('settings');
-      await waitText('Push & Local Voice', 'settings push & local voice');
+      await waitText('Quiet hours', 'alerts in Settings');
       check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
     });
 

@@ -2,9 +2,9 @@ import type { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { PushService } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import type { MaintenanceModelConfig, OnboardingPreferences } from './types.js';
+import { defaultOnboardingPreferences, type AlertSettings, type MaintenanceModelConfig, type OnboardingPreferences } from './types.js';
 import { alertAllows, type OnboardingStore } from './store.js';
-import { quietHoursToPkt } from './quiet-hours.js';
+import { quietHoursFromPkt, quietHoursToPkt, serverTimeZone } from './quiet-hours.js';
 
 export { quietHoursToPkt, serverTimeZone, timeZoneOffsetMinutes } from './quiet-hours.js';
 
@@ -31,6 +31,22 @@ export function applyQuietHours(config: RuntimeConfig, preferences: OnboardingPr
 }
 
 /**
+ * What may alert the person now, and when not: their saved choices, else setup's defaults with the
+ * quiet hours the gate reads. The zone is always named, so Settings can say whose clock it shows.
+ */
+export function alertSettingsInForce(
+  config: Pick<RuntimeConfig, 'quietHoursPkt'>,
+  preferences: OnboardingPreferences | null
+): AlertSettings {
+  const quietHours = preferences?.quietHours ?? quietHoursFromPkt(config.quietHoursPkt);
+  const { humanBlockingAsks, urgentFailures } = (preferences ?? defaultOnboardingPreferences()).alerts;
+  return {
+    quietHours: { ...quietHours, timezone: quietHours.timezone ?? serverTimeZone() },
+    alerts: { humanBlockingAsks, urgentFailures },
+  };
+}
+
+/**
  * Push delivery that honours what the operator committed in onboarding: the Tier-1 alert toggles,
  * and quiet hours recomputed for each alert so a daylight-saving change needs no restart.
  */
@@ -42,6 +58,10 @@ export class OnboardingAwarePushService extends PushService {
     private readonly onboarding: Pick<OnboardingStore, 'committedPreferences'>
   ) {
     super(store, runtimeConfig, dataDir);
+  }
+
+  override alertSettings(): AlertSettings {
+    return alertSettingsInForce(this.runtimeConfig, this.onboarding.committedPreferences());
   }
 
   override wouldNotify(card: InboxCard, nowDate = new Date()): boolean {

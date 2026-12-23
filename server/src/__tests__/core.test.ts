@@ -425,11 +425,15 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
 
     const night = new Date('2026-12-17T19:00:00Z');
     expect(isTier1PushWorthy(card, night, { start: 22, end: 7 }).shouldSend).toBe(false);
-    // A whole-day window from rounding keeps every hour quiet, and equal hours keep none.
+    // A whole day keeps every hour quiet, and equal hours keep none.
     for (const at of [daytime, night]) {
       expect(isTier1PushWorthy(card, at, { start: 0, end: 24 }).reason).toBe('quiet_hours');
       expect(isTier1PushWorthy(card, at, { start: 0, end: 0 }).shouldSend).toBe(true);
     }
+    // Quiet from 22:30 to 07:15 in Pakistan, which is five hours ahead of UTC.
+    const halfPast = { start: 22.5, end: 7.25 };
+    const sendsAt = (time: string) => isTier1PushWorthy(card, new Date(`2026-12-17T${time}Z`), halfPast).shouldSend;
+    expect([sendsAt('17:29:59'), sendsAt('17:30:00'), sendsAt('02:14:59'), sendsAt('02:15:00')]).toEqual([true, false, false, true]);
     expect(
       isTier1PushWorthy({ ...card, priority: 'urgent' }, night, { start: 22, end: 7 }).shouldSend
     ).toBe(true);

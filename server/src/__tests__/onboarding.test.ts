@@ -421,7 +421,7 @@ describe('onboarding store: mobile pairing codes', () => {
 });
 
 describe('committed preferences in the running inbox', () => {
-  it('maps quiet hours in the operator zone to whole PKT hours, growing the window when rounding', () => {
+  it('maps quiet hours in the person\'s zone to Pakistan time, to the minute', () => {
     const at = new Date('2026-01-15T12:00:00.000Z');
     expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22, end: 8 });
     // On a server kept in UTC, the same hours without a zone are five hours later in PKT.
@@ -436,19 +436,17 @@ describe('committed preferences in the running inbox', () => {
       start: 8,
       end: 18,
     });
-    // India is PKT+0:30: 22:00 IST is 21:30 PKT, rounded down; 08:00 IST is 07:30 PKT, rounded up.
+    // India is PKT+0:30: 22:00 there is 21:30 PKT, and 08:00 is 07:30 PKT.
     expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Kolkata' }, at)).toEqual({
-      start: 21,
-      end: 8,
+      start: 21.5,
+      end: 7.5,
     });
     expect(quietHoursToPkt({ enabled: false, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
     expect(quietHoursToPkt({ enabled: true, start: '09:00', end: '09:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 0, end: 0 });
-    // A window just short of a day rounds to the whole day, never to equal hours the gate reads as never quiet.
-    const always = { start: 0, end: 24 };
-    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at, 'Asia/Karachi')).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '00:00', end: '23:30', timezone: null }, at, 'Asia/Karachi')).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '21:30', timezone: 'Asia/Kolkata' }, at)).toEqual(always);
-    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 23, end: 0 });
+    // Half past stays half past, also for a window just short of a day.
+    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '07:15', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22.5, end: 7.25 });
+    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22.5, end: 22 });
+    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 23.5, end: 0 });
     expect(timeZoneOffsetMinutes('America/New_York', new Date('2026-07-01T12:00:00.123Z'))).toBe(-240);
   });
 
@@ -477,11 +475,10 @@ describe('committed preferences in the running inbox', () => {
     // With no zone anywhere, the process clock's own offset applies.
     const local = -at.getTimezoneOffset();
     const inPkt = (minutes: number) => (((minutes - local + 300) % 1440) + 1440) % 1440;
-    const start = Math.floor(inPkt(22 * 60) / 60);
-    const end = Math.ceil(inPkt(8 * 60) / 60) % 24;
-    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, null)).toEqual(
-      start === end ? { start: 0, end: 24 } : { start, end }
-    );
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, null)).toEqual({
+      start: inPkt(22 * 60) / 60,
+      end: inPkt(8 * 60) / 60,
+    });
   });
 
   it('maps the maintenance choice to automation settings, and no choice leaves them alone', () => {

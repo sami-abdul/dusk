@@ -50,12 +50,10 @@ function firstZoneOffsetMinutes(zones: Array<string | null>, at: Date): number {
 }
 
 /**
- * Converts quiet hours in the operator's zone to the whole PKT hours the push gate reads. Quiet
- * hours saved without a zone read in `fallbackZone`, the server's own zone unless a caller names
- * one. The window only grows when rounding: the start rounds down and the end rounds up. Disabled
- * quiet hours, or a start equal to the end, map to `{0, 0}`, which the gate reads as never quiet.
- * A window that rounding grows to the whole day maps to `{0, 24}`, which the gate reads as always
- * quiet, since equal hours would read as never quiet.
+ * Converts quiet hours in the person's zone to the hours of Pakistan time the alert gate reads, with
+ * the minutes as a fraction, so 22:30 there is 22.5. Quiet hours saved without a zone read in
+ * `fallbackZone`, the server's own zone unless a caller names one. Disabled quiet hours, or a start
+ * equal to the end, map to `{0, 0}`, which the gate reads as never quiet.
  */
 export function quietHoursToPkt(
   quiet: QuietHoursConfig,
@@ -64,14 +62,31 @@ export function quietHoursToPkt(
 ): { start: number; end: number } {
   if (!quiet.enabled || quiet.start === quiet.end) return { start: 0, end: 0 };
   const offset = firstZoneOffsetMinutes([quiet.timezone, fallbackZone], at);
-  const toPktMinutes = (clock: string) => {
+  const toPktHour = (clock: string) => {
     const [hours, minutes] = clock.split(':').map(Number);
-    return mod(hours * 60 + minutes - offset + PKT_OFFSET_MINUTES, DAY_MINUTES);
+    return mod(hours * 60 + minutes - offset + PKT_OFFSET_MINUTES, DAY_MINUTES) / 60;
   };
-  const start = Math.floor(toPktMinutes(quiet.start) / 60);
-  const end = Math.ceil(toPktMinutes(quiet.end) / 60) % 24;
-  if (start === end) return { start: 0, end: 24 };
-  return { start, end };
+  return { start: toPktHour(quiet.start), end: toPktHour(quiet.end) };
+}
+
+/**
+ * The window the alert gate reads, on the server's own clock: what Settings shows while the person
+ * has saved no quiet hours, from setup's default or a settings file.
+ */
+export function quietHoursFromPkt(
+  { start, end }: { start: number; end: number },
+  at = new Date(),
+  zone: string | null = serverTimeZone()
+): QuietHoursConfig {
+  if (start === end) return { ...defaultOnboardingPreferences().quietHours, enabled: false, timezone: zone };
+  const offset = firstZoneOffsetMinutes([zone], at);
+  const clock = (hour: number) => {
+    const minutes = mod(Math.round(hour * 60) - PKT_OFFSET_MINUTES + offset, DAY_MINUTES);
+    return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  };
+  // Only a settings file can name the whole day. It has no two times that say so.
+  const until = end - start === 24 ? end - 1 / 60 : end;
+  return { enabled: true, start: clock(start), end: clock(until), timezone: zone };
 }
 
 /**

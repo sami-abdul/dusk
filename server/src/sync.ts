@@ -2663,6 +2663,8 @@ export class SyncEngine {
         subscriptionCount: this.store.listPushSubscriptions().length,
         vapidPublicKey: this.push.getPublicKey(),
         quietHoursPkt: this.config.quietHoursPkt,
+        settings: this.push.alertSettings?.() ?? undefined,
+        refusal: this.push.lastRefusal?.() ?? null,
       },
       voiceStatus: this.adapters.voice.getStatus(),
     };

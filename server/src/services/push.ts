@@ -1,9 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
-import { BRAND } from '@dusk/shared/brand';
+import { BRAND, brandLink } from '@dusk/shared/brand';
+import type { AlertRefusal, AlertSettings, TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
+
+/**
+ * Who a push service can write to about these alerts, as its standard asks. Apple refuses every alert
+ * whose contact is not on a real domain, such as `operator@localhost`, so an iPhone never got one.
+ */
+export const ALERT_CONTACT = brandLink('source') ?? brandLink('website') ?? 'mailto:alerts@example.com';
+/** How long a push service may take over one alert. */
+const SEND_TIMEOUT_MS = 10_000;
 
 interface VapidKeys {
   publicKey: string;
@@ -34,6 +43,36 @@ export function isValidPushEndpoint(endpoint: string): boolean {
   } catch {
     return false;
   }
+}
+
+const PUSH_SERVICES: readonly (readonly [string, string])[] = [
+  ['push.apple.com', 'Apple'],
+  ['googleapis.com', 'Google'],
+  ['mozilla.com', 'Mozilla'],
+  ['windows.com', 'Microsoft'],
+  ['samsungosp.com', 'Samsung'],
+];
+
+/** The reason in a push service's answer, or nothing when it is a page or too long to show. */
+function answerReason(body: unknown): string {
+  let reason: unknown = body;
+  try {
+    const parsed = JSON.parse(String(body)) as Record<string, unknown> | null;
+    reason = parsed?.reason ?? parsed?.message ?? parsed?.error;
+  } catch {
+    // Not JSON: Google answers in plain words.
+  }
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  return /^[\w .,:'()-]{1,120}$/.test(text) ? text : '';
+}
+
+/** What a push service said when it did not take an alert, without the browser's own address. */
+export function alertRefusal(endpoint: string, err: unknown, at = new Date()): AlertRefusal {
+  const host = new URL(endpoint).hostname.toLowerCase();
+  const service = PUSH_SERVICES.find(([suffix]) => host === suffix || host.endsWith(`.${suffix}`))?.[1] ?? host;
+  const { statusCode, body } = (err ?? {}) as { statusCode?: unknown; body?: unknown };
+  const answer = typeof statusCode === 'number' ? `${statusCode} ${answerReason(body)}`.trim() : null;
+  return { service, answer, at: at.toISOString() };
 }
 
 export function isTier1PushWorthy(
@@ -72,8 +111,8 @@ export function isTier1PushWorthy(
     }
   }
 
-  // Quiet hours in Asia/Karachi (UTC+5), where Urgent overrides quiet hours
-  const pktHour = (nowDate.getUTCHours() + 5) % 24;
+  // Quiet hours in Asia/Karachi (UTC+5), to the minute, where Urgent overrides quiet hours
+  const pktHour = (((nowDate.getUTCHours() + 5) % 24) * 60 + nowDate.getUTCMinutes()) / 60;
   const inQuiet =
     quietHoursPkt.start > quietHoursPkt.end
       ? pktHour >= quietHoursPkt.start || pktHour < quietHoursPkt.end
@@ -102,6 +141,8 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
 
 export class PushService {
   private keys: VapidKeys | null = null;
+  /** The last alert each browser's push service refused, until one gets through. */
+  private readonly refusals = new Map<string, AlertRefusal>();
 
   constructor(
     private readonly store: Store,
@@ -123,11 +164,7 @@ export class PushService {
         this.keys = { publicKey: generated.publicKey, privateKey: generated.privateKey };
         if (keyFile) fs.writeFileSync(keyFile, JSON.stringify(this.keys, null, 2), { mode: 0o600 });
       }
-      webpush.setVapidDetails(
-        'mailto:operator@localhost',
-        this.keys.publicKey,
-        this.keys.privateKey
-      );
+      webpush.setVapidDetails(ALERT_CONTACT, this.keys.publicKey, this.keys.privateKey);
     } catch (err) {
       console.warn('[push] VAPID init failed:', err);
       this.keys = null;
@@ -136,6 +173,57 @@ export class PushService {
 
   getPublicKey(): string | null {
     return this.keys?.publicKey ?? null;
+  }
+
+  /** What may alert the person now, and when not. Null where nobody can change it. */
+  alertSettings(): AlertSettings | null {
+    return null;
+  }
+
+  /** The newest refusal of any browser's push service, or null while every alert gets through. */
+  lastRefusal(): AlertRefusal | null {
+    return [...this.refusals.values()].sort((a, b) => b.at.localeCompare(a.at))[0] ?? null;
+  }
+
+  /** Whether this browser gets alerts, and why the last one did not reach it. */
+  browserStatus(endpoint: string): { known: boolean; refusal: AlertRefusal | null } {
+    const known = this.store.listPushSubscriptions().some((sub) => sub.endpoint === endpoint);
+    return { known, refusal: known ? this.refusals.get(endpoint) ?? null : null };
+  }
+
+  /** Sends no more alerts to this browser. */
+  forget(endpoint: string): void {
+    this.store.deletePushSubscription(endpoint);
+    this.refusals.delete(endpoint);
+  }
+
+  /** Sends one alert to one browser. A browser whose sign-up is gone is forgotten. */
+  private async deliver(
+    sub: { endpoint: string; keys: { p256dh: string; auth: string } },
+    payload: string
+  ): Promise<'sent' | 'gone' | AlertRefusal> {
+    if (!isValidPushEndpoint(sub.endpoint)) {
+      this.forget(sub.endpoint);
+      return 'gone';
+    }
+    try {
+      await webpush.sendNotification(sub, payload, { timeout: SEND_TIMEOUT_MS });
+      this.refusals.delete(sub.endpoint);
+      return 'sent';
+    } catch (err: unknown) {
+      const status = (err as { statusCode?: number })?.statusCode;
+      if (status === 404 || status === 410) {
+        this.forget(sub.endpoint);
+        return 'gone';
+      }
+      const refusal = alertRefusal(sub.endpoint, err);
+      const before = this.refusals.get(sub.endpoint);
+      this.refusals.set(sub.endpoint, refusal);
+      if (before?.answer !== refusal.answer) {
+        console.warn(`[push] ${refusal.service} did not take an alert: ${refusal.answer ?? 'no answer'}`);
+      }
+      return refusal;
+    }
   }
 
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
@@ -168,59 +256,31 @@ export class PushService {
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${card.title}`,
       body: card.summary.slice(0, 180),
       cardId: card.id,
-      url: `${this.config.tailscaleUrl}/?card=${encodeURIComponent(card.id)}`,
+      // Relative, so each browser opens the card at the address it uses itself.
+      url: `/?card=${encodeURIComponent(card.id)}`,
       tag: card.fingerprint,
     });
 
-    let delivered = false;
-    for (const sub of subs) {
-      if (!isValidPushEndpoint(sub.endpoint)) {
-        this.store.deletePushSubscription(sub.endpoint);
-        continue;
-      }
-      try {
-        await webpush.sendNotification(sub, payload);
-        delivered = true;
-      } catch (err: unknown) {
-        const status = (err as { statusCode?: number })?.statusCode;
-        if (status === 404 || status === 410) {
-          this.store.deletePushSubscription(sub.endpoint);
-        }
-      }
-    }
+    const delivered = (await Promise.all(subs.map((sub) => this.deliver(sub, payload)))).includes('sent');
     // Nothing reached a device, so the claim is given back for a later pass.
     if (!delivered) this.store.releasePush(keys, card.id);
     return delivered;
   }
 
-  async sendTest(): Promise<{ sent: number; failed: number }> {
-    if (!this.keys) return { sent: 0, failed: 0 };
-    const subs = this.store.listPushSubscriptions();
-    let sent = 0;
-    let failed = 0;
+  /** Sends a test to one browser, or to every browser when none is named. */
+  async sendTest(endpoint?: string): Promise<TestAlertResult> {
+    const subs = this.keys
+      ? this.store.listPushSubscriptions().filter((sub) => endpoint === undefined || sub.endpoint === endpoint)
+      : [];
     const payload = JSON.stringify({
-      title: `${BRAND.name}: Tier-1 Push Ready`,
-      body: 'Only unresolved human blockers and broken connectors will alert here.',
-      url: this.config.tailscaleUrl,
+      title: `Test alert from ${BRAND.name}`,
+      body: 'Alerts work in this browser. A card that needs you looks like this.',
+      url: '/',
       tag: 'command-inbox-test',
     });
-    for (const sub of subs) {
-      if (!isValidPushEndpoint(sub.endpoint)) {
-        this.store.deletePushSubscription(sub.endpoint);
-        failed++;
-        continue;
-      }
-      try {
-        await webpush.sendNotification(sub, payload);
-        sent++;
-      } catch (err: unknown) {
-        failed++;
-        const status = (err as { statusCode?: number })?.statusCode;
-        if (status === 404 || status === 410) {
-          this.store.deletePushSubscription(sub.endpoint);
-        }
-      }
-    }
-    return { sent, failed };
+    const outcomes = await Promise.all(subs.map((sub) => this.deliver(sub, payload)));
+    const sent = outcomes.filter((outcome) => outcome === 'sent').length;
+    const refusal = outcomes.find((outcome): outcome is AlertRefusal => typeof outcome === 'object') ?? null;
+    return { sent, failed: outcomes.length - sent, refusal };
   }
 }

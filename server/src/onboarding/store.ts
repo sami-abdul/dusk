@@ -16,6 +16,8 @@ import {
   quietHoursConfigSchema,
   workspaceOverridesSchema,
   type AlertPreferences,
+  type AlertSettings,
+  type AlertSettingsPatch,
   type InstallKind,
   type OnboardingCompleteInput,
   type OnboardingPreferences,
@@ -434,6 +436,27 @@ export class OnboardingStore {
         completedAt: null,
       });
       return this.read();
+    });
+  }
+
+  /**
+   * Saves what Settings changed about alerts, which counts at once. The draft takes it too, so setup
+   * opened later shows what is in force. `inForce` is what someone who never finished setup has.
+   */
+  saveAlerts(patch: AlertSettingsPatch, inForce: AlertSettings): OnboardingPreferences {
+    return this.store.transaction(() => {
+      const current = this.read();
+      const committed = mergePreferences(
+        current.committedPreferences ?? mergePreferences(defaultOnboardingPreferences(), inForce),
+        patch
+      );
+      const { quietHours, alerts } = committed;
+      this.write({
+        ...current,
+        preferences: { ...current.preferences, quietHours, alerts },
+        committedPreferences: committed,
+      });
+      return committed;
     });
   }
 
