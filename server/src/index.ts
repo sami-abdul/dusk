@@ -4643,7 +4643,7 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
 
 /** Starts the server with the settings from this machine, as `pnpm start` does. */
 export async function startServer(config: RuntimeConfig = loadConfig()): Promise<void> {
-  const { app } = await createApp({ config });
+  const { app, store } = await createApp({ config });
   // The note goes last. A hook added here would run before the one that closes the inbox.
   installShutdownHandlers({
     close: async () => {
@@ -4657,7 +4657,8 @@ export async function startServer(config: RuntimeConfig = loadConfig()): Promise
   await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
   console.log(`${BRAND.name} is running. Open ${url} in your browser.`);
   const t3 = t3InstallState(config);
-  if (t3 !== 'ready') console.log(t3StartLine(t3));
+  const linked = store.db.prepare("SELECT 1 FROM t3_environments WHERE id <> 'local' LIMIT 1").get();
+  if (t3 !== 'ready' && !linked) console.log(t3StartLine(t3));
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

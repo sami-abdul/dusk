@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { t3StartLine } from '../adapters/t3-install.js';
+import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import {
@@ -91,6 +92,14 @@ describe('what stands in the way of a start', () => {
     expect(await startProblem(at(port), dataDir)).toMatch(/^Another program already uses port /);
   });
 
+  it('does not fall over a note with an address that no browser can open', async () => {
+    fs.mkdirSync(dataDir);
+    await noteRunning(dataDir, { pid: process.ppid, url: localUrl({ host: 'fe80::1%eth0', port: 8480 }), build: null });
+    expect(await startProblem(at(0), dataDir)).toBeNull();
+    const taken = Object.assign(new Error('taken'), { code: 'EADDRINUSE', syscall: 'listen' });
+    expect(await explainStartError(taken, { host: 'fe80::1%eth0', port: 8480 }, dataDir)).toMatch(/^Another program already uses port 8480\. /);
+  });
+
   it('still counts a noted copy that is too busy to answer', async () => {
     const port = await listening(net.createServer());
     fs.mkdirSync(dataDir);
@@ -166,7 +175,13 @@ describe('the note of where the server runs', () => {
   it('names an address a browser on this computer can open', () => {
     expect(localUrl({ host: '0.0.0.0', port: 8480 })).toBe('http://127.0.0.1:8480');
     expect(localUrl({ host: '[::1]', port: 8480 })).toBe('http://[::1]:8480');
-    expect(localUrl({ host: '::', port: 8480 })).toBe('http://[::1]:8480');
+    expect(localUrl({ host: '::', port: 8480 })).toBe('http://127.0.0.1:8480');
+    expect(localUrl({ host: '', port: 8480 })).toBe('http://127.0.0.1:8480');
+  });
+
+  it('takes changes from a page at the address it names when it listens on ::1', () => {
+    const config = loadConfig(dataDir, { COMMAND_INBOX_HOST: '::1', COMMAND_INBOX_PORT: '8480' });
+    expect(new URL(config.tailscaleUrl).origin).toBe(localUrl(config));
   });
 });
 

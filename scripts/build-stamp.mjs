@@ -5,12 +5,12 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { nodeProblem, packagesProblem, ROOT, stop } from './lib/product.mjs';
+import { nodeProblem, packagesProblem, ROOT, stop, systemProblem } from './lib/product.mjs';
 
 const stamp = path.join(ROOT, 'server', 'dist', 'build.json');
 
 if (process.argv[2] === 'begin') {
-  const problem = nodeProblem('pnpm build') ?? packagesProblem();
+  const problem = systemProblem() ?? nodeProblem('pnpm build') ?? packagesProblem();
   if (problem) stop(problem);
   fs.rmSync(stamp, { force: true });
 } else {

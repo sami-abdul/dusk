@@ -5,7 +5,13 @@
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BRAND } from '@dusk/shared/brand';
+
+// Loaded here and not above, so a login service without its packages logs what to do, not a stack
+// trace. The product name is in the part that is missing.
+const { BRAND } = await import('@dusk/shared/brand').catch((err: NodeJS.ErrnoException) => {
+  if (err.code === 'ERR_MODULE_NOT_FOUND') stop('A part of the app is missing. Run pnpm install and pnpm build, then start it again.');
+  throw err;
+});
 
 /** The oldest Node.js major version the server runs on. Keep `engines.node` in package.json in step. */
 export const MIN_NODE_MAJOR = 24;

@@ -19,10 +19,14 @@ export class StartProblem extends Error {}
 
 export type Address = Pick<RuntimeConfig, 'host' | 'port'>;
 
-/** Where a browser on this computer reaches an address the server listens on. */
+/**
+ * Where a browser on this computer reaches an address the server listens on. One that means every
+ * address of this computer becomes 127.0.0.1, because the server takes changes from a page there and
+ * refuses them from `[::1]`.
+ */
 export function localUrl({ host, port }: Address): string {
   const bare = host.trim().replace(/^\[|\]$/g, '');
-  const reachable = bare === '0.0.0.0' ? '127.0.0.1' : bare === '::' ? '::1' : bare;
+  const reachable = ['', '0.0.0.0', '::'].includes(bare) ? '127.0.0.1' : bare;
   return `http://${reachable.includes(':') ? `[${reachable}]` : reachable}:${port}`;
 }
 
@@ -61,7 +65,7 @@ export async function noteRunning(dataDir: string, running: Running): Promise<vo
 export function readRunning(dataDir: string): Running | null {
   try {
     const note = JSON.parse(fs.readFileSync(runningFile(dataDir), 'utf8')) as Running;
-    return Number.isInteger(note.pid) && typeof note.url === 'string' && isAlive(note.pid) ? note : null;
+    return Number.isInteger(note.pid) && URL.canParse(note.url) && isAlive(note.pid) ? note : null;
   } catch {
     return null;
   }
@@ -145,7 +149,7 @@ async function portInUse(config: Address): Promise<string> {
     return `Another copy of ${BRAND.name} already uses port ${config.port}. Open ${localUrl(config)}, or stop that copy first.`;
   }
   // Never one that needs administrator rights, and never one past the last port.
-  const first = config.port < 1023 || config.port > 65_515 ? 8470 : config.port + 1;
+  const first = config.port < 1023 || config.port > 65_515 ? 8480 : config.port + 1;
   let free = first;
   while (free < first + 20 && (await listenError({ ...config, port: free }))) free++;
   return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} pnpm start`;
@@ -166,6 +170,8 @@ function listenError({ host, port }: Address): Promise<NodeJS.ErrnoException | n
  */
 function whoAnswers(url: string): Promise<'self' | 'other' | null> {
   return new Promise((resolve) => {
+    // Such as an address with a network zone, `fe80::1%eth0`, which no URL can hold.
+    if (!URL.canParse(url)) return resolve(null);
     const { host, port } = addressOf(url);
     const request = http.get(
       {
