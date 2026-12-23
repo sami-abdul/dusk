@@ -23,4 +23,4 @@
 ## 5. Checks
 
 - [x] 5.1 Tests that fail without each part
-- [ ] 5.2 On the rig with a real stop and start: 1440x900, 1100x760 and 390x844, light and dark, by keyboard, in setup, in a window and with a slow network
+- [x] 5.2 On the rig with a real stop and start: 1440x900, 1100x760 and 390x844, light and dark, by keyboard, in setup, in a window and with a slow network
