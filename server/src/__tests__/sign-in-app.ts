@@ -16,7 +16,7 @@ import { FakeCompanies, fakeIssue, fakeTodo, fetchWithKeys, pressOnPage } from '
 export const PORT = 8471;
 /** Dusk on the computer it runs on, and from another device. */
 export const HERE = `http://127.0.0.1:${PORT}`;
-export const REMOTE = 'https://studio.tail0000.ts.net';
+export const REMOTE = 'https://studio.example.ts.net';
 
 export interface SignInApp {
   app: Awaited<ReturnType<typeof createApp>>['app'];

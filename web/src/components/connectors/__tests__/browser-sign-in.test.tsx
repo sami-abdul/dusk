@@ -154,8 +154,8 @@ describe('signing in on the computer Dusk runs on', () => {
     await click(byAttr(panel.screen.view(), 'data-onb-no-return'));
     expect(byAttr(panel.screen.view(), 'data-onb-sign-in-address').autoFocus).toBe(true);
     panel.now.status = says('connected', { account: 'Dana Reyes' });
-    await panel.finish('https://studio.tail0000.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
-    expect(panel.api.paste).toHaveBeenCalledWith('linear', 'attempt-1', 'https://studio.tail0000.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
+    await panel.finish('https://studio.example.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
+    expect(panel.api.paste).toHaveBeenCalledWith('linear', 'attempt-1', 'https://studio.example.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
     expect(panel.onSignedIn).toHaveBeenCalledTimes(1);
   });
 });
