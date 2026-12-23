@@ -614,6 +614,14 @@ function holdsWork(state: HydratedModalState): boolean {
   );
 }
 
+/**
+ * The workspace an opening belongs to. A launch that is not settled is shown under every filter, so
+ * its text is filed where it was launched and never over the text kept for the filter in use.
+ */
+function openingScope(workspaceFilter: string): string {
+  return readPendingWorkstreamLaunch()?.payload.workspace ?? workspaceFilter;
+}
+
 function hasTrackedPendingOrInFlightLaunch(): boolean {
   return inFlightLaunchesByRequestId.size > 0 || readPendingWorkstreamLaunch() !== null;
 }
@@ -657,7 +665,7 @@ export function NewWorkstreamModal({
   // Latch the workspace scope when the dialog opens so a background workspace switch
   // (e.g. from clicking a push notification while this dialog is open) never overwrites or
   // clears an unrelated workspace's saved draft.
-  const [draftScope, setDraftScope] = useState(workspaceFilter);
+  const [draftScope, setDraftScope] = useState(() => (open ? openingScope(workspaceFilter) : workspaceFilter));
   const draftScopeRef = useRef(draftScope);
   draftScopeRef.current = draftScope;
   const activeWorkspaceScope = open ? draftScope : workspaceFilter;
@@ -815,6 +823,12 @@ export function NewWorkstreamModal({
     [resolveRestoredProject]
   );
 
+  // The choices in the form now, for an Undo pressed long after its notice was made.
+  const choicesRef = useRef<Omit<PersistedNewWorkstreamDraft, 'title' | 'message' | 'uncertainLaunch'> | null>(null);
+  choicesRef.current = {
+    projectId, selectedSub, model, effort, effortOptionId, useWorktree, worktreeRef, branchName,
+  };
+
   /** Empties the title and the brief. The project, plan and branch stay as chosen. */
   const handleClearText = () => {
     const scope = draftScopeRef.current;
@@ -825,26 +839,46 @@ export function NewWorkstreamModal({
     setMissingSavedProjectId(null);
     promptRef.current?.focus();
     if (!cleared) return;
+    // A brief whose project is gone comes back without one, never with the default filled in since.
+    const projectWasThere = projects.some((p) => p.id === cleared.projectId);
+    const restore = () => {
+      // Text typed since then stays: a title where none comes back, the rest below the brief.
+      // Text already on its way to T3 is not unsent, so it is left out.
+      const launching = readPendingWorkstreamLaunch()?.payload.workspace === scope;
+      const since = launching ? null : readNewWorkstreamDraft(scope);
+      const shown = openRef.current && draftScopeRef.current === scope;
+      const choices = projectWasThere && !launching ? (shown ? choicesRef.current : since) : null;
+      const hadTitle = Boolean(cleared.title.trim());
+      writeNewWorkstreamDraft(
+        {
+          ...cleared,
+          ...choices,
+          uncertainLaunch: null,
+          title: hadTitle ? cleared.title : since?.title ?? '',
+          message: [cleared.message, hadTitle && since?.title.trim(), since?.message.trim()]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+        scope
+      );
+      if (shown) showState(readHydratedModalState(scope));
+    };
     toast.info('Text cleared', {
       action: {
         label: 'Undo',
         onAction: () => {
-          // Text typed since then stays: a title where none comes back, the rest below the brief.
-          // Text already on its way to T3 is not unsent, so it is left out.
-          const launching = readPendingWorkstreamLaunch()?.payload.workspace === scope;
-          const since = launching ? null : readNewWorkstreamDraft(scope);
-          const hadTitle = Boolean(cleared.title.trim());
-          writeNewWorkstreamDraft(
-            {
-              ...cleared,
-              title: hadTitle ? cleared.title : since?.title ?? '',
-              message: [cleared.message, hadTitle && since?.title.trim(), since?.message.trim()]
-                .filter(Boolean)
-                .join('\n\n'),
-            },
-            scope
-          );
-          if (openRef.current && draftScopeRef.current === scope) showState(readHydratedModalState(scope));
+          const pending = readPendingWorkstreamLaunch();
+          if (pending?.payload.workspace !== scope || !isWorkstreamLaunchInFlight(pending.clientRequestId)) {
+            restore();
+            return;
+          }
+          // A launch that fails puts its own text back in this draft, so the restore waits for it.
+          const settled: WorkstreamLaunchSubscriber = (event) => {
+            if (event.clientRequestId !== pending.clientRequestId) return;
+            launchSubscribers.delete(settled);
+            restore();
+          };
+          launchSubscribers.add(settled);
         },
       },
     });
@@ -887,11 +921,12 @@ export function NewWorkstreamModal({
   // person has gone by the time they are transcribed.
   const voiceStartRef = useRef<{ scope: string; session: number } | null>(null);
   const voice = useVoiceRecorder((transcript) => {
-    if (submitting || uncertainLaunch) return;
     const { scope, session } = voiceStartRef.current ?? {
       scope: draftScopeRef.current,
       session: openSessionRef.current,
     };
+    // Only a launch in the same workspace shuts the words out: its text can no longer change.
+    if ((submitting || uncertainLaunch) && openingScope(draftScopeRef.current) === scope) return;
     if (openRef.current && draftScopeRef.current === scope) {
       hasUnsentWorkRef.current = true;
       setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
@@ -984,8 +1019,9 @@ export function NewWorkstreamModal({
       openSessionRef.current += 1;
       hydratedForOpenRef.current = false;
       skipDefaultSyncOnOpenRef.current = true;
-      draftScopeRef.current = workspaceFilter;
-      setDraftScope(workspaceFilter);
+      const scope = openingScope(workspaceFilter);
+      draftScopeRef.current = scope;
+      setDraftScope(scope);
       const hydrated = readHydratedModalState(workspaceFilter);
       if (hydrated.orphanedPendingToPromote) {
         writePendingWorkstreamLaunch(hydrated.orphanedPendingToPromote);

@@ -5,6 +5,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import {
   clearNewWorkstreamDraft, clearPendingWorkstreamLaunch, NewWorkstreamModal, resetNewWorkstreamLaunchTrackerForTest,
 } from '@/components/NewWorkstreamModal';
+import { ApiError } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -165,6 +166,56 @@ describe('the new thread window', () => {
     await act(async () => started({ ok: true, threadId: 'th-1', threadLink: null, snapshot }));
     await reopen();
     expect(field('nw-message')?.value).toBe('Build the winter sale page.\n\nBanner');
+  });
+
+  const submit = () => act(async () => { (find((_p, tag) => tag === 'form')!.onSubmit as (e: object) => void)({ preventDefault() {} }); });
+  const refused = () => new ApiError('Refused', 400, true, true);
+
+  it('a launch refused while another workspace is in view leaves the text kept there', async () => {
+    let refuse = (_error: unknown) => {};
+    vi.spyOn(toast, 'error').mockReturnValue('no');
+    vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
+    await press(button('Close'));
+    await act(async () => setFilter('home'));
+    await reopen();
+    await type('nw-message', 'Paint the fence.');
+    await press(button('Close'));
+    await act(async () => setFilter('all'));
+    await reopen();
+    await type('nw-message', 'Build the winter sale page.');
+    await submit();
+    await press(button('Close'));
+    await act(async () => setFilter('home'));
+    await reopen();
+    await act(async () => refuse(refused()));
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+    await press(button('Close'));
+    await reopen();
+    expect(field('nw-message')?.value).toBe('Paint the fence.');
+  });
+
+  it('Undo during a launch that is then refused keeps both texts', async () => {
+    let refuse = (_error: unknown) => {};
+    const notices = vi.spyOn(toast, 'info');
+    vi.spyOn(toast, 'error').mockReturnValue('no');
+    vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
+    await type('nw-message', 'Build the winter sale page.');
+    await press(button('Clear text'));
+    await type('nw-message', 'Fix the footer.');
+    await submit();
+    await act(async () => (notices.mock.lastCall![1] as unknown as { action: { onAction: () => void } }).action.onAction());
+    await act(async () => refuse(refused()));
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.\n\nFix the footer.');
+  });
+
+  it('Undo keeps the project chosen since', async () => {
+    const notices = vi.spyOn(toast, 'info');
+    await type('nw-message', 'Build the winter sale page.');
+    await press(button('Clear text'));
+    await type('nw-project', 'p-app');
+    await act(async () => (notices.mock.lastCall![1] as unknown as { action: { onAction: () => void } }).action.onAction());
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+    expect(field('nw-project')?.value).toBe('p-app');
   });
 
   it('files the words of a recording where it started, with the choices made there', async () => {
