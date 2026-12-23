@@ -33,7 +33,7 @@ export function initialMode(state: OnboardingStateDto | null, preview: boolean):
 export interface OnboardingController {
   state: OnboardingStateDto | null;
   mode: OnboardingMode | null;
-  /** The sidebar's Dusk Mobile reminder. */
+  /** The sidebar's reminder of Dusk on a phone. */
   showPill: boolean;
   openPreview: () => void;
   restart: () => Promise<void>;

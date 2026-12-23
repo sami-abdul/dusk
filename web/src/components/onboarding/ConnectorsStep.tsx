@@ -14,7 +14,7 @@ export const PREVIEW_TEXT = 'This is a preview, so nothing changes here. Connect
 /**
  * Screen 5: tools. On the left, what the scan of this computer found. On the right, one list where
  * every tool is connected, found, or not connected, with one button that finishes the connection on
- * this screen.
+ * this screen. The scan asks once, and from then on runs by itself when the screen opens.
  */
 export function ConnectorsStep({
   mode,
@@ -40,7 +40,7 @@ export function ConnectorsStep({
     <StepLayout
       step={5}
       title="Connect your tools"
-      copy="Bring in the rest of your work. Pull requests, issues and messages that need you show up next to your agents' asks."
+      copy="Bring in the rest of your work. Pull requests, issues and email that need you show up next to your agents' asks."
       extra={<ToolScan tools={tools} place={place} />}
       foot={
         <button type="button" className="onb-link" onClick={onBack}>
