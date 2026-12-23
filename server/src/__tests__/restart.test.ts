@@ -98,6 +98,18 @@ describe('when it cannot restart itself', () => {
     });
   });
 
+  it('closes nothing for half a build, and starts from one that never had a stamp', () => {
+    const stamp = path.join(path.dirname(startFile), 'build.json');
+    fs.writeFileSync(stamp, '{}');
+    const restarter = createRestarter({ root, close: async () => {}, process: fakeProcess().process });
+    expect(restarter.status().canRestart).toBe(true);
+    fs.rmSync(stamp);
+    expect(restarter.status()).toMatchObject({
+      canRestart: false, problem: 'The newest build of Dusk is not finished.', command: `cd ${root} && pnpm build && pnpm start`,
+    });
+    expect(statusOf().canRestart).toBe(true);
+  });
+
   it('asks to install the service again when its Node.js is gone', () => {
     const gone = { execPath: path.join(root, 'node-24.1', 'node') };
     const problem = 'The Node.js that Dusk runs on is gone.';
@@ -183,15 +195,9 @@ describe('the restart', () => {
     expect(execve).toHaveBeenCalledOnce();
   });
 
-  it('stays stopped when a stop came while it closed', async () => {
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('stays stopped when %s came while it closed', async (signal) => {
     const { process, execve } = fakeProcess();
-    const keepAlive = () => {};
-    globalThis.process.on('SIGTERM', keepAlive);
-    try {
-      await createRestarter({ root, process, close: async () => { globalThis.process.emit('SIGTERM'); } }).restart();
-    } finally {
-      globalThis.process.off('SIGTERM', keepAlive);
-    }
+    await createRestarter({ root, process, close: async () => { globalThis.process.emit(signal); } }).restart();
     expect(execve).not.toHaveBeenCalled();
   });
 });

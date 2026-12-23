@@ -12,7 +12,7 @@
 - **THEN** the process ID stays, and the service manager sees no exit
 
 #### Scenario: The start file is gone
-- **WHEN** the program that runs Dusk or its start file no longer exists
+- **WHEN** the program that runs Dusk or its start file no longer exists, or a newer build is not finished
 - **THEN** nothing is closed, and the page says what to run
 
 #### Scenario: It does not come back
