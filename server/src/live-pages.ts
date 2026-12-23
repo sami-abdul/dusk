@@ -50,7 +50,7 @@ class Page {
   private busy = false;
   private movedAt = 0;
   private stateDue = false;
-  private readonly waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
+  private waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
 
   constructor(private readonly raw: ServerResponse, private readonly state: () => Buffer | null) {}
 
@@ -97,20 +97,19 @@ class Page {
     });
   }
 
-  /** The connection took everything: what came up meanwhile goes now. */
+  /**
+   * The connection took everything: all that came up meanwhile goes now, so on a slow connection the
+   * next long state does not keep the short events back again and again.
+   */
   private next(): void {
+    const messages: Buffer[] = Object.entries(this.waiting).map(([event, payload]) => asMessage(event, payload));
+    this.waiting = {};
     const state = this.stateDue ? this.state() : null;
     if (state) {
       this.stateDue = false;
-      this.write(state);
-      return;
+      messages.push(state);
     }
-    for (const event of Object.keys(this.waiting) as (keyof LiveEvents)[]) {
-      const payload = this.waiting[event];
-      delete this.waiting[event];
-      this.write(asMessage(event, payload));
-      return;
-    }
+    if (messages.length > 0) this.write(messages.length === 1 ? messages[0] : Buffer.concat(messages));
   }
 }
 

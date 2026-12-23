@@ -60,10 +60,21 @@ class Connection extends EventEmitter {
     return this.held.flatMap(({ bytes }) => bytes).reduce((sum, bytes) => sum + bytes.length, 0);
   }
 
+  /** The messages that arrived whole since the last call. */
+  wholeMessages() {
+    const taken = Buffer.concat(this.taken.splice(0));
+    const end = taken.lastIndexOf('\n\n') + 1;
+    this.taken = [taken.subarray(end ? end + 1 : 0)];
+    return this.parse(taken.subarray(0, end));
+  }
+
   /** What the page read since the last call. */
-  messages(): { event: string; data: Record<string, unknown> }[] {
-    const text = Buffer.concat(this.taken.splice(0)).toString('utf8');
-    return text.split('\n\n').filter(Boolean).map((block) => {
+  messages() {
+    return this.parse(Buffer.concat(this.taken.splice(0)));
+  }
+
+  private parse(bytes: Buffer): { event: string; data: Record<string, unknown> }[] {
+    return bytes.toString('utf8').split('\n\n').filter(Boolean).map((block) => {
       const [event, data] = block.split('\n');
       return { event: event.replace('event: ', ''), data: JSON.parse(data.replace('data: ', '')) };
     });
@@ -163,11 +174,26 @@ describe('open pages', () => {
     const [stale, ...missed] = page.messages();
     expect(stale).toMatchObject({ event: 'snapshot', data: { snapshotSeq: 1 } });
     expect(missed).toHaveLength(3);
-    expect(missed[0]).toMatchObject({ event: 'snapshot', data: { text: 'now' } });
-    expect(missed.slice(1)).toEqual(expect.arrayContaining([
+    expect(missed.at(-1)).toMatchObject({ event: 'snapshot', data: { text: 'now' } });
+    expect(missed.slice(0, 2)).toEqual(expect.arrayContaining([
       { event: 'timeline_updated', data: expect.objectContaining({ threadIds: ['thread-0', 'thread-1', 'thread-2', 'thread-3'] }) },
       { event: 'catalog', data: { providers: [39] } },
     ]));
+  });
+
+  it('gives a slow page its events beside the states, however often the state changes', async () => {
+    text = 'z'.repeat(300_000);
+    const page = open(true);
+    const seen: string[] = [];
+    for (let i = 0; i < 100; i++) {
+      pages.changed();
+      pages.send('timeline_updated', timeline([`thread-${i}`]));
+      await vi.advanceTimersByTimeAsync(250);
+      page.take();
+      if (i % 12 === 0) seen.push(...page.wholeMessages().map(({ event }) => event));
+    }
+    expect(seen.filter((event) => event === 'timeline_updated').length).toBeGreaterThan(5);
+    expect(seen.filter((event) => event === 'snapshot').length).toBeGreaterThan(5);
   });
 
   it('keeps "any thread may have changed" when events for a slow page are joined', async () => {
