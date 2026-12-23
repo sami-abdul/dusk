@@ -593,6 +593,8 @@ export class SyncEngine {
         !c.threadId ||
         !c.askMessageId ||
         c.metadata.t3RuntimeRequest ||
+        // The paired link may have filed it after this pass read the thread, and closes it itself.
+        linkedSource(c) ||
         this.settledDuringSync.has(c.threadId)
       ) {
         continue;

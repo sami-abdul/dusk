@@ -272,13 +272,18 @@ export class LinkedCards {
     return null;
   }
 
-  /** The card of another ask from the same failed turn: the run seen without a report first, and its report or question since. */
+  /**
+   * The card of another ask from the same failed turn: the run seen without a report first, and its report
+   * or question since. A question the person has not seen gets its own card once they finished the run's.
+   */
   private sameTurn(ask: StoredAsk): InboxCard | null {
     if (ask.kind !== 'failed' && !ask.content.runFailed) return null;
     for (const other of this.asks.failuresWithCard(ask.environmentId, ask.nativeThreadId)) {
       if (other.id === ask.id || !sameFailure(other, ask, this.runs(ask))) continue;
       const card = this.store.getCardById(other.cardId!);
-      if (card && shows(card, other)) return card;
+      if (!card || !shows(card, other)) continue;
+      const finished = card.status === 'hidden' || (card.status === 'done' && !this.comesBack(card));
+      return finished && ask.kind === 'closing' ? null : card;
     }
     return null;
   }

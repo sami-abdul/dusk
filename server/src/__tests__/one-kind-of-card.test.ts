@@ -304,6 +304,32 @@ describe('One turn is one card', () => {
     expect([...d.alerts, ...next.alerts]).toHaveLength(1);
   });
 
+  it('unless the person finished it before its words came: a question then gets a card of its own, a report does not', async () => {
+    const t3 = await anotherMachine();
+    const asks = { question: waiting('question', 'Nightly build', NEEDS('Choose yellow or blue')),
+      report: waiting('report', 'Weekly build', FAILED('Free some space on the disk')) };
+    for (const [row, [start]] of Object.values(asks)) t3.hold(failed(row), [start]);
+    const d = await dusk(t3);
+    await d.shows('Nightly build');
+    await d.shows('Weekly build');
+    const bare = await d.board();
+    for (const title of ['Nightly build', 'Weekly build']) await press(d, bare[title], 'done');
+    for (const [row, messages] of Object.values(asks)) t3.hold(failed(row), messages);
+    t3.drop();
+    await have(d, 'Nightly build');
+    const are = async (now: Dusk) => {
+      expect(await now.board()).toMatchObject({ 'Nightly build': { status: 'open', askMessageId: 'question-ask' }, 'Weekly build': { id: bare['Weekly build'].id, status: 'done' } });
+      expect(now.store.getCardById(bare['Nightly build'].id)).toMatchObject({ status: 'done' });
+      expect(stored(now)).toHaveLength(3);
+    };
+    await vi.waitFor(() => expect(t3.state.reads.concat(t3.state.subscribed).filter((id) => id === 'report').length).toBeGreaterThan(1));
+    await are(d);
+    await d.close();
+    const next = await dusk(t3, d.dbPath);
+    await next.shows('Weekly build');
+    await are(next);
+  });
+
   it('and a newer run that fails after a report gets its own card and alert', async () => {
     const t3 = await anotherMachine();
     const row = failed(listed('build', 'Nightly build'));
@@ -505,6 +531,27 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     await are('open', null);
     expect(stored(d)).toHaveLength(2);
+  });
+
+  it('keeps a card the link filed when the reader read the history just before its message came', async () => {
+    const { t3, history } = await studio();
+    const [row, messages] = waiting('open', 'Open');
+    t3.hold(row, messages);
+    history.hold(row, messages.slice(0, 1));
+    history.breaks();
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    await have(d, 'Open');
+    const { id } = (await d.board()).Open;
+    history.works();
+    await check(d);
+    expect((await d.board()).Open).toMatchObject({ id, status: 'open' });
+    history.hold(row, messages);
+    await check(d);
+    expect((await d.board()).Open).toMatchObject({ id, status: 'open' });
+    expect(stored(d)).toHaveLength(1);
   });
 
   it('closes a card answered while the reader was away, files a new ask once, and neither changes when the reader is back', async () => {

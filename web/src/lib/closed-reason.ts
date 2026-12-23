@@ -3,6 +3,7 @@ const REASONS: Record<string, string> = {
   answered_in_dusk: 'answered here',
   answered_in_t3: 'answered in T3',
   superseded_in_t3: 'the agent went on',
+  t3_request_completed: 'no longer asked in T3',
   run_recovered: 'a later run went through',
   archived_or_deleted: 'its thread left the list in T3',
   settled_in_t3: 'its thread left the list in T3',

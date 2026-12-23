@@ -31,7 +31,7 @@ export function MachineBadge({ item }: { item: object }) {
 type LinkedCard = Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadTitle' | 'threadLink' | 'body' | 'metadata' | 'status' | 'priority' | 'updatedAt'
   | 'askMessageId' | 'snoozedUntil' | 'resolutionNote'>;
 
-/** Done, Snooze, Priority and Hide, and Reopen for a card that is off the list, as every other card has them. */
+/** Done, Snooze, Priority and Hide, and Reopen for a card a person took off the list, as every other card has them. */
 function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(snapshot: DashboardSnapshot): void }) {
   const actions = useActionFeedback();
   const link = cardToastRef(card);
@@ -61,14 +61,16 @@ function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(
 
   if (card.status !== 'open') {
     const reason = closedReason(card.resolutionNote);
+    // The agent no longer waits for this one, so an opened card would close again at once.
+    const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
     return <div data-reopen-bar className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-surface px-3 py-2 text-ink-secondary">
       <span>
         {{ snoozed: 'Snoozed', done: 'Done', hidden: 'Hidden' }[card.status]}
         {card.snoozedUntil ? ' until ' + formatLocalTime(card.snoozedUntil) : ''}
         {reason && ' · ' + reason}
       </span>
-      <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw} loading={busy}
-        onClick={() => void move('open', 'Card reopened')}>Reopen</Button>
+      {!over && <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw} loading={busy}
+        onClick={() => void move('open', 'Card reopened')}>Reopen</Button>}
     </div>;
   }
   return <div data-card-actions className="flex flex-wrap items-center gap-1.5">
@@ -113,6 +115,8 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       await environmentsApi.reply(source, ask, text.trim(), newRequestId());
       setReply({ ask, state: 'sent' });
       setText((now) => (now === text ? '' : now));
+      // The answered card closes and the next one opens, so the page says it where it stays.
+      cardToast.success('Reply sent to ' + source.environmentName, { ...cardToastRef(card), description: card.summary.slice(0, 80) });
     } catch (e) {
       setReply({ ask, state: 'uncertain', error: (e as Error).message });
     }

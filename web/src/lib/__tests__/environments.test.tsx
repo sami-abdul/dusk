@@ -276,15 +276,25 @@ describe('Connections', () => {
       expect(buttons(detail({ signIn: true }))).toEqual([]);
     });
 
-    it('are Reopen alone, with how the card was dealt with and no text box, once it is off the list', () => {
-      const closed = detail({}, { status: 'done', resolutionNote: 'answered_in_t3' });
-      expect(buttons(closed)).toEqual([]);
-      expect(closed).toContain('Reopen');
-      expect(closed).toContain('Done · answered in T3');
-      expect(closed).not.toContain('<textarea');
-      expect(detail({}, { status: 'done', resolutionNote: 'machine_removed' })).toContain('Done · its machine was taken out of Connections');
+    it('are Reopen alone, with how the card was dealt with and no text box, once a person took it off the list', () => {
       // The person's own press needs no reason.
-      expect(detail({}, { status: 'hidden', resolutionNote: 'hidden_by_operator' })).toContain('<span>Hidden</span>');
+      for (const [status, note, says] of [['done', 'marked_done_in_inbox', 'Done'], ['hidden', 'hidden_by_operator', 'Hidden']]) {
+        const closed = detail({}, { status, resolutionNote: note });
+        expect(buttons(closed)).toEqual([]);
+        expect(closed).toContain('Reopen');
+        expect(closed).toContain(`<span>${says}</span>`);
+        expect(closed).not.toContain('<textarea');
+      }
+    });
+
+    it('are gone once the agent no longer waits, and the card says why', () => {
+      const ended = (note: string) => detail({}, { status: 'done', resolutionNote: note, metadata: { ...askCard().metadata, closedByThread: { note } } });
+      for (const [note, says] of Object.entries({ answered_in_t3: 'answered in T3', answered_in_dusk: 'answered here',
+        t3_request_completed: 'no longer asked in T3', machine_removed: 'its machine was taken out of Connections' })) {
+        expect(ended(note)).toContain('Done · ' + says);
+        expect(ended(note)).not.toContain('Reopen');
+        expect(ended(note)).not.toContain('<textarea');
+      }
     });
 
     it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
@@ -324,12 +334,15 @@ describe('Connections', () => {
         sent.push(JSON.parse(String(init.body)));
         return json({ ok: true });
       });
+      const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
       const page = await mount(() => EnvironmentCard({ card: askCard(), onBack: () => {}, onSnapshot: () => {} }));
       await type(findAll(page.view(), (el) => el.type === 'textarea')[0].props, 'Blue, please.');
       const press = (label: string) => click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
       await press('Review reply');
       await press('Confirm and send');
       expect(sent).toMatchObject([{ cardId: '@workstation-alpha/shared/second-ask', threadId: 'shared', text: 'Blue, please.', confirmed: true }]);
+      // The card closes and the next one opens, so the notice is what the person sees.
+      expect(told.mock.calls.map(([title]) => title)).toEqual(['Reply sent to Studio']);
     });
 
     it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
