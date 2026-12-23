@@ -32,8 +32,10 @@ describe.skipIf(!fs.existsSync(path.join(REPO, '.git')))('An archive of this rep
     expect(PARTS).toEqual([...new Set(lines(git('ls-files')).map((name) => name.split('/')[0]))].sort((a, b) => PARTS.indexOf(a!) - PARTS.indexOf(b!)));
   });
 
-  it('marks the scripts for a shell as programs, and nothing else', () => {
-    const programs = lines(git('ls-files', '--stage')).filter((line) => !line.startsWith('100644 ')).map((line) => line.split('\t')[1]);
-    expect(programs).toEqual(lines(git('ls-files', '*.sh')));
+  // An update takes them for changed files otherwise. To mark one: git update-index --chmod=+x <file>
+  it('marks exactly the files that start with #! as programs', () => {
+    const files = lines(git('ls-files', '--stage')).map((line) => line.split('\t') as [string, string]);
+    const programs = files.filter(([mode]) => !mode.startsWith('100644 ')).map(([, name]) => name);
+    expect(programs).toEqual(files.map(([, name]) => name).filter((name) => fs.readFileSync(path.join(REPO, name), 'latin1').startsWith('#!')));
   });
 });

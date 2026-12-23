@@ -108,8 +108,8 @@ export function sourceFiles(folder, only) {
 }
 
 /**
- * The hash git gives this set of files. Scripts for a shell are the programs among them, and some tools
- * lose that mark when they unpack, so it comes from the name.
+ * The hash git gives this set of files. Those that start with `#!` are the programs among them, and some
+ * tools lose that mark when they unpack, so it comes from the text.
  */
 export function treeHash(folder, files) {
   const hash = (type, body) => createHash('sha1').update(`${type} ${body.length}\0`).update(body).digest();
@@ -119,7 +119,7 @@ export function treeHash(folder, files) {
     const asCommitted = versionText({ commit: '$Format:%H$', tree: '$Format:%T$', time: '$Format:%ct$' });
     const body = name === VERSION_FILE ? Buffer.from(asCommitted) : fs.readFileSync(path.join(folder, name));
     const into = parts.slice(0, -1).reduce((at, part) => at.get(part) ?? at.set(part, new Map()).get(part), root);
-    into.set(parts.at(-1), { mode: name.endsWith('.sh') ? '100755' : '100644', id: hash('blob', body) });
+    into.set(parts.at(-1), { mode: body.toString('latin1', 0, 2) === '#!' ? '100755' : '100644', id: hash('blob', body) });
   }
   const tree = (entries) => {
     const lines = [...entries].map(([name, entry]) =>
