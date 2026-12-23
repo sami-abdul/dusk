@@ -42,6 +42,9 @@ const ONE_LINE_STREAM_TITLES = `(() => {
 /** The Linear workstream of the tracker fixtures, which belongs to Alpha until it is moved. */
 const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
 
+/** Two reads of Comms that a server may not know yet. The page then shows what it knows itself. */
+const NOT_ANSWERED_YET = /status of 404.*\/api\/comms\/(?:people\/[^/]+\/about|[^/]+\/later-activity)\)$/;
+
 async function main() {
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();
@@ -97,6 +100,11 @@ async function main() {
   const openPerson = async (name) => {
     await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes(${q(name)}))?.click(), true)`);
     await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
+  };
+  /** Shows other people in Comms. The tabs carry their count in the label. */
+  const showPeople = async (tab) => {
+    await cdp.click(`[data-comms-title] [data-tab="${tab}"]`, `Comms tab ${tab}`);
+    await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === ${q(tab)}`, `Comms shows ${tab}`);
   };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
@@ -247,8 +255,7 @@ async function main() {
       );
 
       // The All tab still lists the quiet ones. The line above their messages says why nobody waits.
-      await cdp.selectTab('All', '[data-comms-title]');
-      await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'all'`, 'All tab');
+      await showPeople('all');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length > 3`, 'all rows');
       for (const [contact, turn, line] of [
         ['Tracker', 'none', 'An automated message came'],
@@ -264,7 +271,7 @@ async function main() {
       equal(await navBadge('comms'), 3, 'the badge is unchanged on the All tab');
 
       // Workspace filter: the badge and the default tab move together.
-      await cdp.selectTab('Waiting on you', '[data-comms-title]');
+      await showPeople('waiting_on_you');
       await cdp.click('[data-workspace="ws-alpha"]', 'Alpha workspace');
       await waitBadge('comms', 2);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 2`, 'two Alpha rows');
@@ -295,13 +302,22 @@ async function main() {
       );
       check((await count('[data-comms-detail] [data-date-pill]')) >= 2, 'day pills separate the days');
       check((await text('[data-standing]')).startsWith('Your turn.'), 'the line above the messages says whose turn it is');
-      const newest = await js(`(() => {
-        const view = document.querySelector('[data-comms-detail] [role="region"]');
-        return view.scrollHeight - view.scrollTop - view.clientHeight;
-      })()`);
-      check(newest <= 2, 'the conversation opens at its newest message');
+      const fromEnd = () =>
+        js(`(() => {
+          const view = document.querySelector('[data-comms-detail] [role="region"]');
+          return view.scrollHeight - view.scrollTop - view.clientHeight;
+        })()`);
+      check((await fromEnd()) <= 2, 'the conversation opens at its newest message');
       check(await js(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`), 'a WhatsApp conversation offers a reply in WhatsApp');
       equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends a WhatsApp message');
+      check(await focusOn('[data-comms-dock] [data-composer-field]'), 'the reply takes the caret');
+      await cdp.type('On');
+      await sleep(300);
+      check((await fromEnd()) <= 2, 'the newest message stays in view while the operator types');
+      await cdp.press('Backspace');
+      await cdp.press('Backspace');
+      await until(`document.querySelector('[data-comms-dock] [data-composer-field]').value === ''`, 'the reply is empty again');
+      await blurActive();
 
       // The panel names what is open, and a point leads to its message.
       check((await text('[data-about-column]')).includes('About Contact'), 'the panel says who it is about');
@@ -326,8 +342,7 @@ async function main() {
       await until(`${openRow} === 0`, 'K goes back');
 
       // Drafts: only the draft that has no card in Needs you. The other one is handled there.
-      await cdp.selectTab('Drafts', '[data-comms-title]');
-      await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'drafts'`, 'Drafts tab');
+      await showPeople('drafts');
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one draft outside Needs you');
       equal(await js(`document.querySelector('[data-comms-row]').getAttribute('data-attention')`), 'draft', 'Drafts lists the person whose draft has no card');
       check((await text('[data-comms-row]')).includes('Not sent:'), 'the row says the draft is not sent');
@@ -371,12 +386,12 @@ async function main() {
       );
       equal(sentToPeople().length, 0, 'no draft was marked sent on the operator\'s behalf');
 
-      await cdp.selectTab('All', '[data-comms-title]');
+      await showPeople('all');
       await openPerson('Partner One');
       await cdp.selectTab('WhatsApp', '[data-channel-tabs]');
       await until(`document.querySelector('[data-comms-detail]').getAttribute('data-comms-id') === ${q(FIXTURE.cardDraftId)}`, 'the draft with an open card is under its person too');
       await until(`Boolean(document.querySelector('[data-comms-dock] [data-draft-confirm]'))`, 'and can be read there');
-      await cdp.selectTab('Waiting on you', '[data-comms-title]');
+      await showPeople('waiting_on_you');
     });
 
     // ── 4. Queue: sections, status tabs, batch select with undo ──
@@ -1008,7 +1023,7 @@ async function main() {
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');
-    equal(browser.consoleErrors, [], 'no console errors');
+    equal(browser.consoleErrors.filter((line) => !NOT_ANSWERED_YET.test(line)), [], 'no console errors');
     console.log(`E2E_UI_SMOKE_PASSED (${checks} checks in ${flows} flows)`);
   } catch (err) {
     if (browser.pageErrors.length) console.error('Page errors:', browser.pageErrors);
