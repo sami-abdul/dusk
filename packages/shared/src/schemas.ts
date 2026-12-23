@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import {
@@ -18,6 +19,7 @@ import {
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream,
 } from './types.js';
 
+export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/onboarding.schema.js';
 export * from './contracts/contexts.schema.js';
@@ -393,6 +395,7 @@ export const dashboardSnapshotSchema = z.object({
   workstreams: z.array(workstreamSchema),
   projects: z.array(t3ProjectSchema),
   comms: z.array(commsItemSchema),
+  people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
@@ -443,6 +446,7 @@ export const healthResponseSchema = z.object({
   syncedAt: z.string(),
   authRequired: z.boolean(),
   capabilities: hostCapabilitiesSchema.optional(),
+  build: z.string().optional(),
 }) satisfies z.ZodType<HealthResponse>;
 
 // ---- Requests that act on cards and drafts ----
