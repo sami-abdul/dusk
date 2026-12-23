@@ -434,7 +434,11 @@ export class Store {
         thread_id TEXT NOT NULL,
         card_id TEXT,
         message_hash TEXT NOT NULL,
+        -- What the message is called in T3: reply_id when it went over the connection, T3's own ID or
+        -- none when it went through the t3 command.
         message_id TEXT,
+        -- The ID this app gives the reply. It names the card, the request and the words.
+        reply_id TEXT,
         ask_message_id TEXT,
         client_request_id TEXT,
         resolve_on_echo INTEGER NOT NULL DEFAULT 0,
@@ -563,7 +567,7 @@ export class Store {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
     }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
-    for (const column of ['message_id', 'ask_message_id', 'client_request_id']) {
+    for (const column of ['message_id', 'reply_id', 'ask_message_id', 'client_request_id']) {
       if (!drCols.some((c) => c.name === column)) {
         this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} TEXT`);
       }
@@ -807,6 +811,12 @@ export class Store {
     ).run(status, key, process.pid);
   }
 
+  /** Whether the request with this key went out and the client was told so. */
+  isClientRequestConfirmed(key: string): boolean {
+    return this.db.prepare("SELECT 1 FROM client_request_reservations WHERE request_key = ? AND status = 'confirmed'")
+      .get(key) !== undefined;
+  }
+
   releaseClientRequest(key: string): void {
     this.db.prepare(
       "DELETE FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?"
@@ -820,16 +830,22 @@ export class Store {
     dispatchedAt: string = new Date().toISOString(),
     messageId: string | null = null,
     askMessageId: string | null = null,
-    clientRequestId: string | null = null
+    clientRequestId: string | null = null,
+    replyId: string | null = null
   ): string {
     const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
     this.db
       .prepare(
-        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at, ask_message_id, client_request_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at, ask_message_id, client_request_id, reply_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt, askMessageId, clientRequestId);
+      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt, askMessageId, clientRequestId, replyId);
     return id;
+  }
+
+  /** Another try of a reply is about to go out. `messageId` says which way, as it does on the first. */
+  repeatDispatchedReply(id: string, replyId: string, messageId: string | null): void {
+    this.db.prepare('UPDATE dispatched_replies SET reply_id = ?, message_id = ? WHERE id = ?').run(replyId, messageId, id);
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */
@@ -849,9 +865,19 @@ export class Store {
     return [...new Set(rows.map((r) => r.message_id))];
   }
 
+  /** The newest try of the reply that a browser gave this ID. */
+  getDispatchedReply(cardId: string, clientRequestId: string): {
+    id: string; threadId: string; messageId: string | null; replyId: string | null; askMessageId: string | null;
+  } | null {
+    return (this.db.prepare(
+      `SELECT id, thread_id AS threadId, message_id AS messageId, reply_id AS replyId, ask_message_id AS askMessageId
+       FROM dispatched_replies WHERE card_id = ? AND client_request_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
+    ).get(cardId, clientRequestId) ?? null) as ReturnType<Store['getDispatchedReply']>;
+  }
+
   finalizeDispatchedReply(id: string, messageId: string | null, resolveOnEcho = false): void {
-    if (!messageId && !resolveOnEcho) return;
-    this.db.prepare('UPDATE dispatched_replies SET message_id = ?, resolve_on_echo = ? WHERE id = ?')
+    // A reply that went out under an ID of our own keeps it, whatever became of the try.
+    this.db.prepare('UPDATE dispatched_replies SET message_id = COALESCE(?, message_id), resolve_on_echo = ? WHERE id = ?')
       .run(messageId, resolveOnEcho ? 1 : 0, id);
   }
 
@@ -881,7 +907,7 @@ export class Store {
     const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, created_at
+        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at
          FROM dispatched_replies WHERE created_at >= ? ${threadId ? 'AND thread_id = ?' : ''}
          ORDER BY created_at ASC, id ASC`
       )
@@ -894,6 +920,7 @@ export class Store {
       resolve_on_echo: number;
       message_hash: string;
       message_id: string | null;
+      reply_id: string | null;
       created_at: string;
     }[];
     const map = new Map<string, (DispatchedReplyRecord & { id: string })[]>();
@@ -909,6 +936,7 @@ export class Store {
         resolveOnEcho: Boolean(r.resolve_on_echo),
         messageHash: r.message_hash,
         messageId: r.message_id ? String(r.message_id) : null,
+        replyId: r.reply_id,
         createdAtMs: ts,
       });
       map.set(r.thread_id, list);

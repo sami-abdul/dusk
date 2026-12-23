@@ -9,7 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { bootSyntheticApp, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
+import { bootSyntheticApp, connectPlans, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
 
 function readArg(name, fallback) {
   const index = process.argv.indexOf(`--${name}`);
@@ -97,19 +97,25 @@ async function main() {
     await cdp.waitFor(`document.body.innerText.includes('All connectors healthy')`, 'health');
     await shot('health-light');
 
-    // Settings, Connectors, then the setup tour's tools screen, replayed from Settings
+    // Settings, Connectors, then the setup tour's tidying and tools screens, replayed from Settings
+    connectPlans(synthetic);
     await browser.navigate(`${synthetic.baseUrl}/?view=settings&tab=connectors`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-connectors-view]'))`, 'connectors view');
     await shot('settings-connectors-light');
     await browser.navigate(`${synthetic.baseUrl}/?view=settings`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-replay]'))`, 'setup replay button');
     await cdp.click('[data-onb-replay]', 'replay setup');
-    for (let step = 1; step < 4; step++) {
+    for (let step = 1; step < 5; step++) {
       await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '${step}'`, `setup step ${step}`);
       await sleep(900);
+      // The tidying step goes on once a plan is picked.
+      if (step === 4) {
+        await cdp.click('[data-plan]', 'pick a plan for tidying');
+        await shot('setup-tidying-light');
+      }
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
-    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '4'`, 'setup step 4');
+    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '5'`, 'setup step 5');
     // The scan runs by itself. The picture holds what it found.
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');
     await shot('setup-tools-light');
