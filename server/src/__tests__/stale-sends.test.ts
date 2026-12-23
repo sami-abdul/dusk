@@ -755,6 +755,29 @@ describe('the third review of the draft question', { timeout: 60_000 }, () => {
     expect(asked.messageId).toBe(shaped('m-done-real'));
     expect(sends()).toEqual([]);
   });
+
+  it('sends when more than a hundred later messages mention DONE and none closes with it', async () => {
+    const draft = await draftServer();
+    for (let i = 1; i <= 101; i += 1) {
+      seedMessage(`m-mentions-done-${i}`, 'th-run', 'assistant', `Step ${i} is DONE, more to come.`, at(i * 10), 'run-1');
+    }
+    bumpDbMtime(9000);
+    const res = await confirm(draft.id);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('names the closing block that says DONE behind more than a hundred messages that only mention it', async () => {
+    const draft = await draftServer();
+    seedMessage('m-done-real', 'th-run', 'assistant', 'Sent it myself.\r\n\r\n  **DONE**\u00a0\r\nNeeds operator: nothing\r\nDefault: none', at(0), 'run-1');
+    for (let i = 1; i <= 101; i += 1) {
+      seedMessage(`m-mentions-done-${i}`, 'th-run', 'assistant', `Step ${i} is DONE, more to come.`, at(i * 10), 'run-1');
+    }
+    bumpDbMtime(9000);
+    const asked = expectAsked(await confirm(draft.id), 'done');
+    expect(asked.messageId).toBe(shaped('m-done-real'));
+    expect(sends()).toEqual([]);
+  });
 });
 
 describe('a draft confirmed from the Inbox', { timeout: 60_000 }, () => {

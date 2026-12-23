@@ -3009,10 +3009,17 @@ export type DraftCheck =
   | { verdict: 'ask'; later: DraftLaterActivity };
 
 /**
- * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
- * when the list is full and none of it matches, an older row might, so the check asks.
+ * Candidate rows read per kind, newest first. Of drafts one more is read to tell a full list from a
+ * short one: when the list is full and none of it matches, an older draft might, so the check asks.
  */
 const LATER_CANDIDATES = 100;
+/**
+ * A message with a line that holds DONE alone, plain or bold: every closing block that says DONE is one,
+ * and a sentence that mentions the word is not. The spaces removed are the ones a line may end with.
+ */
+const DONE_LINE_SQL = `char(10) || ${[13, 9, 160, 32, 42].reduce(
+  (text, code) => `replace(${text}, char(${code}), '')`, `json_extract(m.payload_json, '$.text')`
+)} || char(10) GLOB '*' || char(10) || 'DONE' || char(10) || '*'`;
 const EXCERPT_CHARS = 160;
 
 function excerptOf(text: string): string {
@@ -3061,8 +3068,8 @@ export async function t3DraftCheck(
         WHERE m.message_id = ${message} AND m.thread_id = '${thread}') src ON 1
       UNION ALL ${later('user', `m.role = 'user'${own ? ` AND m.message_id NOT IN (${own})` : ''}`, 1)}
       UNION ALL ${later('draft', `m.role = 'assistant' AND m.payload_json GLOB '*Draft for*'`, LATER_CANDIDATES + 1)}
-      UNION ALL ${later('done', `m.role = 'assistant' AND m.payload_json GLOB '*DONE*'`, LATER_CANDIDATES + 1)}`,
-    1 + 1 + 2 * (LATER_CANDIDATES + 1)
+      UNION ALL ${later('done', `m.role = 'assistant' AND m.payload_json GLOB '*DONE*' AND ${DONE_LINE_SQL}`, LATER_CANDIDATES)}`,
+    1 + 1 + 2 * LATER_CANDIDATES + 1
   ));
   const source = rows.find((r) => r.kind === 'source');
   if (error || !source) return { verdict: 'unreadable' };
@@ -3105,12 +3112,9 @@ export async function t3DraftCheck(
       ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
     });
   }
-  const doneRows = pick('done');
-  const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
+  const done = pick('done').find((r) =>
     parseClosingBlock(asCollectedText(String(r.text ?? '')), r.at ?? undefined)?.state === 'DONE');
-  // As above: a full list with no DONE in it asks about its newest row.
-  const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
-  if (doneRow) found.push({ reason: 'done', messageId: doneRow.id!, excerpt: null, at: doneRow.at, row: Number(doneRow.row) });
+  if (done) found.push({ reason: 'done', messageId: done.id!, excerpt: null, at: done.at, row: Number(done.row) });
   if (found.length === 0) return { verdict: 'send' };
   const newest = found.reduce((a, b) =>
     String(b.at ?? '') > String(a.at ?? '') || (String(b.at ?? '') === String(a.at ?? '') && b.row > a.row) ? b : a);

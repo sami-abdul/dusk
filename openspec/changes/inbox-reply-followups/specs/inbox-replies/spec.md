@@ -1,0 +1,89 @@
+## ADDED Requirements
+
+### Requirement: Typed Text Lives In One Place
+Text a person typed for an Inbox card SHALL be either in that card's reply box or in one message under its conversation. Send SHALL move it into a message, Edit SHALL move it back into the box, and Remove SHALL delete it. Nothing else SHALL delete it: not a newer ask or draft, a closed card, a reload, another card, another window or a failed send. The text SHALL be kept in the browser, and every open window of that browser SHALL show the same text, messages and lines.
+
+#### Scenario: A newer ask arrives while messages wait
+- **WHEN** a person sent two messages on a card, the second still waits, and a newer ask arrives
+- **THEN** the second message stays under the conversation with the reason, Edit and Remove, and is not sent to the newer ask
+
+#### Scenario: A send times out while its card is not on screen
+- **WHEN** a person sends a reply, opens another card, the ask moves and the send gets no answer
+- **THEN** the reply is still there when the card is opened again
+
+#### Scenario: Reload in the middle of a send
+- **WHEN** the page is reloaded while a message is being sent
+- **THEN** the message is still there after the reload and arrives in T3 once
+
+#### Scenario: Two windows on one card
+- **WHEN** the same card is open in two windows and the person types or sends in one
+- **THEN** the other shows the same text in the box and the same messages with the same lines
+
+### Requirement: One Send Is One Message In T3
+A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
+
+#### Scenario: T3 took the message but its answer was lost
+- **WHEN** T3 stores a message and the connection breaks before Dusk gets the answer
+- **THEN** the next try finds the message by its ID, reports it as sent and posts nothing
+
+#### Scenario: T3 answers slowly
+- **WHEN** T3 takes longer to answer than Dusk waits
+- **THEN** the message says that T3 has not answered yet, is sent again on its own, and arrives once
+
+#### Scenario: The same words typed in T3
+- **WHEN** a person types in T3 the words of a message that Dusk sent without an answer
+- **THEN** Dusk does not mark the typed message as its own
+
+#### Scenario: Sent through the `t3` command without an answer
+- **WHEN** this device is not paired with itself and the `t3` command gives no answer
+- **THEN** the message says that it may have arrived and to check the thread, and is sent again only when the person says so
+
+### Requirement: A Reply Belongs To The Ask It Was Sent For
+A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask. When the ask moved or was answered first, the message SHALL stop, say so and offer Edit and Remove. Text in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears it. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box.
+
+#### Scenario: Answered on the phone first
+- **WHEN** a person answers a card on a phone while a message for the same ask waits on the computer
+- **THEN** the computer's message is not sent, says that the ask is answered, and keeps its text
+
+#### Scenario: Edit after the ask changed
+- **WHEN** the person presses Edit on a message whose ask changed
+- **THEN** its text is in the box with the line that the ask changed, and nothing is sent until the person sends it
+
+### Requirement: Text Of A Closed Card Is Kept
+When a card closes while it holds unsent text, the text SHALL move to the box of the same thread's next open ask, with the line that the ask changed. Without one, it SHALL show in the Inbox under "Not sent" with the thread's title, Copy and Delete. A card that is open on screen with text in its box SHALL stay on screen when it closes, and say that it is closed.
+
+#### Scenario: The ask is answered elsewhere while the person types
+- **WHEN** a person is typing on a card and the ask is answered in T3
+- **THEN** the card stays on screen with the text and the line that the ask is closed, and no key press reaches another card
+
+### Requirement: Cards Of Linked Machines Use The Same Reply Box
+A card read over T3's own interface SHALL have the same reply box, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload.
+
+#### Scenario: Machine offline
+- **WHEN** a person sends a reply on a card of a machine that is offline
+- **THEN** the message says which machine is offline, stays, and is sent when the machine is back while its ask is still open
+
+### Requirement: The Agent Has Finished Only When It Says So
+The question before a draft is sent SHALL name a later DONE only for a message whose closing block says DONE.
+
+#### Scenario: The word is only mentioned
+- **WHEN** more than a hundred later messages mention DONE and none has a closing block that says it
+- **THEN** the draft is sent without the question
+
+#### Scenario: One closing block among many mentions
+- **WHEN** a closing block says DONE and more than a hundred later messages only mention the word
+- **THEN** the question names the message with the closing block
+
+### Requirement: A Request Listed Again Keeps Its Snooze
+When T3 drops a pending request and lists the same request again, its card SHALL return to the state it had: open, snoozed until the same time, or hidden. A different request SHALL open as a new one.
+
+#### Scenario: Snoozed until tomorrow
+- **WHEN** a request card is snoozed until tomorrow and T3 drops and lists its request again within the hour
+- **THEN** the card is snoozed until the same time
+
+### Requirement: A Removed Card Stays Removed
+A card that a person's action removed from Needs You SHALL NOT show again unless something new happened at its source.
+
+#### Scenario: An older read finishes after the action
+- **WHEN** a read of the source began before the action and ends after it
+- **THEN** the card does not come back
