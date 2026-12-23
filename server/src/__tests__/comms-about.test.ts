@@ -8,6 +8,7 @@ import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { aboutPerson } from '../comms/about.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
+import { CommsSummaries } from '../comms/summaries.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
@@ -67,6 +68,11 @@ function chat(contact: string, lines: Line[], patch: Partial<CommsItem> = {}): C
   store.upsertCommsItem(item);
   return item;
 }
+/** One message as a linked Slack account stores it: by itself, and marked as one among colleagues. */
+const linkedSlack = (contact: string, line: string, minute: number, patch: Partial<CommsItem> & { conversationKey: string }): CommsItem => chat(contact, [[minute, line]], {
+  channel: 'Slack', linkedReply: { connectorId: 'slack', generation: 1, recipient: patch.conversationKey, subject: '' },
+  messages: said(contact, [[minute, line]]).map((message) => ({ ...message, external: false })), ...patch,
+});
 const draft = (contact: string, text: string, minute: number, patch: Partial<CommsItem> = {}): CommsItem => {
   const item: CommsItem = {
     id: `draft_${++made}`, workspace: 'studio', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review', contact,
@@ -88,7 +94,7 @@ const issue = (issueKey: string, title: string, patch: Partial<TrackerItem> = {}
 });
 
 function about(id: string | { id: string }): CommsAbout {
-  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, linkedWork, config });
+  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, summaries: new CommsSummaries(store), linkedWork, config });
   // The page checks nothing, so the shape is held here.
   return commsAboutSchema.parse(answer);
 }
@@ -142,7 +148,7 @@ describe('where things stand with a person', () => {
       ['El acceso no funciona. ¿Lo puedes mirar?', item.messages![1].sentAt, item.messages![1].id],
       ['¿Hay novedades?', at(2 * DAY), item.messages![3].id],
     ]);
-    expect(said.status.line).toBe('2 things from them wait for your answer.');
+    expect(said.status.line).toBe('2 things wait for you.');
     // A greeting alone still waits.
     expect(about(chat('Ida Holm', ['Hallo!'])).status.line).toBe('They wrote: “Hallo!” You have not answered.');
   });
@@ -183,7 +189,7 @@ describe('where things stand with a person', () => {
       { conversationKey: 'whatsapp-mac:1203630001@g.us', subject: 'Launch crew (group)' });
     const said = about(item);
     expect(texts(said.waitingOnYou)).toEqual(['Dana Reyes: Kommt das Plakat heute?', 'Ida Holm: Ich brauche es auch.']);
-    expect(said.status.line).toBe('2 things in this chat wait for your answer.');
+    expect(said.status.line).toBe('2 things in this chat wait for you.');
     expect(fact(said, 'Who writes here')).toEqual([['Dana Reyes, Ida Holm']]);
     const answer = draft('Launch crew', 'Das Plakat kommt morgen.', 60);
     expect(about(item).work).toEqual([]);
@@ -274,19 +280,16 @@ describe('what you asked that they did not answer', () => {
   });
 
   it('claims nothing about a Slack channel, where only mentions are read', () => {
-    const item = chat('Dana Reyes', ['@Dana Reyes: Operator, which size do you need?'], {
-      id: 'linked:9', channel: 'Slack', conversationKey: 'C1', subject: '#launch', linkedReply: { connectorId: 'slack', generation: 1, recipient: 'C1', subject: '' },
-    });
+    const item = linkedSlack('Dana Reyes', 'Operator, which size do you need?', 1, { id: 'linked:9', conversationKey: 'C1', subject: '#launch' });
     store.markReplySent(item.id, 'The large one. When can you send it?', at(5));
     expect(about(item)).toMatchObject({
       status: { line: 'You answered. Dusk sees only messages here that mention you.', since: null, tone: 'calm' }, waitingOnYou: [], waitingOnThem: [],
     });
     // A new mention waits for you. What they said to your question in between is still not known.
-    chat('Dana Reyes', [[30, '@Dana Reyes: Operator, can you check the poster?']], {
-      id: 'linked:10', channel: 'Slack', conversationKey: 'C1', subject: '#launch', linkedReply: { connectorId: 'slack', generation: 1, recipient: 'C1', subject: '' },
-    });
+    linkedSlack('Dana Reyes', 'Operator, can you check the poster?', 30, { id: 'linked:10', conversationKey: 'C1', subject: '#launch' });
     const later = about(item);
     expect([texts(later.waitingOnYou), texts(later.waitingOnThem)]).toEqual([['Dana Reyes: Operator, can you check the poster?'], []]);
+    expect(fact(later, 'Who writes here')).toEqual([['Dana Reyes']]);
   });
 
   it('leaves out small talk and offers, and nothing else', () => {
@@ -337,10 +340,7 @@ describe('what you asked that they did not answer', () => {
   });
 
   it('reads one chat that a linked account files message by message, with what was sent from here', () => {
-    const slack = (id: string, line: string, minute: number) => chat('Dana Reyes', [[minute, line]], {
-      id, channel: 'Slack', conversationKey: 'D1', subject: '',
-      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: '' },
-    });
+    const slack = (id: string, line: string, minute: number) => linkedSlack('Dana Reyes', line, minute, { id, conversationKey: 'D1', subject: '' });
     const first = slack('linked:1', 'Can you send the logo?', 1);
     store.markReplySent(first.id, 'Sure. Which size do you need?', at(5));
     expect(about(first)).toMatchObject({
@@ -348,9 +348,13 @@ describe('what you asked that they did not answer', () => {
       waitingOnYou: [], waitingOnThem: [{ text: 'Sure. Which size do you need?', at: at(5), itemId: first.id, messageId: null }],
     });
     slack('linked:2', 'The large one.', 9);
-    expect(about(first)).toMatchObject({
+    const answered = about(first);
+    expect(answered).toMatchObject({
       status: { line: 'They wrote: “The large one.” You have not answered.', since: at(9) }, waitingOnThem: [],
     });
+    expect(fact(answered, 'They last wrote')).toEqual([['Slack', at(9)]]);
+    expect(fact(answered, 'You last wrote')).toEqual([['Slack', at(5)]]);
+    expect(fact(answered, 'In Dusk since')).toEqual([['', at(1)]]);
   });
 });
 

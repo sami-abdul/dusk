@@ -2,7 +2,7 @@ import { commsFullName, spelledForNames } from '@dusk/shared/comms-people';
 import type { Store } from '../db.js';
 import type { LiveThread } from '../t3-host/aggregator.js';
 import type { CommsLinkedWork, OpenPullRequest, Workstream } from '../types.js';
-import type { StoredRow } from './people.js';
+import type { PersonDetails, StoredRow } from './people.js';
 
 /** Of each kind of work, newest first. */
 const LISTED = 5;
@@ -47,7 +47,7 @@ function kept(make: (text: string) => string): (text: string) => string {
   };
 }
 
-/** The threads, issues and pull requests that clearly belong to a person. Another workspace's never do. */
+/** The threads, issues, pull requests and calls that clearly belong to a person. Another workspace's never do. */
 export class LinkedWork {
   /** By workspace, until something is written. Reading 5,000 titles on every click takes longer than all the rest. */
   private readonly titles = new Map<string, { mark: string; threads: Titled[]; issues: Titled[] }>();
@@ -88,6 +88,12 @@ export class LinkedWork {
   /** Whether a title names them. */
   isNamedIn(title: string, names: PersonNames): boolean {
     return names.full.size > 0 && names.isIn(this.spell(title));
+  }
+
+  /** The calls filed under their name, or with a title that names them. */
+  callsOf({ person, own, calls, fullNames }: PersonDetails): StoredRow[] {
+    const names = this.namesOf(person.kind === 'group' ? [] : own, fullNames);
+    return [...own.filter(({ row }) => row.kind === 'call'), ...calls.filter(({ row }) => this.isNamedIn(row.name, names))];
   }
 
   /** What wrote them a draft, or names them in full. */
