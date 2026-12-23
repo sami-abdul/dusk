@@ -1135,6 +1135,11 @@ export async function createApp(opts?: {
   // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
   const pages = new LivePages(() => sync.buildSnapshot());
   sync.subscribe(() => pages.changed());
+  // A page that says which state it has gets what changed since, in every answer that holds the state.
+  app.addHook('preSerialization', async (req, _reply, payload) => {
+    const has = req.headers['x-state'];
+    return has === undefined ? payload : pages.answer(payload, has);
+  });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
@@ -1810,7 +1815,9 @@ export async function createApp(opts?: {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
-    pages.open(req.raw, reply.raw);
+    // A page from before an update of the server names nothing and gets whole states, as it knows them.
+    const { changes, since } = req.query as { changes?: unknown; since?: unknown };
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since });
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.

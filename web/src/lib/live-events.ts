@@ -1,3 +1,5 @@
+import { stateName } from '@dusk/shared';
+import { stateFrom } from './known-state';
 import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamsUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
@@ -92,8 +94,10 @@ export interface ManagedSseStreamOptions {
   maxRetryDelayMs?: number;
   closedReadyState?: number;
   createEventSource?: (url: string) => EventSourceLike;
-  /** Returns `true` when the snapshot event was valid and counts as live stream activity. */
-  onSnapshotData: (rawData: string) => boolean;
+  /** The newest state the page has. The server then sends what changed since, and not all of it again. */
+  knownState?: () => DashboardSnapshot | null;
+  /** Gets each new state whole. Returns `true` when it was valid and counts as live stream activity. */
+  onState: (state: unknown) => boolean;
   onTimelineUpdatedData?: (rawData: string) => void;
   onWorkstreamsUpdatedData?: (rawData: string) => void;
   onCatalogData?: (rawData: string) => void;
@@ -155,12 +159,16 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     watchdogTimer = setTimeout(handleStall, watchdogMs);
   };
 
-  const connect = () => {
+  const connect = ({ whole = false } = {}) => {
     if (!active) return;
     clearReconnectTimer();
     disarmWatchdog();
     es?.close();
-    const source = createEventSource(url);
+    const start = whole ? null : opts.knownState?.() ?? null;
+    const since = start && stateName(start);
+    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
+    /** The last state this stream sent. Its changes lead on from there. */
+    let latest = start;
     es = source;
     armWatchdog();
 
@@ -185,13 +193,27 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
       recordLiveActivity();
     };
 
-    source.addEventListener('snapshot', (ev) => {
+    const takeState = (ev: Event) => {
       if (!active || es !== source) return;
-      const valid = opts.onSnapshotData((ev as MessageEvent).data);
-      if (valid) {
-        recordLiveActivity();
+      let message: unknown;
+      try {
+        message = JSON.parse((ev as MessageEvent).data);
+      } catch {
+        opts.onDisconnectedChange(true);
+        return;
       }
-    });
+      // A browser that connects again by itself uses the first address, so its changes lead on from `start`.
+      const state = stateFrom(message, [latest, start]);
+      if (state === null) {
+        connect({ whole: true });
+        return;
+      }
+      if (!opts.onState(state)) return;
+      latest = state as DashboardSnapshot;
+      recordLiveActivity();
+    };
+    source.addEventListener('snapshot', takeState);
+    source.addEventListener('changes', takeState);
 
     source.addEventListener('timeline_updated', (ev) => {
       if (!active || es !== source) return;

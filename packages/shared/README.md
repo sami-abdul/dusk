@@ -13,6 +13,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
 | `@dusk/shared/decision-policy` | Which asks need a person |
 | `@dusk/shared/reply-context` | The context added to a reply |
+| `@dusk/shared/state-changes` | What changed between two states of the app, and how a page applies it |
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 
 ## Rules

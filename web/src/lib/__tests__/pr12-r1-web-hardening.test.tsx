@@ -1334,7 +1334,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     const openedSources: FakeEventSource[] = [];
     const disconnectedEvents: boolean[] = [];
     const fetchSnapshotSpy = vi.fn();
-    const appliedSnapshots: string[] = [];
+    const appliedSnapshots: unknown[] = [];
 
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeGreaterThanOrEqual(30_000);
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeLessThanOrEqual(40_000);
@@ -1348,8 +1348,8 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
         openedSources.push(src);
         return src;
       },
-      onSnapshotData: (raw) => {
-        appliedSnapshots.push(raw);
+      onState: (state) => {
+        appliedSnapshots.push(state);
         return true;
       },
       onFetchSnapshot: fetchSnapshotSpy,

@@ -58,6 +58,7 @@ import {
   startManagedSseStream,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { newestState, noteState } from '@/lib/known-state';
 import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
@@ -229,6 +230,8 @@ function NavItem({
 }
 
 export const BOOT_STALL_TIMEOUT_MS = 12_000;
+/** The live stream opens without the first state after this long. */
+const STREAM_WAIT_MS = 3_000;
 
 export function resolveWorkspaceFilter(selected: string, workspaces?: DashboardSnapshot['workspaces']): string {
   return selected === 'all' || !workspaces || workspaces.some((ws) => ws.id === selected) ? selected : 'all';
@@ -613,11 +616,10 @@ export function App() {
           }
         });
 
-    void loadSnapshot(snapshotController.signal);
-
-    const stopSse = startManagedSseStream({
+    const openStream = () => startManagedSseStream({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
+      knownState: newestState,
       onFetchSnapshot: () => loadSnapshot(),
       onDisconnectedChange: (disconnected) => {
         if (active) setSseDisconnected(disconnected);
@@ -625,46 +627,39 @@ export function App() {
       onActivity: () => {
         receivedSse = true;
       },
-      onSnapshotData: (rawData) => {
-        try {
-          const parsed = JSON.parse(rawData) as unknown;
-          if (!active) return false;
-          if (!isValidDashboardSnapshot(parsed)) {
-            setSseDisconnected(true);
-            if (hasSnapshotRef.current) {
-              const now = Date.now();
-              if (now - lastBadSseNoticeMsRef.current > 8_000) {
-                lastBadSseNoticeMsRef.current = now;
-                toast.warning('Received an incomplete live update', {
-                  description: 'Kept the last valid view while reconnecting.',
-                });
-              }
+      onState: (next) => {
+        if (!active) return false;
+        if (!isValidDashboardSnapshot(next)) {
+          setSseDisconnected(true);
+          if (hasSnapshotRef.current) {
+            const now = Date.now();
+            if (now - lastBadSseNoticeMsRef.current > 8_000) {
+              lastBadSseNoticeMsRef.current = now;
+              toast.warning('Received an incomplete live update', {
+                description: 'Kept the last valid view while reconnecting.',
+              });
             }
-            return false;
           }
-          const next = parsed;
-          const firstSse = !receivedSse;
-          receivedSse = true;
-          markSnapshotDelivered();
-          setSnapshot(next);
-          notifyLiveSnapshot(next);
-          setAuthRequired(false);
-          setError(null);
-          const syncedAtChanged =
-            typeof next.syncedAt === 'string' &&
-            next.syncedAt !== lastCatalogSyncedAtRef.current;
-          if (syncedAtChanged) {
-            lastCatalogSyncedAtRef.current = next.syncedAt;
-          }
-          if (!firstSse) {
-            refreshProviderCatalog(syncedAtChanged);
-          }
-          return true;
-        } catch {
-          // ignore parse glitch without dropping existing snapshot
-          if (active) setSseDisconnected(true);
           return false;
         }
+        const firstSse = !receivedSse;
+        receivedSse = true;
+        markSnapshotDelivered();
+        noteState(next);
+        setSnapshot(next);
+        notifyLiveSnapshot(next);
+        setAuthRequired(false);
+        setError(null);
+        const syncedAtChanged =
+          typeof next.syncedAt === 'string' &&
+          next.syncedAt !== lastCatalogSyncedAtRef.current;
+        if (syncedAtChanged) {
+          lastCatalogSyncedAtRef.current = next.syncedAt;
+        }
+        if (!firstSse) {
+          refreshProviderCatalog(syncedAtChanged);
+        }
+        return true;
       },
       onTimelineUpdatedData: (rawData) => {
         try {
@@ -704,11 +699,21 @@ export function App() {
       },
     });
 
+    // The stream leads on from the state the page has, so it opens once the first one is here. It
+    // does not wait for an answer that takes long: then it brings the state itself.
+    let stopStream: (() => void) | null = null;
+    const startStream = () => {
+      if (active && !stopStream) stopStream = openStream();
+    };
+    const streamTimer = window.setTimeout(startStream, hasSnapshotRef.current ? 0 : STREAM_WAIT_MS);
+    void loadSnapshot(snapshotController.signal).finally(startStream);
+
     return () => {
       active = false;
       snapshotController.abort();
+      window.clearTimeout(streamTimer);
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
-      stopSse();
+      stopStream?.();
     };
   }, [authNonce, authRequired, setSnapshot, refreshProviderCatalog]);
 

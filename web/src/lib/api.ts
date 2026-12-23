@@ -1,6 +1,7 @@
 import { pr11Api } from './pr11-api';
 import type { DecisionSelection } from '@dusk/shared';
-import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
+import { LATER_ACTIVITY_CODE, readDraftLaterActivity, stateName, type DraftLaterActivity } from '@dusk/shared';
+import { newestState, noteState, STATE_HEADER, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -244,11 +245,13 @@ export function assertStartThreadResult<
 }
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const known = newestState();
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      [STATE_HEADER]: (known && stateName(known)) ?? 'none',
       ...(init?.headers ?? {}),
     },
   });
@@ -294,11 +297,15 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     if (laterActivity) error.laterActivity = laterActivity;
     throw error;
   }
+  let answer: unknown;
   try {
-    return (await res.json()) as T;
+    answer = withWholeState(await res.json(), known);
   } catch {
     throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
   }
+  const state = (answer as { snapshot?: unknown } | null)?.snapshot ?? answer;
+  if (isValidDashboardSnapshot(state)) noteState(state);
+  return answer as T;
 }
 
 export type { DecisionChoice, DecisionSelection } from '@dusk/shared';
