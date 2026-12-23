@@ -23,13 +23,14 @@ export async function installT3App(temp, release = 'latest') {
   const { tag_name: tag, assets } = await (await get(`${RELEASES}/${release === 'latest' ? 'latest' : `tags/${release}`}`)).json();
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
   const image = assets.find(({ name }) => name.endsWith(`-${arch}.dmg`));
-  const sums = assets.find(({ name }) => name === 'SHA256SUMS');
+  // What T3 itself reads before it updates. SHA256SUMS holds only the command's own archives.
+  const sums = assets.find(({ name }) => name.endsWith('-mac.yml'));
   check(image && sums, `The release ${tag} has no app for ${arch}. It has ${assets.map(({ name }) => name).join(', ')}`);
   const folder = path.join(temp, 't3-download');
   fs.mkdirSync(folder, { recursive: true });
   const file = path.join(folder, image.name);
   const bytes = Buffer.from(await (await get(image.browser_download_url)).arrayBuffer());
-  const sum = createHash('sha256').update(bytes).digest('hex');
+  const sum = createHash('sha512').update(bytes).digest('base64');
   check((await (await get(sums.browser_download_url)).text()).includes(sum), `${image.name} does not have the checksum its maker published.`);
   fs.writeFileSync(file, bytes);
   const mount = path.join(folder, 'mounted');
