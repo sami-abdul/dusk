@@ -53,7 +53,7 @@ const ConnectorsView = lazyPart(() =>
   import('@/components/connectors/ConnectorsView').then((m) => ({ default: m.ConnectorsView }))
 );
 
-const AboutSection = lazy(() =>
+const AboutSection = lazyPart(() =>
   import('@/components/settings/AboutSection').then((m) => ({ default: m.AboutSection }))
 );
 

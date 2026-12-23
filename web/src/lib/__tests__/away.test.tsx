@@ -9,6 +9,7 @@ import { createThreadTimelineController, LIVE_TIMELINE_POLL_MS } from '@/compone
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { comeBack, mount, settle, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { restartWithToast } from '@/components/restart/restart-toast';
+import { AboutSection } from '@/components/settings/AboutSection';
 import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
@@ -405,6 +406,7 @@ describe('a screen that opens while Dusk is stopped', () => {
     ['the plans in Settings', '/api/automation/plans', () => TidyingPlanSection({ settings: { profile: 'a' }, saving: false, onSave() {}, onReload() {} } as never)],
     ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ workspaces: [] })],
     ['WhatsApp', '/api/whatsapp', () => WhatsAppConnectPanel({})],
+    ['the version that runs', '/api/about', () => AboutSection({})],
   ])('reads %s again without a press', async (_, path, screen) => {
     http.mockImplementation(nothing);
     await mount(screen);
