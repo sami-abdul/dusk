@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { restartWithToast } from '@/components/restart/restart-toast';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
@@ -1419,7 +1420,10 @@ describe('when setup opens', () => {
     await call(ctl.finish, { outcome: 'completed', state: skipped, applied: true, applyError: null });
     expect(toast.success).toHaveBeenCalledWith('Setup saved');
     await call(ctl.finish, { outcome: 'completed', state: skipped, applied: false, applyError: 'Applies on restart' });
-    expect(toast.error).toHaveBeenCalledWith('Setup saved, not applied yet', { description: 'Applies on restart' });
+    // The message stays, with the restart it speaks of one press away.
+    expect(toast.error).toHaveBeenCalledWith('Setup saved, not applied yet', {
+      description: 'Applies on restart', duration: Infinity, action: { label: 'Restart Dusk', onAction: restartWithToast },
+    });
   });
 
   it('hides the mobile reminder at once and restores it if saving fails', async () => {
