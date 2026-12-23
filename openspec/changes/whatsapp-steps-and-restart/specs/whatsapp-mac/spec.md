@@ -99,11 +99,11 @@ While the panel is open and the chats cannot be read yet, the page SHALL check e
 - **THEN** the panel offers Restart Dusk, and after the restart it is on the same step
 
 ### Requirement: Every WhatsApp State Has One Next Step
-For each state in which Dusk cannot show chats, the panel SHALL say what is wrong in plain words and SHALL have one next step. The states are WhatsApp not installed, installed but never opened, no chats yet, busy, a format Dusk does not know, any other failed read, and a permission taken away after chats were chosen. Dusk SHALL keep the chosen chats in all of them.
+For each state in which Dusk cannot show chats, the panel SHALL say what is wrong in plain words and SHALL have one next step. The states are WhatsApp not installed, installed but not signed in to, no chats yet, busy, a format Dusk does not know, any other failed read, and a permission taken away after chats were chosen. Dusk SHALL keep the chosen chats in all of them.
 
-#### Scenario: Never opened
-- **WHEN** the WhatsApp app is on the Mac and has no database yet
-- **THEN** the status is `not_opened`, and the next step opens WhatsApp
+#### Scenario: Not signed in yet
+- **WHEN** the WhatsApp app is on the Mac and has no database yet, because it was never opened or stands at its log-in screen
+- **THEN** the status is `not_opened`, the panel asks the person to sign in to WhatsApp, and the next step opens it
 
 #### Scenario: Busy
 - **WHEN** WhatsApp holds its database while Dusk reads

@@ -62,8 +62,9 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
       };
     case 'not_opened':
       return {
-        title: `WhatsApp was not opened on ${mac} yet`,
-        lines: [`Open it and sign in with your phone. ${GOES_ON}`, ...kept],
+        // Also true next to an open WhatsApp that waits at its log-in screen.
+        title: `Sign in to WhatsApp on ${mac}`,
+        lines: [`${dusk} found WhatsApp, but no chats in it.`, `Open it and sign in with your phone. ${GOES_ON}`, ...kept],
         next: openWhatsApp,
       };
     case 'not_connected':

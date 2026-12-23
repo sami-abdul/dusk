@@ -16,7 +16,7 @@
 
 - [x] 3.1 The first open off the main thread, shared, with the "asking" state and the pause after Don't Allow
 - [x] 3.2 The program's name and path as macOS lists them, the macOS version, and the newer settings link
-- [x] 3.3 States for never opened and busy
+- [x] 3.3 States for busy and for a WhatsApp that nobody signed in to
 
 ## 4. WhatsApp on the page
 

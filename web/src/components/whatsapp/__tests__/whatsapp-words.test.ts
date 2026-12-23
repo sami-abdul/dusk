@@ -59,6 +59,14 @@ describe('what the WhatsApp panel says', () => {
     expect(said('needs_full_disk_access', false)).toContain('The permission covers all files there.');
   });
 
+  it('asks for the sign-in, and does not say that WhatsApp was never opened, while it has no chats file', () => {
+    for (const here of [true, false]) {
+      const words = stateWords({ state: 'not_opened', selection: none }, here);
+      expect(words.title).toBe(here ? 'Sign in to WhatsApp on this Mac' : 'Sign in to WhatsApp on the Mac that runs Dusk');
+      expect([words.title, ...words.lines].join('\n')).not.toMatch(/not opened|never opened/);
+    }
+  });
+
   it('says that the choice is kept in every state that stops the reading', () => {
     for (const { state, selection, words } of everything) {
       if (selection !== three || ['not_mac', 'not_connected', 'asking', 'ready'].includes(state)) continue;

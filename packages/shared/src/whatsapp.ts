@@ -53,7 +53,7 @@ export const FULL_DISK_ACCESS_SETTINGS_URL =
 export const WHATSAPP_MAC_STATES = [
   'not_mac',
   'not_installed',
-  /** The app is on the Mac, but it has no chats file yet. */
+  /** The app is on the Mac, but it has no chats file yet. WhatsApp makes that when the person signs in. */
   'not_opened',
   'not_connected',
   /** macOS holds the read while its own question is on the screen. */

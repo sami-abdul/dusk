@@ -17,7 +17,7 @@ Two faults sit behind the same screen. While macOS shows its own question about 
 
 - One numbered list of steps. The current step is an open card with one action and its button, and the others are one line each. The program carries the name macOS lists, with a drawing of its row. The steps fit the version of macOS.
 - No restart step. Dusk looks every few seconds while the panel is open and when the person comes back to the window, and moves on by itself. "Restart Dusk" shows only when the person has switched the permission on and reading still fails.
-- Every other state says what is wrong and has one next step: not installed, never opened, no chats, busy, a newer format, permission taken away, and macOS asking.
+- Every other state says what is wrong and has one next step: not installed, not signed in to, no chats, busy, a newer format, permission taken away, and macOS asking.
 - The chat list has select all, search, select all in a search and clear, keeps unsaved picks, and stays quick with thousands of chats.
 
 ## Capabilities

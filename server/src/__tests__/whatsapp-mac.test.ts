@@ -294,7 +294,7 @@ describe('WhatsApp desktop reader', () => {
     expect(await adapter().check()).toEqual({ ok: false, reason: 'needs_full_disk_access' });
   });
 
-  it('says that WhatsApp was never opened while its file, or anything in it, is not there yet', async () => {
+  it('says that nobody signed in to WhatsApp while its file, or anything in it, is not there yet', async () => {
     fs.mkdirSync(paths.appPaths[0], { recursive: true });
     expect(await adapter().check()).toEqual({ ok: false, reason: 'not_opened' });
     fs.mkdirSync(path.dirname(paths.dbPath), { recursive: true });

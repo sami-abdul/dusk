@@ -292,7 +292,7 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
   const guardedOpen = createGuardedOpen(() => open(paths.dbPath));
   let cache: { key: string; value: WhatsAppConversation[] } | null = null;
 
-  /** There is no database: WhatsApp was never opened here, or it is not on this Mac at all. */
+  /** There is no database: nobody signed in to WhatsApp here yet, or it is not on this Mac at all. */
   const nothingYet = (): WhatsAppReadFailure =>
     ({ ok: false, reason: paths.appPaths.some(exists) ? 'not_opened' : 'not_installed' });
 
