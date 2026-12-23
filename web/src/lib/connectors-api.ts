@@ -3,8 +3,8 @@ import { ApiError, notifyUnauthorized } from './api';
 import type {
   ConnectorHealthResponse, ConnectorProbeResponse, ConnectorsOverviewResponse, ConnectorSetupResponse,
   ConnectRequest, ConnectResponse, DismissNudgeResponse,
-  McpImportPreviewResponse, OAuthStartResponse, RemoteMcpServer, RemoteMcpTransport, T3McpReuseEntry,
-  WorkspaceRoute, WorkspaceRouteMode,
+  McpImportPreviewResponse, OAuthStartResponse, RemoteMcpServer, RemoteMcpTransport, SignInStartResponse,
+  SignInStatus, T3McpReuseEntry, WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared';
 
 // The records are shared contracts. These names stay so the connector views keep reading as before.
@@ -89,6 +89,21 @@ export const connectorsApi = {
       }
     ),
 
+  /** A link that signs in to a tool on the company's own page, for the address this page is open at. */
+  startSignIn: (connectorId: string) =>
+    connectorFetch<SignInStartResponse>(`/api/connectors/${encodeURIComponent(connectorId)}/sign-in`, {
+      method: 'POST', body: JSON.stringify({ origin: window.location.origin }),
+    }),
+
+  signInStatus: (connectorId: string, attempt: string) =>
+    connectorFetch<SignInStatus>(`/api/connectors/${encodeURIComponent(connectorId)}/sign-in/${encodeURIComponent(attempt)}`),
+
+  /** Finishes a sign-in with the address of a last page that did not open on this device. */
+  pasteSignIn: (connectorId: string, attempt: string, address: string) =>
+    connectorFetch<SignInStatus>(`/api/connectors/${encodeURIComponent(connectorId)}/sign-in/${encodeURIComponent(attempt)}/return`, {
+      method: 'POST', body: JSON.stringify({ address }),
+    }),
+
   completeCallbackJson: (callbackUrl: string) => {
     const url = new URL(callbackUrl, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8470');
     url.searchParams.set('format', 'json');
@@ -99,7 +114,7 @@ export const connectorsApi = {
   },
 
   revoke: (connectorId: string) =>
-    connectorFetch<{ ok: true; connectorId: string; revoked: boolean }>(
+    connectorFetch<{ ok: true; connectorId: string; revoked: boolean; note?: string | null }>(
       `/api/connectors/${encodeURIComponent(connectorId)}/revoke`,
       { method: 'POST', body: JSON.stringify({}) }
     ),

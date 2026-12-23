@@ -12,7 +12,8 @@ export interface ToolsApi {
   getSetup: () => Promise<ConnectorSetupResponse>;
   runMachineCheck: () => Promise<ConnectorSetupResponse>;
   connect: (id: string, request: ConnectRequest) => Promise<ConnectResponse>;
-  revoke: (id: string) => Promise<unknown>;
+  /** `note` says what is left at the company, when it did not say that it ended the session. */
+  revoke: (id: string) => Promise<{ note?: string | null } | void>;
   startOAuth: (id: string) => Promise<OAuthStartResponse>;
 }
 
@@ -47,6 +48,8 @@ export interface ToolRowState {
   asking: boolean;
   busy: boolean;
   error: string | null;
+  /** What a Disconnect left at the company, until something else is done here. */
+  note: string | null;
   values: ConnectValues;
   /** The address of the sign-in page that was opened for this tool, while the row waits for it. */
   signInUrl: string | null;
@@ -69,11 +72,15 @@ export interface Tools {
   scan: () => Promise<void>;
   connect: (service: ConnectorSetupService, request: ConnectRequest) => Promise<void>;
   signIn: (service: ConnectorSetupService) => Promise<void>;
+  /** A sign-in on the company's page is done and stored, so the row changes now. */
+  signedIn: (id: string) => Promise<void>;
   disconnect: (service: ConnectorSetupService) => Promise<void>;
   /** Opens or closes the panel of a row. One panel is open at a time. */
   toggle: (id: string) => void;
   ask: (id: string | null) => void;
   type: (id: string, values: ConnectValues) => void;
+  /** In a replay of setup nothing is connected, so no row prepares a sign-in. */
+  replay: boolean;
 }
 
 /** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
@@ -111,6 +118,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState<Record<string, true>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [values, setValues] = useState<Record<string, ConnectValues>>({});
   const [signIns, setSignIns] = useState<Record<string, { url: string; since: number }>>({});
   const [landed, setLanded] = useState<{ id: string; at: number } | null>(null);
@@ -268,6 +276,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       working.current.add(id);
       setBusy((prev) => ({ ...prev, [id]: true }));
       setErrors((prev) => without(prev, id));
+      setNotes((prev) => without(prev, id));
       try {
         await run();
       } catch (err) {
@@ -314,11 +323,26 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     [api, work]
   );
 
+  const signedIn = useCallback(
+    async (id: string) => {
+      const page = globalThis.document;
+      const at = page?.activeElement;
+      const free = !at || at === page.body || at.closest(`[data-onb-service="${id}"]`) !== null;
+      changes.current += 1;
+      await refresh();
+      // The panel is gone from the row. Who went on to something else is left there.
+      if (alive.current && free) setLanded({ id, at: changes.current });
+    },
+    [refresh]
+  );
+
   const disconnect = useCallback(
     (service: ConnectorSetupService) =>
       work(service.id, async () => {
-        await api.revoke(service.id);
+        const answer = await api.revoke(service.id);
         if (!alive.current) return;
+        const left = answer?.note;
+        if (left) setNotes((prev) => ({ ...prev, [service.id]: left }));
         change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
         await refresh();
       }),
@@ -329,6 +353,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     (id: string) => {
       if (preview) return fail(id, preview);
       setErrors((prev) => without(prev, id));
+      setNotes((prev) => without(prev, id));
       setSignIns((prev) => without(prev, id));
       setAsking(null);
       setOpen((prev) => (prev === id ? null : id));
@@ -354,10 +379,11 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       asking: asking === id,
       busy: busy[id] === true,
       error: errors[id] ?? null,
+      note: notes[id] ?? null,
       values: values[id] ?? {},
       signInUrl: signIns[id]?.url ?? null,
       landed: landed?.id === id ? landed.at : 0,
     }),
-    start, scan: () => look(true), connect, signIn, disconnect, toggle, ask, type,
+    start, scan: () => look(true), connect, signIn, signedIn, disconnect, toggle, ask, type, replay: preview !== null,
   };
 }

@@ -45,6 +45,7 @@ import { cn } from '@/lib/utils';
 import type { ConnectorSetupService, ConnectRequest } from '@dusk/shared';
 import { ConnectPanel, type ConnectValues } from './ConnectPanel';
 import { ServiceLogo } from './service-logos';
+import { signsInAtOnce } from './tool-words';
 
 export interface ConnectorsViewProps {
   workspaces: WorkspaceDefinition[];
@@ -65,6 +66,7 @@ export function connectedVia(authMode: ConnectorPublicItem['authMode'], id: stri
     case 'api_key':
       return 'with a key';
     case 'oauth_pkce':
+    case 'remote_oauth':
       return 'with sign-in';
     default:
       return null;
@@ -383,9 +385,9 @@ export function ConnectorsView({
     async (connector: ConnectorPublicItem) => {
       setBusy(connector.id, true);
       try {
-        await connectorsApi.revoke(connector.id);
+        const { note } = await connectorsApi.revoke(connector.id);
         toast.success(`${connector.name} disconnected`, {
-          description: 'Encrypted token wiped from local vault.',
+          description: note ?? 'Encrypted token wiped from local vault.',
         });
         await refreshOverview();
       } catch (err) {
@@ -591,6 +593,9 @@ export function ConnectorsView({
     const rowBusy = busyIds.has(connector.id);
     const probeBusy = busyIds.has(`probe:${connector.id}`);
     const routeBusy = busyIds.has(`route:${connector.id}`);
+    const setup = setupServices[connector.id];
+    // A sign-in that ran out is one press away, so its panel needs no press of its own.
+    const signInAtOnce = setup !== undefined && signsInAtOnce(setup);
 
     return (
       <div
@@ -673,16 +678,20 @@ export function ConnectorsView({
                   )}
                 </div>
               )}
-              {connectOpen === connector.id && setupServices[connector.id] && (
+              {setup && (connectOpen === connector.id || signInAtOnce) && (
                 <ConnectPanel
                   id={`connect-panel-${connector.id}`}
-                  service={setupServices[connector.id]}
+                  service={setup}
                   values={connectValues[connector.id] ?? {}}
                   onValues={(next) => setConnectValues((prev) => ({ ...prev, [connector.id]: next }))}
                   busy={rowBusy}
                   error={connectError[connector.id] ?? null}
                   onConnect={(request) => void handleConnectWith(connector, request)}
                   onSignIn={() => void handleConnect(connector)}
+                  onSignedIn={() => {
+                    setConnectOpen(null);
+                    void refreshOverview();
+                  }}
                 />
               )}
               {connector.probe.error && (
@@ -728,7 +737,7 @@ export function ConnectorsView({
               >
                 Disconnect
               </Button>
-            ) : (
+            ) : signInAtOnce ? null : (
               <Button
                 type="button"
                 size="compact"

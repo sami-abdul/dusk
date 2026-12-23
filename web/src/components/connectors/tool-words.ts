@@ -38,14 +38,24 @@ export function listWords(names: readonly string[]): string {
 }
 
 /**
- * What the panel under a row offers: a key to paste, or the tool's own sign-in page. A sign-in on
+ * What the panel under a row offers: the tool's own sign-in page, or a key to paste. A sign-in on
  * the computer is there too when no button of the row uses it, as after a pasted key stopped working.
  */
 export function panelMethods(service: Pick<ConnectorSetupService, 'status' | 'authMode' | 'methods' | 'usedBy'>): ConnectMethod[] {
   const { authMode, methods } = service;
   if (toolState(service) === 'sign_in_again' && authMode !== 'gh_cli' && authMode !== 'settings_file') return methods;
-  return methods.filter((method) => method === 'api_key' || method === 'oauth');
+  return methods.filter((method) => method === 'sign_in' || method === 'api_key' || method === 'oauth');
 }
+
+/** The second way next to a key that was found. */
+const besideKey = (panel: readonly ConnectMethod[]) => (panel.includes('sign_in') ? 'Sign in instead' : 'Use another key');
+
+/**
+ * Whether the sign-in shows under the row without a press: a sign-in on the company's page ran out,
+ * so the way back is one press.
+ */
+export const signsInAtOnce = (service: Pick<ConnectorSetupService, 'status' | 'authMode' | 'methods' | 'usedBy'>): boolean =>
+  service.authMode === 'remote_oauth' && toolState(service) === 'sign_in_again' && service.methods.includes('sign_in');
 
 /** Whether the scan saw this tool on the computer, connected or not. */
 export function foundOnComputer(service: Pick<ConnectorSetupService, 'methods' | 'usedBy'>): boolean {
@@ -78,7 +88,7 @@ function signInAgain(service: ConnectorSetupService): Pick<ToolWords, 'line' | '
       line: hasKey ? `${BRAND.name} could not read ${name} with the key in ${id}.env` : `There is no key in ${id}.env any more`,
       note: hasKey ? 'Connect again. If that fails, put a new key in that file first.' : null,
       main: hasKey ? again({ kind: 'connect', method: 'settings_file' }) : panel.length > 0 ? again({ kind: 'open' }) : null,
-      other: hasKey && panel.length > 0 ? 'Use another key' : null,
+      other: hasKey && panel.length > 0 ? besideKey(panel) : null,
     };
   }
   const line = authMode === 'api_key' ? `${name} no longer accepts this key` : `Your ${name} sign-in ran out`;
@@ -120,12 +130,12 @@ export function toolWords(service: ConnectorSetupService, place: string): ToolWo
       if (method === 'settings_file') {
         return {
           ...found, line: `Its key is in ${service.id}.env`, note: null,
-          main: { text: 'Use this key', press: { kind: 'connect', method } }, other: panel.length > 0 ? 'Use another key' : null,
+          main: { text: 'Use this key', press: { kind: 'connect', method } }, other: panel.length > 0 ? besideKey(panel) : null,
         };
       }
       return {
         ...found, line: `Your agents in ${listWords(service.usedBy)} use it`,
-        note: `${BRAND.name} needs ${panel.includes('oauth') ? 'a sign-in' : 'a key'} of its own.`, main: connect, other: null,
+        note: `${BRAND.name} needs ${panel.includes('sign_in') || panel.includes('oauth') ? 'a sign-in' : 'a key'} of its own.`, main: connect, other: null,
       };
     }
     default:

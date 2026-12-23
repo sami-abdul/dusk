@@ -4,7 +4,7 @@ import type { ConnectorSetupService } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { ConnectPanel } from './ConnectPanel';
 import { ServiceLogo } from './service-logos';
-import { disconnectWords, panelMethods, toolWords, type ToolWords } from './tool-words';
+import { disconnectWords, panelMethods, signsInAtOnce, toolWords, type ToolWords } from './tool-words';
 import './tool-rows.css';
 import type { ToolRowState, Tools } from './useTools';
 
@@ -56,12 +56,13 @@ export function ServiceRow({
   row: ToolRowState;
   /** Where Dusk runs, from `computerWords`. */
   place: string;
-  tools: Pick<Tools, 'connect' | 'signIn' | 'disconnect' | 'toggle' | 'ask' | 'type'>;
+  tools: Pick<Tools, 'connect' | 'signIn' | 'signedIn' | 'disconnect' | 'toggle' | 'ask' | 'type' | 'replay'>;
 }) {
   const { id, name, intake } = service;
   const words = toolWords(service, place);
   const connected = words.state === 'connected';
-  const panelOpen = row.open && !connected;
+  const atOnce = signsInAtOnce(service) && !tools.replay;
+  const panelOpen = (row.open || atOnce) && !connected;
   const asking = row.asking && connected;
   const panelId = `tool-panel-${id}`;
   const questionId = `tool-question-${id}`;
@@ -90,7 +91,7 @@ export function ServiceRow({
   };
   // Escape closes what is open in this row, and nothing behind it.
   const onKeyDown = (event: KeyboardEvent<HTMLLIElement>) => {
-    if (event.key !== 'Escape' || (!panelOpen && !asking)) return;
+    if (event.key !== 'Escape' || ((atOnce || !panelOpen) && !asking)) return;
     event.preventDefault();
     event.stopPropagation();
     if (asking) return tools.ask(null);
@@ -108,7 +109,7 @@ export function ServiceRow({
       </button>
     )
   ) : (
-    words.main && (
+    words.main && !atOnce && (
       <>
         <button
           ref={opensPanel ? openerRef : undefined}
@@ -185,7 +186,13 @@ export function ServiceRow({
               error={row.error}
               onConnect={(request) => void tools.connect(service, request)}
               onSignIn={() => void tools.signIn(service)}
+              onSignedIn={() => void tools.signedIn(id)}
             />
+          )}
+          {row.note && !connected && (
+            <p className="onb-status tool-left" role="status" data-onb-left={id}>
+              {row.note}
+            </p>
           )}
           {row.error && !panelOpen && (
             <p className="onb-status tool-error" data-tone="warn" role="alert" data-onb-connect-error>
