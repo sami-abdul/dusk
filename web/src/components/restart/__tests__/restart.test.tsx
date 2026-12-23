@@ -6,7 +6,7 @@ import { FluidProvider } from '@/lib/fluid-provider';
 import { RESTART_AWAY_MS, restartServer, type RestartStep } from '@/lib/restart-api';
 import { restartWithToast } from '../restart-toast';
 
-const COMMAND = 'cd /srv/dusk && pnpm start';
+const COMMAND = 'cd /srv/dusk && sh scripts/start.sh';
 const first: RestartStatusResponse = { bootId: 'first', canRestart: true, problem: null, runs: 'terminal', command: COMMAND };
 const second = { ...first, bootId: 'second' };
 
@@ -176,7 +176,7 @@ describe('the restart toast', () => {
     answer = down;
     await vi.advanceTimersByTimeAsync(RESTART_AWAY_MS + 1_000);
     expect(shown()).toMatchObject({ type: 'warning', title: 'Dusk has not come back yet', duration: Infinity });
-    expect(shown().text).toContain('cd /srv/dusk &amp;&amp; pnpm start');
+    expect(shown().text).toContain('cd /srv/dusk &amp;&amp; sh scripts/start.sh');
     expect(shown().text).toContain('press Ctrl+C');
     answer = () => json(second);
     await vi.advanceTimersByTimeAsync(1_000);

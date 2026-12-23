@@ -1,11 +1,10 @@
 import { ApiError, notifyUnauthorized } from '@/lib/api';
+import type { ScanPreviewRequest } from '@dusk/shared';
 import type {
-  MobilePairSession,
   OnboardingPreferencesPatch,
   OnboardingStateDto,
   OnboardingStatePatch,
   ScanPreviewResult,
-  WorkspaceClusterOverride,
 } from './onboarding-types';
 
 /** Another window, or the phone pairing, saved setup first. `state` is what the server holds now. */
@@ -133,7 +132,7 @@ export const onboardingApi = {
       return next;
     });
   },
-  async scanPreview(body: { workspaceOverrides?: WorkspaceClusterOverride[]; refresh?: boolean } = {}): Promise<ScanPreviewResult> {
+  async scanPreview(body: ScanPreviewRequest = {}): Promise<ScanPreviewResult> {
     const res = await request<{ preview?: ScanPreviewResult }>('/api/onboarding/scan-preview', post(body));
     if (!isRecord(res?.preview) || !Array.isArray(res.preview.clusters)) {
       throw new ApiError('Unexpected scan response', 200, false);
@@ -156,13 +155,5 @@ export const onboardingApi = {
   },
   reset(): Promise<OnboardingStateDto> {
     return inOrder(async () => state(await request<{ state?: unknown }>('/api/onboarding/reset', post({}))));
-  },
-  async mobilePairCode(): Promise<MobilePairSession> {
-    const res = await request<{ session?: MobilePairSession }>('/api/onboarding/mobile-pair-code', post({}));
-    const s = res?.session;
-    if (!isRecord(s) || !isRecord(s.qr) || !Array.isArray(s.qr.modules) || typeof s.shortCode !== 'string') {
-      throw new ApiError('Unexpected pairing response', 200, false);
-    }
-    return s;
   },
 };

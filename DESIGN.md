@@ -48,6 +48,12 @@ Use an installed component before writing a control by hand.
 - `pdfjs-dist` is aliased to `web/src/lib/pdfjs-stub.ts`. The file thumbnail imports it, the app never renders a PDF, and the stub keeps the library out of the bundle.
 - No chunk may pass 500 kB. `web/vite.config.ts` splits the vendors, and the image viewer, CSV table and HTML preview load on demand.
 
+## The card list
+
+- Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, workspace or filter shows its list without motion.
+- The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
+- The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
+
 ## Card canvas
 
 - A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.
@@ -55,8 +61,27 @@ Use an installed component before writing a control by hand.
 - The reply field is always on screen and never takes focus by itself.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
-- Toasts stand bottom-left on desktop and top-centre on phones, clear of the card's action group and the send button.
+- Toasts stand bottom-left on desktop and top-centre on phones, clear of the card's action group and the send button. On a phone with an open card they stand under its head.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
+
+### A card on a phone
+
+A phone is a screen under 768px of width, or a touch screen under 1024px of width and 500px of height, which is a phone on its side. `usePhoneLayout` is the one place that says so.
+
+- An open card lies over the whole app, bars included, and the list stays where it was under it. The layer is as tall as the visible part of the page (`useVisualViewport`), so a keyboard never covers the reply field, and the line above the field stays in view.
+- The head is one row: back, the title on up to two lines, Done in words, and More. More opens a sheet from below (`PhoneSheet`) with every other action.
+- The decisions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
+- While an answer is still needed below the visible part, a label names it, such as "4 decisions", and leads there.
+- Every target in the head, the sheets and the decisions is at least 44px high.
+
+## Comms
+
+- Three columns from 1280px: people (276 to 340px), the conversation, and the panel about the person (272 to 340px). From 1024px a button opens the panel over the page. Below that one column shows at a time. On a phone the conversation covers the app's bars, and the panel comes up from below.
+- One row of 54px per person: initials with the channel at the foot, the name, whose turn it is, the time the list is sorted by, and the last line. "Your turn" is the only word in a row that takes the brand colour.
+- One line above the messages says whose turn it is and why. The sentences of the list, that line and the panel come from `web/src/lib/comms-words.ts`, so they never disagree.
+- The composer says in one line what will happen and as whom. Every way to a person ends in the slider, or in WhatsApp's own send button.
+- An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
+- The conversation and the panel each add one entry to the browser's history on a phone, so the back gesture closes the top layer and never leaves the app.
 
 ## Motion
 

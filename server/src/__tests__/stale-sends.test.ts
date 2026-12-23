@@ -32,6 +32,8 @@ const pushed = vi.hoisted(() => ({
   /** Cards whose push reaches no device: tried, never recorded as sent. */
   undeliverable: new Set<string>(),
   tries: [] as (string | null)[],
+  /** Runs once while Dusk finds out whose the browsers with alerts are. */
+  meanwhile: null as (() => void) | null,
 }));
 vi.mock('../services/push.js', () => ({
   PushService: class {
@@ -41,8 +43,14 @@ vi.mock('../services/push.js', () => ({
     wouldNotify(card: { fingerprint: string }) {
       return !pushed.fingerprints.has(card.fingerprint);
     }
+    async recheck() {
+      const { meanwhile } = pushed;
+      pushed.meanwhile = null;
+      meanwhile?.();
+    }
     async notifyForCard(card: { fingerprint: string; threadId: string | null }) {
       if (pushed.fingerprints.has(card.fingerprint)) return false;
+      await this.recheck();
       pushed.tries.push(card.threadId);
       if (pushed.undeliverable.has(card.fingerprint)) return false;
       pushed.fingerprints.add(card.fingerprint);
@@ -130,7 +138,7 @@ if (args[0] === 'sql') {
     const { DatabaseSync } = require('node:sqlite');
     const w = new DatabaseSync(file('statev2.sqlite'));
     w.prepare('INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json) VALUES (?, ?, NULL, \\'user\\', 0, ?, ?, ?)')
-      .run(messageId, threadId, at, at, JSON.stringify({ createdBy: 'user', text }));
+      .run(messageId, threadId, at, at, JSON.stringify({ createdBy: 'agent', text }));
     w.close();
   }
   process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId }));
@@ -323,6 +331,7 @@ beforeEach(() => {
   pushed.fingerprints.clear();
   pushed.undeliverable.clear();
   pushed.tries.length = 0;
+  pushed.meanwhile = null;
   toolCalls = 0;
   dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-probe-')), 'userdata');
   fs.mkdirSync(dir);
@@ -865,6 +874,15 @@ describe('an alert pushes only after a clean check of its thread', { timeout: 60
     await settle();
     await server!.sync.syncNow(true);
     await settle();
+    expect(generalPushes()).toBe(0);
+  });
+
+  it('holds the alert of a thread renamed to an excluded title while Dusk finds out who may have it', async () => {
+    await dueGeneralAsk();
+    pushed.meanwhile = () => seedThread('th-general', 'Private', t0);
+    await server!.sync.syncNow(true);
+    await settle();
+    expect(pushed.meanwhile).toBeNull();
     expect(generalPushes()).toBe(0);
   });
 

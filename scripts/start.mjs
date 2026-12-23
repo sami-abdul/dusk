@@ -1,40 +1,61 @@
 /**
- * What `pnpm start` runs: a small parent that starts the server and, when the server ends with exit
- * code 75, starts it again. That is how the server asks for a restart, and `COMMAND_INBOX_RESTARTS`
- * tells it that someone is there to do it. A login service starts the server again by itself, so it
- * runs `server/dist/start.js` directly.
+ * What `scripts/start.sh` and `pnpm start` run: a small parent that says each known fault in one line and
+ * starts the server in this terminal. An update in another terminal can stop the server and start the
+ * next version, and this parent then goes on with that one. A login service needs none of it and runs
+ * `server/dist/start.js` directly.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { APP, nodeProblem, packagesProblem, ROOT, stop, systemProblem } from './lib/product.mjs';
+import { buildOf, currentVersion, folderOf, isAlive, isLauncher, places, readJson, writeWhole } from './lib/versions.mjs';
 
-const RESTART = 75;
-const DIST = path.join(ROOT, 'server', 'dist');
+const p = places(ROOT);
+const ENTRY = path.join(ROOT, 'server', 'dist', 'start.js');
 
 function buildProblem() {
-  if (fs.existsSync(path.join(DIST, 'build.json'))) return null;
-  return fs.existsSync(path.join(DIST, 'start.js'))
-    ? `The last build of ${APP} did not finish. Run pnpm build, then pnpm start.`
-    : `${APP} is not built yet. Run pnpm build, then pnpm start.`;
+  if (!fs.existsSync(ENTRY)) return `${APP} is not built yet. Run: sh scripts/install.sh`;
+  if (isLauncher(ROOT)) {
+    return buildOf(folderOf(p, currentVersion(p) ?? '')) ? null : `The version of ${APP} that should run is not whole. Run: sh scripts/install.sh`;
+  }
+  return packagesProblem() ?? (buildOf(ROOT) ? null : `The last build of ${APP} did not finish. Run pnpm build, then start it again.`);
 }
 
-const problem = systemProblem() ?? nodeProblem('pnpm start') ?? packagesProblem() ?? buildProblem();
+const problem = systemProblem() ?? nodeProblem('it') ?? buildProblem();
 if (problem) stop(problem);
 
-let server;
+/** What a command in another terminal wants, such as an update. `run` goes up by one each time it wants a start. */
+const hold = () => {
+  const held = readJson(p.hold);
+  return held && isAlive(held.pid) ? held : null;
+};
+
+let server = null;
 let stopping = false;
+/** The command that was heard last, and the last start it asked for that was done. */
+let heard = { pid: 0, run: 0 };
 
 function start() {
-  server = spawn(process.execPath, [path.join(DIST, 'start.js')], {
-    stdio: 'inherit',
-    env: { ...process.env, COMMAND_INBOX_RESTARTS: '1' },
-  });
+  // Older versions of Node.js 24 would say here that their SQLite is experimental.
+  server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENTRY], { stdio: 'inherit', env: { ...process.env, COMMAND_INBOX_PARENT: String(process.pid) } });
   server.on('error', (err) => stop(`${APP} could not start: ${err.message}`));
   server.on('exit', (code, signal) => {
-    if (code === RESTART && !stopping) start();
-    else process.exit(signal ? 128 + os.constants.signals[signal] : code);
+    server = null;
+    const held = hold();
+    if (stopping || !held) process.exit(signal ? 128 + os.constants.signals[signal] : code);
+    if (held.pid !== heard.pid) {
+      heard = { pid: held.pid, run: 0 };
+      console.log(`${APP} was stopped for a moment. It goes on here by itself.`);
+    }
+    writeWhole(p.ended, JSON.stringify({ run: heard.run }));
+    const watch = setInterval(() => {
+      const wanted = hold();
+      if (wanted && wanted.run <= heard.run) return;
+      heard.run = wanted?.run ?? 0;
+      clearInterval(watch);
+      start();
+    }, 200);
   });
 }
 
@@ -42,6 +63,7 @@ function start() {
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(signal, () => {
     stopping = true;
+    if (!server) process.exit(128 + os.constants.signals[signal]);
     server.kill(signal === 'SIGHUP' ? 'SIGTERM' : signal);
   });
 }

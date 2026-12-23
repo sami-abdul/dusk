@@ -692,7 +692,7 @@ describe('an account changed while a sync reads it', () => {
     expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toEqual([]);
   });
 
-  it('a change after the read but before its cards are kept drops them too, and leaves earlier cards as they were', async () => {
+  it('a change at the very end of the read drops what it brought too, and leaves earlier cards as they were', async () => {
     const fx = fixture();
     fx.runtime.tokenStore.setToken(token('github'));
     fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
@@ -702,13 +702,15 @@ describe('an account changed while a sync reads it', () => {
     await fx.engine.syncNow(false);
     expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toHaveLength(1);
 
-    const t3 = await import('../collectors/t3.js');
-    vi.mocked(t3.findInactiveThreadIds).mockImplementationOnce(async () => {
-      fx.relink('github');
-      return { settled: new Set(), nonUser: new Set() };
+    const asked: string[] = [];
+    fx.setAnswer((req) => {
+      asked.push(req.url);
+      // The reader has every answer but this one, and the account changes while it waits for it.
+      if (!req.url.includes(encodeURIComponent('review-requested:@me'))) fx.relink('github');
+      return requested(req);
     });
-    fx.setAnswer(requested);
     await fx.engine.syncNow(false);
+    expect(asked[0]).toContain(encodeURIComponent('review-requested:@me'));
     const open = fx.store.listCards('open').filter((c) => c.kind === 'linked_item');
     expect(open.map((c) => c.threadLink)).toEqual([kept]);
   });
@@ -738,39 +740,37 @@ describe('an account changed while a sync reads it', () => {
     expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('open');
 
     // GitHub waits. While GitLab is read, the user signs in to GitHub again.
-    let relinked = false;
+    let again: Promise<void> | undefined;
     fx.setAnswer((req) => {
-      if (!relinked && req.url.includes('/api/v4/')) {
-        relinked = true;
+      if (!again && req.url.includes('/api/v4/')) {
         fx.relink('github');
         fx.runtime.healthMonitor.clearRecoveryAlert('github', true);
+        again = fx.engine.accountChanged('github');
       }
       return req.url.includes('github') ? githubSearch([]) : { status: 200, body: [] };
     });
     await fx.engine.syncNow(false);
+    await again;
     expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('done');
     expect(fx.store.listHealthChecks().find((h) => h.id === 'linked:github')?.state).not.toBe('broken');
   });
 
-  it('a refused linked Linear key relinked while the sync waits on T3 opens no sign-in card', async () => {
+  it('a refused linked Linear key that is linked again has its sign-in card closed at once', async () => {
     const fx = fixture();
     fx.runtime.tokenStore.setToken(token('linear', { authMode: 'api_key' }));
     fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ errors: [] }), { status: 401 })));
-    const t3 = await import('../collectors/t3.js');
-    vi.mocked(t3.findInactiveThreadIds).mockImplementationOnce(async () => ({ settled: new Set(), nonUser: new Set() }));
-    const original = fx.engine['reconcileT3AnsweredAndDrafts'].bind(fx.engine);
-    let relinked = false;
-    fx.engine['reconcileT3AnsweredAndDrafts'] = (async (...args: Parameters<typeof original>) => {
-      if (!relinked) {
-        relinked = true;
-        fx.relink('linear', 'api_key');
-        fx.runtime.healthMonitor.clearRecoveryAlert('linear', true);
-      }
-      return original(...args);
-    }) as typeof original;
+    const none = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) =>
+      new Headers(init.headers).get('authorization')?.includes('second-linear')
+        ? new Response(JSON.stringify({ data: { viewer: { id: 'me', name: 'Dana Reyes' }, myIssues: none, teamIssues: none } }))
+        : new Response(JSON.stringify({ errors: [] }), { status: 401 })));
     await fx.engine.syncNow(false);
-    expect(fx.store.getCardById('auto-health:linked:linear')).toBeFalsy();
+    expect(fx.store.getCardById('auto-health:linked:linear')?.status).toBe('open');
+    fx.relink('linear', 'api_key');
+    fx.runtime.healthMonitor.clearRecoveryAlert('linear', true);
+    await fx.engine.accountChanged('linear');
+    expect(fx.store.getCardById('auto-health:linked:linear')?.status).toBe('done');
+    expect(fx.store.listHealthChecks().filter((h) => /linear/.test(h.id)).map((h) => [h.id, h.state])).toEqual([['connector:linear', 'ok']]);
   });
 });
 
@@ -1022,7 +1022,7 @@ describe('T3 asks raised during a slow account read', () => {
     }
   });
 
-  it('an ask that appears after the pass started still reaches Needs You before the account read ends', async () => {
+  it('an ask that appears while an account is still being read reaches Needs You on the next round', async () => {
     const { config, root } = testConfig();
     const store = new Store(path.join(root, 'inbox.sqlite'));
     const push = { getPublicKey: () => null, notifyForCard: async () => true } as unknown as PushService;
@@ -1049,15 +1049,16 @@ describe('T3 asks raised during a slow account read', () => {
     let reads = 0;
     let signature = 0;
     vi.mocked(t3.getT3DbChangeSignature).mockImplementation(() => `sig-${++signature}`);
-    // The ask shows up in T3 only from the second read on, after the pass has started.
+    // The ask shows up in T3 only after the first read. The next round finds it, GitHub still out.
     vi.mocked(t3.collectFromT3).mockImplementation(async () => ({ ...base, cards: ++reads >= 2 ? [ask] : [] }) as Awaited<ReturnType<typeof t3.collectFromT3>>);
     try {
-      const pass = engine.syncNow(true);
-      const deadline = Date.now() + 4500;
-      while (Date.now() < deadline && !store.listCards('open').some((c) => c.title === 'Late ask')) await new Promise((r) => setTimeout(r, 50));
-      expect(store.listCards('open').map((c) => c.title)).toContain('Late ask');
+      const passes: Promise<unknown>[] = [engine.syncNow(true)];
+      await vi.waitFor(() => expect(reads).toBe(1));
+      await new Promise((r) => setTimeout(r, 20));
+      passes.push(engine.syncNow(true, { cached: true }));
+      await vi.waitFor(() => expect(store.listCards('open').map((c) => c.title)).toContain('Late ask'));
       release();
-      await pass;
+      await Promise.all(passes);
     } finally {
       release();
       vi.mocked(t3.collectFromT3).mockImplementation(async () => base);

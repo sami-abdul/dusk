@@ -1,5 +1,5 @@
 import { pr11Api } from './pr11-api';
-import type { DecisionSelection } from '@dusk/shared';
+import type { DecisionSelection, HealthResponse } from '@dusk/shared';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
@@ -377,6 +377,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
+  /** Answers without a sign-in, so the page can ask it why everything else is refused. */
+  getHealth: (signal?: AbortSignal) => apiFetch<HealthResponse>('/api/health', { signal }),
   getSnapshot: (signal?: AbortSignal) =>
     apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
       assertSnapshotResult
@@ -691,11 +693,12 @@ export const api = {
       method: 'DELETE',
     }).then(assertMutationResult),
 
-  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
-    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>('/api/push/subscribe', {
+  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, signal?: AbortSignal) =>
+    apiFetch<{ ok: boolean }>('/api/push/subscribe', {
       method: 'POST',
       body: JSON.stringify(sub),
-    }).then(assertMutationResult),
+      signal,
+    }),
 
   testPush: () =>
     apiFetch<{ sent: number; failed: number }>('/api/push/test', {

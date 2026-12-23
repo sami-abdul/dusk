@@ -9,7 +9,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { bootSyntheticApp, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
+import { storeCommsPeople } from './lib/comms-fixture.mjs';
+import { bootSyntheticApp, connectPlans, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
 
 function readArg(name, fallback) {
   const index = process.argv.indexOf(`--${name}`);
@@ -77,15 +78,33 @@ async function main() {
     await shot('artifacts-light');
     await cdp.setViewport({ width: 1440, height: 900, scale: 2 });
 
-    // Comms: the default tab holds exactly the people who are waiting
-    await cdp.click('[data-nav="comms"]', 'Comms nav');
-    await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length >= 1`, 'comms rows');
-    await cdp.evalJs(`(() => {
-      const rows = Array.from(document.querySelectorAll('[data-comms-row]'));
-      (rows.find((row) => (row.textContent || '').includes('Contact A')) ?? rows[0])?.click();
-    })()`);
-    await cdp.waitFor(`document.querySelectorAll('[data-comms-detail] [data-chat-row]').length >= 2`, 'comms bubbles');
-    await shot('comms-light');
+    // Comms with its own people, in the three forms of the screen: three columns, two with the panel
+    // over them, and one at a time on a phone
+    for (const { id } of synthetic.store.listComms()) synthetic.store.updateCommsState(id, 'archived');
+    storeCommsPeople(synthetic.store, Date.now());
+    for (const [name, size] of [
+      ['comms', { width: 1440, height: 900, scale: 2 }],
+      ['comms-folded', { width: 1100, height: 760, scale: 2 }],
+      ['mobile-comms', { width: 390, height: 844, scale: 2, mobile: true }],
+    ]) {
+      await cdp.setViewport(size);
+      for (const theme of ['light', 'dark']) {
+        await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
+        await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length >= 5`, 'comms rows');
+        await setTheme(theme === 'dark');
+        if (size.mobile) await shot(`${name}-people-${theme}`);
+        await cdp.evalJs(`[...document.querySelectorAll('[data-comms-row]')].find((row) => row.textContent.includes('Dana Reyes')).click()`);
+        await cdp.waitFor(`document.querySelectorAll('[data-comms-detail] [data-chat-row]').length >= 2`, 'comms bubbles');
+        await shot(`${name}-${theme}`);
+        if (name === 'comms') continue;
+        await cdp.click('[data-open-about]', 'the panel');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-about-layer] [data-about-state="ready"]'))`, 'the panel');
+        await shot(`${name}-about-${theme}`);
+      }
+    }
+    await cdp.setViewport({ width: 1440, height: 900, scale: 2 });
+    await browser.navigate(synthetic.baseUrl);
+    await setTheme(false);
 
     await cdp.click('[data-nav="workstreams"]', 'Workstreams nav');
     await cdp.waitFor(`document.querySelector('[data-workstream-title]')`, 'workstreams');
@@ -97,19 +116,25 @@ async function main() {
     await cdp.waitFor(`document.body.innerText.includes('All connectors healthy')`, 'health');
     await shot('health-light');
 
-    // Settings, Connectors, then the setup tour's tools screen, replayed from Settings
+    // Settings, Connectors, then the setup tour's tidying and tools screens, replayed from Settings
+    connectPlans(synthetic);
     await browser.navigate(`${synthetic.baseUrl}/?view=settings&tab=connectors`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-connectors-view]'))`, 'connectors view');
     await shot('settings-connectors-light');
     await browser.navigate(`${synthetic.baseUrl}/?view=settings`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-replay]'))`, 'setup replay button');
     await cdp.click('[data-onb-replay]', 'replay setup');
-    for (let step = 1; step < 4; step++) {
+    for (let step = 1; step < 5; step++) {
       await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '${step}'`, `setup step ${step}`);
       await sleep(900);
+      // The tidying step goes on once a plan is picked.
+      if (step === 4) {
+        await cdp.click('[data-plan]', 'pick a plan for tidying');
+        await shot('setup-tidying-light');
+      }
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
-    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '4'`, 'setup step 4');
+    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '5'`, 'setup step 5');
     // The scan runs by itself. The picture holds what it found.
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');
     await shot('setup-tools-light');

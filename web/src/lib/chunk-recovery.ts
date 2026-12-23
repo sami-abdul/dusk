@@ -69,7 +69,7 @@ function defaultSessionStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeI
 
 let activeChunkRecoveryCardId: string | null = null;
 
-/** Records the Inbox card currently open so any chunk-recovery reload returns directly to it. */
+/** Records the Inbox card on the screen so any chunk-recovery reload returns directly to it. */
 export function setActiveChunkRecoveryCardId(cardId: string | null): void {
   activeChunkRecoveryCardId = cardId && cardId.trim() ? cardId.trim() : null;
 }
@@ -80,9 +80,8 @@ export function getActiveChunkRecoveryCardId(): string | null {
 }
 
 /**
- * Persists the currently open Inbox card ID in `sessionStorage` right before a chunk-recovery
- * reload (automatic or manual) so the page restores that exact card instead of bouncing back
- * to the first card in the queue.
+ * Keeps the ID of the Inbox card on the screen in `sessionStorage`, so that every reload of the
+ * page restores that exact card instead of bouncing back to the first card in the queue.
  */
 export function persistChunkReloadCardId(
   cardId: string | null | undefined = activeChunkRecoveryCardId,
@@ -101,27 +100,13 @@ export function persistChunkReloadCardId(
   }
 }
 
-/** Reads any card ID saved by a chunk-recovery reload without clearing it (safe during render). */
+/** The card that was on the screen before a reload (safe during render). */
 export function peekChunkReloadCardId(
   storage: Pick<Storage, 'getItem'> | null = defaultSessionStorage()
 ): string | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(CHUNK_RELOAD_CARD_STORAGE_KEY);
-    return raw && raw.trim() ? raw.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Reads and removes the card ID saved by a chunk-recovery reload so normal reloads stay unaffected. */
-export function consumeChunkReloadCardId(
-  storage: Pick<Storage, 'getItem' | 'removeItem'> | null = defaultSessionStorage()
-): string | null {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(CHUNK_RELOAD_CARD_STORAGE_KEY);
-    storage.removeItem(CHUNK_RELOAD_CARD_STORAGE_KEY);
     return raw && raw.trim() ? raw.trim() : null;
   } catch {
     return null;

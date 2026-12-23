@@ -287,13 +287,19 @@ describe('dictation setup', () => {
     fs.mkdirSync(onPath);
     vi.stubEnv('HOME', home);
     vi.stubEnv('PATH', onPath);
+    // This computer may have one of its own, in a folder where every tool is looked for.
+    const stat = fs.statSync;
+    vi.spyOn(fs, 'statSync').mockImplementation(((file: string) => stat(file.startsWith(home) ? file : `${home}${file}`)) as typeof fs.statSync);
     const voice = new VoiceService(home, { pythonBin, scriptPath });
     expect(voice.getStatus().available).toBe(false);
 
     write(path.join(onPath, 'ffmpeg'), '', 0o700);
     expect(voice.getStatus().available).toBe(true);
     fs.rmSync(path.join(onPath, 'ffmpeg'));
-    write(inHome('.local', 'bin', 'ffmpeg'), '', 0o700);
+    // One that was fetched and never made a program does not hide the one on PATH.
+    write(inHome('.local', 'bin', 'ffmpeg'), '', 0o600);
+    expect(voice.getStatus().available).toBe(false);
+    fs.chmodSync(inHome('.local', 'bin', 'ffmpeg'), 0o700);
     expect(voice.getStatus().available).toBe(true);
   });
 });

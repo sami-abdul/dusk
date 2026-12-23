@@ -1,0 +1,30 @@
+/** Which Macs a run needs. Macs are scarce, so parts share one. */
+
+/**
+ * GitHub has few Apple silicon Macs to spare: a job for one often gets none. Intel Macs come sooner, and
+ * nothing here differs between the two but Homebrew's folder.
+ */
+const MAC = 'macos-26-intel';
+
+/** One machine per entry. Its parts run in this order, and a later one finds what an earlier one left. */
+const MACHINES = [
+  { name: 'readme', parts: ['readme'] },
+  { name: 'service', parts: ['keep-running'] },
+  { name: 'suite', parts: ['tests', 'sign-ins'] },
+];
+
+export const PARTS = MACHINES.flatMap((machine) => machine.parts);
+
+/** The names in a list such as `readme,tests`. */
+export const names = (list) => list.split(',').map((name) => name.trim()).filter(Boolean);
+
+/** The machines for these parts, or for all when none is named. `mac` is the kind of Mac for all of them. */
+export function machinesFor(wanted, mac) {
+  const unknown = wanted.filter((name) => !PARTS.includes(name));
+  if (unknown.length > 0) throw new Error(`There is no part named ${unknown.join(', ')}. The parts: ${PARTS.join(', ')}.`);
+  return MACHINES.map((machine) => ({
+    name: machine.name,
+    mac: mac || MAC,
+    parts: machine.parts.filter((part) => wanted.length === 0 || wanted.includes(part)).join(','),
+  })).filter((machine) => machine.parts);
+}

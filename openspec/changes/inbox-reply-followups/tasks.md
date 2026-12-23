@@ -6,10 +6,10 @@
 
 ## 2. One ID, on the server
 
-- [ ] 2.1 Fixed command and message ID per request, stored before the send, for this device and linked machines
-- [ ] 2.2 A repeat looks for the message by ID, then checks the ask, then sends with the same ID
-- [ ] 2.3 Every failure says whether the message may have arrived and whether to repeat
-- [ ] 2.4 Text typed by hand in T3 is never taken for a message of ours
+- [x] 2.1 Fixed command and message ID per request, stored before the send, for this device and linked machines
+- [x] 2.2 A repeat looks for the message by ID, then checks the ask, then sends with the same ID
+- [x] 2.3 Every failure says whether the message may have arrived and whether to repeat
+- [x] 2.4 Text typed by hand in T3 is never taken for a message of ours
 
 ## 3. One place, in the browser
 

@@ -65,6 +65,7 @@ export const needsOperatorItemSchema = z.object({
   context: nullableText.optional(),
   defaultAction: z.string(),
   hasDefault: z.boolean().optional(),
+  defaultNote: nullableText.optional(),
   reversible: z.boolean(),
   sensitive: z.boolean().optional(),
   deadlinePkt: nullableText,
@@ -218,6 +219,7 @@ export const commsItemSchema = z.object({
     recipient: z.string(),
     subject: z.string(),
     from: z.string().optional(),
+    answer: z.object({ text: z.string(), at: z.string() }).optional(),
   }).optional(),
   id: z.string(),
   workspace: z.string(),
@@ -445,6 +447,7 @@ export const healthResponseSchema = z.object({
   ok: z.boolean(),
   syncedAt: z.string(),
   authRequired: z.boolean(),
+  tailscaleLogin: z.string().optional(),
   capabilities: hostCapabilitiesSchema.optional(),
   build: z.string().optional(),
 }) satisfies z.ZodType<HealthResponse>;

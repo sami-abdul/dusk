@@ -68,7 +68,7 @@ export function createReplyDelivery(
           (id === 'slack' && answer?.ok !== true) || (id === 'outlook-zoho' && answer?.isDraft !== true)) return unknown;
       store.transaction(() => {
         if (id === 'outlook-zoho') store.markOutlookDraftSaved(item.id);
-        else store.updateCommsState(item.id, 'archived');
+        else store.markReplySent(item.id, request.body);
       });
       return { sent: id !== 'outlook-zoho', draftSaved: id === 'outlook-zoho' };
     } catch {

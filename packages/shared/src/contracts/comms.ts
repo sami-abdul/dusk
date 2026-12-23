@@ -37,6 +37,8 @@ export interface CommsPersonConversation {
   lastActivityAt: string | null;
   next: CommsNextMove;
   canSend: CommsSendWay;
+  /** It was put away. Said here because the snapshot's `comms` leaves older conversations out. */
+  archived?: true;
 }
 
 export interface CommsLastLine {
@@ -89,13 +91,17 @@ export interface CommsOpenPoint {
 export interface CommsCall {
   itemId: string | null;
   title: string;
+  /** Only the day, as `2026-12-16`: a call record does not say the time. */
   at: string | null;
   line: string | null;
 }
 
 export interface CommsFact {
   label: string;
+  /** Empty when the time is all there is to say. */
   value: string;
+  /** A time that belongs to the fact, or only a day as `2026-12-16`. The page writes it in the reader's time zone. */
+  at?: string;
   tone?: 'attention';
   href?: string;
 }
@@ -106,6 +112,8 @@ export interface CommsLinkedWork {
   state: string;
   link: string | null;
   at: string | null;
+  /** For a T3 thread, so the page can open it here. */
+  threadId?: string;
 }
 
 /** Written by the plan the operator picked for background tidying. */
@@ -120,14 +128,21 @@ export interface CommsSummary {
   upToMessageId: string;
 }
 
-/** `GET /api/comms/people/:id/about`. What Dusk does not know is left out: null, or no entry. */
+/**
+ * `GET /api/comms/people/:id/about`, also with a `CommsItem.id`. What Dusk does not know is left out:
+ * null, or no entry.
+ */
 export interface CommsAbout {
   personId: string;
+  /** One plain sentence or two. Holds no date: `since` is the time that belongs to it. */
   status: { line: string; since: string | null; tone: 'attention' | 'calm' };
   facts: CommsFact[];
+  /** Oldest first. */
   waitingOnYou: CommsOpenPoint[];
   waitingOnThem: CommsOpenPoint[];
+  /** The newest draft that waits to be checked. */
   draft: { itemId: string; state: string; madeAt: string; line: string } | null;
+  /** `next` is null: Dusk reads no calendar, so it cannot say that no call is planned. */
   calls: { next: CommsCall | null; last: CommsCall | null };
   work: CommsLinkedWork[];
   /** Null without a plan, and when something newer than it came in. */

@@ -6,12 +6,27 @@ import { describe, expect, it, vi } from 'vitest';
 /* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const { faults, share, shortText, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const { faults, onEach, share, shortText, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
 const decide = (results: object[]) => rules.decide(results, ['types', 'build', 'packages/shared', 'server', 'web']);
 
 const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
 const everything = () => [passed('types'), passed('build'), passed('web', ['w']), passed('packages/shared', ['p']), passed('server:1/2', ['a', 'b'])];
 const fault = (file: string, name = 'does it') => ({ file, where: `${file}:1`, name, message: 'no' });
+
+describe('a failed look at the app in a browser', () => {
+  it('names the flow and the check that failed', () => {
+    const output = 'ok  inbox (812 ms)\nFAILED  comms on a phone\nPage errors: []\nE2E_UI_SMOKE_FAILED: Error: Timed out: the list\n    at waitFor (x.mjs:1)\n';
+    expect(uiFaults(output, 'ui.mjs')).toEqual([
+      { file: 'ui.mjs', where: 'ui.mjs', name: 'the app in a browser > comms on a phone', message: 'Error: Timed out: the list' },
+    ]);
+  });
+
+  it('is a failure too when it never came to a flow', () => {
+    const unloaded = 'file:///x.mjs:3\n  throw new Error(said);\n  ^\n\nTypeError: it cannot be loaded\n    at x.mjs:3\n';
+    expect(uiFaults(unloaded, 'ui.mjs')).toMatchObject([{ message: 'TypeError: it cannot be loaded' }]);
+    expect(uiFaults('', 'ui.mjs')).toMatchObject([{ file: 'ui.mjs', message: 'no message' }]);
+  });
+});
 
 describe('the shares of a package', () => {
   const files = Array.from({ length: 23 }, (_, i) => ({ file: `f${i}`, size: (i * 37) % 90 }));
@@ -53,6 +68,14 @@ describe('the answer for a commit', () => {
     const half = { part: 'server:1/2', ok: true, tests: 1, files: { all: ['a', 'b', 'c'], ran: ['a'] } };
     const answer = decide([...everything().slice(0, 4), half]);
     expect(answer).toMatchObject({ ok: false, trouble: ['server: 2 of 3 test files did not run'] });
+  });
+
+  it('needs every part from every machine when several run the same parts', () => {
+    const needs = onEach(['oldest-node', 'archive'], ['build', 'server']);
+    const results = ['oldest-node build', 'oldest-node server', 'archive build'].map((part) => passed(part, ['a']));
+    expect(rules.decide([...results, passed('archive server', ['a'])], needs).ok).toBe(true);
+    expect(rules.decide(results, needs)).toMatchObject({ ok: false, trouble: ['archive server: did not finish'] });
+    expect(onEach([], ['build', 'server'])).toEqual(['build', 'server']);
   });
 
   it('names the first failing test in the status and all of them in the list', () => {
@@ -194,10 +217,10 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     for (const job of jobs) {
       expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
       const granted = job.match(/^ {4}permissions:\n((?: {6}.*\n)*)/m)?.[1].trim().split(/\s*\n\s*/) ?? [];
-      expect(['contents: read', 'statuses: write']).toEqual(expect.arrayContaining(granted));
+      expect(['contents: read', 'statuses: write', 'actions: write']).toEqual(expect.arrayContaining(granted));
       expect(job).not.toMatch(/permissions: \S/);
       // Only a job that installs nothing may write.
-      if (granted.includes('statuses: write')) expect(job).not.toMatch(/pnpm|npm install/);
+      if (granted.some((right) => right.endsWith(': write'))) expect(job).not.toMatch(/pnpm|npm install/);
     }
   });
 });
