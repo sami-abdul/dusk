@@ -46,6 +46,11 @@ export interface RuntimeConfig {
    */
   trackerFileKeyIgnored?: (tracker: 'linear' | 'plane') => boolean;
   /**
+   * Whether an account the person connected by hand is still there, also while it waits for a new
+   * sign-in. Its settings-file key is ignored too, and that is not a Disconnect.
+   */
+  trackerAccountLinked?: (tracker: 'linear' | 'plane') => boolean;
+  /**
    * The connector's generation, which every connect and Disconnect moves on. A read or change that
    * sends more than one request checks it stayed the same before each one. Unset means 0.
    */
