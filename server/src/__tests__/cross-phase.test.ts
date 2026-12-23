@@ -135,7 +135,7 @@ describe('a linked account', () => {
       expect(loggerStream).toBeDefined();
       loggerStream!.write = keep;
       const live: string[] = [];
-      sync.subscribe((snapshot) => live.push(JSON.stringify(snapshot)));
+      sync.subscribe(() => { live.push(JSON.stringify(sync.buildSnapshot())); });
 
       const bodies: string[] = [];
       const call = async (method: 'GET' | 'POST', url: string, payload?: object) => {
