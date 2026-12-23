@@ -9,8 +9,10 @@
 - [x] 2.1 Answer history reads inside the test process in every server test that is not about the process
 - [ ] 2.2 Split the tests that hold many promises, and give each a name that says what a person gets
 - [ ] 2.3 Replace each sleep with the event it stood for, or with a clock the test moves
-- [ ] 2.4 Turn each stopwatch check into a count of work, and put its old fault back to see it fail
-- [ ] 2.5 Fix what turns out to be a fault in the product, with a test that fails without the fix
+- [x] 2.4 Turn the stopwatch checks on long threads and busy syncs into a count of work, and put each old fault back to see it fail
+- [ ] 2.5 Do the same for the checks left in the list: 5,000 conversations in `packages/shared`, the wait `workstreams.test.ts` stops, and three in `t3-host.test.ts`
+- [x] 2.6 Run every test with other clocks and time zones, and give each one that fails a clock of its own
+- [ ] 2.7 Fix what turns out to be a fault in the product, with a test that fails without the fix
 
 ## 3. Prove it
 

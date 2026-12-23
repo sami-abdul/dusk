@@ -1937,7 +1937,7 @@ if (args[0] === 'sql') {
       expect(open(first.snapshot)).toHaveLength(20);
       expect(first.snapshot.cards.filter((c) => c.threadId?.startsWith('th-done-') && c.status === 'open')).toHaveLength(0);
       expect(first.snapshot.t3Coverage?.messageWindowsTruncated).toBe(0);
-      // 17 queries and 4,645 rows today. Reading the older messages of each thread twice adds 880 rows.
+      // 17 queries and 4,645 rows today. Reading the older messages of each thread once more adds 900 rows.
       expect(first.queries.length).toBeLessThan(25);
       expect(first.rows).toBeLessThan(5500);
     });
