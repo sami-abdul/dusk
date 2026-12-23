@@ -85,7 +85,7 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         opened
           ? 'Press Send in WhatsApp. Your text stays here until it shows up in this conversation.'
           : pastes
-            ? 'WhatsApp cannot fill in a group reply, so this copies it and opens WhatsApp. Paste it into the chat and press Send.'
+            ? 'Copies your reply and opens WhatsApp. Paste it into the chat and press Send.'
             : 'Opens WhatsApp with your reply typed in. You press Send.'
       }
       right={

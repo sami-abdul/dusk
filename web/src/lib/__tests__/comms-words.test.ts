@@ -158,6 +158,8 @@ describe('names in a sentence', () => {
     expect(name('Launch crew', 'group')).toBe('Launch crew');
     expect(['Maria van der Berg', 'Kofi from Harbor', 'dana reyes', 'Parcel notices'].map((one) => name(one)))
       .toEqual(['Maria', 'Kofi', 'dana', 'Parcel notices']);
+    // In WhatsApp: a name they gave themselves, and a chat with neither a name nor a number
+    expect(['~Dana Reyes', '~dana', '~', 'Unknown contact 4321'].map((one) => name(one))).toEqual(['Dana', 'dana', '~', 'Unknown contact 4321']);
     // A call is stored under its title
     const call = chat({ id: 'call', contact: 'Weekly Planning', channel: 'Calls', lines: [[HOUR, 'them', 'Agreed on the order.']] });
     expect(shortName(directoryOf([call]).people[0]!)).toBe('Weekly Planning');

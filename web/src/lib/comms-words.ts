@@ -155,9 +155,13 @@ export const isToday = (iso: string | null | undefined, nowMs: number) =>
 const SMALL_IN_NAMES = new Set(('af al av bin bint da das de del della den der des di do dos du el ibn la las le los ten ter van vom von zu zum zur ' +
   'at aus from of the via').split(' '));
 
-/** What to call someone in a sentence: a person's first name. A group, an address, a call and a machine keep theirs in full. */
+/**
+ * What to call someone in a sentence: a person's first name. A group, an address, a call and a machine
+ * keep theirs in full. The `~` before a name that somebody gave themselves in WhatsApp stays with the full name.
+ */
 export function shortName(person: Pick<CommsPerson, 'kind' | 'name'> & Partial<Pick<CommsPerson, 'conversations'>>): string {
-  const { kind, name, conversations } = person;
+  const { kind, conversations } = person;
+  const name = person.name.replace(/^~\s*(?=\S)/, '');
   if (kind === 'group' || name.includes('@') || /^[+\d]/.test(name)) return name;
   if (conversations?.length && conversations.every((conversation) => conversation.kind === 'call')) return name;
   const words = name.split(/\s+/);
