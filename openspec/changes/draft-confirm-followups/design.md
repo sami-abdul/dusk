@@ -6,7 +6,7 @@ The rule from the last change stands: refuse on facts, ask when something came a
 
 - Found, and the operator was told it failed: finish as sent. Nothing is posted.
 - Found, and the operator was told it was sent: a confirm finishes as sent, a change gets the question.
-- Not found: post again, under the same record and so as the same message. When T3 still takes the first one late, the two are one, so nobody is asked to look in the thread first. Only after a try through the `t3` command the old question stays.
+- Not found: post again, under the same record and so as the same message. When T3 still takes the first one late, the two are one, so nobody is asked to look in the thread first. Only after a try through the `t3` command the old question stays: the record then loses the ID until T3 answers and has the note, so the next press looks before it posts, whichever way it goes. A try through the command that found no T3 changes nothing.
 
 **The hold is in memory.** The draft stays for 30 minutes after a question, and after a note that failed or got no answer. A note that goes through ends it. A restart in that time drops the hold, and the draft can still be confirmed because an archived draft is no longer refused. A column would add a state to clean up for a case that needs a DONE inside one sync, an unanswered question and a restart.
 

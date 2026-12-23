@@ -433,6 +433,44 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
       expect([t3.commands, inT3()].map((l) => l.length)).toEqual([1, 1]);
     });
 
+    it('still goes out on a plain press when the command found no T3 in between', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.next = 'lost';
+      expect((await send(draft.id)).statusCode).toBe(504);
+      t3.there = false;
+      sendMode('down');
+      const second = await send(draft.id, again);
+      expect([second.statusCode, second.json().dispatchFailedBeforeDelivery]).toEqual([504, false]);
+      t3.there = true;
+      expect((await send(draft.id, { clientRequestId: 'try-3' })).statusCode).toBe(200);
+      expect([t3.commands, inT3()].map((l) => l.length)).toEqual([1, 1]);
+    });
+
+    it('looks first when a try through the command may still arrive, also after the connection sent nothing', async () => {
+      say('m-wa', 'assistant', DANA);
+      const [draft] = await start();
+      const t3 = connect();
+      t3.there = false;
+      sendMode('never');
+      expect((await send(draft.id)).statusCode).toBe(502);
+      Object.assign(t3, { there: true, next: 'unread' });
+      const hangs = vi.mocked(server.environments.hangs);
+      hangs.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      expect((await send(draft.id, again)).statusCode).toBe(504);
+      // That first try lands while the next press asks T3 for its name.
+      hangs.mockImplementationOnce(async () => {
+        const at = new Date().toISOString();
+        projection.prepare("INSERT INTO orchestration_v2_projection_messages VALUES ('m-late', 'th-1', NULL, 'user', 0, ?, ?, ?)")
+          .run(at, at, JSON.stringify({ createdBy: 'agent', text: sends()[0].text, updatedAt: at }));
+        return false;
+      });
+      expect((await send(draft.id, again)).statusCode).toBe(200);
+      expect(t3.commands).toEqual([]);
+      expect([sends(), inT3()].map((l) => l.length)).toEqual([1, 1]);
+    });
+
     it('is in T3 once after Dusk was killed between the send and the answer', async () => {
       say('m-wa', 'assistant', DANA);
       const [draft] = await start(file('inbox.sqlite'));

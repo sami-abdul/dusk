@@ -874,7 +874,8 @@ export async function createApp(opts?: {
   /** What became of a send. While an earlier try of it may still arrive, that stays open. */
   function outcomeOf(res: T3Dispatch, open: NoteTry | null = null) {
     const messageId = extractDispatchedMessageId(res.stdout);
-    return { ...res, messageId, preDelivery: !open && res.failedBeforeDelivery === true && !res.timedOut && !messageId };
+    const sentNothing = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
+    return { ...res, messageId, sentNothing, preDelivery: sentNothing && !open };
   }
 
   /** 504: no answer came, so the note may have gone out. */
@@ -890,6 +891,9 @@ export async function createApp(opts?: {
    */
   async function postNote(threadId: string, words: string, record: string, open: NoteTry | null) {
     const ids = replyIds('note', record);
+    // The record keeps the ID only while no try without it may still arrive.
+    const named = open && !open.messageId ? null : ids.messageId;
+    const keep = (messageId: string | null) => store.repeatDispatchedReply(record, ids.messageId, messageId);
     const notSent = (stderr: string, repeat = false) =>
       outcomeOf({ ok: false, stdout: '', stderr, failedBeforeDelivery: true, repeat }, open);
     const notYet = (why: string) => notSent(`${why} right now${open
@@ -900,20 +904,22 @@ export async function createApp(opts?: {
       if (landed === undefined && t3HistoryAvailable(config)) return notYet('Could not read T3');
       return landed?.live ? outcomeOf({ ok: true, stdout: JSON.stringify({ messageId: landed.id }), stderr: '' }) : null;
     };
-    const send = (messageId: string | null) => {
-      store.repeatDispatchedReply(record, ids.messageId, messageId);
-      return environments.localReply(threadId, words, messageId ? { ids, settled: true } : {});
-    };
     try {
       if (environments.namesReplies()) {
-        const known = open && !open.messageId ? await lookAgain() : null;
+        const known = named ? null : await lookAgain();
         if (known) return known;
-        const res = await send(ids.messageId);
+        keep(named);
+        const res = await environments.localReply(threadId, words, { ids, settled: true });
         if (res.ok || !res.failedBeforeDelivery || res.refused) return outcomeOf(res, open);
       }
-      return (await lookAgain()) ?? outcomeOf(await send(null), open);
+      const known = await lookAgain();
+      if (known) return known;
+      keep(null);
+      const res = outcomeOf(await environments.localReply(threadId, words), open);
+      if (res.sentNothing) keep(named);
+      return res;
     } catch (err) {
-      // Only the record can fail, and each is written before its message goes out.
+      // Only the record can fail, and never after its message went out.
       console.warn('[comms] could not write the record of a note:', err);
       return notSent('Local storage is unavailable or read-only. Nothing was sent to T3.');
     }
