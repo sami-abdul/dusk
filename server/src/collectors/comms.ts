@@ -2336,6 +2336,30 @@ export function classifyStoredCommsItem(
   });
 }
 
+/**
+ * The stored messages that still wait for the operator, oldest first, by the rules that make the
+ * conversation wait. Each comes with its open questions. When the rules read no question, as in a
+ * request without a question mark in a language they do not know, that is everything since the
+ * operator last wrote that is more than a thank-you.
+ */
+export function openMessages(
+  item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
+): { message: CommsMessage; asks: string[] }[] {
+  const messages = messagesForAttention(item.conversationKey, item.messages ?? []);
+  const asked = new Map<CommsMessage, string[]>();
+  for (const { messageIndex, text } of conversationReplies(messages, teamMemberNames, operatorNames).pending) {
+    const message = messages[messageIndex];
+    asked.set(message, [...(asked.get(message) ?? []), text]);
+  }
+  if (asked.size > 0) return [...asked].map(([message, asks]) => ({ message, asks }));
+  const withClient = messages.some((message) => message.external === true);
+  const spoken = withClient ? messages.filter((message) => message.external !== false) : messages;
+  return spoken.slice(spoken.findLastIndex((message) => message.isOperator) + 1)
+    .filter((message) => !isBridgeStubText(message.text) && !message.automatedEvidence &&
+      !isAutomatedSender(message.sender) && !isClosingAcknowledgment(message.text, operatorNames))
+    .map((message) => ({ message, asks: [] }));
+}
+
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
   const meetingsDir = path.join(config.vaultDir, 'meetings');
   if (!fs.existsSync(meetingsDir)) return { items: [], scannedOk: false, supersededFiles: [] };

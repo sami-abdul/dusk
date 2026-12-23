@@ -71,7 +71,7 @@ describe('people in the snapshot', () => {
     } as unknown as Parameters<typeof collectVaultComms>[0]);
     const store = new Store(':memory:');
     for (const item of items) store.upsertCommsItem(item);
-    const list = new CommsPeople(store).list();
+    const list = new CommsPeople(store, running.config).list();
     expect(list.map((person) => [person.kind, person.name, person.conversations.map((entry) => entry.channelGroup).sort()]).sort())
       .toEqual([['group', 'Launch crew', ['WhatsApp']], ['person', 'Dana Reyes', ['Calls', 'Email', 'WhatsApp']]]);
     const dana = list.find((person) => person.kind === 'person')!;
@@ -87,7 +87,7 @@ describe('people in the snapshot', () => {
     stored({ channel: 'Email', conversationKey: 'email:ops@studio.example:plan:dana@northwind.example', state: 'needs_reply', waitReason: null });
     expect((await people()).map((person) => [person.id, person.next, person.conversations.length])).toEqual([[id, 'you', 2]]);
     const again = new Store(path.join(dir, 'inbox.sqlite'));
-    expect(new CommsPeople(again).list().map((person) => person.id)).toEqual([id]);
+    expect(new CommsPeople(again, running.config).list().map((person) => person.id)).toEqual([id]);
 
     // Another process, a removed chat, and a name that changed.
     const other = new DatabaseSync(path.join(dir, 'inbox.sqlite'));
@@ -98,6 +98,28 @@ describe('people in the snapshot', () => {
     expect((await people())[0].conversations).toHaveLength(1);
     running.store.upsertCommsItem({ ...first, contact: 'Dana R. Reyes' });
     expect((await people()).map((person) => [person.id, person.name])).toEqual([[id, 'Dana R. Reyes']]);
+  });
+
+  it('says since when they wait: their oldest open message, not the last reminder', async () => {
+    const say = (minute: number, text: string, isOperator = false) =>
+      ({ id: `w-${minute}`, sender: isOperator ? 'Operator' : 'Dana Reyes', isOperator, sentAt: at(minute), text });
+    const wait = async (...messages: ReturnType<typeof say>[]) => {
+      const item = stored({ contact: `Person${made} Family`, state: 'needs_reply', waitReason: null, messages });
+      return findCommsPerson(await people(), item.id)!.person.waitingSince;
+    };
+    expect(await wait(say(1, 'Can you send the plan?'), say(9, 'Hello? Any news?'))).toBe(at(1));
+    expect(await wait(say(1, 'Can you send the plan?'), say(2, 'Sent it now.', true), say(3, 'Thanks!'), say(5, 'Bitte schick mir noch die Rechnung.')))
+      .toBe(at(5));
+    expect(await wait(say(1, 'Hola'), say(2, 'Hola, dime', true), say(6, 'Necesito la factura'), say(8, 'Gracias'))).toBe(at(6));
+  });
+
+  it('reads everything again after a read that failed', () => {
+    stored({});
+    const index = new CommsPeople(running.store, running.config);
+    const read = vi.spyOn(running.store, 'readCommsInOrder').mockImplementationOnce(() => { throw new Error('busy'); });
+    expect(() => index.list()).toThrow('busy');
+    expect(index.list()).toHaveLength(1);
+    read.mockRestore();
   });
 
   it('is right again after a transaction that did not go through', async () => {

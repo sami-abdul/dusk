@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One Row Per Person
-Comms SHALL group conversations into people with one shared rule. Within one workspace, conversations with the same email address, the same phone number, or the same full name of two words or more SHALL be one person. A first name alone SHALL NOT join two conversations. A group chat or a channel SHALL be a row of its own with the group's name. When the rule does not decide, there SHALL be two rows.
+Comms SHALL group conversations into people with one shared rule. Within one workspace, conversations with the same email address, the same phone number, or the same full name of two words or more SHALL be one person. A first name alone SHALL NOT join two conversations, also when a label follows it, as in "Dana (Northwind)" or "Dana via Support". Words that name nobody, such as "the client", SHALL NOT count as a name. A group chat or a channel SHALL be a row of its own with the group's name. When the rule does not decide, there SHALL be two rows.
 
 #### Scenario: One person on three channels
 - **WHEN** Dana Reyes writes by WhatsApp and by email, and an agent writes a draft for Dana Reyes
@@ -20,7 +20,7 @@ Comms SHALL group conversations into people with one shared rule. Within one wor
 - **THEN** the group and the person are two rows
 
 ### Requirement: A Person Keeps Their ID
-A person's ID SHALL stay the same over syncs, restarts and new conversations, and SHALL hold no name, address, number or message text. The ID of a conversation, and an ID given out before two rows became one, SHALL still lead to the right person.
+A person's ID SHALL stay the same over syncs, restarts and new conversations while their first conversation is stored, and SHALL hold no name, address, number or message text. The ID of a stored conversation, and an ID given out before two rows became one, SHALL still lead to the right person.
 
 #### Scenario: A new conversation arrives
 - **WHEN** a person known from WhatsApp writes by email for the first time
@@ -31,7 +31,7 @@ A person's ID SHALL stay the same over syncs, restarts and new conversations, an
 - **THEN** it leads to the person and the conversation it belongs to
 
 ### Requirement: The Next Move Is Told As It Is
-Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last, else nobody. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote.
+Each person SHALL say who has the next move: the operator when one of their conversations waits on the operator, else the operator with a draft to check, else the person when the operator wrote last or confirmed a draft as sent, else nobody. "Since when" SHALL be the time of their oldest open message, not of their last reminder. The number of people who wait SHALL come from the same rule as the Comms badge. A draft that is not sent SHALL NOT read as something the operator wrote, and a teammate's comment SHALL NOT read as something the person said.
 
 #### Scenario: Waiting on two channels
 - **WHEN** a person waits for an answer since Monday by email and since Wednesday by WhatsApp

@@ -42,7 +42,7 @@ export interface CommsPersonConversation {
 export interface CommsLastLine {
   fromYou: boolean;
   text: string;
-  /** Who wrote it, in a group. */
+  /** Who wrote it, in a group. Also set for a teammate's comment that the person never saw. */
   sender: string | null;
   /** The person has nothing but a draft, and this is its first line. Nobody has sent it. */
   unsent: boolean;
@@ -50,7 +50,7 @@ export interface CommsLastLine {
 
 /** One person in one workspace, over all channels, or one group chat or channel. */
 export interface CommsPerson {
-  /** Stays the same over syncs and restarts. Holds no name, address or number. */
+  /** Stays the same while their first conversation is stored. Holds no name, address or number. */
   id: string;
   kind: 'person' | 'group';
   name: string;
@@ -60,7 +60,7 @@ export interface CommsPerson {
   lastActivityAt: string | null;
   lastLine: CommsLastLine | null;
   next: CommsNextMove;
-  /** For `you`, since when they wait. For `them`, when the operator wrote last. Else null. */
+  /** For `you`, when their oldest open message came. For `them`, when the operator wrote last. Else null. */
   waitingSince: string | null;
 }
 

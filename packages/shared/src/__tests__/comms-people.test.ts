@@ -54,6 +54,29 @@ describe('who is one person', () => {
     )).toEqual(['Dana', 'Dana', 'Dana', 'Dana R.', 'Dana Reyes']);
   });
 
+  it('does not count a label as a second name', () => {
+    expect(names(
+      item({ contact: 'Dana (Northwind)', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'Dana (Northwind)', ...chat('491700000002@s.whatsapp.net') }),
+      item({ contact: 'Dana via Support', ...mail('dana@northwind.example') }),
+      item({ contact: 'Dana via Support', ...mail('dana@studio.example') }),
+    )).toHaveLength(4);
+    expect(names(
+      item({ contact: 'Dana Reyes (Northwind)', channel: 'Slack', conversationKey: 'D100' }),
+      item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'dana.reyes@studio.example', ...mail('dana.reyes@studio.example') }),
+    )).toEqual(['Dana Reyes', 'dana.reyes@studio.example']);
+  });
+
+  it('does not take words that name nobody for a person', () => {
+    for (const contact of ['the client', 'Client Team', 'der Kunde', 'el cliente', 'Team Inbox']) {
+      expect(names(item({ contact, ...draft }), item({ contact, ...draft })), contact).toEqual([contact, contact]);
+    }
+    const unread = (subject: string) => item({ contact: 'Morning Log', channel: 'Email', conversationKey: `email:ops@studio.example:${subject}` });
+    expect(names(unread('plan'), unread('invoice'))).toHaveLength(2);
+    expect(commsFullName('de Vries Anna')).toBe('vries anna');
+  });
+
   it('joins on the same address or number whatever the name says', () => {
     const [person, ...rest] = groupCommsPeople([
       item({ contact: 'Dana', ...mail('dana@northwind.example', 'plan') }),
@@ -81,10 +104,17 @@ describe('who is one person', () => {
       item({ contact: 'Lee Park', ...chat('491700000002@s.whatsapp.net') }),
       item({ contact: 'hello@northwind.example', channel: 'Missive' }),
     )).toEqual(['Dana Reyes', 'Lee Park', 'hello@northwind.example']);
+    // A label or a family name in common does not make two people one, whoever wrote first.
+    for (const [first, second] of [['Dana via Tracker', 'Lee via Tracker'], ['Dana Reyes', 'Lee Reyes']]) {
+      expect(names(
+        item({ contact: 'home@northwind.example', channel: 'Outlook' }),
+        item({ contact: first, ...mail('home@northwind.example') }), item({ contact: second, ...mail('home@northwind.example') }),
+      )).toEqual([first, second, 'home@northwind.example'].sort());
+    }
     expect(names(
-      item({ contact: 'Dana via Tracker', ...mail('dana@tracker.example') }),
-      item({ contact: 'Lee via Tracker', ...mail('dana@tracker.example') }),
-    )).toHaveLength(2);
+      item({ contact: 'D. Reyes', ...mail('dana@northwind.example') }), item({ contact: 'Dana', ...mail('dana@northwind.example', 'plan') }),
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example', 'launch') }),
+    )).toHaveLength(3);
     // Only one name was seen so far, but the address says that more will come.
     expect(names(
       item({ contact: 'Dana Reyes', ...mail('notifications@tracker.example') }),
@@ -124,6 +154,15 @@ describe('who is one person', () => {
     expect(people.find((person) => person.name === 'Launch crew')!.lastLine).toEqual({
       fromYou: false, text: 'Yes', sender: 'Lee Park', unsent: false,
     });
+  });
+
+  it('sees a group in a chat log, also when the first to write has no name', () => {
+    const kind = (...messages: CommsMessage[]) =>
+      groupCommsPeople([item({ contact: 'Launch crew', conversationKey: 'whatsapp:launch-crew', messages })])[0].kind;
+    expect(kind(said('+49 170 0000001', 'Hi'), said('Dana Reyes', 'In?'), said('Lee Park', 'Yes'))).toBe('group');
+    expect(kind(said('+49 170 0000001', 'Hi'), said('+49 170 0000002', 'Hi'))).toBe('group');
+    // One person, before and after their number was saved, and what a teammate noted.
+    expect(kind(said('+49 170 0000001', 'Hi'), said('Dana', 'In?'), said('Dana Reyes', 'Yes'), said('Lee Park', 'Note', { external: false }))).toBe('person');
   });
 
   it('leaves a draft alone when its name fits a person and a group', () => {
@@ -180,6 +219,13 @@ describe('a person', () => {
     expect(onlyDraft.lastLine).toEqual({ fromYou: true, text: 'Sure, Tuesday.', sender: null, unsent: true });
   });
 
+  it('never shows a teammate\'s comment as something they said', () => {
+    const messages = [said('Dana Reyes', 'Can you do Friday?', { external: true }), said('Lee Park', 'Do not promise it', { external: false })];
+    const line = (...own: CommsMessage[]) => groupCommsPeople([item({ contact: 'Dana Reyes', channel: 'Missive', messages: own })])[0].lastLine;
+    expect(line(...messages)).toMatchObject({ text: 'Can you do Friday?', sender: null });
+    expect(line(messages[1])).toMatchObject({ text: 'Do not promise it', sender: 'Lee Park' });
+  });
+
   it('lists the last draft you sent, and none that was replaced', () => {
     const [dana, ...rest] = groupCommsPeople([
       item({ contact: 'Dana Reyes', ...draft, state: 'archived' }),
@@ -190,7 +236,19 @@ describe('a person', () => {
     expect(rest).toEqual([]);
     expect(dana.conversations).toHaveLength(1);
     expect(dana.lastLine).toMatchObject({ fromYou: true, text: 'Second', unsent: false });
-    expect(dana.next).toBe('none');
+    expect([dana.next, dana.waitingSince]).toEqual(['them', at(5)]);
+    const answered = groupCommsPeople([
+      item({ contact: 'Dana Reyes', ...draft, state: 'approved', updatedAt: at(5) }),
+      item({ contact: 'Dana Reyes', lastActivityAt: at(6) }),
+    ]);
+    expect(answered.map((person) => person.next)).toEqual(['none']);
+  });
+
+  it('keeps the calls of one regular meeting together', () => {
+    const call = { channel: 'Calls', waitReason: 'call', messages: [said('Call summary', 'Agreed on Friday')] } as const;
+    const [sync, ...rest] = groupCommsPeople([item({ contact: 'Weekly', ...call, messages: [...call.messages] }), item({ contact: 'Weekly', ...call, messages: [...call.messages] })]);
+    expect(rest).toEqual([]);
+    expect(sync.conversations.map((entry) => entry.kind)).toEqual(['call', 'call']);
   });
 
   it('says what can be done with each conversation', () => {
