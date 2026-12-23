@@ -169,6 +169,10 @@ describe('screen 3: import preview', () => {
       const html = (await mountImport(scanned({ totals, machines: [laptop, studio], clusters: [row('Laptop'), row('Studio')] }))).screen.markup();
       expect(html).not.toMatch(/buried/i);
       expect(html).toContain('Each machine is a workspace of its own. Rename or merge them if you like, then press Import.');
+      // Two of three machines share a workspace, so the sentence would be wrong.
+      const attic = { ...studio, id: 'env-C', name: 'Attic' };
+      const shared = (await mountImport(scanned({ totals, machines: [laptop, studio, attic], clusters: [row('Laptop'), row('Studio')] }))).screen.markup();
+      expect(shared).toContain('Your threads are grouped by workspace.');
       expect((await mountImport(scanned({ totals: { ...totals, buriedAsks: 0 } }))).screen.markup()).toContain('Buried asks');
     });
   });

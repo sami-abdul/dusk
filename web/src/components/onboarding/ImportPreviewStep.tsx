@@ -29,7 +29,9 @@ function editorialCopy(scan: ScanState, clusters: readonly WorkspaceCluster[]): 
   const found = !buried ? '' : `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under later agent turns. ${BRAND.name} brings ${buried === 1 ? 'it' : 'them'} back to you. `;
   if (clusters.length === 0) return `${found}Press Import to go on.`;
   if (clusters.length === 1) return `${found}Your threads are in one workspace. Rename it if you like, then press Import.`;
-  const grouped = clusters.every((cluster) => isMachineClusterId(cluster.id)) ? 'Each machine is a workspace of its own.' : 'Your threads are grouped by workspace.';
+  // Not once machines were merged, nor when two of the same name share a workspace.
+  const oneEach = clusters.every((cluster) => isMachineClusterId(cluster.id)) && clusters.length === scan.result.machines.filter((machine) => machine.threads > 0).length;
+  const grouped = oneEach ? 'Each machine is a workspace of its own.' : 'Your threads are grouped by workspace.';
   return `${found}${grouped} Rename or merge them if you like, then press Import.`;
 }
 

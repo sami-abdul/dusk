@@ -156,6 +156,7 @@ describe('the machines of a scan', () => {
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state), true))).toEqual([
       'No threads yet', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
+    expect(machineText(machine('Studio', 'sending', 12), true)).toBe('12 threads, not all here yet');
   });
 
   it('waits only for threads that are on their way, and on the tidying step only for this computer\'s own', () => {
@@ -180,9 +181,9 @@ describe('the machines of a scan', () => {
     // A new object, which is what the next read follows.
     expect(quiet.scan).not.toBe(shown.scan);
     expect(flowReducer(shown, { type: 'scan-failed', error: 'down' }).scan).toMatchObject({ status: 'error', error: 'down', stale: true });
-    // While no thread is here there is nothing to keep.
+    // The wait for the first thread goes on too. Only its end is an error.
     const none = { ...shown, scan: { ...shown.scan, result: scanResult({ connecting: true }) } };
-    expect(flowReducer(none, { type: 'scan-failed', error: 'down', quiet: true }).scan).toMatchObject({ status: 'error', error: 'down' });
+    expect(flowReducer(none, { type: 'scan-failed', error: 'down', quiet: true }).scan).toEqual(none.scan);
     // Scanning again starts over.
     const waited = flowReducer(shown, { type: 'scan-waited' });
     expect(waited.scan).toEqual({ ...shown.scan, waited: true });
@@ -203,12 +204,15 @@ describe('the machines of a scan', () => {
     expect(machineHints([machine('Studio', 'offline', 2), machine('Attic', 'signed_out', 1)])).toEqual([]);
     expect(machineHints([machine('Studio', 'off'), machine('Attic', 'signed_out'), machine('Kitchen', 'offline')])).toEqual([
       'The threads of Kitchen come in once it is back online.',
-      'Go back and connect Attic again to bring in its threads.',
+      'Connect Attic again in Settings, Connections, to bring in its threads.',
       'Turn on Studio in Settings, Connections, to bring in its threads.',
     ]);
     expect(machineHints(['Studio', 'Attic', 'Kitchen'].map((name) => machine(name, 'offline')))).toEqual([
       'The threads of Studio, Attic and Kitchen come in once they are back online.',
     ]);
+    // A machine that sent a part is named only once nobody waits for the rest.
+    expect(machineHints([machine('Studio', 'sending', 2)])).toEqual([]);
+    expect(machineHints([machine('Studio', 'sending', 2)], true)).toEqual(['You can go on. The threads of Studio come in by themselves.']);
     expect(machineHints([machine('Laptop', 'read', 3), machine('Studio', 'sending'), machine('Kitchen', 'offline')], true)).toEqual([
       'You can go on. The threads of Studio come in by themselves.',
       'The threads of Kitchen come in once it is back online.',

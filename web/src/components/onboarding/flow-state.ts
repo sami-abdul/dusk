@@ -49,7 +49,7 @@ export type FlowAction =
   | { type: 'scan-done'; result: ScanPreviewResult }
   /**
    * What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never
-   * came. `quiet` was a read of setup's own, which takes no thread off the screen.
+   * came. `quiet` was a read of setup's own, which takes nothing off the screen.
    */
   | { type: 'scan-failed'; error: string; threadsOnly?: boolean; quiet?: boolean }
   | { type: 'scan-waited' }
@@ -173,7 +173,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
       return { ...state, scan: { status: 'ready', result: action.result, error: null } };
     case 'scan-failed':
       // The new object is what the next quiet read follows.
-      if (action.quiet && state.scan.status === 'ready' && !state.scan.result?.connecting) return { ...state, scan: { ...state.scan } };
+      if (action.quiet && state.scan.status === 'ready') return { ...state, scan: { ...state.scan } };
       return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, ...(action.threadsOnly ? { waited: true } : { stale: true }) } };
     case 'scan-waited':
       return { ...state, scan: { ...state.scan, waited: true } };

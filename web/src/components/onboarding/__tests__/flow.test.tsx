@@ -1383,6 +1383,20 @@ describe('the setup flow', () => {
       expect(scans()).toBe(4);
     });
 
+    it('waits on when a read fails before the first thread is here', async () => {
+      const none = scanResult({ connecting: true, clusters: [], machines: [machine('Laptop', 0, 'sending')] });
+      const flow = await mountImport([
+        () => reply({ ok: true, preview: none }), () => reply({ ok: false, error: 'busy' }, 503),
+      ], () => reply({ ok: true, preview: both }));
+      await wait(CONNECTING_RESCAN_MS);
+      expect(scans()).toBe(2);
+      expect(flow.markup()).toContain('Still sending its threads');
+      expect(flow.markup()).not.toContain('data-onb-retry');
+      await wait(CONNECTING_RESCAN_MS);
+      expect(scans()).toBe(3);
+      expect(flow.markup()).toContain('Payments API');
+    });
+
     it('stops after a minute, keeps what it has and says that one can go on', async () => {
       const flow = await mountImport([], () => reply({ ok: true, preview: early }));
       await wait(CONNECTING_RESCAN_FOR_MS + 5_000);

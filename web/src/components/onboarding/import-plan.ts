@@ -45,22 +45,25 @@ export function machineText({ state, threads }: ScanMachine, waited = false): st
   };
   if (threads === 0) return none[state];
   const some: Record<ScanMachineState, string> = {
-    read: '', sending: ' so far', offline: ', offline now', signed_out: ', needs connecting again', off: ', turned off now',
+    read: '', sending: waited ? ', not all here yet' : ' so far', offline: ', offline now', signed_out: ', needs connecting again', off: ', turned off now',
   };
   return `${threads} ${threads === 1 ? 'thread' : 'threads'}${some[state]}`;
 }
 
-/** What brings in the threads of the machines that sent none, one line for each reason. */
+/**
+ * What brings in the threads of the machines that sent none, one line for each reason. Once setup no
+ * longer waits, a machine that sent only a part has its line too.
+ */
 export function machineHints(machines: readonly ScanMachine[], waited = false): string[] {
   const hint = (state: ScanMachineState, words: (names: string, one: boolean) => string): string[] => {
-    const names = machines.filter((machine) => machine.state === state && machine.threads === 0).map((machine) => machine.name);
+    const names = machines.filter((machine) => machine.state === state && (state === 'sending' || machine.threads === 0)).map((machine) => machine.name);
     if (!names.length) return [];
     return [words(names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`, names.length === 1)];
   };
   return [
     ...(waited ? hint('sending', (names) => `You can go on. The threads of ${names} come in by themselves.`) : []),
     ...hint('offline', (names, one) => `The threads of ${names} come in once ${one ? 'it is' : 'they are'} back online.`),
-    ...hint('signed_out', (names, one) => `Go back and connect ${names} again to bring in ${one ? 'its' : 'their'} threads.`),
+    ...hint('signed_out', (names, one) => `Connect ${names} again in Settings, Connections, to bring in ${one ? 'its' : 'their'} threads.`),
     ...hint('off', (names, one) => `Turn on ${names} in Settings, Connections, to bring in ${one ? 'its' : 'their'} threads.`),
   ];
 }
