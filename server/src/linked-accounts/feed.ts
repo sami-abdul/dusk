@@ -22,7 +22,7 @@ import type {
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
 
-const MAX_ITEMS_PER_ACCOUNT = 30;
+export const MAX_ITEMS_PER_ACCOUNT = 30;
 const READ_TIMEOUT_MS = 10_000;
 const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };

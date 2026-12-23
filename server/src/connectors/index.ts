@@ -67,8 +67,8 @@ export interface CreateConnectorRuntimeOptions {
   probeTransport?: HealthProbeTransport;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
-  /** For setup's machine check: this device's T3, the settings files, the GitHub CLI and agent files. */
-  setup?: Pick<ConnectorSetupDeps, 't3' | 'settingsFileHasKey' | 'ghSignIn' | 'readAgentFiles'>;
+  /** For the list of tools: the settings files, the GitHub CLI, the agent apps' files and what came in. */
+  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'readAgentFiles' | 'read' | 'computer'>;
   /** Stand-ins for the companies a person signs in at, for tests. */
   signIn?: SignInStandIns;
 }
@@ -121,12 +121,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     now,
     allowedOrigins: opts.allowedOrigins,
     localOrigin: opts.localOrigin ?? opts.defaultOrigin,
-    holdFileKey: (id) => {
-      // With no key in the file nothing is noted: to the readers that note alone means a Disconnect.
-      if ((id === 'linear' || id === 'plane') && opts.setup?.settingsFileHasKey?.(id)) {
-        connectorStore.setFileKeyIgnored(id, new Date(now()).toISOString());
-      }
-    },
+    holdFileKey: (id) => setup.holdFileKey(id),
     onConnected: (id) => {
       healthMonitor.clearRecoveryAlert(id, false);
       opts.onConnected?.(id);
@@ -206,6 +201,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     healthMonitor,
     sendGuard,
     signIn,
+    onConnected: opts.onConnected,
     defaultOrigin: opts.defaultOrigin,
   };
 }

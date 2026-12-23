@@ -1,8 +1,7 @@
-import { Check } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { whatsappApi } from '@/lib/whatsapp-api';
-import { ServiceLogo } from '@/components/connectors/service-logos';
+import { ToolRow } from '@/components/connectors/ToolRow';
 import { WhatsAppConnectPanel, type WhatsAppConnectPanelProps } from './WhatsAppConnectPanel';
 
 export interface WhatsAppSetupRowProps {
@@ -13,8 +12,8 @@ export interface WhatsAppSetupRowProps {
   initiallyOpen?: boolean;
   /** Whether Dusk runs on a Mac, when already known. Replaced in tests. */
   initialOnMac?: boolean | null;
-  /** Told whenever the row turns connected or not, so the step can count it. */
-  onConnectedChange?: (connected: boolean) => void;
+  /** Told whenever the row turns connected or not, and whether that was so before anything was done here. */
+  onConnectedChange?: (connected: boolean, atOpen: boolean) => void;
 }
 
 /**
@@ -50,41 +49,37 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
     setSaved(hasChoice(status));
   }, []);
   useEffect(() => {
-    onConnectedChange?.(saved && onMac === true);
+    onConnectedChange?.(saved && onMac === true, !panelSpoke.current);
   }, [saved, onMac, onConnectedChange]);
   // Off the Mac there is nothing to connect, so setup does not offer it.
   if (onMac !== true) return null;
   return (
-    <li className="onb-svc" data-onb-service="whatsapp" data-status={saved ? 'connected' : 'disconnected'}>
-      <div className="onb-svc-row">
-        <ServiceLogo id="whatsapp" name="WhatsApp" />
-        <span className="onb-svc-text">
-          <strong>WhatsApp</strong>
-          <span className="onb-svc-sub">
-            {saved ? 'Connected on this Mac' : 'Chats you choose on this Mac. Replies open in WhatsApp for you to send.'}
-          </span>
-        </span>
-        {saved && !open ? (
-          <span className="onb-pill" data-tone="ok">
-            <Check aria-hidden="true" /> Connected
-          </span>
-        ) : (
+    <ToolRow
+      id="whatsapp"
+      name="WhatsApp"
+      state={saved ? 'connected' : 'not_connected'}
+      status={saved ? 'connected' : 'disconnected'}
+      pill={saved ? { tone: 'ok', text: 'Connected' } : null}
+      action={
+        (!saved || open) && (
           <button
             type="button"
             className="onb-btn"
             data-size="xs"
             data-onb-connect="whatsapp"
+            aria-label={open ? 'Close WhatsApp' : 'Connect: WhatsApp'}
             aria-expanded={open}
             aria-controls={panelId}
             onClick={() => setOpen(!open)}
           >
             {open ? 'Close' : 'Connect'}
           </button>
-        )}
-      </div>
-      {open &&
+        )
+      }
+      below={
+        open &&
         (previewText ? (
-          <p id={panelId} className="onb-status" data-tone="warn" role="alert">
+          <p id={panelId} className="onb-status tool-error" data-tone="warn" role="alert">
             {previewText}
           </p>
         ) : (
@@ -99,8 +94,13 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
               }}
             />
           </div>
-        ))}
-    </li>
+        ))
+      }
+    >
+      <span className="onb-svc-sub">
+        {saved ? 'The chats you chose on this Mac' : 'Chats you choose on this Mac. Replies open in WhatsApp for you to send.'}
+      </span>
+    </ToolRow>
   );
 }
 
