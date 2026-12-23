@@ -469,8 +469,9 @@ export function CommsView({
                 exit="away"
                 transition={spring.moderate}
                 style={phone && area ? { top: area.top, height: area.height } : undefined}
+                // `clip` and not `hidden`: a focus or a jump must never scroll the column itself
                 className={cn(
-                  'flex min-h-0 min-w-0 flex-col overflow-hidden outline-none',
+                  'flex min-h-0 min-w-0 flex-col overflow-clip outline-none',
                   phone ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)]' : 'relative flex-1'
                 )}
               >

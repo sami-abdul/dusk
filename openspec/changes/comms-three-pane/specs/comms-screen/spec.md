@@ -1,11 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: One Row Per Person
-Comms SHALL list one row per person and workspace over all channels, with initials, name, the last line of the conversation, who has the next move and since when. A line the operator wrote SHALL start with "You:". The list SHALL offer search, a channel and workspace filter, and sorting by newest or by longest wait.
+Comms SHALL list one row per person and workspace over all channels, with initials, name, the last line of the conversation, who has the next move and since when. A line the operator wrote SHALL start with "You:". The list SHALL offer search, a channel and workspace filter, and sorting by newest or by longest wait. With one channel picked, a tab SHALL list only the people for whom it is true on that channel.
 
 #### Scenario: One person on two channels
 - **WHEN** a person wrote on WhatsApp and by email in one workspace
 - **THEN** the list shows one row for them, and their conversation offers both channels
+
+#### Scenario: A tab with one channel picked
+- **WHEN** "Drafts" is open, "Email" is picked, and the only draft for a person who also writes by email is for WhatsApp
+- **THEN** the list does not show them
 
 #### Scenario: Search without a hit
 - **WHEN** the search matches nobody
@@ -33,11 +37,15 @@ The conversation SHALL show its place in the list, and buttons and the `J` and `
 - **THEN** the third person opens and the place reads "3 of 5"
 
 ### Requirement: How Things Stand
-Each conversation SHALL carry one line that says who wrote last, when, and whether an answer is due. Channel tabs SHALL appear only for more than one channel.
+Each conversation SHALL carry one line that says who wrote last, when, and whether an answer is due. Channel tabs SHALL appear only for more than one channel. A draft confirmed as sent after the last message SHALL count as the answer when it is the person's only conversation on that channel.
 
 #### Scenario: Unanswered message
 - **WHEN** the person wrote last and waits on the operator
 - **THEN** the line names them, the time, and that they have no answer yet
+
+#### Scenario: Answered with a draft
+- **WHEN** the operator confirms the draft that answers the last message, and the log does not show the answer yet
+- **THEN** the person no longer waits on the operator, in the list, in the line and in the badge
 
 ### Requirement: Long Conversations
 A conversation SHALL open at its newest message. Older messages SHALL join while the operator reads up, without moving the text in view. When a message arrives while the operator reads higher up, a "New messages" button SHALL appear and the view SHALL stay where it is.
@@ -58,11 +66,19 @@ Below every conversation the composer SHALL say in one line what will happen and
 - **THEN** the composer says where to answer and shows no text field
 
 ### Requirement: Nothing Twice And Nothing Unseen
-A confirmation or a reply SHALL name the exact text the operator saw. When the outcome of a send is unknown, the text SHALL stay locked, across a reload, until the operator says whether it arrived.
+A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator copies or drops it.
 
 #### Scenario: Delivery unknown
 - **WHEN** a reply ends with an answer that leaves its delivery open
 - **THEN** the reply cannot be sent again until the operator says that it did not arrive
+
+#### Scenario: The page is reloaded while a reply is on its way
+- **WHEN** the operator reloads the page before the answer to a send came back
+- **THEN** the reply is locked with its text, and the screen asks to look in the channel first
+
+#### Scenario: Answered elsewhere while typing
+- **WHEN** the operator typed a reply and answered in the channel itself before sending it
+- **THEN** the typed text stays above the composer with a way to copy it and a way to drop it
 
 ### Requirement: Copy Asks First
 Before a draft goes to the clipboard, the screen SHALL ask when something came after the draft in its thread, with the same question a confirmation asks. When that cannot be read, Copy SHALL work and say so.
