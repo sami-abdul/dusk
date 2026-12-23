@@ -455,7 +455,7 @@ describe('screen 5: connectors', () => {
     expect(html).toContain('data-onb-found="github"');
     expect(html).toContain('Signed in to GitHub as dana-reyes');
     expect(html).toContain('Use this sign-in');
-    expect(html).toContain('Pull requests, issues and messages that need you show up next to your agents&#x27; asks.');
+    expect(html).toContain('Pull requests, issues and email that need you show up next to your agents&#x27; asks.');
     expect(html).toContain('Connect any of these now or later in Settings.');
     // Nothing on this screen speaks of what T3 let Dusk read.
     expect(html).not.toContain('T3');

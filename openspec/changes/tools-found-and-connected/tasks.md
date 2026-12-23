@@ -22,7 +22,7 @@
 - [x] 3.1 The server refuses a scan until the person said yes, keeps the yes, and reads nothing before it
 - [x] 3.2 The scan reads the GitHub CLI's own settings, and GitHub is asked only when the sign-in is used
 - [x] 3.3 One button and one line on the tools step, and after the yes the scan runs by itself
-- [ ] 3.4 Browser checks as in 1.8, with a reload after the yes
+- [x] 3.4 Browser checks as in 1.8, with a reload after the yes
 
 ## 4. Settings
 
