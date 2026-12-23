@@ -250,6 +250,29 @@ describe('uncertain settings saves', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it('goes on checking an unconfirmed save when the tidying plans ask for the settings again', async () => {
+    await mount();
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const release = holdResponse();
+    await interval();
+    const reload = () => act(async () => (control('focus', false)!.onReload as () => void)());
+    // Overtakes the check, and answers for it.
+    http.mockResolvedValueOnce(Response.json({ settings: initial }));
+    await reload();
+    expect(markup()).toContain('The server does not show your change. Retry to save it again.');
+    await release({ settings: initial });
+    // The Retry stays when Check again is pressed later too.
+    http.mockResolvedValueOnce(Response.json({ settings: initial }));
+    await reload();
+    expect(markup()).toContain('Retry to save it again.');
+    http.mockResolvedValueOnce(Response.json(saved({ ...initial, intervalMinutes: 60 })));
+    await retry();
+    expectSettings(true, 60);
+    http.mockResolvedValueOnce(Response.json({ settings: { ...initial, intervalMinutes: 60 } }));
+    await reload();
+    expect(markup()).not.toContain('Retry');
+  });
+
   it('retries verification without resending when the first check fails', async () => {
     await mount();
     http.mockRejectedValueOnce(new TypeError('Failed to fetch'))

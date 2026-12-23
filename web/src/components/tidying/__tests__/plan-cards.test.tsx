@@ -223,6 +223,14 @@ describe('a plan saved without a thinking level', () => {
     expect(box.pick).toEqual({ ...codexPick, effort: 'medium' });
     expect(screen.markup()).not.toContain('>Default</option>');
 
+    // Tidying runs without a level now, so there is a way back to that.
+    const inUse = { ...codexPick, effort: null };
+    const back = await cards([codex, claude], inUse, { inUse });
+    await click(byAttr(back.screen.view(), 'data-plan-change'));
+    await type(byAttr(back.screen.view(), 'data-plan-effort-select'), 'medium');
+    await type(byAttr(back.screen.view(), 'data-plan-effort-select'), '');
+    expect(back.box.pick).toEqual(inUse);
+
     // Another model starts at its own lightest level, not at a level nobody picked.
     const other = await cards([codex, claude], { ...codexPick, effort: null });
     await click(byAttr(other.screen.view(), 'data-plan-change'));

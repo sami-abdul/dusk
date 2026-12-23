@@ -238,6 +238,21 @@ describe('the tidying plan in Settings', () => {
     expect(onReload).not.toHaveBeenCalled();
   });
 
+  it('reads the list again for a plan another window picked that it lacks, in place of calling it gone', async () => {
+    const { screen, set } = await open(listOf(), onCodex);
+    const added = planWith({}, { providerInstanceId: 'added', displayName: 'Added' });
+    http.mockResolvedValue(answer(listOf({ candidates: [codex, claude, added] })));
+    await set({ provider: 'added', model: added.recommendedModel, effort: added.recommendedEffort });
+    expect(http.mock.calls).toEqual([['/api/automation/plans'], ['/api/automation/plans']]);
+    expect(cards(screen).pick?.providerInstanceId).toBe('added');
+    expect(notes(screen)).toEqual([]);
+
+    // One that is gone is asked about once, not over and over.
+    await set({ provider: 'old-plan', model: 'model-mini', effort: null });
+    expect(http).toHaveBeenCalledTimes(3);
+    expect(notes(screen)).toEqual(['The plan you picked before is no longer in T3. Pick another one here.']);
+  });
+
   it('reads the settings again when the list already names another profile, and trusts the list until then', async () => {
     const inUse = { providerInstanceId: 'claude-side', model: 'small-model', effort: null };
     const { screen, set } = await open(listOf({ profile: 'env-B', inUse }), onCodex);

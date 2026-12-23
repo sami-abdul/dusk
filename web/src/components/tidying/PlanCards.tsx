@@ -93,6 +93,10 @@ export function PlanCards({
         const room = planRoom(plan);
         const again = roomAgain(plan);
         const waiting = checked ? waitingText(plan, plans.candidates) : null;
+        /** What tidying runs on now, on the card that offers exactly that. */
+        const now = plans.inUse && samePlan(fitPick(plan, plans.inUse), plans.inUse) ? plans.inUse : null;
+        // "Default" is no level to pick, but the way back to a plan in use that was saved without one.
+        const noLevel = mine.effort === null || (now?.model === mine.model && now.effort === null);
         const changeModel = (id: string) => {
           const next = plan.models.find((m) => m.id === id);
           if (!next) return;
@@ -119,7 +123,7 @@ export function PlanCards({
                 <span className="plan-name">
                   <span className="plan-name-text" title={plan.displayName}>{plan.displayName}</span>
                   {id === recommended && <span className="plan-tag" data-tone="brand">Recommended</span>}
-                  {plans.inUse && samePlan(fitPick(plan, plans.inUse), plans.inUse) && <span className="plan-tag">In use now</span>}
+                  {now && <span className="plan-tag">In use now</span>}
                 </span>
                 <span className="plan-model" data-plan-model>{pickModelText(plan, mine)}</span>
               </span>
@@ -186,7 +190,7 @@ export function PlanCards({
                   <label>
                     Effort
                     <select data-plan-effort-select value={mine.effort ?? ''} disabled={disabled} onChange={(e) => onPick({ ...mine, effort: e.target.value || null })}>
-                      {mine.effort === null && <option value="">Default</option>}
+                      {noLevel && <option value="">Default</option>}
                       {model!.efforts.map((e) => (
                         <option key={e.value} value={e.value}>{e.label}</option>
                       ))}

@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button';
 import { pr11Api } from '@/lib/pr11-api';
 
 const ASK_ID = 'tidying-plan-ask';
+/** A plan's name can be long, so the label may take more lines rather than run out of the card. */
+const SAVE_BUTTON = 'mt-3 h-auto min-h-9 max-w-full shrink-0 whitespace-normal py-2 [overflow-wrap:anywhere] sm:mt-0 sm:max-w-1/2';
 
 /** A pick as Settings saves it, with the T3 profile its list was read under. */
 export interface PlanChange {
@@ -112,6 +114,12 @@ export function TidyingPlanSection({
     void read(false);
   }, [read, settings.profile]);
   useEffect(() => () => { newestRead.current += 1; }, []);
+  // A plan picked in another window may be newer in T3 than this list, which then says nothing about it.
+  useEffect(() => {
+    const now = planOf(settings);
+    if (!now || !plans || reading || plans.profile !== settings.profile || samePlan(now, plans.inUse)) return;
+    if (!plans.candidates.some((plan) => fitPick(plan, now))) void read(false);
+  }, [read, settings.provider, settings.model]);
 
   // The list says which plan was in use when it was read. The settings know of a change since.
   const inUse = plans && plans.profile !== settings.profile ? plans.inUse : planOf(settings);
@@ -204,7 +212,7 @@ export function TidyingPlanSection({
           )}
         </span>
         {list && (change || !inUse) && (
-          <Button type="button" size="default" variant="primary" className="mt-3 shrink-0 sm:mt-0" data-save-plan disabled={!change} loading={saving} onClick={save}>
+          <Button type="button" size="default" variant="primary" className={SAVE_BUTTON} data-save-plan disabled={!change} loading={saving} onClick={save}>
             {change ? `Tidy with ${change.plan.displayName}` : 'Pick a plan first'}
           </Button>
         )}

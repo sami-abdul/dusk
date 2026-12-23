@@ -209,6 +209,8 @@ async function loadAutomationSettings(
   const readSeq = ++nextSettingsSeq;
   latestReadSeq = readSeq;
   activeReads.add(readSeq);
+  // Kept from the start, so a read that overtakes this check can take it over.
+  if (pending) activePendingVerify = pending;
   if (!opts?.keepExistingNotice) {
     activeView?.clearConfirmation('interval');
     activeView?.clearConfirmation('model-effort');
@@ -271,6 +273,9 @@ async function loadAutomationSettings(
     reconcileSupersededIfSettled();
   }
 }
+
+/** Reads the settings again for the page itself. A save that is not confirmed yet is still checked, and its Retry stays. */
+const reloadAutomationSettings = () => void loadAutomationSettings(activePendingVerify ?? undefined);
 
 async function saveAutomationPatch(
   key: string,
@@ -551,7 +556,7 @@ export function AutomationSettingsView({
   // of date, so both are read again.
   useEffect(() => {
     if (!settings || !providerCatalogProfile || providerCatalogProfile === settings.profile) return;
-    void loadAutomationSettings();
+    reloadAutomationSettings();
     onRefreshCatalog?.(true);
   }, [providerCatalogProfile, settings?.profile, onRefreshCatalog]);
 
@@ -759,7 +764,7 @@ export function AutomationSettingsView({
                 saved={actions.getConfirmation('model-effort')?.label}
                 focus={focusTidyingPlan}
                 onSave={savePlan}
-                onReload={() => void loadAutomationSettings()}
+                onReload={reloadAutomationSettings}
               />
 
               {/* Row 3: Schedule interval pills */}
