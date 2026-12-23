@@ -605,6 +605,15 @@ function readHydratedModalState(workspaceFilter: string): HydratedModalState {
   };
 }
 
+function holdsWork(state: HydratedModalState): boolean {
+  return (
+    state.submitting ||
+    state.uncertainLaunch !== null ||
+    state.title.trim().length > 0 ||
+    state.message.trim().length > 0
+  );
+}
+
 function hasTrackedPendingOrInFlightLaunch(): boolean {
   return inFlightLaunchesByRequestId.size > 0 || readPendingWorkstreamLaunch() !== null;
 }
@@ -686,16 +695,9 @@ export function NewWorkstreamModal({
     [projects, defaultProjectId]
   );
 
-  const initialHasResumableDraft = Boolean(
-    initialHydration &&
-      (initialHydration.submitting ||
-        initialHydration.uncertainLaunch !== null ||
-        initialHydration.title.trim().length > 0 ||
-        initialHydration.message.trim().length > 0)
-  );
   const initialProjectResolution = resolveRestoredProject(
     initialHydration?.projectId,
-    initialHasResumableDraft
+    initialHydration !== null && holdsWork(initialHydration)
   );
   const [projectId, setProjectId] = useState(() => initialProjectResolution.projectId);
   const [missingSavedProjectId, setMissingSavedProjectId] = useState<string | null>(
@@ -729,7 +731,6 @@ export function NewWorkstreamModal({
   openRef.current = open;
   const openSessionRef = useRef(0);
   const hydratedForOpenRef = useRef(open);
-  const skipCloseDraftClearRef = useRef(false);
   const skipDefaultSyncOnOpenRef = useRef(false);
   const activePendingRequestIdRef = useRef<string | null>(
     initialHydration?.activePendingRequestId ?? null
@@ -785,14 +786,60 @@ export function NewWorkstreamModal({
     };
   }, [open]);
 
+  // Closing keeps the text: the draft was saved as it was typed, and the next opening shows it.
   const handleClose = useCallback(() => {
-    if (!hasTrackedPendingOrInFlightLaunch()) {
-      hasUnsentWorkRef.current = false;
-      clearNewWorkstreamDraft(draftScopeRef.current);
-    }
     setChunkReloadBlocked(false);
     onClose();
   }, [onClose]);
+
+  /** Puts a stored state into the form. */
+  const showState = useCallback(
+    (stored: HydratedModalState) => {
+      const target = resolveRestoredProject(stored.projectId, holdsWork(stored));
+      hasUnsentWorkRef.current = holdsWork(stored);
+      setUncertainLaunch(stored.uncertainLaunch);
+      setSubmitting(stored.submitting);
+      setProjectId(target.projectId);
+      setMissingSavedProjectId(target.missingSavedProjectId);
+      setTitle(stored.title);
+      setSelectedSub(stored.selectedSub);
+      setModel(stored.model);
+      setEffort(stored.effort);
+      setEffortOptionId(stored.effortOptionId);
+      setUseWorktree(stored.useWorktree);
+      setWorktreeRef(stored.worktreeRef);
+      setBranchName(stored.branchName);
+      setMessage(stored.message);
+      messageRef.current = stored.message;
+    },
+    [resolveRestoredProject]
+  );
+
+  /** Empties the title and the brief. The project, plan and branch stay as chosen. */
+  const handleClearText = () => {
+    const scope = draftScopeRef.current;
+    const cleared = readNewWorkstreamDraft(scope);
+    setTitle('');
+    setMessage('');
+    messageRef.current = '';
+    setMissingSavedProjectId(null);
+    promptRef.current?.focus();
+    if (!cleared) return;
+    toast.info('Text cleared', {
+      action: {
+        label: 'Undo',
+        onAction: () => {
+          // Text typed since then stays, below the text that comes back.
+          const since = readNewWorkstreamDraft(scope)?.message.trim();
+          writeNewWorkstreamDraft(
+            { ...cleared, message: [cleared.message, since].filter(Boolean).join('\n\n') },
+            scope
+          );
+          if (openRef.current && draftScopeRef.current === scope) showState(readHydratedModalState(scope));
+        },
+      },
+    });
+  };
 
   const clearUncertainAttempt = () => {
     if (uncertainLaunch) {
@@ -824,37 +871,25 @@ export function NewWorkstreamModal({
     attemptClientRequestIdRef.current = null;
     hydratedForOpenRef.current = false;
     skipDefaultSyncOnOpenRef.current = true;
-    const restored = readHydratedModalState(scopeToRestore);
-    const hasRestoredDraft = Boolean(
-      restored.submitting ||
-        restored.uncertainLaunch !== null ||
-        restored.title.trim().length > 0 ||
-        restored.message.trim().length > 0
-    );
-    const resolvedProj = resolveRestoredProject(restored.projectId, hasRestoredDraft);
-    hasUnsentWorkRef.current = hasRestoredDraft;
-    setUncertainLaunch(restored.uncertainLaunch);
-    setSubmitting(restored.submitting);
-    setProjectId(resolvedProj.projectId);
-    setMissingSavedProjectId(resolvedProj.missingSavedProjectId);
-    setTitle(restored.title);
-    setSelectedSub(restored.selectedSub);
-    setModel(restored.model);
-    setEffort(restored.effort);
-    setEffortOptionId(restored.effortOptionId);
-    setUseWorktree(restored.useWorktree);
-    setWorktreeRef(restored.worktreeRef);
-    setBranchName(restored.branchName);
-    setMessage(restored.message);
-    messageRef.current = restored.message;
+    showState(readHydratedModalState(scopeToRestore));
   };
 
   const voice = useVoiceRecorder((transcript) => {
     if (submitting || uncertainLaunch) return;
-    hasUnsentWorkRef.current = true;
-    setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
+    if (openRef.current) {
+      hasUnsentWorkRef.current = true;
+      setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      setTimeout(() => promptRef.current?.focus(), 30);
+    } else {
+      // The window was closed while it listened: the words join the text kept for the next opening.
+      const scope = draftScopeRef.current;
+      const kept = readNewWorkstreamDraft(scope) ?? {
+        workspace: scope, projectId: defaultProjectId, title: '', message: '',
+        useWorktree: false, worktreeRef: 'main', branchName: '', uncertainLaunch: null,
+      };
+      writeNewWorkstreamDraft({ ...kept, message: kept.message ? `${kept.message} ${transcript}` : transcript }, scope);
+    }
     toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
-    setTimeout(() => promptRef.current?.focus(), 30);
   });
 
   const wasOpenRef = useRef(open);
@@ -874,7 +909,6 @@ export function NewWorkstreamModal({
         activePendingRequestIdRef.current = null;
         attemptClientRequestIdRef.current = null;
         hasUnsentWorkRef.current = false;
-        skipCloseDraftClearRef.current = true;
         setSubmitting(false);
         setUncertainLaunch(null);
         setProjectId('');
@@ -937,55 +971,15 @@ export function NewWorkstreamModal({
       activePendingRequestIdRef.current = hydrated.activePendingRequestId;
       attemptClientRequestIdRef.current =
         hydrated.activePendingRequestId ?? hydrated.uncertainLaunch?.clientRequestId ?? null;
-      const hasResumableDraft = Boolean(
-        hydrated.submitting ||
-          hydrated.uncertainLaunch !== null ||
-          hydrated.title.trim().length > 0 ||
-          hydrated.message.trim().length > 0
-      );
-      const resolvedProj = resolveRestoredProject(hydrated.projectId, hasResumableDraft);
-      setProjectId(resolvedProj.projectId);
-      setMissingSavedProjectId(resolvedProj.missingSavedProjectId);
-      setTitle(hydrated.title);
-      setSelectedSub(hydrated.selectedSub);
-      setModel(hydrated.model);
-      setEffort(hydrated.effort);
-      setEffortOptionId(hydrated.effortOptionId);
-      setUseWorktree(hydrated.useWorktree);
-      setWorktreeRef(hydrated.worktreeRef);
-      setBranchName(hydrated.branchName);
-      setMessage(hydrated.message);
-      messageRef.current = hydrated.message;
-      setSubmitting(hydrated.submitting);
+      showState(hydrated);
       setRechecking(false);
       setChunkReloadBlocked(false);
-      setUncertainLaunch(hydrated.uncertainLaunch);
     } else if (!open && wasOpenRef.current) {
       openSessionRef.current += 1;
       hydratedForOpenRef.current = false;
       if (!hasTrackedPendingOrInFlightLaunch()) {
-        const skipClear = skipCloseDraftClearRef.current;
-        skipCloseDraftClearRef.current = false;
         activePendingRequestIdRef.current = null;
         attemptClientRequestIdRef.current = null;
-        hasUnsentWorkRef.current = false;
-        if (!skipClear) {
-          clearNewWorkstreamDraft(draftScopeRef.current);
-        }
-        setProjectId('');
-        setMissingSavedProjectId(null);
-        setTitle('');
-        setSelectedSub('default');
-        setModel('');
-        setEffort(null);
-        setEffortOptionId(null);
-        setUseWorktree(false);
-        setWorktreeRef('main');
-        setBranchName('');
-        setMessage('');
-        messageRef.current = '';
-        setSubmitting(false);
-        setUncertainLaunch(null);
       }
       setRechecking(false);
       setChunkReloadBlocked(false);
@@ -995,7 +989,7 @@ export function NewWorkstreamModal({
       setDraftScope(workspaceFilter);
     }
     wasOpenRef.current = open;
-  }, [open, workspaceFilter, resolveRestoredProject]);
+  }, [open, workspaceFilter, showState]);
 
   // Persist unsent modal prompt scoped to the latched workspace at dialog open so even a reload
   // preserves it, and a background workspaceFilter change (e.g. notification click) never clobbers
@@ -1405,38 +1399,50 @@ export function NewWorkstreamModal({
                   )}
 
                   <div>
-                    <div className="mb-1 flex items-center justify-between">
+                    <div className="mb-1 flex min-h-7 items-center justify-between">
                       <label
                         htmlFor="nw-message"
                         className="text-xs font-medium text-[var(--ink-secondary)]"
                       >
                         Opening brief
                       </label>
-                      {snapshot.voiceStatus.available && (
-                        <button
-                          type="button"
-                          onClick={() => (voice.recording ? voice.stop() : void voice.start())}
-                          disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}
-                          className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                            voice.recording
-                              ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
-                              : 'border border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
-                          }`}
-                        >
-                          {voice.transcribing ? (
-                            <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
-                          ) : voice.recording ? (
-                            <MicOff className="size-3" />
-                          ) : (
-                            <Mic className="size-3" />
-                          )}
-                          {voice.transcribing
-                            ? 'Transcribing...'
-                            : voice.recording
-                              ? 'Stop recording'
-                              : 'Dictate'}
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {(title.trim() || message.trim()) && !submitting && !uncertainLaunch && (
+                          <button
+                            type="button"
+                            data-clear-text
+                            onClick={handleClearText}
+                            className="rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+                          >
+                            Clear text
+                          </button>
+                        )}
+                        {snapshot.voiceStatus.available && (
+                          <button
+                            type="button"
+                            onClick={() => (voice.recording ? voice.stop() : void voice.start())}
+                            disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}
+                            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                              voice.recording
+                                ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
+                                : 'border border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            {voice.transcribing ? (
+                              <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+                            ) : voice.recording ? (
+                              <MicOff className="size-3" />
+                            ) : (
+                              <Mic className="size-3" />
+                            )}
+                            {voice.transcribing
+                              ? 'Transcribing...'
+                              : voice.recording
+                                ? 'Stop recording'
+                                : 'Dictate'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <textarea
                       id="nw-message"
@@ -1572,7 +1578,7 @@ export function NewWorkstreamModal({
                   onClick={handleClose}
                   className="rounded-lg border border-[var(--hairline)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
                 >
-                  Cancel
+                  Close
                 </button>
                 <button
                   type="submit"

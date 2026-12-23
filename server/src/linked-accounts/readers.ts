@@ -221,7 +221,7 @@ export const readJira: LinkedReader = async (cred, ctx) => {
     site = base;
     auth = `Basic ${Buffer.from(`${cred.settings.email}:${cred.token ?? ''}`).toString('base64')}`;
   }
-  // Due dates are days. They are read in Pakistan time, as the tracker collectors read them.
+  // Due dates are days where the person is, as the tracker collectors read them.
   const today = getTodayPkt();
   const items: LinkedItem[] = [];
   let truncated = false;
