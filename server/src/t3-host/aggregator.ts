@@ -703,7 +703,7 @@ export class EnvironmentAggregator {
       const { environmentId, environmentName, stale } = tags(adapter);
       return [...threads.values()].filter(({ row }) => passes(row.title)).map((state) => {
         const { row } = state;
-        const open = this.asks.open(environmentId, row.id).filter((ask) => !snoozed(state) && this.wait(ask) === 0);
+        const open = this.asks.open(environmentId, row.id).filter((ask) => !snoozed(ask, state) && this.wait(ask) === 0);
         return {
           threadId: scoped(environmentId, row.id), nativeThreadId: row.id, title: row.title, workspace: classifyWorkspace(this.config, row.title),
           status: statusOf(state, open), threadLink: link(environmentId, row.id), lastActivityAt: row.updatedAt,
