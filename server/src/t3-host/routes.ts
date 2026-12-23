@@ -150,6 +150,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let listed: Linked[] | null = null;
   let listing: Promise<void> | undefined;
   let listedAt = -Infinity;
+  /** The command gave no list when it last ran, so running it again is no reason for setup to wait. */
+  let listFailed = false;
   /** Every machine T3 has linked to in this run, by ID, with its name. */
   const seen = new Map<string, string>();
 
@@ -181,6 +183,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (listing || Date.now() - listedAt < LIST_MS || adapter?.host.enabled === false || (streamed?.read && streamed.detailed)) return;
     listedAt = Date.now();
     listing = listT3Links(config, closing.signal).then((entries) => {
+      listFailed = !entries;
       if (!entries || closing.signal.aborted) return;
       listed = readPeerLinks(entries).slice(0, 50).flatMap((link) => readLinked(link, config.allowInsecureLan) ?? []);
       shareLinks();
@@ -197,6 +200,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (linksToo) {
         void localAdapter()?.refreshLinks(true);
         listedAt = -Infinity;
+        listFailed = false;
         listLinks();
         shareLinks();
       }
@@ -489,7 +493,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       here: { environmentId: config.t3EnvironmentId, label: connector.hereName ?? deviceName(), connection },
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
-      found, elsewhere: connector.elsewhere(), scannedAt, looking: !known && listing !== undefined,
+      found, elsewhere: connector.elsewhere(), scannedAt, looking: !known && !listFailed && listing !== undefined,
     });
   }
 

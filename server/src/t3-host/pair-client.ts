@@ -103,11 +103,20 @@ interface Asking {
 export class LinkAsker {
   private asking?: Asking;
   private ending = new Set<Promise<void>>();
+  /** Questions not answered yet. Each leaves its session only once it is, or was cut off. */
+  private asked = new Set<Promise<void>>();
 
   constructor(private readonly config: RuntimeConfig, private readonly closing: AbortSignal) {}
 
   /** A pairing code for a machine that this device's T3, reached at `local`, links to. */
-  async code(local: { target: Target; environmentId: string }, id: string, signal: AbortSignal) {
+  code(local: { target: Target; environmentId: string }, id: string, signal: AbortSignal) {
+    const answer = this.ask(local, id, signal);
+    const settled: Promise<void> = answer.then(() => undefined, () => undefined).finally(() => { this.asked.delete(settled); });
+    this.asked.add(settled);
+    return answer;
+  }
+
+  private async ask(local: { target: Target; environmentId: string }, id: string, signal: AbortSignal) {
     const asking = this.join();
     try {
       const session = await asking.session;
@@ -141,8 +150,9 @@ export class LinkAsker {
     this.ending.add(end);
   }
 
-  /** Waits until every session made here is ended in T3. */
+  /** Waits until every question is answered or cut off, and every session made here is ended in T3. */
   async ended() {
+    await Promise.all(this.asked);
     await Promise.all(this.ending);
   }
 }
