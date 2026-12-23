@@ -8,13 +8,13 @@ import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
-import { pushKey } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
-import { EnvironmentAggregator, listState, scoped } from './aggregator.js';
+import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectLogin } from './connect.js';
+import { scoped } from './linked-cards.js';
 import { replyIds, type ReplyIds } from './reply-ids.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
@@ -35,6 +35,8 @@ type Dependencies = {
    * is completed. A fresh install waits for the operator.
    */
   autoRegister?: () => boolean;
+  /** The cards with an answer on its way, which the cards' own routes keep too. */
+  answering: Set<string>;
 };
 
 /** Waits between automatic attempts to add this device while T3 is not ready. */
@@ -85,20 +87,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const hosts = new Map<string, T3HostAdapter>();
   const oldUntil = oldAsksUntil(deps.store);
   const asks = new EnvironmentAskStore(deps.store.db);
-  const aggregate = new EnvironmentAggregator(config, asks);
+  const aggregate = new EnvironmentAggregator(config, asks, deps.store);
   aggregate.oldUntil = oldUntil;
   const login = new ConnectLogin();
   const sending = new Set<string>();
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
-  // Paired machines' asks alert like stored cards, through the same filter for hidden contexts.
-  sync.environmentPushCards = () => aggregate.pushable();
+  sync.environmentShows = (card) => aggregate.shows(card);
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
-  // Only this copy's own key: the same ask filed by this device's reader alerts by its own rules.
-  aggregate.onQuiet = (card) => deps.store.markPushSent(pushKey(card), card.id);
-  aggregate.onShown = (id) => publish(id);
+  aggregate.onChanged = () => publish(config.t3EnvironmentId);
 
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
@@ -246,7 +245,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   async function checkReader() {
     const readable = await checkLocalHistory(config);
     if (closing.signal.aborted) return readable;
-    aggregate.readerChecked();
+    aggregate.check();
     publish(config.t3EnvironmentId);
     return readable;
   }
@@ -513,6 +512,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   // bound inbox keeps none: there it would be a second copy of this device.
   if (config.t3BoundEnvironmentId) dropPlaceholder();
   else adoptIdentity(config.t3EnvironmentId);
+  aggregate.check();
 
   /**
    * One pass of the server's own check. The history reader is read first, so compatibility mode and
@@ -523,6 +523,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
     await Promise.all([refresh(), readerMatters && checkReader()]);
     if (closing.signal.aborted) return;
+    if (!readerMatters) aggregate.check();
     if (!force) void refreshLinks();
     await registerLocal(force);
   }
@@ -652,8 +653,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { commandId, messageId } = replyIds('reply', cardId, data.requestId, data.text);
       const reservation = 'environment-reply:' + commandId;
       const busy = () => new HostError('Another answer is on its way to this thread.', 503);
-      if (sending.has(key)) throw busy();
+      // The page names the ask. Once the history reader is back, the same card is answered by its own ID.
+      const card = asks.get(cardId)?.cardId ?? cardId;
+      if (sending.has(key) || deps.answering.has(card)) throw busy();
       sending.add(key);
+      deps.answering.add(card);
       let triedBefore = false;
       try {
         if (deps.store.isClientRequestConfirmed(reservation)) return { ok: true, messageId };
@@ -686,6 +690,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         throw wentOut && error instanceof HostError ? new UnknownOutcome(error.message, error.status) : error;
       } finally {
         sending.delete(key);
+        deps.answering.delete(card);
       }
     });
   }, { prefix: '/api/environments' });
