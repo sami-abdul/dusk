@@ -7,7 +7,7 @@ Health is green when things are broken. With no T3 connected, with a machine off
 - The page starts with one list: what needs a look, each with what it means and one button to the fix. The number is the same as on the sidebar's badge. "Everything works" shows only when T3 is connected, nothing is on that list, and the page is still in touch with Dusk.
 - Health names every machine with its state: connected, connecting, offline since when, to be paired again, or turned off. T3 missing, stopped on this computer or on another profile, and a machine to be paired again, count as things that need a look. Another machine that is only offline does not.
 - Every connected tool shows what came in from it, or that it could not be read.
-- Each plan shows its real state: how much is left, used up until when, signed out, or not checked.
+- Each plan that T3 has shows its real state in the words of the tidying cards: how much is left, out of room and until when, signed out, or not known.
 - Facts about this computer are in plain words, in a closed part at the end.
 - The strip at the top of the other pages names the fault in the same words and opens Health. It is not shown on Health.
 - The copy of the activity list goes. The sidebar opens the full one.
@@ -21,6 +21,7 @@ Health is green when things are broken. With no T3 connected, with a machine off
 
 ## Impact
 
-- `server/src/t3-host/machine-health.ts` (new), one line in `server/src/t3-host/routes.ts` and `server/src/sync.ts`, the words of the host row in `server/src/collectors/health.ts`
-- `packages/shared/src/sorting.ts`: which rows count
+- `packages/shared/src/contracts/environments.ts`, `types.ts`, `schemas.ts`, `sorting.ts`: how T3 stands, and what counts
+- `server/src/t3-host/machine-health.ts` (new), a few lines in `server/src/t3-host/routes.ts` and `server/src/sync.ts`, the words of the host row in `server/src/collectors/health.ts`, a row for unreadable WhatsApp chats in `server/src/whatsapp/intake.ts`
+- `GET /api/plans` (new), from `server/src/services/maintenance-plans.ts`
 - `web/src/components/HealthView.tsx`, new `web/src/components/health/` and `web/src/lib/health-words.ts`, the strip in `web/src/App.tsx`, `web/src/components/T3CoverageBanner.tsx`

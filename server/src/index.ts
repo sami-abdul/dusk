@@ -1876,6 +1876,12 @@ export async function createApp(opts?: {
     automationInterval.unref();
   }
 
+  // The plans of the T3 on this computer and the room they have, for Health. `?fresh=1` asks T3 again.
+  app.get('/api/plans', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return maintenancePlanner.plans({ fresh: (req.query as { fresh?: string }).fresh === '1' });
+  });
+
   app.get('/api/automation/settings', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return { settings: automation.settings };

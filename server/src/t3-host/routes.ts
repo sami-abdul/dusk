@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EnvironmentView, ReplyFailure } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { localHistoryReadable } from '../adapters/t3-history.js';
+import { localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
@@ -15,6 +15,7 @@ import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem }
 import { EnvironmentAggregator, listState, scoped } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectLogin } from './connect.js';
+import { t3Health } from './machine-health.js';
 import { replyIds, type ReplyIds } from './reply-ids.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
@@ -93,6 +94,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   // Paired machines' asks alert like stored cards, through the same filter for hidden contexts.
   sync.environmentPushCards = () => aggregate.pushable();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
+  let looking = 0;
+  sync.environmentHealth = () => t3Health({
+    machines: [...hosts.values()].map((adapter) => ({ view: view(adapter), downMs: adapter.downMs })),
+    looking: looking > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+  });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   // Only this copy's own key: the same ask filed by this device's reader alerts by its own rules.
   aggregate.onQuiet = (card) => deps.store.markPushSent(pushKey(card), card.id);
@@ -518,11 +525,19 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * added. A pass that ends after the server began closing does nothing more.
    */
   async function checkPass(force: boolean) {
-    const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
-    await Promise.all([refresh(), readerMatters && checkReader()]);
-    if (closing.signal.aborted) return;
-    if (!force) void refreshLinks();
-    await registerLocal(force);
+    if (force) looking++;
+    try {
+      const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
+      await Promise.all([refresh(), readerMatters && checkReader()]);
+      if (closing.signal.aborted) return;
+      if (!force) void refreshLinks();
+      await registerLocal(force);
+    } finally {
+      if (force) {
+        looking--;
+        sync.announce();
+      }
+    }
   }
   void checkPass(true).catch(() => undefined);
   asks.prune();

@@ -1,11 +1,12 @@
 ## 1. Server
 
-- [ ] 1.1 A health row for each machine, for a missing T3 and for a T3 that stopped on this computer
-- [ ] 1.2 The host row in plain words
+- [ ] 1.1 How T3 stands and every machine with its state, in the state every page gets
+- [ ] 1.2 The plans of the T3 on this computer, with the room left
+- [ ] 1.3 The host row in plain words, and a row when the chosen WhatsApp chats cannot be read
 
 ## 2. Shared
 
-- [ ] 2.1 A machine to be paired again, a missing or stopped T3 and another profile count on the badge
+- [ ] 2.1 A machine to be paired again, a missing or silent T3 and another profile count on the badge
 
 ## 3. Health page
 

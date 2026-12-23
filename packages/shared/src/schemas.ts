@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
+import { t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import {
   HOST_CAPABILITY_NAMES,
@@ -399,6 +400,7 @@ export const dashboardSnapshotSchema = z.object({
   comms: z.array(commsItemSchema),
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
+  t3: t3HealthSchema.optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),

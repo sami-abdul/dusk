@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { t3Faults } from '@dusk/shared/sorting';
+import type { T3Health } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
@@ -119,8 +121,10 @@ export class SyncEngine {
   environmentPushCards?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
+  /** How T3 and each machine in Connections stand now. */
+  environmentHealth?: () => T3Health;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
-  whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
+  whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
   linkedAccounts?: LinkedAccountsProvider;
   /** Told what each read of an account brought, once that is stored. */
@@ -2180,7 +2184,8 @@ export class SyncEngine {
     const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
     const projects = filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden);
     const comms = this.store.listComms(hiddenIds);
-    const health = this.store.listHealthChecks();
+    const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
+    const t3 = this.environmentHealth?.();
     const subscriptions = this.store.listSubscriptions();
     const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
     const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
@@ -2194,7 +2199,7 @@ export class SyncEngine {
       workstreams.reduce((sum, w) => sum + w.waitingOnOthersCount, 0) +
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
-    const healthIssues = health.filter(isActionableHealthIssue).length;
+    const healthIssues = health.filter(isActionableHealthIssue).length + t3Faults(t3).length;
     const commsActionableByWorkspace = Object.fromEntries(
       Object.entries(this.store.countActionableCommsByWorkspace()).filter(([id]) => !isWorkspaceHidden(id, hidden))
     );
@@ -2234,6 +2239,7 @@ export class SyncEngine {
       comms,
       people: this.people.list(hiddenIds),
       health,
+      ...(t3 ? { t3 } : {}),
       subscriptions,
       trackers,
       rules,

@@ -1,4 +1,4 @@
-import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingModel, TidyingPlans } from '@dusk/shared/types';
+import type { MaintenanceModelCandidate, MaintenanceModelConfig, T3Plan, T3Plans, TidyingModel, TidyingPlans } from '@dusk/shared/types';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
 import type { ProviderCatalogEntry } from './provider-catalog.js';
@@ -100,6 +100,20 @@ function quotaFor(
     else note = 'No usage reading yet';
   }
   return { headroomPct, fiveHourUsedPct: fiveHour, sevenDayUsedPct: sevenDay, exhausted, healthy, source, note, resetsAt };
+}
+
+/**
+ * Every plan that is on in T3 and whose program is on this computer, in T3's order, with the room it
+ * has. Unlike the tidying plans it holds the ones tidying cannot run on, such as Cursor.
+ */
+export function buildT3Plans(inputs: Pick<PlanInputs, 'providers' | 't3' | 'connected' | 'subscriptions'>): T3Plan[] {
+  const subs = new Map(inputs.subscriptions.map((s) => [s.providerId, s]));
+  const t3 = new Map((inputs.t3 ?? []).map((p) => [p.instanceId, p]));
+  return inputs.providers.filter((entry) => !entry.unused && !isOff(entry, t3.get(entry.providerInstanceId))).map((entry) => {
+    const { providerInstanceId, displayName, shortBadge, accentColor, driver } = entry;
+    const quota = quotaFor(entry, t3.get(providerInstanceId), inputs.connected ?? inputs.t3 !== null, subs.get(providerInstanceId));
+    return { providerInstanceId, displayName, shortBadge, accentColor, driver, quota };
+  });
 }
 
 const effortOption = (model: ProviderCatalogEntry['models'][number]) =>
@@ -292,18 +306,8 @@ export class MaintenancePlanner {
     }
   }
 
-  /**
-   * Every plan. `live` says whether T3 named them itself just now. When it did not, `notes` says why
-   * they may be out of date, or why there are none. `options.fresh` asks T3 again instead of reusing an
-   * answer up to a minute old, as after signing in to a plan there. `options.inUse` names the plan
-   * tidying runs on, read once T3 has answered. Never throws.
-   */
-  async candidates(
-    options: { fresh?: boolean; inUse?: () => string | null } = {}
-  ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
-    const refused = this.deps.profileProblem?.();
-    if (refused) return { candidates: [], notes: [refused], live: false };
-    const fresh = options.fresh === true;
+  /** What T3 and the kit say about the plans. `live` says whether T3 named them itself just now. */
+  private async read(fresh: boolean) {
     const { answer, last } = await this.t3(fresh);
     const connected = this.deps.t3Connected?.();
     // What a T3 that is silent now said last names more plans than its files do. One that is no longer
@@ -320,11 +324,32 @@ export class MaintenancePlanner {
     } catch {
       // The kit's readings are a fallback. Without them, plans T3 reports no usage for show no room.
     }
+    return { catalog, t3, live: catalog.live && t3 === answer, connected, subscriptions };
+  }
+
+  /** Every plan the T3 on this computer has on, with the room left, for Health. Never throws. */
+  async plans(options: { fresh?: boolean } = {}): Promise<T3Plans> {
+    if (this.deps.profileProblem?.()) return { plans: [], live: false };
+    const { catalog, t3, live, connected, subscriptions } = await this.read(options.fresh === true);
+    return { plans: buildT3Plans({ providers: catalog.providers, t3, connected, subscriptions }), live };
+  }
+
+  /**
+   * Every plan. `live` says whether T3 named them itself just now. When it did not, `notes` says why
+   * they may be out of date, or why there are none. `options.fresh` asks T3 again instead of reusing an
+   * answer up to a minute old, as after signing in to a plan there. `options.inUse` names the plan
+   * tidying runs on, read once T3 has answered. Never throws.
+   */
+  async candidates(
+    options: { fresh?: boolean; inUse?: () => string | null } = {}
+  ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
+    const refused = this.deps.profileProblem?.();
+    if (refused) return { candidates: [], notes: [refused], live: false };
+    const { catalog, t3, live, connected, subscriptions } = await this.read(options.fresh === true);
     const candidates = buildMaintenanceCandidates({
       providers: catalog.providers, t3, connected, subscriptions, canRun: (id, driver) => this.canRun(id, driver),
       inUse: options.inUse?.(),
     });
-    const live = catalog.live && t3 === answer;
     const listed = candidates.length > 0;
     const notes: string[] = [];
     if (!listed && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);

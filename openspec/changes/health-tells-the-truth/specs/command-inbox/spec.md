@@ -38,18 +38,26 @@ Health SHALL list each paired machine by its name and state: connected, connecti
 
 #### Scenario: T3 stops on this computer
 - **WHEN** T3 on this computer has not answered for a minute
-- **THEN** Health says that T3 is not running on this computer and that Dusk connects by itself once it runs
+- **THEN** Health says that T3 on this computer does not answer and that Dusk connects by itself once it runs
+
+#### Scenario: No machine answers
+- **WHEN** every machine is another computer and all of them are asleep
+- **THEN** Health says that no machine is connected, in neutral colours, and the badge stays as it is
 
 ### Requirement: Health Shows Tools And Plans As They Are
-Health SHALL show for each connected tool what came in from it, or that it could not be read. For each plan it SHALL show how much is left, or that it is used up and until when, signed out, or not checked. Only a state that was read SHALL be shown as good. A plan that is used up SHALL NOT count as something that needs a look.
+Health SHALL show for each connected tool what came in from it, or that it could not be read. It SHALL list every plan that the T3 on this computer has turned on, and for each how much is left, that it is out of room and until when, that it is signed out, or that its room is not known. Only a state that was read SHALL be shown as good. A plan that is out of room or signed out in T3 SHALL NOT count as something that needs a look.
 
 #### Scenario: A plan that ran out
 - **WHEN** a plan has nothing left until 18:40
-- **THEN** its row says that it is used up until 18:40, without a green tick
+- **THEN** its row says that it is out of room and when it has room again, without a green tick
 
-#### Scenario: A plan nobody checked
-- **WHEN** nothing is known about a plan
-- **THEN** its row says "Not checked"
+#### Scenario: A plan nobody has numbers for
+- **WHEN** T3 gives no usage for a plan
+- **THEN** its row says so, and shows neither a number nor a tick
+
+#### Scenario: WhatsApp chats that cannot be read
+- **WHEN** macOS takes back the permission to read the chosen chats
+- **THEN** the row of WhatsApp says that they cannot be read, and the badge counts it
 
 ### Requirement: The Strip Names The Fault
 When something needs the person, the strip at the top of every page except Health SHALL name the first entry in the words Health uses, say how many more there are, and open Health.

@@ -7,6 +7,7 @@
 
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
+import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 
 export * from './contracts/comms.js';
@@ -428,6 +429,8 @@ export interface DashboardSnapshot {
    */
   people?: CommsPerson[];
   health: HealthCheck[];
+  /** How T3 stands. Missing on servers older than this field. */
+  t3?: T3Health;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];

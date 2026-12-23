@@ -46,18 +46,31 @@ export interface HealthAndUsageResult {
   excludedVaultConnectorCheckIds?: string[];
 }
 
-export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
-  if (check.state !== 'broken') return false;
-  if (check.category === 'connector') return true;
-  if (check.id.startsWith('sub-auth:') || check.id === 'wattson:logins') return true;
-  return false;
+// What counts, and what an error text means, is decided once for the server and the page.
+export { isActionableHealthCheck as isActionableHealthIssue, isTrackerAuthError } from '@dusk/shared/sorting';
+
+/** Whole hours, or days once there are more than two of them. */
+function runningFor(seconds: number): string {
+  const hours = Math.floor(seconds / 3600);
+  if (hours < 1) return 'less than an hour';
+  const [count, unit] = hours < 48 ? [hours, 'hour'] : [Math.floor(hours / 24), 'day'];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
 }
 
-export function isTrackerAuthError(errorMsg: string | null | undefined): boolean {
-  if (!errorMsg) return false;
-  return /\b(?:http\s*(?:401|403)|status\s*(?:401|403)|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|(?:token|key|session)\s+expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
-    errorMsg
-  );
+/** The computer this server runs on, as Health shows it. */
+export function hostRow(
+  hostName: string, now: string,
+  { platform = process.platform, total = os.totalmem(), free = os.freemem(), uptime = os.uptime() } = {}
+): HealthCheck {
+  // macOS leaves memory it can give back at once out of its free memory, so a Mac would look full all day.
+  const used = platform === 'linux' ? total - free : null;
+  const gb = (bytes: number) => Math.round(bytes / 1024 ** 3);
+  return {
+    id: 'host:local-resources', category: 'host', name: hostName,
+    state: used !== null && used / total > 0.92 ? 'degraded' : 'ok',
+    summary: `${used === null ? '' : `${gb(used)} of ${gb(total)} GB of memory in use. `}Running for ${runningFor(uptime)}.`,
+    detail: null, repairHint: null, lastCheckedAt: now, lastSuccessAt: now,
+  };
 }
 
 export const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
@@ -985,21 +998,7 @@ export async function collectHealthAndUsage(
     failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
 
-  // 5. Local Host resources (uptime, RAM, load)
-  const memTotalGb = os.totalmem() / 1024 ** 3;
-  const memUsedGb = (os.totalmem() - os.freemem()) / 1024 ** 3;
-  const load1 = os.loadavg()[0];
-  health.push({
-    id: 'host:local-resources',
-    category: 'host',
-    name: `Host: ${hostName}`,
-    state: memUsedGb / memTotalGb > 0.92 ? 'degraded' : 'ok',
-    summary: `RAM ${memUsedGb.toFixed(1)}/${memTotalGb.toFixed(0)} GiB · Load ${load1.toFixed(2)} · Up ${(os.uptime() / 3600).toFixed(0)}h`,
-    detail: null,
-    repairHint: null,
-    lastCheckedAt: now,
-    lastSuccessAt: now,
-  });
+  health.push(hostRow(hostName, now));
 
   return {
     health,

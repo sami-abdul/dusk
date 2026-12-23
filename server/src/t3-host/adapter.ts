@@ -224,8 +224,12 @@ export class T3HostAdapter {
 
   /** Whether a reply goes over the connection: it may write, and is there or went away less than a minute ago. */
   get takesReplies() {
-    return this.paired && this.client?.canReply !== false &&
-      (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
+    return this.paired && this.client?.canReply !== false && this.downMs < RECONNECT_MS;
+  }
+
+  /** How long this machine has had no connection. A machine this inbox just took up counts from then. */
+  get downMs() {
+    return this.connected ? 0 : Date.now() - this.lastConnectedAt;
   }
 
   /** The shared `EnvironmentView`: the stored environment, its status and nothing secret. */
