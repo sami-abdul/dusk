@@ -325,7 +325,7 @@ export function aboutAnswers(nowMs) {
   return {
     'Dana Reyes': {
       ...none,
-      status: { line: 'Dana asked for a new launch date. She has no answer yet.', since: ago(3 * HOUR + 12 * MINUTE), tone: 'attention' },
+      status: { line: 'Dana asked for a new launch date and has no answer yet.', since: ago(3 * HOUR + 12 * MINUTE), tone: 'attention' },
       facts: [
         { label: 'Works at', value: 'Northwind' },
         { label: 'Email', value: 'dana@northwind.example', href: 'mailto:dana@northwind.example' },

@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BRAND, brandPageTitle } from '@dusk/shared';
+import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -47,6 +47,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useOffline } from '@/hooks/useServerReach';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -334,6 +335,9 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  const offline = useOffline(sseDisconnected);
+  // On a phone an open conversation lies over the top bar and the tab bar
+  const [barsCovered, setBarsCovered] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
@@ -845,10 +849,9 @@ export function App() {
   const handleJumpToComms = useCallback(
     (commsId: string) => {
       if (snapshot) {
-        const item = snapshot.comms.find((c) => c.id === commsId);
-        if (item && workspaceFilter !== 'all' && item.workspace !== workspaceFilter) {
-          setWorkspaceFilter('all');
-        }
+        const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
+          ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
+        if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, nonce: Date.now() });
@@ -1091,7 +1094,7 @@ export function App() {
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
-          <header data-topbar className="shrink-0 px-2.5 pt-2 pb-1.5">
+          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-2 pb-1.5">
             <div className="flex h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
@@ -1287,6 +1290,14 @@ export function App() {
                     onSelectId={setSelectedCommsId}
                     onSnapshot={setSnapshot}
                     onBusyChange={setCommsBusy}
+                    nowMs={clockMs}
+                    offline={offline}
+                    syncing={syncing}
+                    onSync={() => void handleSync()}
+                    onWorkspaceFilter={setWorkspaceFilter}
+                    onOpenConnectors={openConnectors}
+                    onLeave={() => setView('inbox')}
+                    onCover={setBarsCovered}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1335,6 +1346,7 @@ export function App() {
           <nav
             aria-label="Primary navigation"
             data-tabbar
+            inert={barsCovered || undefined}
             className="shrink-0 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"
           >
             <div ref={navRef} {...navHover.handlers} className="relative grid grid-cols-5 gap-1">
