@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
-import { safeLookup, socketUrl, type Target } from './transport.js';
+import { socketOptions } from './address.js';
+import { socketUrl, type Target } from './transport.js';
 import {
   AuthError, HostError, dispatchPayload, message, projection, provider, run, runtimeRequest, shellThread,
   threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
@@ -37,11 +38,12 @@ const detail = z.object({
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(),
 });
 const offline = () => new HostError('The T3 connection closed. Check the thread before retrying.', 503);
-// `peerLinks.list` adds addresses and a status to what `peerLinks.names` gives. Access, dates and
+// `peerLinks.list` adds addresses, access and a status to what `peerLinks.names` gives. Dates and
 // errors are not read.
 const peerLink = z.object({
   environmentId: z.string().max(200), label: z.string().max(400),
   urls: z.array(z.string().max(2048)).max(32).optional(), status: z.string().max(40).optional(),
+  access: z.string().max(40).optional(),
 });
 const LINK_STATUSES = ['reachable', 'unreachable', 'expired'] as const;
 // `tools.agentMcpServers`: the MCP servers T3 found in the user's agent apps. Only the name, the
@@ -65,6 +67,19 @@ export interface PeerLink {
   label: string;
   urls: string[];
   status: (typeof LINK_STATUSES)[number] | 'unknown';
+  /** What the link may do on that machine, such as `full-access` or `read-only`, when T3 said it. */
+  access?: string;
+}
+
+/** The linked environments in what T3 answered, over its interface or through its `t3` command. */
+export function readPeerLinks(entries: readonly unknown[]): PeerLink[] {
+  return entries.flatMap((entry) => {
+    const parsed = peerLink.safeParse(entry);
+    if (!parsed.success) return [];
+    const { environmentId, label, urls = [], status, access } = parsed.data;
+    const known = LINK_STATUSES.find((s) => s === status);
+    return [{ environmentId, label, urls, status: known ?? 'unknown', ...(access ? { access } : {}) }];
+  });
 }
 
 export function reconnectDelay(attempt: number, random = Math.random) {
@@ -146,7 +161,7 @@ export class RpcClient {
       if (controller.signal.aborted) return;
       const socket = this.socket = new WebSocket(url, {
         handshakeTimeout: 6000, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
-        followRedirects: false, lookup: safeLookup(target.kind), family: 4,
+        followRedirects: false, ...socketOptions(target),
       });
       const lost = () => { if (socket === this.socket) this.disconnected(); };
       socket.on('error', lost);
@@ -371,14 +386,7 @@ export class RpcClient {
       }
     }
     raw ??= await this.call('peerLinks.names', {});
-    const links = z.object({ links: z.array(z.unknown()).max(500) }).parse(raw).links;
-    return links.flatMap((entry) => {
-      const parsed = peerLink.safeParse(entry);
-      if (!parsed.success) return [];
-      const { environmentId, label, urls = [], status } = parsed.data;
-      const known = LINK_STATUSES.find((s) => s === status);
-      return [{ environmentId, label, urls, status: known ?? 'unknown' }];
-    });
+    return readPeerLinks(z.object({ links: z.array(z.unknown()).max(500) }).parse(raw).links);
   }
 
   /** The MCP servers T3 found in the user's agent apps, reduced to names and address hosts. */

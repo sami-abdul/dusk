@@ -3,25 +3,28 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { EnvironmentView } from '@dusk/shared/types';
+import type { EnvironmentView, LinkedEnvironment, MachineKind, SetupMap } from '@dusk/shared/types';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { listT3Links } from '../adapters/t3-links.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
-import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
+import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
 import { EnvironmentAskStore } from './asks.js';
-import { ConnectLogin } from './connect.js';
+import { Connector } from './connector.js';
+import { readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
-import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
+import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
 import { tailnetPeers } from '../adapters/tailscale.js';
-import { describe, directTarget, exchange, verifySession } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, dispatchPayload, environment, environmentId, pairRequest, patchRequest,
-  routeOrder, threadId, type AuthSession, type Environment, type PairRequest, type Route, type StreamEvent } from './types.js';
+import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
+import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, dispatchPayload, environment, environmentId, pairRequest,
+  patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
+  type StreamEvent } from './types.js';
 
 type Dependencies = {
   config: RuntimeConfig;
@@ -59,7 +62,14 @@ function deviceName() {
 }
 
 /** How long a pairing may take. The history reader's check inside it is bounded well below this. */
-export const PAIRING_MS = 15_000;
+export const PAIRING_MS = 30_000;
+/** How often the route in use is looked at while another could take over. */
+const WATCH_MS = 3_000;
+/** How often T3 is asked again which machines it links to while setup shows them: over its interface, and by its command. */
+const LINKS_MS = 10_000;
+const LIST_MS = 30_000;
+/** How long closing waits for T3 to end the sessions a press made. */
+const ENDING_MS = 2_000;
 
 export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependencies) {
   const { config, sync } = deps;
@@ -83,7 +93,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const hosts = new Map<string, T3HostAdapter>();
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks);
-  const login = new ConnectLogin();
   const sending = new Set<string>();
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
@@ -116,7 +125,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   function attach(host: Environment) {
     hosts.get(host.id)?.stop();
-    const adapter = new T3HostAdapter(host, config, sessions, (event) => publish(host.id, event));
+    const adapter = new T3HostAdapter(host, config, sessions, (event) => {
+      // Without a stream event, something about the machine itself changed, such as what it links to.
+      if (!event && host.id === config.t3EnvironmentId) shareLinks();
+      publish(host.id, event);
+    });
     hosts.set(host.id, adapter);
     aggregate.attach(adapter);
     return adapter;
@@ -129,29 +142,99 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return adapter;
   }
 
-  /** A machine as the API shows it. Its links leave out machines paired here and this device. */
+  /** The machines this device's T3 links to, as its `t3` command listed them. Null until it has. */
+  let listed: Linked[] | null = null;
+  let listing: Promise<void> | undefined;
+  let listedAt = -Infinity;
+  /** Every machine T3 has linked to in this run, by ID, with its name. */
+  const seen = new Map<string, string>();
+
+  /**
+   * The machines this device's T3 links to. T3's interface lists them once this device is connected.
+   * Before that, and for a session T3 gives names alone, its `t3` command does.
+   */
+  function links(): readonly Linked[] {
+    const adapter = localAdapter();
+    if (adapter && !adapter.host.enabled) return [];
+    const streamed = adapter?.linked();
+    if (!streamed?.read) return listed ?? [];
+    return streamed.detailed ? streamed.links
+      : streamed.links.map((link) => listed?.find((l) => l.environmentId === link.environmentId) ?? link);
+  }
+
+  /** Tells each connected machine the addresses this device's T3 has for it. */
+  function shareLinks() {
+    for (const link of links()) {
+      seen.set(link.environmentId, link.label);
+      hosts.get(link.environmentId)?.offer('link', link.targets);
+    }
+  }
+
+  /** Lists the links through the `t3` command, in the background and seldom, while T3's interface does not say where they are. */
+  function listLinks() {
+    const adapter = localAdapter();
+    const streamed = adapter?.linked();
+    if (listing || Date.now() - listedAt < LIST_MS || adapter?.host.enabled === false || (streamed?.read && streamed.detailed)) return;
+    listedAt = Date.now();
+    listing = listT3Links(config, closing.signal).then((entries) => {
+      if (!entries || closing.signal.aborted) return;
+      listed = readPeerLinks(entries).slice(0, 50).flatMap((link) => readLinked(link, config.allowInsecureLan) ?? []);
+      shareLinks();
+      publish(config.t3EnvironmentId);
+    }).finally(() => { listing = undefined; });
+  }
+
+  const connector = new Connector({
+    config, closing: closing.signal, machine: (id) => hosts.get(id),
+    link: (id) => links().find((link) => link.environmentId === id),
+    connectHere: () => pair({ mode: 'local' }),
+    store: (to, info, session) => join({ to, info, session, startedAt: performance.now(), operator: true }),
+    changed: (id, linksToo) => {
+      if (linksToo) {
+        void localAdapter()?.refreshLinks(true);
+        listedAt = -Infinity;
+        listLinks();
+        shareLinks();
+      }
+      publish(id);
+    },
+  });
+
+  /** Links as the API shows them, without the machines paired here and this device. */
+  function unpaired(from: readonly Linked[]): LinkedEnvironment[] {
+    const own = links();
+    return from.filter((link) => !hosts.has(link.environmentId) && link.environmentId !== config.t3EnvironmentId).map((link) => {
+      // A machine this device's T3 links to too is connected through that link, whoever else reports it.
+      const here = own.find((l) => l.environmentId === link.environmentId);
+      const { environmentId: id, label, status, targets } = here ?? link;
+      return { environmentId: id, label, status, routeHints: targets.map(({ kind, origin }) => ({ kind, origin })),
+        connection: here ? connector.linked(here) : connector.elsewhere() };
+    });
+  }
+
+  /** A machine as the API shows it. */
   function view(adapter: T3HostAdapter): EnvironmentView {
-    const shown = adapter.publicView();
-    shown.linkedEnvironments = shown.linkedEnvironments
-      .filter((link) => !hosts.has(link.environmentId) && link.environmentId !== config.t3EnvironmentId);
-    return shown;
+    return {
+      ...adapter.publicView(), connection: connector.paired(adapter),
+      linkedEnvironments: unpaired(adapter.host.id === config.t3EnvironmentId ? links() : adapter.linked().links),
+    };
   }
 
   function list() {
     const environments = [...hosts.values()].map(view);
-    const links = environments.flatMap((host) => host.routes.map((route) => ({
+    const routes = environments.flatMap((host) => host.routes.map((route) => ({
       environmentId: host.id, route: route.kind, active: route.kind === host.activeRoute, health: route.health,
     })));
     const discovered = new Set(environments.flatMap((e) => e.linkedEnvironments.map((link) => link.environmentId)));
     const state = t3ProfileState(config);
     return {
-      environments, links, connectAvailable: login.available,
+      environments, links: routes,
       profile: {
         state, boundEnvironmentId: config.t3BoundEnvironmentId ?? null,
         message: state === 'mismatch' ? t3ProfileMismatch(config.t3BoundEnvironmentId!) : null,
       },
       summary: {
-        total: hosts.size, links: links.length,
+        total: hosts.size, links: routes.length,
         online: environments.filter((e) => e.status === 'online' || e.status === 'compatibility').length,
         degraded: environments.filter((e) => e.status === 'degraded' || e.status === 'sign_in').length,
         disabled: environments.filter((e) => !e.enabled).length,
@@ -288,31 +371,28 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!current.host.localFallback) current.patch({ localFallback: true });
       return { environment: view(current) };
     }
-    const credentials = input.mode === 'connect' ? await login.bootstrap(input.flowId, input.environmentId, abort)
-      : input.mode === 'direct' ? directTarget(input, config.allowInsecureLan) : undefined;
+    const credentials = input.mode === 'direct' ? directTarget(input, config.allowInsecureLan) : undefined;
     const to = credentials?.target ?? (input.mode === 'local' && !input.compatibility ? local?.target : undefined);
-    const kind = to?.kind ?? 'local';
     const info = credentials ? await describe(credentials.target, abort, input.environmentId) : local?.info;
     const id = info?.environmentId ?? config.t3EnvironmentId;
     if (input.environmentId && input.environmentId !== id) throw new HostError('Check the selected machine.', 409);
-    if (kind !== 'local' && id === config.t3EnvironmentId && !hosts.get(id)?.host.routes.some((r) => r.kind === 'local')) {
-      throw new HostError('Pair this device locally before adding a network route.', 409);
+    if (to && to.kind !== 'local' && id === config.t3EnvironmentId && !hosts.get(id)?.host.routes.some((r) => r.kind === 'local')) {
+      throw new HostError('Connect this device first. Its own T3 needs no pairing link.', 409);
     }
     if (!to && !(await (reading ?? checkReader()))) throw new HostError('Local history is unavailable.', 404);
     let session: AuthSession | null = null;
     if (to && credentials) {
-      const key = 'key' in credentials && typeof credentials.key === 'string' ? credentials.key : undefined;
-      session = await exchange(to, credentials.credential, abort, key, BASE_SCOPES);
+      session = await exchange(to, credentials.credential, abort, to.kind === 'local' ? BASE_SCOPES : MACHINE_SCOPES);
     } else if (to) {
       // This device's own T3 also lets this app read where the machines it links to can be reached.
       const scopes = local?.info.capabilities?.peerLinks ? LOCAL_SCOPES : BASE_SCOPES;
       try {
-        session = await exchange(to, await mint(scopes, abort, auto), abort, undefined, scopes);
+        session = await exchange(to, await mint(scopes, abort, auto), abort, scopes);
       } catch (error) {
         // A T3 that offers linked machines may still refuse to let this app read them. The code may be
         // spent, so a fresh one pairs with the usual scopes.
         if (!(error instanceof AuthError) || scopes === BASE_SCOPES) throw error;
-        session = await exchange(to, await mint(BASE_SCOPES, abort), abort, undefined, BASE_SCOPES);
+        session = await exchange(to, await mint(BASE_SCOPES, abort), abort, BASE_SCOPES);
       }
     }
     if (to && session) session.scopes = await verifySession(to, session, abort);
@@ -320,19 +400,44 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     abort.throwIfAborted();
     // A disconnect the operator made while the check ran stands: the check adds nothing back.
     if (auto && (sessions.removed(id) || placeholderRemoved())) throw new HostError('This device was disconnected.', 409);
+    const adapter = join({ to, info, session, startedAt: start, name: input.name, machineKind: input.kind, operator: !auto });
+    // A press on this device that runs is this pairing. One on another machine is overtaken by its link.
+    if (input.mode === 'direct') connector.forget(id);
+    return { environment: view(adapter) };
+  }
+
+  /**
+   * Stores a machine that answered at an address, with the session it gave this app, and connects to
+   * it. All of a machine's addresses reach the same T3, so all its routes take the new session, unless
+   * the one they use works and may reply while the new one may not. This device's own route keeps the
+   * session that also reads its links.
+   */
+  function join(found: {
+    to: Target | undefined; info: Descriptor | undefined; session: AuthSession | null; startedAt: number;
+    name?: string; machineKind?: MachineKind; operator: boolean;
+  }): T3HostAdapter {
+    const { to, info } = found;
+    const kind = to?.kind ?? 'local';
+    const id = info?.environmentId ?? config.t3EnvironmentId;
     // Read after I/O so simultaneous pairings of the same host cannot lose each other's routes.
-    const prior = hosts.get(id)?.host;
+    const current = hosts.get(id);
+    const prior = current?.host;
     const now = new Date().toISOString();
     const route: Route = {
       kind, origin: to?.origin ?? null, health: 'healthy', successes: 1, checkedAt: now,
-      lastSuccessAt: now, latencyMs: to ? Math.round(performance.now() - start) : null,
+      lastSuccessAt: now, latencyMs: to ? Math.round(performance.now() - found.startedAt) : null,
       mode: to ? 'rpc' : 'compatibility',
     };
-    const routes = [...(prior?.routes ?? []).filter((r) => r.kind !== kind), route]
+    const replies = (session: AuthSession) => session.scopes.includes('orchestration:operate');
+    const better = found.session && !replies(found.session) && current?.status === 'online' && current.canReply ? current.session() : null;
+    const session = better ?? found.session;
+    const others = (prior?.routes ?? []).filter((r) => r.kind !== kind);
+    const share = session && !better ? others.filter((r) => r.mode === 'rpc' && r.kind !== 'local') : [];
+    const routes = [...others.map((r) => share.includes(r) && r.health === 'unauthorized' ? { ...r, health: 'unknown' as const } : r), route]
       .sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind));
     const host = environment.parse({
-      id, routes, name: input.name ?? prior?.name ?? info?.label ?? (kind === 'local' ? deviceName() : 'This device'),
-      kind: input.kind ?? prior?.kind ?? (kind === 'local' || info?.platform.machine === 'desktop' ? 'desktop' : 'server'),
+      id, routes, name: found.name ?? prior?.name ?? info?.label ?? (kind === 'local' ? deviceName() : 'This device'),
+      kind: found.machineKind ?? prior?.kind ?? (kind === 'local' || info?.platform.machine === 'desktop' ? 'desktop' : 'server'),
       // A new record of this device falls back to local history when the reader works. A stored one
       // keeps the operator's choice.
       enabled: prior?.enabled ?? true,
@@ -341,13 +446,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       linkOut: prior?.linkOut ?? 'app', preferredRoute: prior?.preferredRoute ?? null,
       activeRoute: prior?.activeRoute ?? null, switchedAt: prior?.switchedAt ?? 0,
     });
-    sessions.pair(host, kind, session, !auto);
-    if (input.mode === 'connect') login.finish(input.flowId);
+    sessions.pair(host, [kind, ...share.map((r) => r.kind)], session, found.operator);
     const adapter = attach(host);
     if (info) adapter.described(info);
     adapter.manager.select(true);
     if (kind === 'local') bindLocal(id);
-    return { environment: view(adapter) };
+    shareLinks();
+    return adapter;
   }
 
   /**
@@ -367,50 +472,20 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let scannedAt: string | null = null;
   let scanning: Promise<void> | undefined;
 
-  function setupMap() {
+  async function setupMap(): Promise<SetupMap> {
+    const adapter = localAdapter();
+    void adapter?.refreshLinks(false, LINKS_MS);
+    listLinks();
+    const connection = adapter ? connector.paired(adapter) : await connector.here();
+    // Read after that wait, so the answer holds the links that came in meanwhile.
+    const own = links();
+    const known = localAdapter()?.linked().read || listed !== null;
     return buildSetupMap({
-      thisDeviceId: config.t3EnvironmentId, thisDeviceName: deviceName(),
-      machines: [...hosts.values()].map(view), found, scannedAt,
+      here: { environmentId: config.t3EnvironmentId, label: deviceName(), connection },
+      machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
+      pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
+      found, elsewhere: connector.elsewhere(), scannedAt, looking: !known && listing !== undefined,
     });
-  }
-
-  /**
-   * Pairs a machine this device's T3 links to, with no code: a one-time session that may manage
-   * access asks T3 for a pairing credential, and is never stored. The credential is then used like
-   * a pairing code on the link's addresses, Tailscale and LAN first.
-   */
-  async function pairLinked(id: string) {
-    const abort = signal(PAIRING_MS * 2);
-    const local = await discover(abort);
-    if (!local) throw new HostError('Start T3 on this device and try again.', 503);
-    const scopes = ['orchestration:read', 'access:write'] as const;
-    // The operator's press is not the server's own check: it mints without touching that check's
-    // five-minute wait, so a check that mints at the same moment keeps its own time.
-    const problem = localCredentialProblem(config);
-    if (problem) throw problem;
-    const code = await localCredential(config, abort, scopes);
-    const session = await exchange(local.target, code, abort, undefined, scopes);
-    if (!session.scopes.includes('access:write')) {
-      throw new HostError('T3 on this device did not let this app manage access. Pair it with a code from its T3 instead.', 409);
-    }
-    let answer: unknown;
-    try {
-      answer = await callOnce(local.target, session, local.info.environmentId, 'peerLinks.pairClient', { environmentId: id }, abort);
-    } finally {
-      // The session was only for this one call: it is ended in T3, not just forgotten here.
-      await revokeSession(local.target, session, signal(3000));
-    }
-    const { credential, urls } = readPairClient(answer, id);
-    let last: unknown = new HostError('T3 gave no address to pair over. Pair it with a code from its T3 instead.', 409);
-    for (const url of pairingOrigins(urls, config.allowInsecureLan)) {
-      try {
-        return await pair({ mode: 'direct', url, code: credential, environmentId: id });
-      } catch (error) {
-        last = error;
-        if (error instanceof HostError && error.status === 409) break;
-      }
-    }
-    throw last;
   }
 
   let registering: Promise<void> | undefined;
@@ -478,11 +553,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return registering;
   }
 
-  const refresh = () => Promise.allSettled([...hosts.values()].map((a) => a.manager.refresh()));
+  const refresh = () => Promise.allSettled([...hosts.values()].map((a) => a.refresh()));
   const refreshLinks = (force = false) => Promise.allSettled([...hosts.values()].map((a) => a.refreshLinks(force)));
+  const watchRoutes = () => Promise.allSettled([...hosts.values()].map((a) => a.manager.watch()));
   for (const host of sessions.list()) {
     // Persist the measurements, but never trust a previous process's successful probe.
     host.activeRoute = null;
+    host.routes.sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind));
     for (const route of host.routes) { route.health = 'unknown'; route.successes = 0; }
     attach(host);
   }
@@ -506,18 +583,19 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   void checkPass(true).catch(() => undefined);
   asks.prune();
   const interval = deps.disableTimer ? undefined : setInterval(() => {
-    login.prune();
     void checkPass(false).catch(() => undefined);
   }, 15_000).unref();
+  const watching = deps.disableTimer ? undefined : setInterval(() => void watchRoutes(), WATCH_MS).unref();
   const pruning = deps.disableTimer ? undefined : setInterval(() => asks.prune(), 3_600_000).unref();
   app.addHook('preClose', async () => {
     closing.abort();
     aggregate.stop();
     clearTimeout(flush);
     clearInterval(interval);
+    clearInterval(watching);
     clearInterval(pruning);
-    login.clear();
     for (const adapter of hosts.values()) adapter.stop();
+    await Promise.race([connector.ended(), new Promise((resolve) => { setTimeout(resolve, ENDING_MS).unref(); })]);
   });
 
   app.register(async (api) => {
@@ -537,7 +615,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
           const peers = await tailnetPeers(signal(10_000));
           // Enough time for every peer to be asked on every address, eight at a time, so a tailnet of
           // silent peers never cuts the scan short before the last ones are asked.
-          const origins = config.allowInsecureLan ? 3 : 2;
+          const origins = Math.max(1, ...peers.map((peer) => tailnetOrigins(peer, config.allowInsecureLan).length));
           const abort = signal(Math.ceil(peers.length / 8) * origins * TAILNET_PROBE_MS + 2_000);
           found = (await scanTailnet(peers, abort, { allowInsecureLan: config.allowInsecureLan, timeoutMs: TAILNET_PROBE_MS }))
             .filter((server) => server.environmentId !== config.t3EnvironmentId);
@@ -549,13 +627,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       await scanning;
       return setupMap();
     });
-    api.post('/pair-linked', async (req) => {
-      const { environmentId: id } = z.object({ environmentId }).parse(req.body);
-      if (id === config.t3EnvironmentId) throw new HostError('This device pairs on its own.', 409);
-      // A second press, such as one on a map read before the first pairing finished, adds no client.
-      if (hosts.has(id)) throw new HostError('That machine is already paired.', 409);
-      const result = await pairLinked(id);
-      return { ...result, map: setupMap() };
+    // Starts a press for each machine and answers at once. The map says how each one stands.
+    api.post('/connect', async (req) => {
+      const ids = new Set(z.object({ environmentIds: z.array(environmentId).min(1).max(50) }).strict().parse(req.body).environmentIds);
+      for (const id of ids) {
+        if (id !== config.t3EnvironmentId && !hosts.has(id) && !seen.has(id)) throw new HostError('Machine not found.', 404);
+      }
+      for (const id of ids) void connector.connect(id, seen.get(id));
+      return setupMap();
     });
     api.get('/feed', async () => aggregate.publicFeed(sync.hiddenWorkspaceIds()));
     api.post('/discover-local', async () => {
@@ -563,8 +642,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return { detected: true, environmentId: result?.info.environmentId ?? config.t3EnvironmentId,
         name: result?.info.label ?? deviceName(), mode: result ? 'rpc' : 'compatibility' };
     });
-    api.post('/connect/start', async () => login.start(signal()));
-    api.post('/connect/poll', async (req) => login.poll(z.object({ flowId: z.string().uuid() }).parse(req.body).flowId, signal()));
     api.post('/pair', async (req) => {
       const input = pairRequest.parse(req.body);
       if (input.mode === 'direct') {
@@ -591,6 +668,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // whatever identity this device reads at the next start, and a check of it that is running stops.
       sessions.forget(id, true);
       if (id === config.t3EnvironmentId) registration?.abort();
+      connector.forget(id);
       adapter.stop();
       hosts.delete(id);
       aggregate.remove(id);
@@ -598,13 +676,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return { disconnected: true };
     });
     api.post('/probe-all', async () => {
-      await refresh();
+      await Promise.allSettled([...hosts.values()].map((a) => a.retry()));
       await refreshLinks(true);
       return list();
     });
     api.post('/:id/probe', async (req) => {
       const adapter = get(req.params);
-      await adapter.manager.refresh();
+      await adapter.retry();
       await adapter.refreshLinks(true);
       return { environment: view(adapter) };
     });
@@ -687,6 +765,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
+    /** The look at each machine's route in use, which runs every few seconds. */
+    watchRoutes,
+    /** Waits until T3 lists no session that a press on a machine made. */
+    pressesEnded: () => connector.ended(),
     async localReply(id: string, text: string): ReturnType<typeof dispatchToT3Thread> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
