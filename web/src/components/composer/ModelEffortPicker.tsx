@@ -21,6 +21,7 @@ import {
 import type { SubscriptionStatus } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { PlanLogo } from '../logos/Logo';
+import { planLogo } from '../logos/marks';
 
 const EFFORT_LABEL_MAP: Record<string, string> = {
   low: 'Low',
@@ -367,7 +368,8 @@ export function buildFallbackProviderCatalog(
     entries.unshift({
       providerId: opts.activeProviderId,
       label: opts.activeProviderId,
-      provider: family,
+      // The id names a plan of another family too, such as `cursor`.
+      provider: family === 'other' ? opts.activeProviderId : family,
       status: 'unknown',
       defaultModel: modelIds[0] ?? null,
       models: modelIds.map((id) => ({
@@ -686,6 +688,9 @@ export function ModelEffortPicker({
   const modelParts = splitModelId(modelName);
   // "Claude · Opus 5.5": the vendor is left out where the plan's name already says it.
   const vendorSaid = Boolean(committedEntry?.label.toLowerCase().includes(modelParts.prefix.slice(0, -1).toLowerCase()));
+  // Two accounts at one company: the logo alone does not say which of them is in use.
+  const sharesLogo =
+    committedEntry !== null && entries.some((entry) => entry !== committedEntry && planLogo(entry.provider) === planLogo(committedEntry.provider));
   const effortBadgeLabel = effort ? normalizeEffortLabel(effort) : null;
 
   const panelBody = (
@@ -936,7 +941,10 @@ export function ModelEffortPicker({
   const triggerLabel = projectDefaultSelected
     ? 'Project default'
     : modelName || committedEntry?.label || 'Choose model';
-  const picked = projectDefaultSelected ? [triggerLabel] : [model && committedEntry?.label, triggerLabel, effortBadgeLabel];
+  const picked = (projectDefaultSelected ? [triggerLabel] : [model && committedEntry?.label, triggerLabel, effortBadgeLabel])
+    .filter(Boolean)
+    .join(' · ');
+  const pill = triggerVariant === 'pill';
 
   return (
     <div ref={rootRef} className={cn('relative inline-block max-w-full', triggerVariant === 'field' && 'block w-full', className)}>
@@ -947,11 +955,12 @@ export function ModelEffortPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        title={picked.filter(Boolean).join(' · ')}
+        title={picked}
+        aria-label={picked}
         data-model-pill
         onClick={() => setOpen(!open)}
         className={cn(
-          triggerVariant === 'field' ? FIELD_TRIGGER : PILL_TRIGGER,
+          pill ? PILL_TRIGGER : FIELD_TRIGGER,
           open && 'border-[var(--brand)]/55 text-[var(--ink)]'
         )}
       >
@@ -964,23 +973,25 @@ export function ModelEffortPicker({
             <Cpu size={12} className="shrink-0" aria-hidden />
           )}
 
-          <span className="min-w-0 truncate">
-            {projectDefaultSelected ? (
-              'Project default'
-            ) : triggerVariant === 'pill' ? (
-              <>
-                {committedEntry && (
-                  <span className="@max-[36rem]/composer:hidden">{committedEntry.label} · </span>
+          {projectDefaultSelected ? (
+            <span className="min-w-0 truncate">Project default</span>
+          ) : (
+            <span className="flex min-w-0">
+              {committedEntry && (
+                // A long name gives way here before the model does. In a narrow reply box the logo stands for it.
+                <span data-pill-plan className={cn('flex min-w-0 shrink-[20]', pill && !sharesLogo && '@max-[36rem]/composer:hidden')}>
+                  <span className="truncate">{committedEntry.label}</span>
+                  <span className="shrink-0 whitespace-pre"> · </span>
+                </span>
+              )}
+              <span className="min-w-0 truncate">
+                {modelParts.prefix && !(vendorSaid && (sharesLogo || !pill)) && (
+                  <span className={cn(pill && '@max-[26rem]/composer:hidden', vendorSaid && '@min-[36rem]/composer:hidden')}>{modelParts.prefix}</span>
                 )}
-                {modelParts.prefix && (
-                  <span className={cn('@max-[26rem]/composer:hidden', vendorSaid && '@min-[36rem]/composer:hidden')}>{modelParts.prefix}</span>
-                )}
-                {modelParts.name || 'Model'}
-              </>
-            ) : (
-              committedEntry ? `${committedEntry.label} · ${(vendorSaid ? modelParts.name : modelName) || 'Pick a model'}` : triggerLabel
-            )}
-          </span>
+                {modelParts.name || (pill ? 'Model' : 'Pick a model')}
+              </span>
+            </span>
+          )}
 
           {effortBadgeLabel && !projectDefaultSelected && (
             <span className="hidden shrink-0 rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--ink-tertiary)] sm:inline-flex">
@@ -990,7 +1001,11 @@ export function ModelEffortPicker({
         </span>
         <ChevronDown
           size={11}
-          className={cn('shrink-0 opacity-70 transition-transform duration-150', open && 'rotate-180')}
+          className={cn(
+            'shrink-0 opacity-70 transition-transform duration-150',
+            open && 'rotate-180',
+            pill && sharesLogo && '@max-[26rem]/composer:hidden'
+          )}
           aria-hidden
         />
       </button>

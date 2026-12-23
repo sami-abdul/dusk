@@ -97,7 +97,7 @@ import {
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleMatchesCard } from './services/preferences.js';
+import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
@@ -2946,7 +2946,7 @@ export async function createApp(opts?: {
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
       // Replace any prior boost/demote rule for this same target so the latest operator choice wins
-      store.deletePriorityRulesForTarget(matchField, matchValue);
+      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name);
       store.addRule({
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,

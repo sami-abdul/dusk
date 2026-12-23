@@ -53,6 +53,16 @@ describe('the button that opens the list', () => {
     expect(html).toContain('title="Studio Claude · Studio Claude Model · High"');
   });
 
+  it('leaves the name of the plan to its logo in a narrow reply box, unless two plans have the same logo', () => {
+    const narrow = /<span data-pill-plan="true" class="[^"]*@max-\[36rem\]\/composer:hidden/;
+    expect(show()).toMatch(narrow);
+    const two = [...plans, plan('claude_home', 'claudeAgent', 'Home Claude')];
+    expect(show({ entries: two })).toContain('data-pill-plan');
+    expect(show({ entries: two })).not.toMatch(narrow);
+    // The other plans of the list still have a logo of their own.
+    expect(show({ entries: two, providerId: 'codex', model: 'codex-model' })).toMatch(narrow);
+  });
+
   it('shows no plan while a new thread uses the choice of its project', () => {
     const html = show({ providerId: '', model: '', effort: null, projectDefaultSelected: true });
     expect(html).not.toContain('data-logo');

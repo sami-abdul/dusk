@@ -45,6 +45,9 @@ describe('logos', () => {
     expect(['github-enterprise', 'constructor'].map(toolLogo)).toEqual([null, null]);
     expect(renderToStaticMarkup(<ToolLogo id="acme" name="Acme Desk" />)).toMatch(/data-logo="initials"[^>]*>AD</);
     expect(renderToStaticMarkup(<PlanLogo driver="acme" name="acme" />)).toMatch(/data-logo="initials"[^>]*>Ac</);
+    // Two letters do not fit a tile as small as text.
+    expect(renderToStaticMarkup(<PlanLogo driver="acme" name="acme" size={18} />)).toMatch(/font-size:9px[^>]*>Ac</);
+    expect(renderToStaticMarkup(<PlanLogo driver="acme" name="acme" size={14} />)).toMatch(/font-size:9px[^>]*>A</);
   });
 
   it('keeps the source and terms of every file, and no file that nothing draws', () => {

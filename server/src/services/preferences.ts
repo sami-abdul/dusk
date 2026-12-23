@@ -35,6 +35,12 @@ function named(text: string | null | undefined): string {
   return former ? `${low}\n${former}` : low;
 }
 
+/** Every name a rule for this target can have been saved under. */
+export function ruleTargets(name: string): string[] {
+  const former = FORMER_NAMES.get(name.toLowerCase());
+  return former ? [name, former] : [name];
+}
+
 export function ruleMatchesCard(
   rule: PreferenceRule,
   card: Pick<

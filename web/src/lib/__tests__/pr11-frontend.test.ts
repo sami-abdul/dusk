@@ -14,6 +14,7 @@ import {
   normalizeEffortLabel,
   resolveValidEffort,
 } from '@/components/composer/ModelEffortPicker';
+import { planLogo } from '@/components/logos/marks';
 import {
   createQueuedMessageItem,
   formatQueueErrorMessage,
@@ -216,6 +217,10 @@ describe('ModelEffortPicker option mapping and catalog helpers', () => {
 
     const filtered = filterCatalogModels(catalog[0].models, 'sonnet');
     expect(filtered.every((m) => m.id.includes('sonnet'))).toBe(true);
+
+    // The plan of an open thread that no subscription names still says which plan it is, for its logo.
+    const [open] = buildFallbackProviderCatalog(subs, { activeProviderId: 'cursor', activeModel: 'auto' });
+    expect(planLogo(open.provider)).toBe('cursor');
   });
 
   it('renders the 3-column inline picker with provider rail, search input, and dynamic effort choices', () => {

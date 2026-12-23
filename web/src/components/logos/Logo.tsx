@@ -28,6 +28,9 @@ export function Logo({ id, size, className }: { id: LogoId; size: number; classN
   );
 }
 
+/** Letters smaller than this cannot be read, so a small tile holds one of them. */
+const LETTERS_FROM_PX = 9;
+
 /** Initials for something without a logo, such as `Ac` for Acme. */
 function initials(name: string): string {
   const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -45,9 +48,9 @@ function LogoTile({ id, name, size }: { id: LogoId | null; name: string; size: n
         aria-hidden="true"
         data-logo="initials"
         className="inline-flex shrink-0 items-center justify-center bg-[#475569] font-bold text-white"
-        style={{ ...box, fontSize: Math.round(size * 0.36) }}
+        style={{ ...box, fontSize: Math.max(LETTERS_FROM_PX, Math.round(size * 0.36)) }}
       >
-        {initials(name)}
+        {size < 2 * LETTERS_FROM_PX ? Array.from(initials(name))[0] : initials(name)}
       </span>
     );
   }

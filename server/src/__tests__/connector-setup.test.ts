@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { toolState, type ConnectorSetupResponse, type ToolIntake } from '@dusk/shared/types';
+import { toolState, type ConnectorSetupResponse, type ConnectorsOverviewResponse, type ToolIntake } from '@dusk/shared/types';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentMcpFilePaths, parseCodexToml, parseJsonMcp, readAgentMcpFiles } from '../adapters/agent-mcp-files.js';
@@ -234,7 +234,7 @@ describe('Outlook, which was once one tool with Zoho Mail', () => {
   const formerName = 'Outlook / Zoho Mail';
 
   it('shows a connection an earlier build stored as Outlook, still connected, with its routing and dismissed hint', async () => {
-    const { runtime, list } = setup();
+    const { app, runtime, list } = setup();
     const { connectorStore: store, tokenStore } = runtime;
     tokenStore.setToken({
       connectorId: 'outlook-zoho', accessToken: 'fake', refreshToken: 'fake', tokenType: 'Bearer',
@@ -248,6 +248,8 @@ describe('Outlook, which was once one tool with Zoho Mail', () => {
     // Nobody has to sign in again, and the stand-in for a missing account name is not shown as an account.
     expect(toolState(tool(body, 'outlook-zoho'))).toBe('connected');
     expect(tool(body, 'outlook-zoho')).toMatchObject({ name: 'Outlook', accountLabel: null });
+    const settings: ConnectorsOverviewResponse = (await app.inject({ method: 'GET', url: '/api/connectors' })).json();
+    expect(settings.connectors.find((c) => c.id === 'outlook-zoho')).toMatchObject({ name: 'Outlook', status: 'connected', accountLabel: null });
     expect(store.getWorkspaceRoute('outlook-zoho')).toMatchObject({ mode: 'selected', workspaceIds: ['studio'] });
     expect(store.listDismissedNudges()).toContain('outlook-zoho');
   });

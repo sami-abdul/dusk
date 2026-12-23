@@ -49,6 +49,14 @@ export class ConnectorSetupError extends Error {
 /** Connections that keep no token in Dusk's store. */
 export const TOKENLESS_AUTH_MODES: ReadonlySet<ConnectorAuthMode> = new Set(['gh_cli', 'settings_file']);
 
+/**
+ * The account a stored label names. Some sign-in answers name none, and the store then keeps the
+ * tool's name of that day with "OAuth" behind it, which says nothing about the account.
+ */
+export function accountName(label: string | null, authMode: ConnectorAuthMode | null): string | null {
+  return authMode === 'oauth_pkce' && label?.endsWith(' OAuth') ? null : label;
+}
+
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;
 type SettingsFileService = (typeof SETTINGS_FILE_SERVICES)[number];
 const isSettingsFileService = (id: string): id is SettingsFileService => (SETTINGS_FILE_SERVICES as readonly string[]).includes(id);
@@ -185,9 +193,7 @@ export class ConnectorSetup {
     if (isSettingsFileService(id) && this.fileKeyInUse(id) && !(authMode === 'settings_file' && status === 'expired')) {
       [status, authMode, accountLabel] = ['connected', 'settings_file', `${id}.env`];
     }
-    // Some sign-in answers name no account, and the store then keeps the tool's name of that day
-    // with "OAuth" behind it.
-    if (authMode === 'oauth_pkce' && accountLabel?.endsWith(' OAuth')) accountLabel = null;
+    accountLabel = accountName(accountLabel, authMode);
     let intake: ToolIntake | null = null;
     if (status === 'connected' || status === 'error') {
       const read = this.deps.read?.(id) ?? null;
