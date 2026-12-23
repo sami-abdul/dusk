@@ -221,8 +221,9 @@ export interface ScanPreviewResult {
   maintenance: TidyingPlans;
   notes: string[];
   /**
-   * True while a paired machine is still sending its threads: the result is not final, is never
-   * reused from the cache, and a read shortly after shows them. Absent once every machine answered.
+   * True while no thread is here yet and a paired machine is still to send its own: the result is not
+   * final and is never reused from the cache. Absent once any threads are here, also while another
+   * machine still sends. `machines` says which one does.
    */
   connecting?: boolean;
 }

@@ -210,12 +210,16 @@ describe('screen 3: import preview', () => {
     expect(hasAttr(screen.view(), 'data-onb-cluster', build)).toBe(true);
   });
 
-  it('saves nothing for old machine choices while a machine is still sending its threads', async () => {
+  it.each([
+    ['a machine is still sending its threads', { connecting: true }],
+    // Its projects are only left out, so the plain ID may be one of theirs.
+    ['this device is turned off', { machines: [{ id: 'env-A', name: 'Laptop', thisDevice: true, threads: 0, state: 'off' as const }] }],
+  ])('saves nothing for old machine choices while %s', async (_label, part) => {
     const lab = machineClusterId('ws:lab');
     const saved = [{ clusterId: 'ws:lab', label: 'Old' }];
     const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), workspaceOverrides: saved });
     const cluster = { id: lab, label: 'Lab', suggestedLabel: 'Lab', threadCount: 2, buriedAskCount: 0, projectCount: 0, mergedFrom: [] };
-    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [cluster], connecting: true }), error: null };
+    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [cluster], ...part }), error: null };
     await mount(() => {
       const { prefs, onPrefsChange } = usePrefs();
       return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });

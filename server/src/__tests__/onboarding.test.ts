@@ -1042,11 +1042,13 @@ describe('onboarding scan preview', () => {
     expect(off.machines).toMatchObject([{ name: 'Build server', threads: 0, state: 'off' }]);
   });
 
-  it('never keeps a scan that found a machine in another state than when it started', async () => {
-    const machine = (state: MachineThreadList['state']): MachineThreadList => ({
-      environmentId: 'env-lab', label: 'Home lab', state, threads: [{ id: 'a', title: 'Fix login' }],
+  it.each([
+    ['another machine', false, 'read', 'offline'], ['this device', true, 'read', 'offline'], ['this device', true, 'offline', 'read'],
+  ] as const)('never keeps a scan that found %s in another state than when it started (%s, %s to %s)', async (_label, thisDevice, first, found) => {
+    const machine = (state: MachineThreadList['state'], label = 'Home lab'): MachineThreadList => ({
+      environmentId: 'env-lab', label, state, thisDevice, threads: [{ id: 'a', title: 'Fix login' }],
     });
-    let lists = [machine('read')];
+    let lists = [machine(first)];
     let drops = true;
     const scanner = new OnboardingScanner({
       config: testConfig(),
@@ -1054,18 +1056,35 @@ describe('onboarding scan preview', () => {
       getCatalog: async () => [],
       runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
       machineThreads: () => lists,
-      // The machine drops out just before the first scan reads its list.
-      machinesSettled: async () => { if (drops) lists = [machine('offline')]; drops = false; },
+      // The machine changes its state just before the first scan reads its list.
+      machinesSettled: async () => { if (drops) lists = [machine(found)]; drops = false; },
       cacheTtlMs: 60_000,
     });
-    expect((await scanner.preview()).machines).toMatchObject([{ state: 'offline' }]);
+    expect((await scanner.preview()).machines).toMatchObject([{ state: found }]);
     // Back in the state it had when that scan started: an ordinary read says so.
-    lists = [machine('read')];
-    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ state: 'read' }] });
+    lists = [machine(first)];
+    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ state: first }] });
     expect((await scanner.preview()).source).toBe('cached');
+    // Renamed in Connections: an ordinary read has the new name.
+    lists = [machine(first, 'Rack')];
+    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ name: 'Rack' }], clusters: [{ label: 'Rack' }] });
   });
 
-  it.each([['with', true], ['without', false]] as const)('says that a signed out machine must be paired again, %s the history reader', async (_label, reads) => {
+  it('never names a workspace after a machine that brought no threads', async () => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => [
+        { environmentId: 'env-old', label: 'Mac Mini', state: 'off', threads: [] },
+        { environmentId: 'env-new', label: 'mac-mini', state: 'read', threads: [{ id: 'a', title: 'Fix login' }] },
+      ],
+    });
+    expect((await scanner.preview()).clusters).toMatchObject([{ label: 'mac-mini', threadCount: 1 }]);
+  });
+
+  it.each([['with', true], ['without', false]] as const)('tells a machine that is signed out from one that is turned off, %s the history reader', async (_label, reads) => {
     const machine = (label: string, state: MachineThreadList['state'], threads = 0): MachineThreadList => ({
       environmentId: 'env-' + label, label, state, threads: Array.from({ length: threads }, (_, n) => ({ id: label + n, title: 'Thread ' + n })),
     });
@@ -1094,6 +1113,55 @@ describe('onboarding scan preview', () => {
     const before = await scanner.preview();
     expect(before.totals.userThreads).toBe(2);
     expect(others(before)).toEqual([{ name: 'Home lab', threads: 2, state: 'signed_out' }]);
+    lists = [machine('Home lab', 'off')];
+    expect(others(await scanner.preview())).toEqual([{ name: 'Home lab', threads: 0, state: 'off' }]);
+  });
+
+  it('leaves this device out while it is turned off in Connections, as the inbox does', async () => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async <T>() => ({ rows: [{ bucket: 'active', n: 12 }] as unknown as T[], error: null }),
+      machineThreads: () => [
+        { environmentId: 'env-lab', label: 'Home lab', state: 'read', threads: [{ id: 'a', title: 'Fix login' }] },
+        { environmentId: 'env-here', label: 'Laptop', thisDevice: true, state: 'off', threads: [] },
+      ],
+    });
+    const preview = await scanner.preview();
+    expect(preview).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    expect(preview.machines).toEqual([
+      { id: 'env-here', name: 'Laptop', thisDevice: true, threads: 0, state: 'off' },
+      { id: 'env-lab', name: 'Home lab', thisDevice: false, threads: 1, state: 'read' },
+    ]);
+    expect(preview.notes).toEqual([]);
+  });
+
+  it.each([['off', 'read', 'off'], ['on', 'off', 'read']] as const)('goes by whether this device is on when a scan reads the machines, also when it is turned %s meanwhile', async (_label, first, then) => {
+    const device = (state: MachineThreadList['state']): MachineThreadList => ({
+      environmentId: 'env-here', label: 'Laptop', thisDevice: true, state,
+      threads: state === 'off' ? [] : [{ id: 'a', title: 'Fix login' }],
+    });
+    let lists = [device(first)];
+    const runSql = async <T>(query: string) =>
+      query.includes('GROUP BY bucket')
+        ? { rows: [{ bucket: 'active', n: 1 }] as unknown as T[], error: null }
+        : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'Fix login', project_title: 'Alpha' }] as unknown as T[], error: null };
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql,
+      machineThreads: () => lists,
+      machinesSettled: async () => { lists = [device(then)]; },
+      cacheTtlMs: 60_000,
+    });
+    // On, its threads come from the history reader, by project. Off, none of them count.
+    const expected = then === 'off'
+      ? { totals: { userThreads: 0 }, machines: [{ state: 'off', threads: 0 }], clusters: [] }
+      : { totals: { userThreads: 1 }, machines: [{ state: 'read', threads: 1 }], clusters: [{ id: 'ws:alpha' }] };
+    expect(await scanner.preview()).toMatchObject({ source: 'live', ...expected });
+    expect(await scanner.preview()).toMatchObject({ source: 'cached', ...expected });
   });
 
   it('refuses any statement that could write', () => {
