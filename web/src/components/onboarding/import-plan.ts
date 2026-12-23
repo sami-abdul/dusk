@@ -41,11 +41,11 @@ export function showsMachines(machines: readonly ScanMachine[]): boolean {
 export function machineText({ state, threads }: ScanMachine, waited = false): string {
   const none: Record<ScanMachineState, string> = {
     read: 'No threads yet', sending: waited ? 'Threads not here yet' : 'Still sending its threads', offline: 'Offline',
-    signed_out: 'Needs pairing again', off: 'Turned off',
+    signed_out: 'Needs connecting again', off: 'Turned off',
   };
   if (threads === 0) return none[state];
   const some: Record<ScanMachineState, string> = {
-    read: '', sending: ' so far', offline: ', offline now', signed_out: ', needs pairing again', off: ', turned off now',
+    read: '', sending: ' so far', offline: ', offline now', signed_out: ', needs connecting again', off: ', turned off now',
   };
   return `${threads} ${threads === 1 ? 'thread' : 'threads'}${some[state]}`;
 }
@@ -60,7 +60,7 @@ export function machineHints(machines: readonly ScanMachine[], waited = false): 
   return [
     ...(waited ? hint('sending', (names) => `You can go on. The threads of ${names} come in by themselves.`) : []),
     ...hint('offline', (names, one) => `The threads of ${names} come in once ${one ? 'it is' : 'they are'} back online.`),
-    ...hint('signed_out', (names, one) => `Go back and pair ${names} again to bring in ${one ? 'its' : 'their'} threads.`),
+    ...hint('signed_out', (names, one) => `Go back and connect ${names} again to bring in ${one ? 'its' : 'their'} threads.`),
     ...hint('off', (names, one) => `Turn on ${names} in Settings, Connections, to bring in ${one ? 'its' : 'their'} threads.`),
   ];
 }

@@ -146,15 +146,15 @@ describe('the machines of a scan', () => {
 
   it('says how many threads came from a machine, or why there are none', () => {
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state)))).toEqual([
-      'No threads yet', 'Still sending its threads', 'Offline', 'Needs pairing again', 'Turned off',
+      'No threads yet', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state, 12)))).toEqual([
-      '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs pairing again', '12 threads, turned off now',
+      '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs connecting again', '12 threads, turned off now',
     ]);
     expect(machineText(machine('Studio', 'read', 1))).toBe('1 thread');
     // Nobody looks any more, so nothing says that the threads are coming in.
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state), true))).toEqual([
-      'No threads yet', 'Threads not here yet', 'Offline', 'Needs pairing again', 'Turned off',
+      'No threads yet', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
   });
 
@@ -203,7 +203,7 @@ describe('the machines of a scan', () => {
     expect(machineHints([machine('Studio', 'offline', 2), machine('Attic', 'signed_out', 1)])).toEqual([]);
     expect(machineHints([machine('Studio', 'off'), machine('Attic', 'signed_out'), machine('Kitchen', 'offline')])).toEqual([
       'The threads of Kitchen come in once it is back online.',
-      'Go back and pair Attic again to bring in its threads.',
+      'Go back and connect Attic again to bring in its threads.',
       'Turn on Studio in Settings, Connections, to bring in its threads.',
     ]);
     expect(machineHints(['Studio', 'Attic', 'Kitchen'].map((name) => machine(name, 'offline')))).toEqual([
