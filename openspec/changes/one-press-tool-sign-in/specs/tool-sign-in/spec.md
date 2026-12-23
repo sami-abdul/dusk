@@ -1,0 +1,149 @@
+## ADDED Requirements
+
+### Requirement: Sign In to a Tool With One Press
+Linear, Jira, Plane and GitLab SHALL each offer a sign-in that needs no key and no app registered beforehand. One press SHALL open the company's own page in a new tab. When the person has agreed there, the tab SHALL say that it can be closed, and the row in Dusk SHALL turn to connected by itself with the person's name. The row SHALL say connected only after Dusk has read who the person is and has asked for their items. The key SHALL stay available behind "Use a key instead".
+
+#### Scenario: First sign-in
+- **WHEN** the person presses "Sign in with Linear" and agrees on Linear's page
+- **THEN** the tab says it can be closed, the row shows Linear as connected with their name, and their issues appear without a key
+
+#### Scenario: The person says no
+- **WHEN** the person refuses on the company's page
+- **THEN** nothing is connected, the tab and the panel say so, and the button is there again
+
+#### Scenario: The service lets the person in but not Dusk
+- **WHEN** the person agrees and the service then refuses to list their items, such as GitLab when no group of theirs allows it
+- **THEN** the session is ended at the service, nothing is stored, and the panel says why and offers the key
+
+#### Scenario: The company does not answer
+- **WHEN** the company's page or metadata does not answer in time
+- **THEN** the tab and the panel say so and offer to try again and to use a key
+
+### Requirement: Registration Once per Install and Service
+Dusk SHALL register itself with a service on the first press and SHALL use that registration again for every later sign-in, also after a Disconnect. It SHALL register again only when the return address is not on the registration, when the registration ran out, or when the service no longer knows it. It SHALL send nothing about the person or the computer in it except the return addresses the sign-in needs, and SHALL call nobody before the press.
+
+#### Scenario: Second sign-in
+- **WHEN** the person disconnects Linear and signs in again
+- **THEN** no second registration is sent
+
+#### Scenario: The service forgot Dusk
+- **WHEN** a press leads to a page that says the app is unknown, and the person presses again
+- **THEN** Dusk registers again and the sign-in works
+
+#### Scenario: Panel opened and closed
+- **WHEN** the person opens the panel and does not press the button
+- **THEN** no request goes to the company
+
+### Requirement: Least Access, Reading Only
+Dusk SHALL ask each service for the least access with which the person's items can be read, SHALL call only a fixed list of reading tools with fixed read actions, and SHALL never change anything with a sign-in. When the person changes a tracker item that was read with a sign-in, Dusk SHALL refuse in words that name the tool and say what to do.
+
+#### Scenario: Change on a signed-in Linear issue
+- **WHEN** the person closes an issue in Dusk that was read with a sign-in
+- **THEN** nothing is sent and the message says that Dusk only reads Linear with this sign-in
+
+#### Scenario: More access than asked for
+- **WHEN** a service's answer grants a permission that lets Dusk write although it was not asked for and the service offers a narrower one
+- **THEN** the session is refused and ended
+
+### Requirement: The Person Comes Back From Any Device
+The return address SHALL be Dusk's own address as the person has it open when that is `127.0.0.1` or `localhost`, or when it is `https` and the service accepts it. In every other case it SHALL be the address on the computer Dusk runs on, the panel SHALL say before the press that the last page will not open on this device, and Dusk SHALL take the address of that page as text, with the same checks as a normal return. The return page SHALL always be a page in plain words, never raw data.
+
+#### Scenario: On the computer Dusk runs on
+- **WHEN** Dusk is open as `http://127.0.0.1` or `http://localhost`
+- **THEN** every one of the four services returns straight to it
+
+#### Scenario: GitLab from a phone over Tailscale
+- **WHEN** Dusk is open on a phone at its `https` Tailscale address and the person signs in to GitLab
+- **THEN** GitLab returns to that address and the row on the phone turns to connected
+
+#### Scenario: Jira from a phone over Tailscale
+- **WHEN** Dusk is open on a phone and the person signs in to Jira
+- **THEN** the panel has said that the last page cannot open there, the person pastes its address into the panel, and the row turns to connected
+
+#### Scenario: A service refuses the https address
+- **WHEN** a service does not accept Dusk's `https` address at registration
+- **THEN** the tab explains the last step before it goes on to the company, and the panel shows the field for the address
+
+#### Scenario: Another browser comes back
+- **WHEN** the return page opens in a browser that did not start the sign-in
+- **THEN** nothing is connected, and the page says how to finish in Dusk
+
+#### Scenario: Pressed twice
+- **WHEN** the person presses twice and agrees in either tab
+- **THEN** the sign-in works from the tab they used, and only once
+
+### Requirement: Checks Before a Session Is Taken
+Dusk SHALL accept a return only with a state it issued for that service in the last minutes, used once, from the browser that started it or pasted into the panel that started it. It SHALL use PKCE with S256, SHALL check the issuer that comes back against the one in the metadata, and SHALL require it when the service says it sends one. It SHALL send requests only to addresses that the service's metadata names, over `https`, on the company's own domain, and SHALL follow no redirect. Every answer SHALL have a limit on size and time. Tokens, codes and secrets SHALL NOT appear in a log, an address Dusk makes, an error or a page, and SHALL be kept only in the encrypted store.
+
+#### Scenario: Forged return
+- **WHEN** a return carries an unknown, used or old state, or another service's state
+- **THEN** nothing is exchanged and nothing is connected
+
+#### Scenario: Wrong issuer
+- **WHEN** the return names another issuer than the metadata, or names none although the service says it always does
+- **THEN** nothing is exchanged
+
+#### Scenario: Metadata points elsewhere
+- **WHEN** the metadata names a token address on another company's domain or over plain `http`
+- **THEN** no request goes there and the panel says that the sign-in is not possible now
+
+#### Scenario: Endless answer
+- **WHEN** a service sends an answer without end, or none
+- **THEN** Dusk stops at its limit and says so, and other accounts are read as usual
+
+### Requirement: Quiet Renewal
+Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL store the new session before it uses it. A renewal that fails because the service cannot be reached SHALL change nothing and be tried again. When the service refuses to renew, the row SHALL say that the person must sign in again and offer it with one press, and one sign-in alert SHALL appear in Needs You.
+
+#### Scenario: Session about to end
+- **WHEN** a session ends in a few minutes and the service offers renewal
+- **THEN** it is renewed with no word to the person, and reading goes on
+
+#### Scenario: Service down during renewal
+- **WHEN** the service cannot be reached while a session is renewed
+- **THEN** the row stays connected, and the renewal is tried again
+
+#### Scenario: Renewal refused
+- **WHEN** the service refuses to renew
+- **THEN** the row says to sign in again, one alert appears in Needs You, and what was read stays on screen
+
+#### Scenario: Signed in again
+- **WHEN** the person signs in again
+- **THEN** the alert closes and the same cards go on
+
+### Requirement: Disconnect Ends the Session at the Service
+Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and SHALL end it at the service when the service offers a way. When it offers none, or does not answer, Dusk SHALL say that it deleted its copy and where the person can remove the app.
+
+#### Scenario: Service with a way to end it
+- **WHEN** the person disconnects Linear
+- **THEN** the session no longer works at Linear and nothing of it is left in Dusk
+
+#### Scenario: Service without one
+- **WHEN** the person disconnects Plane
+- **THEN** Dusk's copy is gone and the person reads where to remove the app in Plane
+
+#### Scenario: Disconnect during a sign-in
+- **WHEN** the person disconnects while a sign-in for the same tool is being finished
+- **THEN** the tool stays disconnected and the new session is ended
+
+### Requirement: Items Read by Sign-In Are the Same Items
+Items read with a sign-in SHALL appear in the same places as those read with a key: Needs You, Trackers and Workstreams. They SHALL have the same IDs, titles, states, due rules and links, and SHALL be filed in a workspace by the same rule. One account per service SHALL be read at a time. A workspace that claims items by something the sign-in cannot read SHALL never see them filed elsewhere without a word in Health.
+
+#### Scenario: From key to sign-in
+- **WHEN** the person used a key and then signs in as the same person
+- **THEN** every card and row stays the same one, a card they closed stays closed, and nothing shows twice
+
+#### Scenario: Both ways set up
+- **WHEN** a key is in `linear.env` and the person signs in to Linear
+- **THEN** Linear is read once, with the sign-in, and nothing shows twice
+
+#### Scenario: An issue is done
+- **WHEN** a complete read no longer lists an issue
+- **THEN** its card closes, as with a key
+
+#### Scenario: An answer that makes no sense
+- **WHEN** a service answers in a form Dusk does not know
+- **THEN** no card closes, and Health says that the tool could not be read
+
+#### Scenario: Strange text in a title
+- **WHEN** an issue title holds markup, control characters or instructions
+- **THEN** it is shown as text, and nothing in it is run or followed

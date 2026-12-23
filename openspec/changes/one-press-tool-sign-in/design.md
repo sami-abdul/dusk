@@ -1,0 +1,65 @@
+## Context
+
+Today Linear, Jira, Plane and GitLab connect with a key the person makes on the tool's website. The open question was whether a session from a self-registered sign-in can read what Dusk shows today: the items assigned to the person, with title, state, due date, priority and link.
+
+## Can each service deliver
+
+Yes, all four. Read on 23 December 2026 from each company's own pages, public metadata and, for Plane, its published server. No app was registered, no one signed in and no tool was called. What only a real account can show is in the guide of the pull request.
+
+| | Linear | Jira | Plane | GitLab |
+|---|---|---|---|---|
+| Address Dusk reads | `mcp.linear.app/mcp/readonly` | `mcp.atlassian.com/v2/mcp` | `mcp.plane.so/http/mcp` | `gitlab.com/api/v4/mcp` |
+| What gives the items | `ListIssues`, or `list_issues` on older sessions | `searchJiraIssuesUsingJql` | `workitem` with `action: list` | `list_todos` |
+| Access asked for | `read`. The session cannot reach anything that writes | `search:jira:agent-interface`, `read:me`, `read:account`, `offline_access` | `read` | `mcp`, the only kind it offers. Dusk also sends GitLab's own read-only header |
+| Where it may send the person back | This computer. Other `https` addresses are not documented, so Dusk asks and falls back | This computer only, unless an organisation admin adds an address | This computer only | Any `https` address |
+| Disconnect at the service | Yes | Yes. The app can stay on the person's list of apps | It offers no way, so Dusk deletes its copy and says where to remove the app | Yes |
+| Who cannot use it | | People whose admin turned it off | People who host Plane themselves | People who host GitLab themselves, or who are in no group that allows it |
+
+Pages:
+
+- Linear: `linear.app/docs/mcp`, `mcp.linear.app/.well-known/oauth-protected-resource/mcp/readonly`, `mcp.linear.app/.well-known/oauth-authorization-server`.
+- Jira: `developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/`, `support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/`, `support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-mcp-v1-to-atlassian-mcp-v2/`, `mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp`.
+- Plane: `developers.plane.so/dev-tools/mcp-server`, the published package `plane-mcp-server` 0.3.7, `mcp.plane.so/.well-known/oauth-protected-resource/http/mcp`.
+- GitLab: `docs.gitlab.com/user/model_context_protocol/mcp_server/` and `/mcp_server_tools/`, `gitlab.com/.well-known/oauth-protected-resource/api/v4/mcp`.
+
+Slack offers no registration address, so it keeps its key.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One press, a normal sign-in, and the items show.
+- Reading only, with the least access each service offers.
+- Never a dead end, whatever device the browser is on.
+
+**Non-Goals:**
+- Changing issues through a sign-in.
+- A person's own GitLab or Plane server, and Jira Data Center. They keep the key.
+- Reading anything but issues, to-dos and who the person is.
+
+## Decisions
+
+- **Jira through v2.** Atlassian turns v1 into v2 on 1 March 2027 and registrations made for v1 then stop working.
+- **Plane registers at `/http/register`.** The address `/register` belongs to another issuer on the same host.
+- **Only what the metadata names.** Dusk starts from one fixed address per service, checks that the resource and the issuer name themselves exactly, and talks only to `https` addresses on the company's own domain that this metadata names. No redirect is followed. Every answer has a limit on size and time.
+- **A session of its own kind.** It is stored as `remote_oauth` in the encrypted store. The readers and checks that send a key to the plain APIs do not take it, so it never goes to an address it was not made for.
+- **Registration is kept in the encrypted store** and used again after a Disconnect. It is made again only when the return address is not on it, when it ran out, or when the service no longer knows it.
+- **The button is a link.** The panel asks this server for a sign-in when it opens, which calls nobody outside. The link opens in a new tab, so no popup blocker stops it, and it works in an installed phone app whose browser keeps other cookies. Opening it sets the cookie, makes a fresh state and PKCE pair and goes on to the company.
+- **Where the person comes back.** Dusk on `127.0.0.1` or `localhost`: straight back, for all four. Dusk opened over `https` from another device: straight back for GitLab and Linear. Otherwise the service returns to the computer Dusk runs on, which the browser on another device cannot open. The panel says so before the press, and takes the address of that last page. The same state, issuer and PKCE checks apply to it.
+- **The row says connected only when it is.** After the exchange Dusk reads the person's name and one real list. If the service refuses that, the session is ended and the reason and the key are offered.
+- **Quiet renewal.** One renewal at a time, ahead of the end. The new session is stored before it is used. A failed connection changes nothing and is tried again. Only a refusal by the service ends the session, and that files the sign-in alert Dusk already has.
+- **One account per service.** A sign-in replaces a pasted key and a key replaces a sign-in, whose session is then ended. The items keep their IDs, so the cards and rows stay the same ones.
+- **Once a minute.** Dusk syncs every 30 seconds with a window open. A signed-in service is asked at most once a minute, and waits as long as it asks for when it is busy.
+- **Disconnect deletes first and then ends the session at the service** with the copy in memory. A service that hangs or a restart in between can then not leave a live session on the disk. The person is told when the service has no way to end it or did not answer.
+- **Text is text.** Titles and names are stripped of control characters and cut to a length. A link is kept only when it is `https` on the service's own domain. Dusk calls a fixed list of reading tools and follows nothing a tool says.
+
+Rejected:
+
+- An app registered by the project with each company: it needs a secret in a public repository, or a server of ours in between.
+- The plain API with the same session: `api.linear.app`, `api.plane.so` and `api.atlassian.com` offer no registration.
+- Opening the company's page from a script after the press: phone browsers block it.
+
+## Risks / Trade-offs
+
+- Linear answers in one of two styles, depending on the session. Dusk asks in the newer one first and falls back.
+- These doors are made for assistants, and a company can change them. A read that no longer makes sense is a failed read: the cards stay, Health says so, and the key still works.
+- GitLab gives this kind of access no narrower form. The panel says that Dusk only reads.
