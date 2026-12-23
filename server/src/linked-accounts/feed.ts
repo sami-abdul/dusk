@@ -22,7 +22,7 @@ import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
 import { timedRead } from './timed-read.js';
 
-const MAX_ITEMS_PER_ACCOUNT = 30;
+export const MAX_ITEMS_PER_ACCOUNT = 30;
 /** The longest one request may take, and the longest every request of one account together. */
 const REQUEST_TIMEOUT_MS = 20_000;
 const ACCOUNT_TIMEOUT_MS = 60_000;

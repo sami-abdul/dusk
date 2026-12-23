@@ -1052,7 +1052,7 @@ describe('T3 asks raised during a slow account read', () => {
     // The ask shows up in T3 only after the first read. The next round finds it, GitHub still out.
     vi.mocked(t3.collectFromT3).mockImplementation(async () => ({ ...base, cards: ++reads >= 2 ? [ask] : [] }) as Awaited<ReturnType<typeof t3.collectFromT3>>);
     try {
-      const passes = [engine.syncNow(true)];
+      const passes: Promise<unknown>[] = [engine.syncNow(true)];
       await vi.waitFor(() => expect(reads).toBe(1));
       await new Promise((r) => setTimeout(r, 20));
       passes.push(engine.syncNow(true, { cached: true }));

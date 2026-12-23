@@ -158,9 +158,9 @@ describe('each connected account is read on its own', () => {
     expect(await bench.until(() => bench.store.listTrackerItems().length === 1, 1500)).toBe(true);
     await bench.connect('outlook-zoho');
     expect(await bench.until(shows('Mail 1'), 1500)).toBe(true);
-    // Open windows hear about it at once.
+    // Open pages hear about it at once.
     const seen: string[][] = [];
-    bench.sync.subscribe((snapshot) => seen.push(snapshot.cards.map((card) => card.title)));
+    bench.sync.subscribe(() => { seen.push(bench.openCards()); });
     await bench.connect('missive');
     expect(await bench.until(() => seen.some((titles) => titles.some((title) => title.includes('Question 1'))), 1500)).toBe(true);
   });
@@ -236,7 +236,7 @@ describe('what else a round of reads keeps right', () => {
   const triage = () => bench.store.listCards('open').filter((card) => card.kind === 'tracker_triage')
     .map((card) => card.metadata.trackerItemIds);
 
-  it('sends open windows nothing extra when the accounts hold nothing new', async () => {
+  it('sends open pages nothing extra when the accounts hold nothing new', async () => {
     bench = await accountsBench();
     bench.services.fill();
     for (const id of SERVICE_IDS) await bench.connect(id);
@@ -464,20 +464,6 @@ describe('what else a round of reads keeps right', () => {
     await bench.sync.syncNow(false, { accounts: false });
     expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
   }, 20_000);
-
-  it('goes on when the screen cannot be updated after an account answered', async () => {
-    bench = await accountsBench();
-    bench.services.fill();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const build = vi.spyOn(bench.sync as unknown as { buildSnapshot: () => unknown }, 'buildSnapshot').mockImplementation(() => { throw new Error('made up'); });
-    await bench.connect('github');
-    expect(await bench.until(() => build.mock.calls.length > 0)).toBe(true);
-    build.mockRestore();
-    const seen: string[] = [];
-    bench.sync.subscribe((snapshot) => seen.push(...snapshot.cards.map((card) => card.title)));
-    await bench.connect('missive');
-    expect(await bench.until(() => ['Pull request 1', 'Question 1'].every((text) => seen.some((title) => title.includes(text))), 1500)).toBe(true);
-  });
 
   it('says once that saved sign-ins cannot be opened, and leaves every card as it is until they can', async () => {
     bench = await accountsBench();

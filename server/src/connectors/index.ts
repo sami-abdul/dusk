@@ -64,8 +64,8 @@ export interface CreateConnectorRuntimeOptions {
   probeTransport?: HealthProbeTransport;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
-  /** For setup's machine check: this device's T3, the settings files, the GitHub CLI and agent files. */
-  setup?: Pick<ConnectorSetupDeps, 't3' | 'settingsFileHasKey' | 'ghSignIn' | 'readAgentFiles'>;
+  /** For the list of tools: the settings files, the GitHub CLI, the agent apps' files and what came in. */
+  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'readAgentFiles' | 'read' | 'computer'>;
 }
 
 /**

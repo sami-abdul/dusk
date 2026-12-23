@@ -289,20 +289,21 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     return overview;
   });
 
-  // GET /api/connectors/setup — setup's tools list, the machine check's plan and its last result
+  // GET /api/connectors/setup: the list of tools, each in its state, and the last scan of this computer
   app.get('/api/connectors/setup', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return deps.setup.overview() satisfies ConnectorSetupResponse;
   });
 
-  // POST /api/connectors/machine-check — runs the check, only with the user's consent in the body
+  // POST /api/connectors/machine-check: looks for tools on this computer. A page that lists tools
+  // sends the flag, so nothing else starts it.
   app.post('/api/connectors/machine-check', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const parsed = machineCheckSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
-      return reply.code(400).send({ error: 'The check runs only when you agree to it.', code: 'CONSENT_REQUIRED' });
+      return reply.code(400).send({ error: 'Open the list of tools to scan this computer.', code: 'CONSENT_REQUIRED' });
     }
-    await deps.setup.runCheck();
+    await deps.setup.scan();
     return deps.setup.overview() satisfies ConnectorSetupResponse;
   });
 
@@ -356,7 +357,10 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         error: query.error,
         errorDescription: query.error_description,
       });
-      if (result.authMode !== 'local_demo') deps.onConnected?.(result.connectorId);
+      if (result.authMode !== 'local_demo') {
+        deps.setup.holdFileKey(result.connectorId);
+        deps.onConnected?.(result.connectorId);
+      }
 
       const accept = String(req.headers.accept ?? '').toLowerCase();
       const wantsHtml =

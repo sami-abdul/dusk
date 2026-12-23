@@ -44,7 +44,7 @@ import {
 import { getTodayPkt } from './collectors/trackers.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
-import type { LinkedAccountsProvider } from './linked-accounts/index.js';
+import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
@@ -81,7 +81,6 @@ export interface T3FastWatchResult {
   changed: boolean;
   dbChanged: boolean;
   changedThreadIds: string[];
-  snapshot?: DashboardSnapshot;
   /** Set when the pass ran and its read of T3 history failed, so what it filed may be stale. */
   readError?: string;
   /** Threads whose run and item details could not be read in the pass, so their drafts may be stale. */
@@ -110,8 +109,6 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 
 /** How long a sync that has read T3 still waits for accounts, so its answer holds the quick ones. */
 const ACCOUNTS_GRACE_MS = 2000;
-/** Accounts that answer this close together reach open windows as one update. */
-const ACCOUNT_UPDATE_MS = 150;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
 
@@ -126,20 +123,18 @@ export class SyncEngine {
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
   linkedAccounts?: LinkedAccountsProvider;
+  /** Told what each read of an account brought, once that is stored. */
+  toolReads?: Pick<ToolReads, 'stored'>;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
   /** Reads every connected account on its own, apart from what comes from T3. */
   private readonly accountReads: AccountReads;
-  /** Set while an account's new items wait to be shown with those of the next one. */
-  private accountUpdate: NodeJS.Timeout | null = null;
-  /** The number of the newest snapshot built before an account last changed something. */
-  private accountsChangedAt = -1;
   /** Syncs whose accounts are still being read, and whether each may alert. */
   private readonly readingAccounts = new Set<{ notify: boolean }>();
   /** Reads T3 for as long as `readingAccounts` holds any. */
   private t3Watch: NodeJS.Timeout | null = null;
-  private inFlight: Promise<DashboardSnapshot> | null = null;
+  private inFlight: Promise<void> | null = null;
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private closing = false;
   private queuedResync = false;
@@ -170,7 +165,7 @@ export class SyncEngine {
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
   private lastThreadVersions = new Map<string, string>();
-  private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
+  private listeners = new Set<() => void>();
   private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
   private readonly adapters: HostAdapterRegistry;
 
@@ -204,24 +199,24 @@ export class SyncEngine {
     return this.emitSnapshot();
   }
 
-  /** An account's answer was stored. Open windows show it, and what it alerts goes out, without a pass. */
-  private accountFiled({ id, changed, notify }: FiledAccount): void {
+  /** An account's answer was stored. Open pages show it, and what it alerts goes out, without a pass. */
+  private accountFiled(filed: FiledAccount): void {
     if (this.closing) return;
+    const { id, changed, notify } = filed;
+    this.toolReads?.stored(filed);
     // Only an account's sign-in and repair cards can alert. Its items never do.
     const alerts = [`auto-health:linked:${id}`, `auto-health:connector:${id}`].filter((alert) => this.store.getCardById(alert)?.status === 'open');
     if (notify && alerts.length > 0) this.pushOpenCards((card) => alerts.includes(card.id));
-    if (!changed) return;
-    this.accountsChangedAt = this.snapshotSeq;
-    this.accountUpdate ??= setTimeout(() => {
-      try {
-        this.emitSnapshot();
-      } catch (err) {
-        console.warn('[accounts] open windows could not be updated:', err);
-      }
-    }, ACCOUNT_UPDATE_MS).unref();
+    if (changed) this.announce();
   }
 
-  subscribe(fn: (snapshot: DashboardSnapshot) => void): () => void {
+  /** When T3 and the other sources were last read. */
+  get syncedAt(): string {
+    return this.lastSyncedAt;
+  }
+
+  /** Calls `fn` when what the app shows may have changed. `buildSnapshot` says what it shows then. */
+  subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => {
       this.listeners.delete(fn);
@@ -354,19 +349,21 @@ export class SyncEngine {
     return this.push.notifyForCard(card);
   }
 
-  emitSnapshot(): DashboardSnapshot {
-    // What accounts brought in since the last update is part of this one.
-    if (this.accountUpdate) clearTimeout(this.accountUpdate);
-    this.accountUpdate = null;
-    const snap = this.buildSnapshot();
+  /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */
+  announce(): void {
     for (const fn of this.listeners) {
       try {
-        fn(snap);
+        fn();
       } catch {
         // ignore listener errors
       }
     }
-    return snap;
+  }
+
+  /** Announces a change and returns what the app shows with it, for the answer to a request. */
+  emitSnapshot(): DashboardSnapshot {
+    this.announce();
+    return this.buildSnapshot();
   }
 
   private captureT3StateFingerprints(): {
@@ -403,12 +400,7 @@ export class SyncEngine {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([tid, r]) => [tid, r.runId, r.status, r.startedAt])
     );
-    const draftSig = JSON.stringify(
-      this.store
-        .listComms()
-        .filter((c) => c.direction === 'outbound_draft')
-        .map((c) => [c.id, c.state, c.updatedAt])
-    );
+    const draftSig = this.store.draftsMark();
     const coverageSig = this.store.getMeta('t3_coverage') ?? '';
     return { cardById, cardThreadById, workstreamSig, activeRunSig, draftSig, coverageSig };
   }
@@ -438,26 +430,13 @@ export class SyncEngine {
       }
     >();
     const nowMs = Date.now();
-    for (const c of [...this.store.listCards('done'), ...this.store.listCards('hidden'), ...this.store.listCards('snoozed')]) {
-      if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
-      if (c.status === 'snoozed') {
-        const snoozeMs = c.snoozedUntil ? Date.parse(c.snoozedUntil) : NaN;
+    for (const { fingerprint, snoozedUntil, ...ask } of this.store.listClosedT3Asks()) {
+      if (ask.status === 'snoozed') {
+        const snoozeMs = snoozedUntil ? Date.parse(snoozedUntil) : NaN;
         if (!Number.isFinite(snoozeMs) || snoozeMs <= nowMs) continue;
       }
-      if (
-        c.status === 'done' &&
-        (c.resolutionNote === 'settled_in_t3' || c.resolutionNote === 'capped_by_per_thread_limit')
-      ) {
-        continue;
-      }
-      locallyClosedAskKeys.add(c.fingerprint);
-      locallyClosedCardsByFingerprint.set(c.fingerprint, {
-        status: c.status as 'done' | 'hidden' | 'snoozed',
-        askCreatedAt: c.askCreatedAt,
-        askMessageId: c.askMessageId ?? null,
-        resolvedAt: c.resolvedAt,
-        resolutionNote: c.resolutionNote,
-      });
+      locallyClosedAskKeys.add(fingerprint);
+      locallyClosedCardsByFingerprint.set(fingerprint, ask);
     }
     return { locallyClosedAskKeys, locallyClosedCardsByFingerprint };
   }
@@ -467,13 +446,7 @@ export class SyncEngine {
     Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
   > {
     const map = new Map<string, Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>>();
-    const candidates = [
-      ...this.store.listCards('open'),
-      ...this.store
-        .listCards('done')
-        .filter((c) => c.resolutionNote === 'capped_by_per_thread_limit'),
-    ];
-    for (const c of candidates) {
+    for (const c of [...this.store.listCards('open'), ...this.store.listParkedCards()]) {
       if (!c.threadId || c.metadata.t3RuntimeRequest || !c.metadata.answeredDecisions) continue;
       map.set(c.fingerprint, {
         askMessageId: c.askMessageId,
@@ -486,14 +459,7 @@ export class SyncEngine {
 
   private collectManualPriorityOverrides(): Map<string, Priority> {
     const overrides = new Map<string, Priority>();
-    const candidates = [
-      ...this.store.listCards('open'),
-      ...this.store.listCards('snoozed'),
-      ...this.store
-        .listCards('done')
-        .filter((c) => c.resolutionNote === 'capped_by_per_thread_limit'),
-    ];
-    for (const c of candidates) {
+    for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed'), ...this.store.listParkedCards()]) {
       if (!c.threadId || c.metadata.t3RuntimeRequest || !c.manualPriorityOverride) continue;
       overrides.set(c.fingerprint, c.priority);
     }
@@ -510,14 +476,8 @@ export class SyncEngine {
     // replaced there is retired before it can be sent.
     const ids = new Set<string>(this.store.listPendingDraftThreadIds());
     for (const threadId of this.store.listOpenT3ThreadIds()) ids.add(threadId);
-    for (const c of this.store.listCards('done')) {
-      if (
-        c.resolutionNote === 'capped_by_per_thread_limit' &&
-        c.threadId &&
-        !c.metadata.t3RuntimeRequest
-      ) {
-        ids.add(c.threadId);
-      }
+    for (const c of this.store.listParkedCards()) {
+      if (c.threadId && !c.metadata.t3RuntimeRequest) ids.add(c.threadId);
     }
     return Array.from(ids);
   }
@@ -549,13 +509,7 @@ export class SyncEngine {
     const threadEvalInputs = t3Res.threadEvalInputsByThread;
     if (!threadEvalInputs || threadEvalInputs.size === 0) return;
 
-    const candidates = [
-      ...this.store.listCards('open'),
-      ...this.store.listCards('snoozed'),
-      ...this.store
-        .listCards('done')
-        .filter((c) => c.resolutionNote === 'capped_by_per_thread_limit'),
-    ];
+    const candidates = [...this.store.listCards('open'), ...this.store.listCards('snoozed'), ...this.store.listParkedCards()];
     if (candidates.length === 0) return;
 
     interface ThreadSourceIndex {
@@ -736,14 +690,8 @@ export class SyncEngine {
     const nowRankMs = Date.now();
     const activeThreadIds = new Set(t3Res.workstreams.map((w) => w.threadId));
     const parkedByThread = new Map<string, InboxCard[]>();
-    for (const c of this.store.listCards('done')) {
-      if (
-        c.resolutionNote !== 'capped_by_per_thread_limit' ||
-        !c.threadId ||
-        c.metadata.t3RuntimeRequest
-      ) {
-        continue;
-      }
+    for (const c of this.store.listParkedCards()) {
+      if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
       const arr = parkedByThread.get(c.threadId) ?? [];
       arr.push(c);
       parkedByThread.set(c.threadId, arr);
@@ -1178,8 +1126,6 @@ export class SyncEngine {
     this.closing = true;
     this.queuedResync = false;
     this.queuedNotifyPush = false;
-    if (this.accountUpdate) clearTimeout(this.accountUpdate);
-    this.accountUpdate = null;
     if (this.t3Watch) clearInterval(this.t3Watch);
     this.t3Watch = null;
     this.accountReads.halt();
@@ -1423,10 +1369,7 @@ export class SyncEngine {
         before.draftSig !== after.draftSig ||
         before.coverageSig !== after.coverageSig;
 
-      let snapshot: DashboardSnapshot | undefined;
-      if (snapshotChanged) {
-        snapshot = this.emitSnapshot();
-      }
+      if (snapshotChanged) this.announce();
       if (changedThreadIds.length > 0 || dbChanged) {
         this.emitTimelineUpdated({
           threadIds: changedThreadIds,
@@ -1459,7 +1402,6 @@ export class SyncEngine {
         changed,
         dbChanged,
         changedThreadIds,
-        snapshot,
         ...(readError ? { readError } : {}),
         unreadThreadIds,
         scannedThreadIds: new Set(t3Res.threadEvalInputsByThread?.keys() ?? []),
@@ -1482,23 +1424,34 @@ export class SyncEngine {
    * Reads T3 and, on their own lines, every connected account. T3 is read, filed and alerted at once.
    * The answer then waits a moment for accounts that are quick; a slower one is shown when it answers.
    * Only the 30-second timer passes `cached`: its T3 reads reuse the answers kept against an unchanged
-   * fingerprint. A sync a person or an event asks for reads T3 again. `accounts: false` is for what
-   * happened in T3 and says nothing about an account.
+   * fingerprint, and it has no use for the state. A sync a person or an event asks for reads T3 again
+   * and returns the state after it. `accounts: false` is for what happened in T3 and says nothing about
+   * an account.
    */
-  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean }): Promise<DashboardSnapshot> {
+  syncNow(notifyPush: boolean, opts: { cached: true }): Promise<void>;
+  syncNow(notifyPush?: boolean, opts?: { cached?: false; accounts?: boolean }): Promise<DashboardSnapshot>;
+  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean }): Promise<DashboardSnapshot | void> {
+    await this.syncAll(notifyPush, opts);
+    if (!opts?.cached) return this.buildSnapshot();
+  }
+
+  /** A sync that nobody waits for. Open pages hear of what it finds, so no state is returned. */
+  syncInBackground(when: string): void {
+    void this.syncAll(false).catch((err) => console.warn(`[sync] sync ${when} failed:`, err));
+  }
+
+  private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
     const startedAt = performance.now();
-    const accounts = opts?.accounts === false ? null : this.accountReads.start({ notify: notifyPush });
-    const snapshot = await this.syncT3(notifyPush, Boolean(opts?.cached));
-    if (!accounts || this.closing) return snapshot;
-    this.watchT3During(accounts, notifyPush);
+    const reads = accounts ? this.accountReads.start({ notify: notifyPush }) : null;
+    await this.runOrJoinPass(notifyPush, cached);
+    if (!reads || this.closing) return;
+    this.watchT3During(reads, notifyPush);
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
-      accounts,
+      reads,
       new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, startedAt + ACCOUNTS_GRACE_MS - performance.now())); }),
     ]);
     clearTimeout(timer);
-    if (this.closing || this.accountsChangedAt < (snapshot.snapshotSeq ?? 0)) return snapshot;
-    return this.accountUpdate ? this.emitSnapshot() : this.buildSnapshot();
   }
 
   /**
@@ -1527,29 +1480,26 @@ export class SyncEngine {
     return [...this.readingAccounts].some((sync) => sync.notify);
   }
 
-  private async syncT3(notifyPush: boolean, cached: boolean): Promise<DashboardSnapshot> {
+  /** Reads T3 and files it, or waits for the pass that runs now and the one after it. */
+  private async runOrJoinPass(notifyPush: boolean, cached: boolean): Promise<void> {
     if (this.closing) {
-      if (this.inFlight) return this.inFlight;
-      return this.buildSnapshot();
+      await this.inFlight;
+      return;
     }
     if (this.inFlight) {
-      if (!this.closing) {
-        this.queuedCached = this.queuedResync ? this.queuedCached && cached : cached;
-        this.queuedResync = true;
-        this.queuedNotifyPush = this.queuedNotifyPush || notifyPush;
-      }
+      this.queuedCached = this.queuedResync ? this.queuedCached && cached : cached;
+      this.queuedResync = true;
+      this.queuedNotifyPush = this.queuedNotifyPush || notifyPush;
       try {
         await this.inFlight;
       } catch {
-        // First pass failed; fall through to await the queued pass or return snapshot
+        // First pass failed; fall through to await the queued pass
       }
-      if (this.inFlight) {
-        return this.inFlight;
-      }
-      return this.buildSnapshot();
+      await this.inFlight;
+      return;
     }
 
-    const startPass = (allowPush: boolean, keep: boolean): Promise<DashboardSnapshot> => {
+    const startPass = (allowPush: boolean, keep: boolean): Promise<void> => {
       const passPromise = this.runSyncPass(allowPush, keep).finally(() => {
         if (this.inFlight === passPromise) {
           this.inFlight = null;
@@ -1573,10 +1523,10 @@ export class SyncEngine {
       return passPromise;
     };
 
-    return startPass(notifyPush, cached);
+    await startPass(notifyPush, cached);
   }
 
-  private async runSyncPass(notifyPush: boolean, cached: boolean): Promise<DashboardSnapshot> {
+  private async runSyncPass(notifyPush: boolean, cached: boolean): Promise<void> {
     // Join the fast watcher before taking any T3 snapshot, so the full pass cannot overwrite a newer
     // ask with an older read. No other one starts while this pass runs.
     if (this.fastInFlight) {
@@ -1586,14 +1536,14 @@ export class SyncEngine {
         // ignore fast pass error before running full sync
       }
     }
-    if (this.closing) return this.buildSnapshot();
+    if (this.closing) return;
     // The fingerprint is read before anything else, so a change made during the reads shows next time.
     const mark = await this.readT3Mark();
-    if (this.closing) return this.buildSnapshot();
+    if (this.closing) return;
     const reusing = cached && this.t3Kept.holds(mark);
     if (!reusing) this.t3Kept.start(mark);
     try {
-      return await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, reusing));
+      await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, reusing));
     } catch (err) {
       // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
       this.t3Kept.reset();
@@ -1659,7 +1609,7 @@ export class SyncEngine {
   private async runSyncPassReads(
     notifyPush: boolean,
     reusedKeptReads = false
-  ): Promise<DashboardSnapshot> {
+  ): Promise<void> {
     const todayPkt = getTodayPkt();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
     // state, still shows it under the old one.
@@ -1696,7 +1646,7 @@ export class SyncEngine {
       }
     );
     // A server that closed while T3 was read keeps what it had: the read may have been stopped.
-    if (this.closing) return this.buildSnapshot();
+    if (this.closing) return;
     const dbChanged = prevDbSig !== null && preReadDbSig !== null && prevDbSig !== preReadDbSig;
     if (!t3Res.t3Error && preReadDbSig !== null) {
       this.lastT3DbSignature = preReadDbSig;
@@ -2158,7 +2108,7 @@ export class SyncEngine {
     this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;
     this.store.setMeta('last_synced_at', nowIso);
-    const snapshot = this.emitSnapshot();
+    this.announce();
     if (changedThreadIds.length > 0 || dbChanged) {
       this.emitTimelineUpdated({
         threadIds: changedThreadIds,
@@ -2166,10 +2116,9 @@ export class SyncEngine {
         updatedAt: nowIso,
       });
     }
-    return snapshot;
   }
 
-  reapplyRules(): DashboardSnapshot {
+  reapplyRules(): void {
     const rules = this.store.listRules();
     for (const card of this.store.listCards()) {
       if (card.status === 'done' && card.resolutionNote !== 'capped_by_per_thread_limit') continue;
@@ -2200,7 +2149,7 @@ export class SyncEngine {
       }
     }
     this.store.reconcileWorkstreamsFromOpenCards();
-    return this.emitSnapshot();
+    this.announce();
   }
 
   /**

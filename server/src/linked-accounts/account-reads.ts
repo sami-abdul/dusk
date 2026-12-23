@@ -90,6 +90,12 @@ export interface FiledAccount {
   changed: boolean;
   /** Whether its alerts may go out. */
   notify: boolean;
+  /** The account's generation when the read began. None when nobody could tell. */
+  generation: number | undefined;
+  /** The account's own Health row from this read. None when the read could not be made. */
+  health: HealthCheck | undefined;
+  /** Whether it brought what waits there. A tracker's read that left odd items out did. */
+  read: boolean;
 }
 
 export interface AccountReadsDeps {
@@ -356,20 +362,26 @@ export class AccountReads {
     const { store } = this.deps;
     const before = store.linkedAccountState(id);
     const nowIso = new Date().toISOString();
+    let rows: HealthCheck[];
     try {
-      this.clocks = store.transaction(() => this.store(id, found, nowIso));
+      [this.clocks, rows] = store.transaction(() => this.store(id, found, nowIso));
       // Only now does a reader move on. A failure before this leaves it where it was.
       found.linked?.afterStored?.();
     } catch (err) {
       // One answer the store cannot take is that account's failure, and nobody else's.
       console.warn(`[accounts] what ${id} sent could not be stored:`, err);
-      this.clocks = store.transaction(() => this.store(id, unstorable(id, found), nowIso));
+      found = unstorable(id, found);
+      [this.clocks, rows] = store.transaction(() => this.store(id, found, nowIso));
     }
-    this.deps.onFiled({ id, changed: store.linkedAccountState(id) !== before, notify: visit.notify });
+    const health = rows.find((row) => row.id === (isTracker(id) ? `connector:${id}` : linkedCheckId(id)));
+    this.deps.onFiled({
+      id, changed: store.linkedAccountState(id) !== before, notify: visit.notify, generation: found.generation,
+      health, read: found.tracker ? !found.tracker.res.error : health?.state === 'ok',
+    });
   }
 
-  /** Everything `file` stores. Returns the clocks as they are once this is committed. */
-  private store(id: string, { generation, linked, tracker }: Found, nowIso: string): Clocks {
+  /** Everything `file` stores. Returns the clocks as they are once this is committed, and the Health rows. */
+  private store(id: string, { generation, linked, tracker }: Found, nowIso: string): [Clocks, HealthCheck[]] {
     const { store } = this.deps;
     const clocks: Clocks = { ...this.clocks, [id]: { ...this.clocks[id] } };
     const rows: HealthCheck[] = [...(linked?.health ?? [])];
@@ -411,7 +423,7 @@ export class AccountReads {
     if (Object.keys(clocks[id]).length === 0) delete clocks[id];
     const text = JSON.stringify(clocks);
     if (text !== JSON.stringify(this.clocks)) store.setMeta(CLOCKS_KEY, text);
-    return clocks;
+    return [clocks, rows];
   }
 
   private fileCollectionRow(id: string, linked: LinkedFeedResult | null, nowIso: string): void {
