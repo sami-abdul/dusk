@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
@@ -37,9 +38,11 @@ import {
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
+import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
@@ -121,13 +124,15 @@ import {
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
 import {
-  createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
+  createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
+import { DATA_DIR, forgetRunning, localUrl, noteRunning, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
+import { readBuildId } from './build-info.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
@@ -585,6 +590,8 @@ const MACHINE_SETTLE_MS = 4_000;
 const UPGRADE_PICK_DELAY_MS = 30_000;
 
 export async function createApp(opts?: {
+  /** The settings to run with, when the caller has read them already. */
+  config?: RuntimeConfig;
   dbPath?: string;
   uploadsDir?: string;
   webDistDir?: string;
@@ -603,8 +610,10 @@ export async function createApp(opts?: {
       'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
     >
   > & {
-    /** Stand-ins for the machine check's GitHub CLI and agent app files, for tests. */
-    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles'>;
+    /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
+    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles' | 'computer'>;
+    /** Whether a connect starts a sync. On with the timer. Tests that fake every outside service turn it on. */
+    syncOnConnect?: boolean;
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
   whatsapp?: {
@@ -613,17 +622,19 @@ export async function createApp(opts?: {
     env?: NodeJS.ProcessEnv;
     executablePath?: string;
   };
+  /** The process a restart from the page starts again. Tests replace parts of it. */
+  restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
 }) {
-  const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
+  const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
   if (!isLoopbackHost(config.host) && !config.apiToken) {
-    throw new Error(
+    throw new StartProblem(
       `Refusing to listen on ${config.host} without an access token. Set COMMAND_INBOX_API_TOKEN or apiToken in workspaces.json, or listen on 127.0.0.1.`,
     );
   }
-  const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
-  const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
+  const dbPath = opts?.dbPath ?? path.join(DATA_DIR, 'command-inbox.sqlite');
+  const dataDir = dbPath === ':memory:' ? DATA_DIR : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
   const databaseExisted = databaseHeldTables(dbPath, STARTING_WORKSPACES_KEY, 'work-personal');
   const store = new Store(dbPath);
@@ -1637,12 +1648,16 @@ export async function createApp(opts?: {
   };
 
   // Health probe
+  const build = readBuildId();
   app.get('/api/health', async (): Promise<HealthResponse> => ({
     ok: true,
     syncedAt: sync.syncedAt,
     authRequired: Boolean(config.apiToken),
     capabilities: hostAdapters.capabilities(),
+    ...(build ? { build } : {}),
   }));
+
+  registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
   // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
   app.post('/api/auth/session', async (req, reply) => {
@@ -4417,6 +4432,11 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
+  const toolReads = new ToolReads({
+    generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
+    openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
+    trackerItems: () => store.listTrackerItems(),
+  });
   const connectorRuntime = createConnectorRuntime({
     db: store.db,
     vaultDir:
@@ -4440,18 +4460,31 @@ export async function createApp(opts?: {
       sync.syncInBackground('after a tracker disconnect');
       trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
     },
+    // What waits in a tool comes in when it is connected, not at the next timed sync.
+    onConnected: (connectorId) => {
+      if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
+      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a connect failed'));
+      if (connectorId !== 'linear' && connectorId !== 'plane') return;
+      // The account may take over from another one, whose rows must not stay in open windows.
+      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker connect failed'));
+    },
     setup: {
-      t3: { agentMcpServers: () => environments.localAgentMcpServers(), online: () => environments.localOnline() },
+      read: (id) => toolReads.of(id),
       // Whether the file has a key, never the key: the connector keeps reading it from the file.
       settingsFileHasKey: (id) =>
         id === 'linear'
           ? Boolean(readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']))
           : Boolean(readEnvValue(config.planeEnvFile, ['PLANE_API_KEY'])),
+      // Plane's address and workspace are in the settings, not in plane.env. Without them the key reads nothing.
+      settingsFileUsable: (id) => id === 'linear' || Boolean(config.planeBaseUrl && config.planeWorkspaceSlug),
       ...opts?.connectors?.setup,
     },
   });
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
+  // An account that waits for a new sign-in keeps its items, as after any other failed read.
+  config.trackerAccountLinked = (tracker) =>
+    !['disconnected', 'disabled'].includes(connectorRuntime.connectorStore.getConnector(tracker)?.status ?? 'disconnected');
   // Every connect and Disconnect moves this on; a tracker read or change checks it before each request.
   config.trackerAccessGeneration = (tracker) => connectorRuntime.connectorStore.getGeneration(tracker);
   config.trackerDisconnects = (tracker) => connectorRuntime.connectorStore.getDisconnectCount(tracker);
@@ -4477,6 +4510,7 @@ export async function createApp(opts?: {
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
+  sync.toolReads = toolReads;
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
@@ -4563,6 +4597,9 @@ export async function createApp(opts?: {
   return { app, store, sync, config, environments };
 }
 
+/** How long the process may live on after an orderly close before it ends itself. */
+const STOP_LIMIT_MS = 3_000;
+
 export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   let closing = false;
   const shutdown = async () => {
@@ -4576,18 +4613,38 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
     } finally {
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
+      process.off('SIGHUP', shutdown);
+      // Node.js ends only once every file open has returned, and macOS can hold one for as long as its
+      // own question about it stays on the screen. Everything is closed and stored by now. It waits
+      // twice, since a computer that sleeps or stalls can use up one wait without this process running.
+      const end = () => process.kill(process.pid, 'SIGKILL');
+      setTimeout(() => setTimeout(end, STOP_LIMIT_MS / 2).unref(), STOP_LIMIT_MS / 2).unref();
     }
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  // A terminal that closes sends this to the server too, not only to the parent that `pnpm start` runs.
+  process.on('SIGHUP', shutdown);
 }
 
 /** Starts the server with the settings from this machine, as `pnpm start` does. */
-export async function startServer(): Promise<void> {
-  const { app, config } = await createApp();
-  installShutdownHandlers(app);
+export async function startServer(config: RuntimeConfig = loadConfig()): Promise<void> {
+  const { app, store } = await createApp({ config });
+  // The note goes last. A hook added here would run before the one that closes the inbox.
+  installShutdownHandlers({
+    close: async () => {
+      await app.close();
+      forgetRunning(DATA_DIR);
+    },
+  });
   await app.listen({ port: config.port, host: config.host });
-  console.log(`${BRAND.name} listening on http://${config.host}:${config.port}`);
+  const { port } = app.server.address() as AddressInfo;
+  const url = localUrl({ host: config.host, port });
+  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
+  console.log(`${BRAND.name} is running. Open ${url} in your browser.`);
+  const t3 = t3InstallState(config);
+  const linked = store.db.prepare("SELECT 1 FROM t3_environments WHERE id <> 'local' LIMIT 1").get();
+  if (t3 !== 'ready' && !linked) console.log(t3StartLine(t3));
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

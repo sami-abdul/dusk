@@ -182,16 +182,29 @@ describe('the work a large inbox takes', () => {
     });
   });
 
-  it('does not grow with what months of use leave behind', async () => {
-    const before = { pass: await quietPass(), state: await fullState() };
-    for (const table of ['cards', 'audit_log', 'push_sent_log', 'dispatched_replies', 'own_t3_messages', 'client_request_reservations', 'environment_asks']) {
-      addOlderDays(table, 13);
-    }
-    await quietPass();
-    await fullState();
-    // Fourteen times as many closed asks, records and replies. Only short rows of closed asks are read, to know them again.
-    expectWithin('A pass after a month of use', await quietPass(), { ...before.pass, rowsRead: before.pass.rowsRead * 3 });
-    expectWithin('The full state after a month of use', await fullState(), { ...before.state, rowsRead: before.state.rowsRead + 60 });
+  describe('after months of use', () => {
+    let before: { pass: Cost; state: Cost };
+
+    beforeAll(async () => {
+      before = { pass: await quietPass(), state: await fullState() };
+      for (const table of ['cards', 'audit_log', 'push_sent_log', 'dispatched_replies', 'own_t3_messages', 'client_request_reservations', 'environment_asks']) {
+        addOlderDays(table, 13);
+      }
+    });
+
+    beforeAll(async () => {
+      await quietPass();
+      await fullState();
+    });
+
+    // Fourteen times as many closed asks, records and replies.
+    it('stays the same for a pass, which reads short rows of closed asks to know them again', async () => {
+      expectWithin('A pass after a month of use', await quietPass(), { ...before.pass, rowsRead: before.pass.rowsRead * 3 });
+    });
+
+    it('stays the same for the full state', async () => {
+      expectWithin('The full state after a month of use', await fullState(), { ...before.state, rowsRead: before.state.rowsRead + 60 });
+    });
   });
 });
 

@@ -871,6 +871,91 @@ describe('the fingerprint and kept answers stay honest', () => {
     expect(server!.store.getCardById(card.id)?.status).toBe('open');
   });
 
+  it('returns a removed question to the snooze or the hidden state it had when T3 lists it again', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-question')!;
+    const until = new Date(Date.now() + 24 * 3_600_000).toISOString();
+    const drop = async () => {
+      projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('req-question'));
+      await server!.sync.syncNow(false);
+      await server!.sync.syncNow(false);
+      expect(server!.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_removed' });
+    };
+    const list = async (question: string) => {
+      seedTurnItem('req-question', 'th-question', 'user_input_request', 'waiting', t0, {
+        requestId: 'req-question', questions: [{ id: 'q1', header: 'Region', question, options: [{ label: 'East' }] }],
+      });
+      await server!.sync.syncNow(false);
+      return server!.store.getCardById(card.id);
+    };
+    server!.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: until });
+    await drop();
+    expect(await list('Which region?')).toMatchObject({ status: 'snoozed', snoozedUntil: until, resolvedAt: null });
+    server!.store.updateCardStatus(card.id, 'hidden', { resolutionNote: 'hidden_by_operator' });
+    await drop();
+    expect(await list('Which region?')).toMatchObject({ status: 'hidden', resolutionNote: 'hidden_by_operator' });
+    // A snooze without a time lasts until the person opens the card.
+    server!.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: null });
+    await drop();
+    expect(await list('Which region?')).toMatchObject({ status: 'snoozed', snoozedUntil: null });
+    // Another question under the same item is news, and shows at once.
+    server!.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: until });
+    await drop();
+    expect(await list('Which country?')).toMatchObject({ status: 'open', snoozedUntil: null });
+    // A rule hides it while the rule is there, and no longer.
+    const rule = server!.store.addRule({
+      ruleType: 'suppress', matchField: 'keyword', matchValue: 'Which country', priorityOverride: null, reason: 'Not mine', active: true,
+    });
+    server!.sync.reapplyRules();
+    expect(server!.store.getCardById(card.id)?.status).toBe('hidden');
+    await drop();
+    expect(await list('Which country?')).toMatchObject({ status: 'hidden', resolutionNote: 'suppressed_by_rule' });
+    // What the person hid stays theirs, also while a rule matches it.
+    server!.store.updateCardStatus(card.id, 'hidden', { resolutionNote: 'hidden_by_operator' });
+    await drop();
+    expect(await list('Which country?')).toMatchObject({ status: 'hidden', resolutionNote: 'hidden_by_operator' });
+    server!.store.updateCardStatus(card.id, 'hidden', { resolutionNote: 'suppressed_by_rule' });
+    await drop();
+    server!.store.deleteRule(rule.id);
+    server!.sync.reapplyRules();
+    expect(await list('Which country?')).toMatchObject({ status: 'open', resolutionNote: null });
+  });
+
+  it('opens a question, also a hidden one, when its thread comes back from the archive', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-question')!;
+    const archive = (at: string | null) =>
+      projection.prepare(`UPDATE orchestration_v2_projection_threads SET archived_at = ? WHERE thread_id = 'th-question'`).run(at);
+    for (const status of ['open', 'hidden'] as const) {
+      server!.store.updateCardStatus(card.id, status);
+      archive(new Date().toISOString());
+      await server!.sync.syncNow(false);
+      expect(server!.store.getCardById(card.id)?.status).toBe('done');
+      archive(null);
+      await server!.sync.syncNow(false);
+      expect(server!.store.getCardById(card.id)?.status).toBe('open');
+    }
+  });
+
+  it('opens a removed question whose snooze ended while T3 did not list it', async () => {
+    seedOpenAsks();
+    await startServer();
+    const card = server!.store.listCards('open').find((c) => c.threadId === 'th-question')!;
+    server!.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() + 24 * 3_600_000).toISOString() });
+    projection.prepare(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?`).run(shaped('req-question'));
+    await server!.sync.syncNow(false);
+    await server!.sync.syncNow(false);
+    seedTurnItem('req-question', 'th-question', 'user_input_request', 'waiting', t0, {
+      requestId: 'req-question',
+      questions: [{ id: 'q1', header: 'Region', question: 'Which region?', options: [{ label: 'East' }] }],
+    });
+    moveClocks(25 * 3_600_000, 25 * 3_600_000);
+    await server!.sync.syncNow(false);
+    expect(server!.store.getCardById(card.id)).toMatchObject({ status: 'open', snoozedUntil: null });
+  });
+
   it('lets kept answers expire five minutes after they were read when the wall clock moves back', async () => {
     seedOpenAsks();
     await startServer();

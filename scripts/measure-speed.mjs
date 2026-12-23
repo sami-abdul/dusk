@@ -153,7 +153,7 @@ async function main() {
   try {
     await Promise.race([run(dir, cleanups, () => signal), stopped]);
   } finally {
-    for (const clean of cleanups.reverse()) await clean();
+    for (const clean of cleanups.reverse()) await clean().catch((err) => console.error('Could not clean up:', err));
     fs.rmSync(dir, { recursive: true, force: true });
     if (options.out) fs.writeFileSync(options.out, JSON.stringify(results, null, 2));
   }
@@ -169,7 +169,7 @@ async function run(dir, cleanups, stopped) {
   for (const folder of [path.join(home, 'bin'), data, path.join(dir, 'uploads'), path.join(dir, 'kit')]) fs.mkdirSync(folder, { recursive: true });
   const history = path.join(data, 'statev2.sqlite');
   const standIn = await startStandInT3(inbox);
-  cleanups.push(() => standIn.stop());
+  cleanups.push(async () => standIn.stop());
   fs.writeFileSync(path.join(data, 'environment-id'), MACHINE_ID);
   fs.writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ port: standIn.port }));
   if (options.reader) {
