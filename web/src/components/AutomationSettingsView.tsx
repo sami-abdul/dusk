@@ -19,33 +19,27 @@ import {
   Plug,
   RefreshCw,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react';
-import {
-  buildFallbackProviderCatalog,
-  ModelEffortPicker,
-} from '@/components/composer/ModelEffortPicker';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { TidyingPlanSection, type PlanChange } from '@/components/settings/TidyingPlanSection';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePushNotifications, type RenewedAlerts } from '@/hooks/usePushNotifications';
 import { api, ApiError, formatLocalTime, formatRelativeTime, pktHourOnLocalClock } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
-import { SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE } from '@dusk/shared';
+import { SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
 import type {
   AutomationIntervalMinutes,
   AutomationRunStatus,
   AutomationSettingsPatch,
   AutomationSettingsState,
   AutomationTaskConfig,
-  ModelEffortSelection,
-  ProviderCatalogEntry,
 } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -215,6 +209,8 @@ async function loadAutomationSettings(
   const readSeq = ++nextSettingsSeq;
   latestReadSeq = readSeq;
   activeReads.add(readSeq);
+  // Kept from the start, so a read that overtakes this check can take it over.
+  if (pending) activePendingVerify = pending;
   if (!opts?.keepExistingNotice) {
     activeView?.clearConfirmation('interval');
     activeView?.clearConfirmation('model-effort');
@@ -277,6 +273,9 @@ async function loadAutomationSettings(
     reconcileSupersededIfSettled();
   }
 }
+
+/** Reads the settings again for the page itself. A save that is not confirmed yet is still checked, and its Retry stays. */
+const reloadAutomationSettings = () => void loadAutomationSettings(activePendingVerify ?? undefined);
 
 async function saveAutomationPatch(
   key: string,
@@ -459,9 +458,7 @@ function ToggleSwitch({
 
 export interface AutomationSettingsViewProps {
   snapshot: DashboardSnapshot;
-  /** Dynamic provider catalog when pre-loaded by App; falls back to `GET /api/providers/catalog` + `snapshot.subscriptions`. */
-  providerCatalog?: ProviderCatalogEntry[];
-  /** The T3 profile `providerCatalog` was read under, when the server said. */
+  /** The T3 profile the app's newest list of providers names, when the server said. */
   providerCatalogProfile?: string | null;
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
@@ -472,21 +469,20 @@ export interface AutomationSettingsViewProps {
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
-  /** Scroll the tidying plan picker into view once Settings has loaded, as the pick card asks. */
+  /** Bring the tidying plans into view once they are read, as the pick card asks. */
   focusTidyingPlan?: boolean;
 }
 
 /**
  * Unified Settings view:
- * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
- *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
+ * - Automation & Cleanup: master toggle, the tidying plan with setup's cards, schedule interval
+ *   pills, "Run all now", extensible task list, collapsible recent runs
  * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
  * - Alerts, voice and faster-whisper status
  * - Priority & Noise Rules management
  */
 export function AutomationSettingsView({
   snapshot,
-  providerCatalog,
   providerCatalogProfile = null,
   onRefreshCatalog,
   onSnapshot,
@@ -504,23 +500,13 @@ export function AutomationSettingsView({
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
+  // The plans are brought into view once: another tab and back mounts them again, and must not scroll.
+  const [leftPlans, setLeftPlans] = useState(false);
   const loading = !settings && !notice;
-  const loaded = settings !== null;
-  useEffect(() => {
-    if (!focusTidyingPlan || !loaded || typeof document === 'undefined') return;
-    const frame = requestAnimationFrame(() => {
-      document.querySelector('[data-tidy-disclosure]')?.scrollIntoView({ block: 'center' });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [focusTidyingPlan, loaded]);
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
-  const [fetchedCatalog, setFetchedCatalog] = useState<ProviderCatalogEntry[]>([]);
-  const [fetchedProfile, setFetchedProfile] = useState<string | null>(null);
-  // Bumped to read this page's own plan list again, as when it names another T3 profile.
-  const [catalogReads, setCatalogReads] = useState(0);
   const [runsOpen, setRunsOpen] = useState(false);
   const [pushAction, setPushAction] = useState<'enable' | 'test' | null>(null);
 
@@ -586,60 +572,13 @@ export function AutomationSettingsView({
     return () => clearTimeout(timer);
   }, [loading, slowLoad]);
 
-  // Load and refresh dynamic provider catalog if parent did not supply one.
+  // When the app's list of providers names another T3 profile than these settings, one of the two is out
+  // of date, so both are read again.
   useEffect(() => {
-    if (providerCatalog && providerCatalog.length > 0) return;
-    let active = true;
-    void pr11Api
-      .getProviderCatalogListing()
-      .then(({ providers, profile }) => {
-        if (!active) return;
-        setFetchedCatalog(providers);
-        setFetchedProfile(profile);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [providerCatalog, snapshot.syncedAt, catalogReads]);
-
-  const activeLiveCatalog = useMemo(() => {
-    if (providerCatalog && providerCatalog.length > 0) return providerCatalog;
-    if (fetchedCatalog.length > 0) return fetchedCatalog;
-    return [];
-  }, [providerCatalog, fetchedCatalog]);
-
-  // The T3 profile of the plan list on screen, and the newest profile the app's own list names, even
-  // when that list is empty. When either is not the one these settings were read under, T3 has moved
-  // to another profile: no list is shown, and the settings and both lists are read again.
-  const shownProfile = providerCatalog && providerCatalog.length > 0
-    ? providerCatalogProfile
-    : fetchedCatalog.length > 0 ? fetchedProfile : null;
-  const listOutOfDate = Boolean(
-    settings && [shownProfile, providerCatalogProfile].some((profile) => profile && profile !== settings.profile)
-  );
-  useEffect(() => {
-    if (!listOutOfDate) return;
-    void loadAutomationSettings();
+    if (!settings || !providerCatalogProfile || providerCatalogProfile === settings.profile) return;
+    reloadAutomationSettings();
     onRefreshCatalog?.(true);
-    setCatalogReads((n) => n + 1);
-  }, [listOutOfDate, shownProfile, providerCatalogProfile, settings?.profile, onRefreshCatalog]);
-
-  const catalogEntries = useMemo(() => {
-    if (listOutOfDate) return [];
-    if (activeLiveCatalog.length > 0) return activeLiveCatalog;
-    return buildFallbackProviderCatalog(snapshot.subscriptions, {
-      activeProviderId: settings?.provider,
-      activeModel: settings?.model,
-    });
-  }, [listOutOfDate, activeLiveCatalog, snapshot.subscriptions, settings?.provider, settings?.model]);
-
-  const savedModelRetired = useMemo(() => {
-    if (!settings?.provider || !settings?.model || activeLiveCatalog.length === 0) return false;
-    const entry = activeLiveCatalog.find((e) => e.providerId === settings.provider);
-    if (!entry) return true;
-    return entry.models.length > 0 && !entry.models.some((m) => m.id === settings.model);
-  }, [settings?.provider, settings?.model, activeLiveCatalog]);
+  }, [providerCatalogProfile, settings?.profile, onRefreshCatalog]);
 
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
@@ -648,29 +587,9 @@ export function AutomationSettingsView({
     []
   );
 
-  // Every change to the plan names the T3 profile its list was read under; the server refuses it
-  // once T3 uses another one.
-  const handleModelEffortSelect = useCallback(
-    (selection: ModelEffortSelection, profile = settingsRef.current?.profile) => {
-      if (!profile) {
-        // These settings do not say which T3 profile they came from: read them again, not a silent no-op.
-        toast.error('Settings update failed', { description: 'Reload Settings and pick the plan again.' });
-        void loadAutomationSettings();
-        return;
-      }
-      void savePatch(
-        'model-effort',
-        {
-          provider: selection.providerId,
-          model: selection.model,
-          effort: selection.effort,
-          profile,
-        },
-        'Model updated'
-      );
-    },
-    [savePatch]
-  );
+  // A change of plan names the T3 profile its list was read under; the server refuses it once T3 uses
+  // another one.
+  const savePlan = useCallback((change: PlanChange) => void savePatch('model-effort', { ...change }, 'Plan saved'), [savePatch]);
 
   const handleRun = useCallback(async (task?: AutomationTaskConfig) => {
     await runAutomationAction(task);
@@ -682,7 +601,6 @@ export function AutomationSettingsView({
   );
 
   const runAllBusy = busyKeys.has('run-all');
-  const modelConfirm = actions.getConfirmation('model-effort');
   const intervalConfirm = actions.getConfirmation('interval');
 
   return (
@@ -732,7 +650,10 @@ export function AutomationSettingsView({
 
           <Tabs
             selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)}
-            onSelect={(index) => setActiveSection(SETTINGS_SECTIONS[index] ?? 'general')}
+            onSelect={(index) => {
+              setLeftPlans(true);
+              setActiveSection(SETTINGS_SECTIONS[index] ?? 'general');
+            }}
             size="compact"
             idPrefix="settings"
             aria-label="Settings sections"
@@ -859,80 +780,15 @@ export function AutomationSettingsView({
                 />
               </div>
 
-              {/* Row 2: Unified Subscription + Model + Effort picker */}
-              <div className="px-5 py-4">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="size-3.5 text-[var(--brand-ink)]" aria-hidden />
-                    <span
-                      className="text-[13px] text-[var(--ink)]"
-                      style={{ fontVariationSettings: '"wght" 600' }}
-                    >
-                      Provider, model &amp; thinking level
-                    </span>
-                  </div>
-                  {modelConfirm && (
-                    <ToneBadge
-                      tone="ok"
-                      icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}
-                    >
-                      {modelConfirm.label}
-                    </ToneBadge>
-                  )}
-                </div>
-                <p className="mb-3 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
-                  Fixed rules run first, and the plan you pick handles the unclear cases.
-                </p>
-                <p data-tidy-disclosure className="mb-3 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-                  {TIDYING_DISCLOSURE}
-                </p>
-                <ModelEffortPicker
-                  entries={catalogEntries}
-                  providerId={settings.provider}
-                  model={savedModelRetired ? '' : settings.model}
-                  effort={savedModelRetired ? null : settings.effort}
-                  mode="popover"
-                  triggerVariant="field"
-                  side="bottom"
-                  align="start"
-                  onRefreshCatalog={() => onRefreshCatalog?.(false)}
-                  saving={busyKeys.has('model-effort')}
-                  onSelect={handleModelEffortSelect}
-                />
-                {settings.providerNote && (
-                  <p data-provider-note className="mt-2 text-[11.5px] leading-[16px] text-[var(--ink-secondary)]">
-                    {settings.providerNote}
-                  </p>
-                )}
-                {!settings.provider && settings.suggestedPlan && (
-                  <div data-suggested-plan className="mt-2 flex flex-wrap items-center gap-2">
-                    <p className="text-[11.5px] leading-[16px] text-[var(--ink-secondary)]">
-                      {settings.suggestedPlan.displayName} is ready, so it is offered first.
-                    </p>
-                    <Button
-                      type="button"
-                      size="compact"
-                      variant="primary"
-                      data-use-suggested-plan
-                      loading={busyKeys.has('model-effort')}
-                      onClick={() => {
-                        const plan = settings.suggestedPlan!;
-                        handleModelEffortSelect({ providerId: plan.provider, model: plan.model, effort: plan.effort }, plan.profile);
-                      }}
-                    >
-                      Use {settings.suggestedPlan.displayName}
-                    </Button>
-                  </div>
-                )}
-                {savedModelRetired && (
-                  <p
-                    data-retired-model-notice
-                    className="mt-2 text-[11.5px] leading-[16px] text-[var(--u-high-ink)]"
-                  >
-                    Previously configured model is no longer available in T3. Pick a current model above.
-                  </p>
-                )}
-              </div>
+              {/* Row 2: The plan that runs tidying */}
+              <TidyingPlanSection
+                settings={settings}
+                saving={busyKeys.has('model-effort')}
+                saved={actions.getConfirmation('model-effort')?.label}
+                focus={focusTidyingPlan && !leftPlans}
+                onSave={savePlan}
+                onReload={reloadAutomationSettings}
+              />
 
               {/* Row 3: Schedule interval pills */}
               <div className="px-5 py-4">
