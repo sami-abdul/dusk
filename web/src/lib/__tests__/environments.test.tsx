@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddEnvironmentModal, expectedMachine } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
+import { draftStorageKey } from '@/components/decision/logic';
+import { CardDetail } from '@/components/inbox/CardDetail';
+import { writeCardDraft } from '@/lib/draft-store';
+import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { FluidProvider } from '@/lib/fluid-provider';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import {
@@ -244,11 +248,11 @@ describe('Connections', () => {
 
   const askCard = (source: Partial<Source> = {}, change: object = {}) => ({
     id: '@workstation-alpha/shared/first-ask', title: 'Colours of the sh', threadTitle: 'Colours of the shop', summary: 'Choose a colour', body: 'Choose a colour',
-    threadLink: 't3-thread://v2/workstation-alpha/shared', status: 'open' as const, priority: 'high' as const, askMessageId: 'second-ask',
+    threadLink: 't3-thread://v2/workstation-alpha/shared', status: 'open' as const, priority: 'high' as const, askMessageId: 'second-ask', items: [],
     updatedAt: '2026-12-01T09:00:00.000Z', snoozedUntil: null, resolutionNote: null, metadata: { environment: {
       environmentId: 'workstation-alpha', threadId: 'shared', askId: 'second-ask', environmentName: 'Studio', linkOut: 'web', ...source } },
     ...change,
-  });
+  }) as unknown as InboxCard;
   it('keeps stale and user-only requests out of the reply flow', () => {
     const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
     expect(detail({})).toContain('Review reply');
@@ -369,6 +373,29 @@ describe('Connections', () => {
         expect(box(await open()).value).toBe(left);
         await unmountAll();
       }
+    });
+
+    it('share a half-typed reply with the full card, which shows the same card while this computer\'s history can be read', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      stubWindow();
+      const card = askCard({}, { kind: 'decision', workspace: 'all', threadId: 'shared', channel: 'T3 Thread', sender: 'Colours of the shop',
+        askCreatedAt: '2026-12-01T09:00:00.000Z', buriedTurns: 0, appliedRuleIds: [] });
+      const snapshot = { cards: [card], workstreams: [], workspaces: [], projects: [], health: [], comms: [], subscriptions: [], trackers: [], rules: [],
+        voiceStatus: { available: false, model: 'none' } } as unknown as DashboardSnapshot;
+      const full = () => render(<CardDetail card={{ ...card, metadata: {} }} snapshot={snapshot}
+        nowMs={Date.parse('2026-12-01T10:00:00.000Z')} workspaceLabel={null} threadCount={1} threadFilterActive={false} onToggleThreadFilter={() => {}}
+        keysEnabled={false} onSnapshot={() => {}} onOpenHealth={() => {}} onBack={() => {}} />);
+      const linked = async () => {
+        const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: () => {} }));
+        return findAll(page.view(), (el) => el.type === 'textarea')[0].props;
+      };
+      expect(full()).not.toContain('Blue, pl');
+      await type(await linked(), 'Blue, pl');
+      await unmountAll();
+      expect(full()).toMatch(/<textarea[^>]*>Blue, pl</);
+      writeCardDraft(draftStorageKey(card.id), JSON.stringify({ askMessageId: card.askMessageId, rows: {}, reopened: [], note: 'Blue, please.' }));
+      expect(full()).toMatch(/<textarea[^>]*>Blue, please.</);
+      expect((await linked()).value).toBe('Blue, please.');
     });
 
     it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {

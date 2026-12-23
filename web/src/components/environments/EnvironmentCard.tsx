@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, EyeOff, RotateCcw, Send, SlidersHorizontal } from 'lucide-react';
+import { keptNote, useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
 import { Button } from '@/components/ui/button';
@@ -9,7 +10,6 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { api, ApiError, formatLocalTime } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import { askKey, environmentsApi, openThread, type Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard, Priority } from '@/lib/types';
 
@@ -29,11 +29,8 @@ export function MachineBadge({ item }: { item: object }) {
   </span> : null;
 }
 
-type LinkedCard = Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadTitle' | 'threadLink' | 'body' | 'metadata' | 'status' | 'priority' | 'updatedAt'
-  | 'askMessageId' | 'snoozedUntil' | 'resolutionNote'>;
-
 /** Done, Snooze, Priority and Hide, and Reopen for a card a person took off the list, as every other card has them. */
-function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(snapshot: DashboardSnapshot): void }) {
+function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(snapshot: DashboardSnapshot): void }) {
   const actions = useActionFeedback();
   const link = cardToastRef(card);
   const busy = actions.isBusy('card');
@@ -99,12 +96,12 @@ function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(
 }
 
 export function EnvironmentCard({ card, onBack, onSnapshot }: {
-  card: LinkedCard; onBack(): void; onSnapshot(snapshot: DashboardSnapshot): void;
+  card: InboxCard; onBack(): void; onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   const source = card.metadata.environment as Source;
-  // Done, Snooze and Hide take the card off the page, so what was typed is kept for Undo and a later look.
-  const kept = scopedDraftKey('linked', 'reply', card.id);
-  const [text, setText] = useState(() => readScopedDraft(kept, '')?.value ?? '');
+  // What was typed is kept for Undo and a later look, in the place where the full card keeps it: this
+  // computer's own card is shown there while its history can be read, and here while it cannot.
+  const { draft: { note: text }, setNote, clear } = useDecisionDraft(card);
   // Another ask can take over this card. What was reviewed or sent was for the ask before, so both name theirs.
   const ask = askKey(source);
   const [reviewed, setReviewed] = useState<string | null>(null);
@@ -117,9 +114,8 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     try {
       await environmentsApi.reply(source, ask, text.trim(), newRequestId());
       // Kept until now, so a reply that did not go out is there again. The server refuses a second one to an answered ask.
-      if (readScopedDraft(kept, '')?.value === text) clearScopedDraft(kept);
+      if (keptNote(card.id) === text) clear();
       setReply({ ask, state: 'sent' });
-      setText((now) => (now === text ? '' : now));
       // The answered card closes and the next one opens, so the page says it where it stays.
       cardToast.success('Reply sent to ' + source.environmentName, { ...cardToastRef(card), description: card.summary.slice(0, 80) });
     } catch (e) {
@@ -145,10 +141,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
         : <div className="mt-auto space-y-3">
           <label className="block font-medium">Reply to {source.environmentName}
             <textarea className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
-              rows={5} maxLength={64000} value={text} readOnly={reviewing} onChange={(e) => {
-                setText(e.target.value);
-                writeScopedDraft(kept, e.target.value, '');
-              }} />
+              rows={5} maxLength={64000} value={text} readOnly={reviewing} onChange={(e) => setNote(e.target.value)} />
           </label>
           <div className="flex justify-end gap-2">
             {reviewing ? <>

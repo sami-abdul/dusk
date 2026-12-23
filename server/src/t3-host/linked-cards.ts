@@ -6,7 +6,7 @@ import type { Store } from '../db.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
+import { isPlaceholder, onOneRun, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
 
@@ -51,6 +51,10 @@ export class LinkedCards {
   oldUntil = -Infinity;
   /** What decides the context and the thread name of a card besides its ask: this computer's T3 ID and the contexts. */
   private places = '';
+  /** Since when the history reader fails, in milliseconds, or null while it reads. */
+  private failingSince: number | null = -Infinity;
+  /** Whether it has failed for so long that the link keeps the cards it filed. */
+  private tookOver = false;
 
   constructor(private readonly config: RuntimeConfig, private readonly store: Store, private readonly asks: EnvironmentAskStore,
     private readonly machine: (id: string) => Pick<Environment, 'name' | 'kind'> | undefined,
@@ -82,24 +86,27 @@ export class LinkedCards {
   /**
    * Looks at the cards themselves. One that a person opened again though its ask is closed closes again,
    * since the agent no longer waits for it. After a start, and once the contexts changed, `file` words
-   * every open ask again. Returns whether a card changed.
+   * every open ask again. Once the history reader has failed for a while, `file` does so for this
+   * computer: the cards that reader filed become the link's, over which a person can still answer them.
+   * Returns whether a card changed.
    */
   check(): boolean {
+    const failing = localHistoryState(this.config) === 'unreadable';
+    this.failingSince = failing ? this.failingSince ?? Date.now() : null;
+    const takesOver = this.failingSince !== null && Date.now() - this.failingSince >= READER_BOUNDS.handOverMs;
     const places = JSON.stringify([this.config.t3EnvironmentId, this.config.workspaces]);
     if (places !== this.places) this.asks.refile();
+    else if (takesOver && !this.tookOver) this.asks.refile(this.config.t3EnvironmentId);
     this.places = places;
-    let changed = false;
-    for (const card of this.unfinished()) {
-      const source = linkedSource(card);
-      if (!source) continue;
-      const ask = this.asks.get(shownAsk(source));
-      const here = this.machine(source.environmentId) !== undefined;
-      if (here && ask?.status === 'open') continue;
-      this.finish(card, here ? ask?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
-      changed = true;
+    this.tookOver = takesOver;
+    const over = this.asks.cardsWithoutAsk(this.asks.machines().filter((id) => this.machine(id)));
+    for (const id of over) {
+      const card = this.store.getCardById(id)!;
+      const source = linkedSource(card)!;
+      this.finish(card, this.machine(source.environmentId) ? this.asks.get(shownAsk(source))?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
     }
-    if (changed) this.store.reconcileWorkstreamsFromOpenCards();
-    return changed;
+    if (over.length) this.store.reconcileWorkstreamsFromOpenCards();
+    return over.length > 0;
   }
 
   /** Every open and snoozed card. */
@@ -163,11 +170,14 @@ export class LinkedCards {
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
       askedAgain = card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt)));
       if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, card.id);
+      askedAgain ||= card?.status === 'open' && this.failedAnew(ask, card);
     }
     const back = card && !askedAgain ? this.comesBack(card) : null;
     if (back) card = this.store.updateCardStatus(card!.id, back.status, { snoozedUntil: back.snoozedUntil });
-    // A person finished it, and the message still says the same.
-    else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body) return this.done(ask, card.id);
+    // A person finished it, and it still says the same. One that shows an earlier ask, or that the reader
+    // filed, takes this ask without coming back, so that it can be answered once a person opens it again.
+    else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
+      linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
     const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
@@ -290,6 +300,13 @@ export class LinkedCards {
       return null;
     }
     return null;
+  }
+
+  /** Whether an ask says that another run failed than the one an open card tells of. One that fails in the same words is news too. */
+  private failedAnew(ask: StoredAsk, card: InboxCard): boolean {
+    if (ask.kind !== 'failed' && !ask.content.runFailed) return false;
+    const before = this.asks.get(scoped(ask.environmentId, ask.nativeThreadId) + '/' + (linkedSource(card)?.askId ?? card.askMessageId));
+    return !before || !onOneRun(before, ask, this.runs(ask));
   }
 
   /** Two cards of one ask, `card` under an earlier name of its thread: one stays, with what the person did to either. */

@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { linkedSource } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
 import {
   anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, listed, NEEDS, ownHistory, pair, said, type Listed, type Machine, type Said,
@@ -187,6 +189,49 @@ describe('A card of a paired machine', () => {
     expect(d.alerts).toHaveLength(3);
   });
 
+  it('comes back with Undo as the question that is open now, when the hidden one was asked again word for word', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages] = waiting('header', 'Header');
+    t3.hold(row, messages);
+    const d = await dusk(t3);
+    await have(d, 'Header');
+    const { id } = (await d.board()).Header;
+    await press(d, { id } as InboxCard, 'hidden');
+    t3.hold({ ...row, updatedAt: at(5) }, [
+      ...messages, said('header-go', 'user', 'Go on.', 4), said('header-again', 'assistant', NEEDS('Choose the header'), 5)]);
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'header/header-again': 'open' }), { timeout: 5000 });
+    expect((await d.board()).Header).toMatchObject({ id, status: 'hidden' });
+    await press(d, { id } as InboxCard, 'open');
+    await d.environments.checkLocal();
+    expect((await d.board()).Header).toMatchObject({ id, status: 'open', askMessageId: 'header-again' });
+    expect(await d.answer('header', 'Take the photo.')).toEqual([200, undefined]);
+    expect(stored(d)).toHaveLength(1);
+    expect(d.alerts).toEqual([id]);
+  });
+
+  it('is looked at with the same few reads, however many cards there are', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(...waiting('first', 'first'));
+    const d = await dusk(t3);
+    await have(d, 'first');
+    /** How often one look at the cards asks the database for asks. */
+    const reads = async () => {
+      const prepare = vi.spyOn(d.store.db, 'prepare');
+      await d.environments.checkLocal();
+      const count = prepare.mock.calls.filter(([sql]) => sql.includes('environment_asks')).length;
+      prepare.mockRestore();
+      return count;
+    };
+    await reads();
+    const few = await reads();
+    const more = Array.from({ length: 20 }, (_, n) => `more-${n}`);
+    for (const id of more) t3.hold(...waiting(id, id));
+    t3.drop();
+    await have(d, ...more);
+    expect(await reads()).toBe(few);
+  });
+
   it('is not made for closing lines that say nothing is needed', async () => {
     const t3 = await anotherMachine();
     t3.hold(...waiting('nothing', 'Nothing needed', 'Tidied.\n\nNEEDS YOU\nNeeds operator: none\nDefault: none'));
@@ -334,6 +379,27 @@ describe('One turn is one card', () => {
     expect(next.alerts).toEqual([]);
   });
 
+  it('and a newer run that fails with the same words is news: the card has its time and alerts again', async () => {
+    const t3 = await anotherMachine();
+    const row = failed(listed('build', 'Nightly build'));
+    const report = (run: number, minute: number) => ({ ...said(`build-report-${run}`, 'assistant', FAILED('Free some space on the disk'), minute), runId: `run:build:${run}` });
+    const messages = [said('build-start', 'user', 'Please begin.', 0), report(1, 1)];
+    t3.hold(row, messages);
+    const d = await dusk(t3);
+    await have(d, 'Nightly build');
+    const { id, askCreatedAt } = (await d.board())['Nightly build'];
+    // While the link is away a person has it try again, and it stops in the same place. T3's list says so at once.
+    t3.hold({ ...row, latestRunId: 'run:build:2', latestRunStartedAt: at(4), latestRunCompletedAt: at(6), updatedAt: at(6),
+      latestUserMessageAt: at(4), latestUserAuthoredMessageAt: at(4), latestVisibleMessage: report(2, 6) },
+    [...messages, said('build-again', 'user', 'Try again.', 4), report(2, 6)]);
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.board())['Nightly build'].askMessageId).toBe('build-report-2'), { timeout: 5000 });
+    expect(askCreatedAt).toBe(at(1));
+    expect((await d.board())['Nightly build']).toMatchObject({ id, status: 'open', askCreatedAt: at(6) });
+    expect(stored(d)).toHaveLength(1);
+    await vi.waitFor(() => expect(d.alerts).toEqual([id, id]));
+  });
+
   it('and a newer run that fails after a report gets its own card and alert', async () => {
     const t3 = await anotherMachine();
     const row = failed(listed('build', 'Nightly build'));
@@ -419,6 +485,10 @@ describe('Cards of a machine that goes and comes back', () => {
 });
 
 describe('This computer, while its history reader stops and comes back', () => {
+  const usual = { ...READER_BOUNDS };
+  // The cards change hands at every check that finds the reader another way than before.
+  beforeEach(() => { Object.assign(READER_BOUNDS, { handOverMs: 0 }); });
+  afterEach(() => { Object.assign(READER_BOUNDS, usual); });
   /** This computer: its T3 over the link, and the reader of the same threads. */
   const studio = async (...asks: [Listed, Said[]][]) => {
     const t3 = await anotherMachine();
@@ -463,6 +533,36 @@ describe('This computer, while its history reader stops and comes back', () => {
       expect(alerts(d)).toHaveLength(5);
     });
   }
+
+  it('takes answers over the link once the reader has failed for a while, also on a hidden card that is opened again', async () => {
+    Object.assign(READER_BOUNDS, { handOverMs: 300 });
+    const { t3, history } = await studio(waiting('open', 'Open'), waiting('hidden', 'Hidden'));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    const before = await d.board();
+    await vi.waitFor(() => expect(alerts(d)).toHaveLength(2));
+    await press(d, before.Hidden, 'hidden');
+    const linked = () => stored(d).map((card) => linkedSource(card) !== null);
+    history.breaks();
+    // One check that fails moves nothing, since the next one often reads again.
+    await check(d);
+    expect(linked()).toEqual([false, false]);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await check(d);
+    expect(linked()).toEqual([true, true]);
+    expect(await d.board()).toMatchObject({ Open: { status: 'open' }, Hidden: { status: 'hidden' } });
+    await press(d, before.Hidden, 'open');
+    await check(d);
+    for (const [id, title] of [['open', 'Open'], ['hidden', 'Hidden']]) {
+      expect(await d.answer(id, 'Take the photo.', 'studio')).toEqual([200, undefined]);
+      expect((await d.board())[title]).toMatchObject({ id: before[title].id, status: 'done', resolutionNote: 'answered_in_dusk' });
+    }
+    expect(t3.state.answers).toEqual(['open: Take the photo.', 'hidden: Take the photo.']);
+    expect(stored(d)).toHaveLength(2);
+    expect(alerts(d)).toHaveLength(2);
+  });
 
   it('keeps what the reader read of a question that T3 waits on', async () => {
     const { t3, history } = await studio();
