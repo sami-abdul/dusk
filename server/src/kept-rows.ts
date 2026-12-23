@@ -5,9 +5,8 @@ const STATEMENTS_KEPT = 300;
 
 /**
  * Keeps prepared statements by their text. Compiling a small query costs about ten times what running
- * it does, and a machine's stream runs the same few for every thread that changes. Callers run a
- * statement to its end at once, with `get`, `all` or `run`, so none is half read when it is asked for
- * again.
+ * it does, and a machine's stream runs the same few for every thread that changes. Callers read a
+ * statement to its end before they ask for the same one again, so none is half read by two.
  */
 export function keepStatements(db: DatabaseSync): void {
   const kept = new Map<string, StatementSync>();

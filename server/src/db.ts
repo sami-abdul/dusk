@@ -167,6 +167,19 @@ export function databaseHeldTables(dbPath: string, key: string, value: string): 
   }
 }
 
+/** What a conversation is stored with after its ID and the time it was first seen, which never change. */
+const COMMS_COLUMNS = [
+  'workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json', 'source_file',
+  'thread_id', 'thread_link', 'updated_at', 'conversation_key', 'wait_reason', 'source_message_id', 'last_inbound_at',
+  'last_activity_at', 'event_key', 'linked_reply_json',
+];
+// Every pass lists all recent conversations, and nearly all are as they were. Those are not written again.
+const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.join(', ')})
+  VALUES (?, ?, ${COMMS_COLUMNS.map(() => '?').join(', ')})
+  ON CONFLICT(id) DO UPDATE SET ${COMMS_COLUMNS.map((column) => `${column} = excluded.${column}`).join(', ')}
+  WHERE (${COMMS_COLUMNS.map((column) => `comms_items.${column}`).join(', ')})
+    IS NOT (${COMMS_COLUMNS.map((column) => `excluded.${column}`).join(', ')})`;
+
 export class Store {
   readonly db: DatabaseSync;
   private txDepth = 0;
@@ -568,7 +581,7 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO kv_meta (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value IS NOT excluded.value`
       )
       .run(key, value);
   }
@@ -2959,36 +2972,10 @@ export class Store {
         : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
     this.db
-      .prepare(
-        `INSERT INTO comms_items (
-          id, workspace, channel, direction, state, contact, subject, preview, full_text, messages_json,
-          source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason,
-          source_message_id, last_inbound_at, last_activity_at, event_key, linked_reply_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          workspace = excluded.workspace,
-          channel = excluded.channel,
-          direction = excluded.direction,
-          state = excluded.state,
-          contact = excluded.contact,
-          subject = excluded.subject,
-          preview = excluded.preview,
-          full_text = excluded.full_text,
-          messages_json = excluded.messages_json,
-          source_file = excluded.source_file,
-          thread_id = excluded.thread_id,
-          thread_link = excluded.thread_link,
-          updated_at = excluded.updated_at,
-          conversation_key = excluded.conversation_key,
-          event_key = excluded.event_key,
-          linked_reply_json = excluded.linked_reply_json,
-          source_message_id = excluded.source_message_id,
-          last_inbound_at = excluded.last_inbound_at,
-          last_activity_at = excluded.last_activity_at,
-          wait_reason = excluded.wait_reason`
-      )
+      .prepare(UPSERT_COMMS)
       .run(
         item.id,
+        item.createdAt,
         item.workspace,
         normalizedChannel,
         item.direction,
@@ -3001,7 +2988,6 @@ export class Store {
         item.sourceFile,
         item.threadId,
         item.threadLink,
-        item.createdAt,
         effectiveUpdatedAt,
         conversationKey,
         waitReason,
