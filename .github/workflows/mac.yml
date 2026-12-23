@@ -1,0 +1,53 @@
+# Checks Dusk on a real, clean Mac of GitHub's. Everything here is public: no secrets, no accounts.
+name: Mac check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/real-mac]
+
+permissions: {}
+
+jobs:
+  tests:
+    name: Every test, on a Mac
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    # Quiet by default: GitHub mails the owner when a run fails. Set the repository variable
+    # DUSK_RED_RUNS to "on" to get ordinary red runs.
+    continue-on-error: ${{ vars.DUSK_RED_RUNS != 'on' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: About this Mac
+        run: bash scripts/mac-check/about-this-mac.sh
+      - name: Install
+        run: |
+          npm install -g --prefix "$HOME/.local" pnpm@10
+          export PATH="$HOME/.local/bin:$PATH"
+          node --version
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+      - name: Tests
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/results"
+          code=0
+          for dir in packages/shared server web; do
+            ( cd "$dir" && ./node_modules/.bin/vitest run --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results/$(basename "$dir").json" ) || code=1
+          done
+          echo "tests ended with $code"
+      - name: Build
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          pnpm build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: mac-tests
+          path: ${{ runner.temp }}/results
+          retention-days: 7
