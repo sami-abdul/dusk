@@ -38,6 +38,7 @@ import {
   ONBOARDING_STEPS,
   type LocalConnectState,
   type LocalMachine,
+  type MaintenanceModelConfig,
   type OnboardingEnvironment,
   type OnboardingFinish,
   type OnboardingMode,
@@ -320,6 +321,12 @@ export function OnboardingFlow({
     check();
     return stop;
   }, [planShownKey]);
+  const pickPlan = useCallback((pick: MaintenanceModelConfig) => {
+    if (flowRef.current.step !== TIDYING_STEP) return;
+    // Recorded at once, so an Enter that comes before the next render never agrees to the card picked before.
+    flowRef.current = { ...flowRef.current, pick };
+    dispatch({ type: 'pick', pick });
+  }, []);
   const leaveTidying = useCallback(() => {
     const answer = flowRef.current.step === TIDYING_STEP ? tidyingAnswer(flowRef.current) : null;
     if (!answer) return;
@@ -646,7 +653,7 @@ export function OnboardingFlow({
         <TidyingStep
           flow={flow}
           touch={touch}
-          onPick={(pick) => dispatch({ type: 'pick', pick })}
+          onPick={pickPlan}
           onCheckAgain={readAgain}
           onContinue={leaveTidying}
           onBack={() => back(TIDYING_STEP)}

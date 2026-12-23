@@ -143,7 +143,7 @@ export function PlanCards({
                     disabled={disabled}
                     onClick={() => setChanging((open) => (open === id ? null : id))}
                   >
-                    Change model
+                    {plan.models.length > 1 ? 'Change model' : 'Change effort'}
                   </button>
                 )}
               </div>

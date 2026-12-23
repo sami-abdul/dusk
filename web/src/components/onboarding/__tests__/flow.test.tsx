@@ -479,6 +479,28 @@ describe('the setup flow', () => {
     expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo(claudePick));
   });
 
+  it('Enter that arrives together with a pick never agrees to the card picked before', async () => {
+    vi.useFakeTimers();
+    const view = page(860);
+    view.at.top = 400;
+    const flow = await mountRun();
+    await toTidying(flow);
+    await call(tidying(flow).onPick, codexPick);
+    await look();
+    // Both in one go, before React can draw the new card.
+    const pick = tidying(flow).onPick as (plan: typeof claudePick) => void;
+    let key = { prevented: false };
+    await act(async () => {
+      pick(claudePick);
+      key = await enter();
+    });
+    expect(key).toEqual({ prevented: true });
+    expect(step(flow)).toBe(4);
+    await look();
+    await enter();
+    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo(claudePick));
+  });
+
   it('leaves Enter on a card, a list or another button to it, right after a pick and off screen', async () => {
     vi.useFakeTimers();
     const view = page(860);

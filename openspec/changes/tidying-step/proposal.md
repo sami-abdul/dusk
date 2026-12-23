@@ -7,6 +7,7 @@ The plan that runs tidying is picked at the bottom of the import screen, under t
 - Setup has six steps. The new fourth step, right after import, only asks for the plan that runs tidying: one sentence, one large card per plan, and nothing picked in advance. The main button stays off and says what is missing until a plan is picked, then it names the plan.
 - A plan that cannot run now is listed with its reason. Its card does not react to a click or the arrow keys. Its own "Pick it anyway" button picks it.
 - When T3 has no plan to list, or the list cannot be read, the step says what to do and offers "Pick a plan later". Needs You asks once a plan appears.
+- A double-click on a setup button moves one screen. Before, the second click could skip the next one.
 - The import step says what to do on that screen and nothing about tidying. With more than one machine it lists each one, with how many threads came from it or why none did.
 - A setup that an earlier build left half done past the import step resumes at the new step, once. A finished or skipped setup stays as it is.
 - A plan and the agreement to it are saved, and merged between two windows, as one.
@@ -25,5 +26,5 @@ The plan that runs tidying is picked at the bottom of the import screen, under t
 
 - `packages/shared/src/contracts/onboarding.ts`, `server/src/onboarding`, `server/src/services/maintenance-plans.ts`, `server/src/index.ts`
 - `web/src/components/onboarding`, `web/src/components/AutomationSettingsView.tsx`, a shared plan card component
-- `scripts/check-import-enter.mjs`, `scripts/capture-screens.mjs`
-- The machine list in the scan answer comes from the separate change `keep-linked-machine-threads`.
+- `scripts/check-plan-enter.mjs`, which was `scripts/check-import-enter.mjs`, and `scripts/capture-screens.mjs`
+- The scan answer names each machine and its threads once the linked-machine work lands. Until then the import step has no machine list.

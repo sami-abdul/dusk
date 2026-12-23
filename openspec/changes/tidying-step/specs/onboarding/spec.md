@@ -15,12 +15,16 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **WHEN** plans are listed, none is picked, and the person presses Enter, holds Enter or presses a later step's dash
 - **THEN** the step stays and nothing is recorded
 
+#### Scenario: Double-click on Import
+- **WHEN** the person double-clicks Import, presses Enter twice there or holds it down
+- **THEN** setup stops on the tidying step with nothing picked
+
 #### Scenario: Back after agreeing
 - **WHEN** the person agreed to a plan, goes on and comes back, by Back, a dash or a reload
 - **THEN** that plan is picked, and picking another one needs the button again before any later step opens
 
 ### Requirement: Plans That Cannot Run Are Not Picked By Accident
-A plan that is out of room, signed out, turned off or failing SHALL be listed with that reason. A click on its card, the arrow keys and Enter SHALL NOT pick it. Its own "Pick it anyway" button SHALL, and the card SHALL then say that tidying waits until the plan can run.
+A plan that is out of room, signed out, turned off or failing SHALL be listed with that reason. A click on its card, the arrow keys and Enter SHALL NOT pick it. Its own "Pick it anyway" button SHALL, and the card SHALL then say what happens until the plan can run: tidying uses another of the person's plans, or waits when none of them can run.
 
 #### Scenario: Out of room
 - **WHEN** a plan is out of room and the person clicks its card
@@ -28,14 +32,22 @@ A plan that is out of room, signed out, turned off or failing SHALL be listed wi
 
 #### Scenario: The only plan is out of room
 - **WHEN** the only plan is out of room and the person presses "Pick it anyway" and then the main button
-- **THEN** the plan is recorded as the person's pick, and tidying starts once it has room
+- **THEN** the card says tidying waits until it has room, the plan is recorded as the person's pick, and tidying starts once it has room
+
+#### Scenario: Another plan can run
+- **WHEN** the person picks a signed-out plan with "Pick it anyway" while another plan can run
+- **THEN** the card says that tidying uses another of their plans until they sign in to it
 
 ### Requirement: No Plan Is Not A Dead End
-When T3 has no plan that can run tidying, or the plans cannot be read, the step SHALL say so and what to do, and SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. "Check again" SHALL read T3 again rather than reuse an answer from before the press.
+When T3 has no plan that can run tidying, or the plans cannot be read, the step SHALL say so and what to do, and SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press.
 
 #### Scenario: No plan in T3
 - **WHEN** T3 has no Claude or Codex provider and the person presses "Pick a plan later"
 - **THEN** setup moves on, records no plan, and Needs You asks once a plan appears in T3
+
+#### Scenario: Plan agreed to, list not readable
+- **WHEN** the person agreed to a plan, comes back to the step, and T3 does not answer
+- **THEN** the step says the plans could not be read and that the plan picked before stays, and "Continue" moves on with it
 
 #### Scenario: Signed in meanwhile
 - **WHEN** the person signs in to a plan in T3 and presses "Check again" within a minute

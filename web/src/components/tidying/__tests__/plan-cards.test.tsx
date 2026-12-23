@@ -183,10 +183,16 @@ describe('Change model', () => {
     expect(hasAttr(screen.view(), 'data-plan-model-select')).toBe(false);
   });
 
-  it('is not there for a plan with one model and no levels', async () => {
+  it('is not there for a plan with one model and no levels, and names the effort when that is all there is', async () => {
     const { screen } = await cards();
     await click(card(screen, 'claude-side'));
     expect(hasAttr(screen.view(), 'data-plan-change')).toBe(false);
+    const single = { ...codex, models: codex.models.slice(0, 1) };
+    const one = await cards([single], codexPick);
+    expect(one.screen.markup()).toContain('Change effort');
+    await click(byAttr(one.screen.view(), 'data-plan-change'));
+    expect(hasAttr(one.screen.view(), 'data-plan-model-select')).toBe(false);
+    expect(hasAttr(one.screen.view(), 'data-plan-effort-select')).toBe(true);
   });
 });
 
