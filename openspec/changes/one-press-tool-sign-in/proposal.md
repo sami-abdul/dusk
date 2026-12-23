@@ -23,6 +23,6 @@ Linear, Jira, Plane and GitLab each ask a new user to make a key on the tool's w
 
 - New: `server/src/connectors/sign-in/` for the flow, the sessions and the readers.
 - Small hooks in `server/src/connectors/` (setup, routes, health, disconnect), `server/src/linked-accounts/`, `server/src/collectors/trackers.ts`, `server/src/workstreams/service.ts` and the request guard in `server/src/index.ts`.
-- `packages/shared/src/contracts/connectors.ts` gains the sign-in's types.
-- `web/src/components/connectors/ConnectPanel.tsx`.
+- `packages/shared/src/contracts/`: the sign-in's types, and `sign_in` as a way to connect.
+- `web/src/components/connectors/`: a new `BrowserSignIn` inside `ConnectPanel`, with small changes to the rows and to Settings, Connectors, that show it.
 - Tests run against a fake company server that follows the same standards. No real service is called.

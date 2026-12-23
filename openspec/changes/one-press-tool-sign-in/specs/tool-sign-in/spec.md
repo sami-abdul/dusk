@@ -7,6 +7,10 @@ Linear, Jira, Plane and GitLab SHALL each offer a sign-in that needs no key and 
 - **WHEN** the person presses "Sign in with Linear" and agrees on Linear's page
 - **THEN** the tab says it can be closed, the row shows Linear as connected with their name, and their issues appear without a key
 
+#### Scenario: Only an agent uses it
+- **WHEN** Linear is in the settings of Claude Code and Dusk has no way in
+- **THEN** Linear's row says that Claude Code uses it and that Dusk needs a sign-in of its own
+
 #### Scenario: The person says no
 - **WHEN** the person refuses on the company's page
 - **THEN** nothing is connected, the tab and the panel say so, and the button is there again
@@ -108,7 +112,7 @@ Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL stor
 
 #### Scenario: Renewal refused
 - **WHEN** the service refuses to renew
-- **THEN** the row says to sign in again, one alert appears in Needs You, and what was read stays on screen
+- **THEN** the row says to sign in again and shows the sign-in at once, one alert appears in Needs You, and what was read stays on screen
 
 #### Scenario: Signed in again
 - **WHEN** the person signs in again

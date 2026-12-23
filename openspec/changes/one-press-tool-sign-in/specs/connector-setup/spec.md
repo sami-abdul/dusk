@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Connect Methods in Order
-Each service SHALL offer, in this order, the ways it can be connected on this host: a sign-in through the browser for Linear, Jira, Plane and GitLab, the GitHub CLI's sign-in for GitHub, a key already in Dusk's own settings file for Linear and Plane, an API key the user pastes for GitHub, GitLab, Linear, Plane, Jira, Missive and Slack, and the service's OAuth sign-in only when this install has its client ID. An install that has a client ID for one of the four tools SHALL use it for that tool's one sign-in button. A pasted key SHALL be checked with one read request to the service before it is stored, SHALL be stored encrypted like an OAuth token, and SHALL never be returned, logged or included in an error. A service with no available method SHALL say so plainly. Addresses the user types SHALL use `https`, or `http` on a loopback address.
+Each service SHALL offer, in this order, the ways it can be connected on this host: a sign-in through the browser for Linear, Jira, Plane and GitLab, the GitHub CLI's sign-in for GitHub, a key already in Dusk's own settings file for Linear and Plane, an API key the user pastes for GitHub, GitLab, Linear, Plane, Jira, Missive and Slack, and the service's OAuth sign-in only when this install has its client ID. An install that has a client ID for one of the four tools SHALL use it for that tool's one sign-in button. Where a service has a sign-in, it SHALL be the main button of the panel, and the key form SHALL be behind "Use a key instead". A pasted key SHALL be checked with one read request to the service before it is stored, SHALL be stored encrypted like an OAuth token, and SHALL never be returned, logged or included in an error. A service with no way to connect on this install SHALL NOT be listed, unless a connection to it is already stored. A key in Dusk's own settings file SHALL count as a connection while Dusk reads with it. Addresses the user types SHALL use `https`, or `http` on a loopback address.
 
 #### Scenario: Sign-in first
 - **WHEN** the person opens the panel of Linear, Jira, Plane or GitLab
@@ -24,8 +24,20 @@ Each service SHALL offer, in this order, the ways it can be connected on this ho
 - **THEN** the key replaces the sign-in, and the old session is ended at the service
 
 #### Scenario: No method on this host
-- **WHEN** a service has no key path and this install has no OAuth client ID for it
-- **THEN** its row says sign-in is not available yet and offers no action
+- **WHEN** a service has no sign-in and no key path, this install has no OAuth client ID for it, and no connection to it is stored
+- **THEN** it is not on the list, also when an agent app uses it
+
+#### Scenario: Settings file already in use
+- **WHEN** `linear.env` holds a key and the person never disconnected Linear
+- **THEN** Linear shows as connected with that file, before any scan
+
+#### Scenario: Settings file after a Disconnect
+- **WHEN** the person disconnects Linear and `linear.env` still holds a key
+- **THEN** Linear shows as found with that file and connects again in one press, and the panel still offers the sign-in
+
+#### Scenario: Another account than the one in the settings file
+- **WHEN** `linear.env` holds a key and the person connects Linear with another key or a sign-in
+- **THEN** Dusk reads with the account the person connected, the row names it, and the file is left as it was
 
 #### Scenario: Disconnect
 - **WHEN** the user disconnects a service connected by key or by the GitHub CLI

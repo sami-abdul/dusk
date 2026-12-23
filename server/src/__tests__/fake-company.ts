@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SIGN_IN_SERVICE_IDS, SIGN_IN_SERVICES, type SignInService, type SignInServiceId } from '../connectors/sign-in/services.js';
+import { personToday } from '../person-time.js';
 
 /**
  * Four made-up companies on this computer that follow the standards the real ones publish: resource
@@ -258,7 +259,7 @@ export class FakeCompany {
 
   /** What the Jira search finds on a site: due by tomorrow, or of high priority. */
   found(siteId: string, from = 0, size = 100): Json {
-    const soon = new Date(this.now() + 24 * 3_600_000 + 5 * 3_600_000).toISOString().slice(0, 10);
+    const soon = personToday(new Date(this.now() + 24 * 3_600_000));
     const rows = [...this.issues].sort((a, b) => (a.updated < b.updated ? 1 : -1))
       .filter((i) => i.mine && (!i.site || i.site === siteId) && !['completed', 'canceled'].includes(i.stateType) && ((i.due && i.due <= soon) || i.priority === 1 || i.priority === 2));
     const list = rows.slice(from, from + size);
