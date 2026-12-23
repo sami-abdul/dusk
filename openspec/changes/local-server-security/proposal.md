@@ -8,6 +8,7 @@ One small pull request for each fault, worst first. Each has a test that fails w
 
 - **Access token.** The server decides which few routes are open from the route that will answer the request, and from nothing else. Every other route needs the token, whatever the request looks like.
 - **Private on a tailnet.** A copy without a token that Tailscale Serve publishes opens only on the devices of the person who owns the computer. Until now everybody on the tailnet could open it.
+- **Tidying can only answer.** The model that sorts waiting conversations reads text written by other people. It gets no tools, tool servers, plugins, hooks or connectors of the person, works in an empty folder and keeps no copy of the text. The program starts from the same folder as in T3, so it finds the person's sign-in on a Mac too.
 
 ## Impact
 
@@ -15,3 +16,5 @@ One small pull request for each fault, worst first. Each has a test that fails w
 - `server/src/own-devices.ts` and `server/src/adapters/tailscale.ts`: whose device a request came from.
 - `web/src/App.tsx`: what somebody sees who is not let in.
 - A new setting `tailscaleUsers`, for people the owner lets in by their Tailscale login.
+- `server/src/services/automation-llm.ts`: how the subscription's program is started.
+- `server/src/services/provider-catalog.ts`: which folder T3's settings name for a subscription, if any.

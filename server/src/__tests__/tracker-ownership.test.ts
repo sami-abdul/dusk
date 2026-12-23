@@ -9,6 +9,7 @@ import {
 } from '../collectors/tracker-ownership.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
+import { personToday } from '../person-time.js';
 import type { InboxCard, RuntimeConfig, TrackerItem, WorkspaceDefinition } from '../types.js';
 
 let dir: string;
@@ -102,7 +103,7 @@ describe('the shared tracker owner rule', () => {
   });
 });
 
-const today = new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 10);
+const today = personToday();
 const linearNode = (id: string, extra: Record<string, unknown> = {}) => ({
   id, identifier: id.toUpperCase(), title: `${id} title`, dueDate: today, priority: 2,
   url: `https://linear.example.test/${id}`, updatedAt: '2026-12-01T00:00:00.000Z',

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
-import { AutomationService } from '../services/automation.js';
+import { AutomationService, WAITING_NOTE } from '../services/automation.js';
 import type { RuntimeConfig } from '../types.js';
 
 // Nothing real is read: the T3 folder is throwaway, and the plans come from a stub.
@@ -132,5 +132,97 @@ describe('a plan offered under one T3 profile is never picked under another', ()
     } finally {
       await server.app.close();
     }
+  });
+});
+
+describe('two T3 profiles on one computer each keep their own plan', () => {
+  const service = (store: Store, planner?: unknown) => new AutomationService(store, config(), () => ({}) as never, planner as never);
+  const plan = (store: Store) => {
+    const { provider, model, effort } = service(store).settings;
+    return { provider, model, effort };
+  };
+  const none = { provider: '', model: '', effort: null };
+
+  it('a pick under B does not replace the pick of A, with its effort and after a restart', () => {
+    const store = new Store(':memory:');
+    profile('A');
+    const auto = service(store);
+    auto.update({ provider: 'first', model: 'm', effort: 'high' }, { profile: 'A' });
+    profile('B');
+    expect(auto.settings).toMatchObject(none);
+    auto.update({ provider: 'second', model: 'm2' }, { profile: 'B' });
+    // The effort picked for A's plan is A's, not B's.
+    expect(auto.settings).toMatchObject({ provider: 'second', model: 'm2', effort: null });
+    profile('A');
+    expect(auto.settings).toMatchObject({ provider: 'first', model: 'm', effort: 'high' });
+    expect(plan(store)).toEqual({ provider: 'first', model: 'm', effort: 'high' });
+    profile('B');
+    expect(plan(store)).toEqual({ provider: 'second', model: 'm2', effort: null });
+  });
+
+  it('a change of effort or a cleared plan under B leaves A as it was', () => {
+    const store = new Store(':memory:');
+    profile('A');
+    const auto = service(store);
+    auto.update({ provider: 'first', model: 'm', effort: 'high' }, { profile: 'A' });
+    profile('B');
+    // An effort alone is no plan.
+    auto.update({ effort: 'low' }, { profile: 'B' });
+    expect(auto.settings).toMatchObject(none);
+    auto.update({ provider: 'second', model: 'm2', effort: 'low' }, { profile: 'B' });
+    auto.update({ provider: '', model: '', effort: null }, { profile: 'B' });
+    expect(auto.settings).toMatchObject(none);
+    expect(plan(store)).toEqual(none);
+    profile('A');
+    expect(auto.settings).toMatchObject({ provider: 'first', model: 'm', effort: 'high' });
+    expect(plan(store)).toEqual({ provider: 'first', model: 'm', effort: 'high' });
+  });
+
+  it('back on A, the note that B waits for a pick is not shown', async () => {
+    const store = new Store(':memory:');
+    profile('A');
+    const auto = service(store, { candidates: async () => ({ candidates: [candidate], notes: [] }) });
+    auto.update({ provider: 'first', model: 'm' }, { profile: 'A' });
+    profile('B');
+    await auto.choosePlan();
+    expect(auto.settings.providerNote).toBe(WAITING_NOTE);
+    profile('A');
+    expect(auto.settings).toMatchObject({ provider: 'first', providerNote: null });
+    await auto.choosePlan();
+    expect(auto.settings.providerNote).toBeNull();
+  });
+
+  it('takes the one pick an earlier build kept, and a later pick made on that build', () => {
+    const store = new Store(':memory:');
+    const earlierBuild = (provider: string, model: string, effort: string | null) => {
+      store.setMeta('automation_settings', JSON.stringify({ provider, model, effort }));
+      if (provider) store.setMeta('automation_plan_chosen', JSON.stringify({ provider, model, profile: 'A' }));
+    };
+    earlierBuild('first', 'm', 'high');
+    profile('B');
+    service(store).update({ provider: 'second', model: 'm2' }, { profile: 'B' });
+    profile('A');
+    expect(plan(store)).toEqual({ provider: 'first', model: 'm', effort: 'high' });
+    // After going back to the earlier build, the person picks another plan there, then clears it.
+    earlierBuild('third', 'm3', 'low');
+    expect(plan(store)).toEqual({ provider: 'third', model: 'm3', effort: 'low' });
+    earlierBuild('', '', null);
+    expect(plan(store)).toEqual(none);
+    profile('B');
+    expect(plan(store)).toEqual({ provider: 'second', model: 'm2', effort: null });
+  });
+
+  it.each([
+    ['changed', { provider: 'third', model: 'm3', effort: null }],
+    ['cleared', none],
+  ])('a pick from before T3 named its profile does not come back over one an earlier build %s', (_, later) => {
+    const store = new Store(':memory:');
+    fs.rmSync(file('userdata', 'environment-id'), { force: true });
+    service(store).update({ provider: 'first', model: 'm' }, { profile: 'local' });
+    // The earlier build moves that pick to the profile T3 names, and the person changes it there.
+    profile('A');
+    store.setMeta('automation_settings', JSON.stringify(later));
+    store.setMeta('automation_plan_chosen', JSON.stringify({ provider: later.provider || 'first', model: later.model || 'm', profile: 'A' }));
+    expect(plan(store)).toEqual(later);
   });
 });

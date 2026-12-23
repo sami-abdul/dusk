@@ -447,6 +447,7 @@ export const healthResponseSchema = z.object({
   authRequired: z.boolean(),
   tailscaleLogin: z.string().optional(),
   capabilities: hostCapabilitiesSchema.optional(),
+  build: z.string().optional(),
 }) satisfies z.ZodType<HealthResponse>;
 
 // ---- Requests that act on cards and drafts ----
