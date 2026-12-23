@@ -12,9 +12,10 @@ import { createApp } from '../index.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
+import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import { EnvironmentStore } from '../t3-host/store.js';
-import type { Environment, StreamEvent } from '../t3-host/types.js';
+import { HostError, type Environment, type Route, type StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -75,6 +76,10 @@ async function anotherMachine(id = 'studio') {
     firstMessage: null as object | null,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, object[]>(),
+    /** What Dusk asked for with the thread list, on each connection. */
+    listOptions: [] as object[],
+    /** A slow line: the list comes in this many pieces, one with each call of `piece`. The same for reads of threads. */
+    pieces: 0, readPieces: 0,
     /** Turned off: nothing answers at its address. */
     away: false,
     /** The person ended Dusk's session in T3. */
@@ -100,10 +105,22 @@ async function anotherMachine(id = 'studio') {
   let socket: WebSocket | undefined;
   /** The open streams of the current connection: the thread list, and one per watched thread. */
   let streams = new Map<string, string>();
+  /** A message that fills a slow line: its pieces still to come, and what T3 sent after it. */
+  let slow: { left: string[]; behind: string[] } | null = null;
+  const put = (frame: object) => {
+    const text = JSON.stringify(frame);
+    if (slow) slow.behind.push(text);
+    else socket!.send(text);
+  };
+  const putSlowly = (frame: object, pieces: number) => {
+    const text = JSON.stringify(frame);
+    const size = Math.ceil(text.length / pieces);
+    slow = { left: Array.from({ length: pieces }, (_, i) => text.slice(i * size, (i + 1) * size)), behind: [] };
+  };
   const chunk = (stream: string, ...values: unknown[]) => {
     const requestId = streams.get(stream);
     if (!requestId) return false;
-    socket!.send(JSON.stringify({ _tag: 'Chunk', requestId, values }));
+    put({ _tag: 'Chunk', requestId, values });
     return true;
   };
   const list = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: state.sequence, threads: [...rows.values()],
@@ -119,21 +136,24 @@ async function anotherMachine(id = 'studio') {
   sockets.on('connection', (client) => {
     socket = client;
     streams = new Map();
+    slow = null;
     state.sockets++;
     client.on('message', (data) => {
       const frame = JSON.parse(data.toString());
       if (frame._tag === 'Ack') { state.acks++; return; }
-      if (frame._tag === 'Ping') return void client.send(JSON.stringify({ _tag: 'Pong' }));
+      if (frame._tag === 'Ping') return put({ _tag: 'Pong' });
       if (frame._tag === 'Interrupt') {
         const stream = [...streams].find(([, requestId]) => requestId === frame.requestId)?.[0];
         if (stream) { streams.delete(stream); state.interrupted.push(stream); }
         return;
       }
       const { tag, payload } = frame;
-      const exit = (exit: object) => client.send(JSON.stringify({ _tag: 'Exit', requestId: frame.id, exit }));
+      const exit = (exit: object) => put({ _tag: 'Exit', requestId: frame.id, exit });
       if (tag === 'orchestration.subscribeShell') {
         streams.set('list', frame.id);
-        chunk('list', state.firstMessage ?? list());
+        state.listOptions.push(payload);
+        if (state.pieces) putSlowly({ _tag: 'Chunk', requestId: frame.id, values: [list()] }, state.pieces);
+        else chunk('list', state.firstMessage ?? list());
         if (state.detailsAfterList) chunk('list', details());
         return;
       }
@@ -150,8 +170,10 @@ async function anotherMachine(id = 'studio') {
         state.reads.push(payload.threadId);
         const fails = state.failReads > 0;
         if (fails) state.failReads--;
-        exit(fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
-          : { _tag: 'Success', value: projection(payload.threadId) });
+        const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
+          : { _tag: 'Success', value: projection(payload.threadId) };
+        if (state.readPieces && !slow) putSlowly({ _tag: 'Exit', requestId: frame.id, exit: answer }, state.readPieces);
+        else exit(answer);
         return state.afterRead(payload.threadId);
       }
       if (tag === 'orchestration.dispatchCommand') state.answers.push(`${payload.threadId}: ${payload.text}`);
@@ -176,6 +198,17 @@ async function anotherMachine(id = 'studio') {
     },
     /** Sends messages on the thread list stream, in one frame. */
     send: (...values: unknown[]) => chunk('list', ...values),
+    /** Starts the same over a slow line. Nothing T3 sends meanwhile gets through before its last piece. */
+    sendSlowly: (pieces: number, ...values: unknown[]) => putSlowly({ _tag: 'Chunk', requestId: streams.get('list'), values }, pieces),
+    /** Sends messages on the thread list stream although an answer is still held back. */
+    sendAnyway: (...values: unknown[]) => socket!.send(JSON.stringify({ _tag: 'Chunk', requestId: streams.get('list'), values })),
+    piece() {
+      const { left, behind } = slow!;
+      socket!.send(left.shift()!, { fin: !left.length });
+      if (left.length) return;
+      slow = null;
+      for (const text of behind) socket!.send(text);
+    },
     details,
     /** A thread's row as T3 lists it now, or as it was at an earlier number. */
     updated: (row: Listed, sequence = ++state.sequence) => ({ kind: 'thread.updated', sequence, location: 'active', thread: row }),
@@ -888,6 +921,216 @@ describe('A question or an approval on another machine', () => {
     await inbox.shows('Nightly import, no number');
     expect(inbox.asks()).toEqual({ 'import/request-1': 't3_request_completed', 'import/request-2': 'open' });
   }, 20_000);
+});
+
+describe('The first list of a machine', () => {
+  async function twoThreads() {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.hold(listed('totals', 'Order totals'), [said('done-totals', 'assistant', DONE, 1)]);
+    return t3;
+  }
+  /** Dusk's connection alone, with its clock in the test's hands: a heartbeat every twelve seconds, eight for an answer. */
+  async function connect(t3: Machine) {
+    const real = setTimeout;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    cleanup.push(() => { vi.useRealTimers(); });
+    const states: string[] = [];
+    const lists: string[][] = [];
+    const reads: string[] = [];
+    const client = new RpcClient({
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      onEvent: (event) => {
+        if (event.type === 'snapshot') lists.push(event.threads.map((t) => t.id).sort());
+        if (event.type === 'projection') reads.push(event.threadId);
+      },
+      onChange: (up) => states.push(up ? 'up' : 'lost'),
+    });
+    cleanup.push(() => client.stop());
+    client.start();
+    await vi.waitFor(() => expect(t3.state.listOptions).toHaveLength(1), { timeout: 5000 });
+    /** Lets time pass, once everything T3 sent so far has arrived. Without a number, up to the next heartbeat. */
+    const pass = async (ms = 12_000) => {
+      await new Promise((resolve) => real(resolve, 20));
+      vi.advanceTimersByTime(ms);
+    };
+    return { client, states, lists, reads, pass };
+  }
+
+  it('is asked for without the threads the inbox never shows', async () => {
+    const t3 = await twoThreads();
+    await connect(t3);
+    expect(t3.state.listOptions).toEqual([{ omitIdleSubagents: true, omitOlderSettled: true }]);
+  }, 20_000);
+
+  it('gets all the time it needs while it is arriving', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 10;
+    const { client, states, lists, pass } = await connect(t3);
+    // Nearly two minutes, in which no answer to a heartbeat gets through.
+    for (let i = 0; i < 9; i++) {
+      t3.piece();
+      await pass();
+      expect(client.arriving).toBe(true);
+    }
+    expect(states).toEqual([]);
+    t3.piece();
+    await vi.waitFor(() => expect(states).toEqual(['up']), { timeout: 5000 });
+    expect(lists).toEqual([['colour', 'totals']]);
+    expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('is given up when nothing more of it came for a minute', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 10;
+    const { client, states, pass } = await connect(t3);
+    for (let i = 0; i < 3; i++) {
+      t3.piece();
+      await pass();
+    }
+    for (let i = 0; i < 4; i++) await pass();
+    expect(client.arriving).toBe(false);
+    expect(states).toEqual([]);
+    await pass();
+    expect(states).toEqual(['lost']);
+    t3.state.pieces = 0;
+    await vi.waitFor(() => expect(states).toEqual(['lost', 'up']), { timeout: 5000 });
+  }, 20_000);
+
+  it('is given up when T3 only answers heartbeats for a minute', async () => {
+    const t3 = await twoThreads();
+    t3.state.firstMessage = { kind: 'synchronized' };
+    t3.state.detailsAfterList = false;
+    const { states, pass } = await connect(t3);
+    // The first one still finds T3's other first messages.
+    for (let i = 0; i < 5; i++) await pass();
+    expect(states).toEqual([]);
+    await pass();
+    expect(states).toEqual(['lost']);
+  }, 20_000);
+
+  it('is not cut off by a check of its route, and the machine counts as connecting meanwhile', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 3;
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.listOptions).toHaveLength(1), { timeout: 5000 });
+    t3.piece();
+    // The list fills the line, so a check of the route gets no answer.
+    t3.state.away = true;
+    const { environments } = (await inbox.app.inject({ method: 'POST', url: '/api/environments/probe-all' })).json();
+    expect(environments).toMatchObject([{ status: 'connecting', activeRoute: 'local' }]);
+    t3.piece();
+    t3.piece();
+    await inbox.shows('Header colour');
+    expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('is not started over when the person has the machine checked again meanwhile', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 3;
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.listOptions).toHaveLength(1), { timeout: 5000 });
+    t3.piece();
+    await inbox.app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+    t3.piece();
+    t3.piece();
+    await inbox.shows('Header colour');
+    expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('is followed by reads of its threads, which get their time on a slow line too', async () => {
+    const t3 = await twoThreads();
+    for (const [id, row] of t3.rows) t3.hold(row, [said('report-' + id, 'assistant', 'A long report. '.repeat(500), 1)]);
+    t3.state.readPieces = 8;
+    const { states, reads, pass } = await connect(t3);
+    await vi.waitFor(() => expect(t3.state.reads).toHaveLength(2), { timeout: 5000 });
+    // A piece every seven seconds, so close to a minute for both.
+    for (let i = 0; i < 8; i++) {
+      expect(reads).toEqual([]);
+      t3.piece();
+      await pass(7_000);
+    }
+    await vi.waitFor(() => expect(reads.sort()).toEqual(['colour', 'totals']), { timeout: 5000 });
+    expect([t3.state.reads.length, states]).toEqual([2, ['up']]);
+  }, 20_000);
+
+  it('gives up on a read that T3 never answers, although the line brings other news', async () => {
+    const t3 = await twoThreads();
+    const { client, reads, pass } = await connect(t3);
+    await vi.waitFor(() => expect(reads).toHaveLength(2), { timeout: 5000 });
+    t3.state.readPieces = 1;
+    let ended = '';
+    client.timeline('colour').catch((error: Error) => { ended = error.message; });
+    for (let i = 0; i < 4; i++) {
+      expect(ended).toBe('');
+      t3.sendAnyway(t3.updated(t3.rows.get('totals')!));
+      await pass(8_000);
+    }
+    await vi.waitFor(() => expect(ended).toBe('T3 is not answering right now.'));
+
+    // Without other news it is given up at once.
+    ended = '';
+    client.timeline('colour').catch((error: Error) => { ended = error.message; });
+    await pass(8_000);
+    await vi.waitFor(() => expect(ended).toBe('T3 is not answering right now.'));
+  }, 20_000);
+
+  it('leaves an open connection up while a long message holds back the answers to its heartbeats', async () => {
+    const t3 = await twoThreads();
+    const { states, pass } = await connect(t3);
+    await vi.waitFor(() => expect(states).toEqual(['up']), { timeout: 5000 });
+    t3.sendSlowly(6, t3.updated(t3.rows.get('colour')!));
+    for (let i = 0; i < 6; i++) {
+      t3.piece();
+      await pass();
+    }
+    await pass();
+    expect(states).toEqual(['up']);
+    // Without an answer and without anything else, it ends.
+    t3.sendSlowly(6, t3.updated(t3.rows.get('colour')!));
+    await pass();
+    await pass();
+    expect(states).toEqual(['up', 'lost']);
+  }, 20_000);
+});
+
+describe('A check of the route in use', () => {
+  const silent = () => new Promise<never>(() => undefined);
+  const refuses = async () => { throw new HostError('Another T3 answers there.', 503); };
+  /** A machine in use over Tailscale, where a check ends as `check` does. Its LAN address answers. */
+  function machine(check: () => Promise<unknown>, line: { brings: boolean; loading: boolean }) {
+    const route = (kind: 'tailscale' | 'lan'): Route => ({ kind, origin: 'https://' + kind, latencyMs: null, mode: 'rpc', health: 'healthy',
+      successes: 1, checkedAt: null, lastSuccessAt: null });
+    const host: Environment = { id: 'studio', name: 'Studio', kind: 'desktop', preferredRoute: null, activeRoute: 'tailscale', enabled: true,
+      localFallback: false, linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0, routes: [route('tailscale'), route('lan')] };
+    const manager = new RouteManager(host, (r) => (r.kind === 'tailscale' ? check() : Promise.resolve()), () => undefined, 30);
+    let heard = 1;
+    manager.connection = (r) => (r.kind === 'tailscale' ? { heard: line.brings ? heard++ : heard, loading: line.loading } : undefined);
+    return { host, manager };
+  }
+
+  it.each([
+    ['says nothing when no answer comes while the connection brings something', silent, { brings: true, loading: false }, 'tailscale'],
+    ['says nothing when no answer comes while T3 puts its first list together', silent, { brings: false, loading: true }, 'tailscale'],
+    ['ends the route when neither an answer nor anything else comes', silent, { brings: false, loading: false }, 'lan'],
+    ['ends the route when T3 says no, whatever the connection brings', refuses, { brings: true, loading: true }, 'lan'],
+  ] as const)('%s', async (_what, check, line, active) => {
+    const { host, manager } = machine(check, line);
+    await manager.refresh();
+    expect(host.activeRoute).toBe(active);
+  });
+
+  it.each([
+    ['stays on it while the connection brings something', { brings: true, loading: true }, 'tailscale'],
+    ['moves on when it brings nothing', { brings: false, loading: true }, 'lan'],
+  ] as const)('%s, although another route answers', async (_what, line, active) => {
+    const { answerMs } = ROUTE_BOUNDS;
+    cleanup.push(() => { ROUTE_BOUNDS.answerMs = answerMs; });
+    ROUTE_BOUNDS.answerMs = [20, 20];
+    const { host, manager } = machine(silent, line);
+    await manager.watch();
+    expect(host.activeRoute).toBe(active);
+  });
 });
 
 describe('Reads of idle threads', () => {

@@ -195,6 +195,8 @@ export class T3HostAdapter {
       await look(route, signal);
       this.scopes.set(route.kind, await verifySession(this.address(route), store.session(host, route.kind), signal));
     }, () => this.reconcile(), undefined, look);
+    this.manager.connection = (route) => route === this.selected && this.client?.open
+      ? { heard: this.client.heard, loading: this.client.loading } : undefined;
   }
 
   /** Notes what the server said about itself. A server that starts offering peer links is asked at once. */
@@ -439,6 +441,7 @@ export class T3HostAdapter {
     if (this.connected) return 'online';
     if (!this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
     if ((!this.host.activeRoute || this.selected?.mode === 'compatibility') && this.compatible()) return 'compatibility';
+    if (this.client?.arriving) return 'connecting';
     return this.lost || (!this.host.activeRoute && this.host.routes.every((r) => r.health !== 'unknown'))
       ? 'degraded' : 'connecting';
   }
@@ -500,7 +503,9 @@ export class T3HostAdapter {
     this.shareSession();
     const next = this.active;
     // A client that lost its connection waits longer each time. Once its route answers again, a new one starts now.
-    if (next && next === this.selected && !this.connected && this.lostAt !== null && Date.now() - this.lostAt > LOST_MS) this.disconnect();
+    // Not while T3 has taken the next one already, which would start its list over.
+    if (next && next === this.selected && !this.connected && !this.client?.open && this.lostAt !== null &&
+        Date.now() - this.lostAt > LOST_MS) this.disconnect();
     // A single dropped socket retries with jitter. A healthy alternative takes over immediately.
     const retrying = !next && !this.connected && this.host.enabled && this.selected?.health === 'offline' && this.client;
     if (this.selected !== next && !retrying) {

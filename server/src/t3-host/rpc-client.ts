@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
@@ -50,6 +51,21 @@ const detail = z.object({
 /** T3 cannot be asked now, so nothing was read or sent. */
 export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
+// T3 leaves these out of its list: agent-made threads that are idle, and settled ones but the newest.
+// The inbox shows neither, and after months of work they are most of the list.
+const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
+/** How many heartbeats in a row may bring nothing of a first list before it is given up. About a minute. */
+const QUIET_BEATS = 5;
+/** Answers to heartbeats alone bring less than this between two of them. */
+const PONG_BYTES = 100;
+/** How long a request waits for an answer. */
+const ANSWER_MS = 8_000;
+/**
+ * How many times that long a request may wait on a slow line, while the line brings something: its answer can
+ * be behind others. Nobody waits on the screen for the read of an idle thread.
+ */
+const SLOW_WAITS = 4;
+const IDLE_READ_WAITS = 15;
 // `peerLinks.list` adds addresses, access and a status to what `peerLinks.names` gives. Dates and
 // errors are not read.
 const peerLink = z.object({
@@ -90,11 +106,17 @@ export class RpcClient {
   private controller?: AbortController;
   private retry?: NodeJS.Timeout;
   private heartbeat?: NodeJS.Timeout;
-  private startup?: NodeJS.Timeout;
   private attempt = 0;
   private stopped = true;
   private seq = 0;
   private pong = true;
+  /** The connection's raw line. It counts what has arrived, also of a message that is not complete yet. */
+  private line?: Socket;
+  /** How much had arrived at the last heartbeat, and whether that was more than an answer to the one before. */
+  private counted = 0;
+  private moving = false;
+  /** How many heartbeats in a row it was not. */
+  private quiet = 0;
   private shellReady = false;
   private configReady = false;
   private streams = new Map<string, (raw: unknown) => void>();
@@ -110,9 +132,16 @@ export class RpcClient {
   private linkListRefused = false;
 
   constructor(private readonly options: Options) {}
-  get ready() { return this.shellReady && this.configReady && this.socket?.readyState === WebSocket.OPEN; }
+  get ready() { return this.shellReady && this.configReady && this.open; }
+  get open() { return this.socket?.readyState === WebSocket.OPEN; }
   /** Whether the session may write messages. A person can pair with a code that only reads. */
   get canReply() { return this.options.session.scopes.includes('orchestration:operate'); }
+  /** How many bytes this connection has brought so far. */
+  get heard() { return this.line?.bytesRead ?? 0; }
+  /** T3 took the connection, and its first list is not here yet. */
+  get loading() { return this.open && !this.ready; }
+  /** Some of that list came in the last seconds. */
+  get arriving() { return this.loading && (this.moving || this.heard - this.counted > PONG_BYTES); }
 
   start() {
     if (!this.stopped) return;
@@ -130,9 +159,8 @@ export class RpcClient {
     this.controller?.abort();
     this.controller = undefined;
     clearInterval(this.heartbeat);
-    clearTimeout(this.startup);
     const old = this.socket;
-    this.socket = undefined;
+    this.socket = this.line = undefined;
     old?.terminate();
     this.shellReady = this.configReady = false;
     this.streams.clear();
@@ -166,16 +194,25 @@ export class RpcClient {
       const lost = () => { if (socket === this.socket) this.disconnected(); };
       socket.on('error', lost);
       socket.on('close', lost);
+      socket.on('upgrade', (response) => { if (socket === this.socket) this.line = response.socket; });
       socket.on('open', () => {
         if (socket !== this.socket) return;
-        this.startup = setTimeout(lost, 12000).unref();
+        this.counted = this.heard;
+        this.moving = false;
+        this.quiet = 0;
         this.pong = true;
         this.heartbeat = setInterval(() => {
-          if (!this.pong) return lost();
+          // A list is one message, and it can take minutes. Nothing else gets through before all of it
+          // is here, not even the answer to a Ping. So what the line brings says whether T3 is there.
+          const arrived = this.heard - this.counted;
+          this.counted += arrived;
+          this.moving = arrived > PONG_BYTES;
+          this.quiet = this.moving ? 0 : this.quiet + 1;
+          if (this.ready ? !this.pong && !arrived : this.quiet >= QUIET_BEATS) return lost();
           this.pong = false;
           this.send({ _tag: 'Ping' });
         }, heartbeatMs).unref();
-        this.subscribe('orchestration.subscribeShell', {}, (data) => this.shell(data));
+        this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => this.shell(data));
         this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
           (data) => this.catalog(data));
       });
@@ -212,7 +249,6 @@ export class RpcClient {
       for (const value of frame.values ?? []) this.streams.get(id)?.(value);
       this.send({ _tag: 'Ack', requestId: id });
       if (!wasReady && this.ready) {
-        clearTimeout(this.startup);
         this.attempt = 0;
         this.options.onChange(true);
       }
@@ -231,15 +267,24 @@ export class RpcClient {
     }
   }
 
-  private call(tag: string, payload: object, { interrupt = true } = {}): Promise<unknown> {
+  /** Asks T3 for one thing. With `waits`, up to that many times the usual wait, while the line brings something. */
+  private call(tag: string, payload: object, { interrupt = true, waits = 1 } = {}): Promise<unknown> {
     if (!this.ready) return Promise.reject(offline());
     const id = String(++this.seq);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let heard = this.heard;
+      const late = () => {
+        const more = this.heard - heard;
+        if (--waits > 0 && more > PONG_BYTES) {
+          heard += more;
+          timer = setTimeout(late, ANSWER_MS).unref();
+          return;
+        }
         this.requests.delete(id);
         if (interrupt) this.send({ _tag: 'Interrupt', requestId: id, interruptors: [] });
         reject(offline());
-      }, 8000).unref();
+      };
+      let timer = setTimeout(late, ANSWER_MS).unref();
       this.requests.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -394,7 +439,7 @@ export class RpcClient {
       this.reading.set(id, row);
       this.hydration.delete(id);
       const current = () => this.reading.get(id) === row && !this.outdated.has(id) && !this.hydration.has(id) && !this.watching.has(id);
-      void this.timeline(id).then((data) => {
+      void this.timeline(id, IDLE_READ_WAITS).then((data) => {
         if (!current()) return;
         this.options.onEvent({ type: 'projection', threadId: id, projection: data });
         // Only now: a read the inbox could not take counts as a failed try too, so the tries still end.
@@ -492,11 +537,11 @@ export class RpcClient {
     return readPeerLinks(z.object({ links: z.array(z.unknown()).max(500) }).parse(raw).links);
   }
 
-  async timeline(id: string) {
+  async timeline(id: string, waits = SLOW_WAITS) {
     return projection.parse(await this.call('orchestration.getThreadProjection', {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'],
       acceptPrunedOffWindowMessages: true, omitCheckpointFiles: true,
-    }));
+    }, { waits }));
   }
 
   /** Writes a message. An error without an answer from T3 is an `UnknownOutcome`. */
@@ -513,7 +558,7 @@ export class RpcClient {
         type: 'message.dispatch', commandId: data.requestId, messageId, threadId: data.threadId,
         text: data.text, attachments: [], createdBy: 'user', creationSource: 'web',
         dispatchMode: { type: busy ? 'queue_after_active' : 'start_immediately' },
-      }, { interrupt: false }));
+      }, { interrupt: false, waits: SLOW_WAITS }));
       return { messageId, sequence: result.sequence };
     } catch (error) {
       if (error instanceof HostError && error.status === 502) throw error;
