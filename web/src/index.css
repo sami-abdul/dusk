@@ -666,6 +666,8 @@ html[data-focus-from='pointer'] [role='tablist'] > [class*='--focus-ring'] {
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
+/* From here down to the message prose: copied from Fluid Functionalism by the shadcn CLI, as the
+   styles of its components. */
 @layer base {
   ::selection {
     background-color: color-mix(in oklab, var(--fluid-accent, #6B97FF) 25%, transparent);
