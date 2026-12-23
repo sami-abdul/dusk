@@ -192,7 +192,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     config, closing: closing.signal, machine: (id) => hosts.get(id),
     link: (id) => links().find((link) => link.environmentId === id),
     connectHere: (dropped) => pair({ mode: 'local' }, undefined, dropped),
-    store: (to, info, session) => join({ to, info, session, startedAt: performance.now(), operator: true }),
+    store: (to, info, session) => join({ to, info, session, operator: true }),
     changed: (id, linksToo) => {
       if (linksToo) {
         void localAdapter()?.refreshLinks(true);
@@ -355,7 +355,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /** `dropped` says that the operator disconnected the machine while this ran, so nothing is stored. */
   async function pair(input: PairRequest, auto?: Automatic, dropped: () => boolean = () => false) {
     const abort = auto ? AbortSignal.any([signal(PAIRING_MS), auto.signal]) : signal(PAIRING_MS);
-    const start = performance.now();
     // A new record of this device turns the local fallback on when the reader reads, so a pairing
     // that may be this device reads through the reader while it finds T3, and uses that answer.
     const here = input.mode === 'local' || (input.mode === 'direct' && directTarget(input, config.allowInsecureLan).target.kind === 'local');
@@ -405,7 +404,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     abort.throwIfAborted();
     // A disconnect the operator made while the check or the press ran stands: neither adds anything back.
     if (dropped() || (auto && (sessions.removed(id) || placeholderRemoved()))) throw new HostError('This device was disconnected.', 409);
-    const adapter = join({ to, info, session, startedAt: start, name: input.name, machineKind: input.kind, operator: !auto });
+    const adapter = join({ to, info, session, name: input.name, machineKind: input.kind, operator: !auto });
     // A press on this device that runs is this pairing. One on another machine is overtaken by its link.
     if (input.mode === 'direct') connector.forget(id);
     return { environment: view(adapter) };
@@ -418,7 +417,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * session that also reads its links.
    */
   function join(found: {
-    to: Target | undefined; info: Descriptor | undefined; session: AuthSession | null; startedAt: number;
+    to: Target | undefined; info: Descriptor | undefined; session: AuthSession | null;
     name?: string; machineKind?: MachineKind; operator: boolean;
   }): T3HostAdapter {
     const { to, info } = found;
@@ -430,7 +429,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const now = new Date().toISOString();
     const route: Route = {
       kind, origin: to?.origin ?? null, health: 'healthy', successes: 1, checkedAt: now,
-      lastSuccessAt: now, latencyMs: to ? Math.round(performance.now() - found.startedAt) : null,
+      // How fast it answers is measured by its first check. Pairing takes longer than an answer does.
+      lastSuccessAt: now, latencyMs: null,
       mode: to ? 'rpc' : 'compatibility',
     };
     const replies = (session: AuthSession) => session.scopes.includes('orchestration:operate');
