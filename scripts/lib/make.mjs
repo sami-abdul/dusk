@@ -36,18 +36,26 @@ async function findPnpm(env) {
 
 const megabytes = (bytes) => `${Math.ceil(bytes / 1e6)} MB`;
 
-/** What stands in the way of making a version here, or of going back to one that is `made`, as one line, or null. */
-export function placeProblem(p, made = false) {
+/** The line for a folder that another user owns, or null. */
+export function rightsProblem(folder) {
   try {
-    fs.accessSync(p.root, fs.constants.W_OK);
+    fs.accessSync(folder, fs.constants.W_OK);
+    return null;
   } catch {
-    return `You cannot write to ${p.root}. If another user owns it, run: sudo chown -R "$(id -un)" "${p.root}"`;
+    return `You cannot write to ${folder}. If another user owns it, run: sudo chown -R "$(id -un)" "${folder}"`;
   }
-  // The version, the packages pnpm keeps for the next one, and two copies of the inbox.
-  const needed = (made ? 0 : 700e6) + 2 * sizeOf(p.data);
-  const { bavail, bsize } = fs.statfsSync(p.root);
+}
+
+/** The line for a disk without room for so many bytes in a folder, or null. */
+export function roomProblem(folder, needed) {
+  const { bavail, bsize } = fs.statfsSync(folder);
   return bavail * bsize < needed ? `The disk is almost full: ${megabytes(bavail * bsize)} free, and this needs ${megabytes(needed)}. Make room, then run this again.` : null;
 }
+
+/** What stands in the way of making a version here, or of a change that needs no new one, as one line, or null. */
+export const placeProblem = (p, made = false) =>
+  // The version, the packages pnpm keeps for the next one, and two copies of the inbox.
+  rightsProblem(p.root) ?? roomProblem(p.root, (made ? 0 : 700e6) + 2 * sizeOf(p.data));
 
 function explain(err, p) {
   const output = String(err.output ?? err.message);

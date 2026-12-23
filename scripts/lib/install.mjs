@@ -7,25 +7,22 @@ import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
-import { howItRuns, lastWords, MAC, servedFolder, servicesOf, start, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
+import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, servedFolder, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
 import { address, savePort } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
-import { alone, buildOf, currentVersion, folderOf, places, pointTo, readState, removeOthers, writeState } from './versions.mjs';
+import { alone, buildOf, currentVersion, folderOf, places, pointTo, readState, refuseHalfAnUpdate, removeOthers, writeState } from './versions.mjs';
 
-/** What `keep-running.sh` calls the login service, and writes in its file. */
-const NAME = 'command-inbox';
-const MARK = 'Written by scripts/keep-running.sh';
-
-/** macOS asks for permission when a program that runs in the background reads these folders. */
 function folderProblem() {
-  const inside = path.relative(os.homedir(), ROOT).split(path.sep)[0];
-  if (!MAC || !['Desktop', 'Documents', 'Downloads'].includes(inside)) return null;
+  const inside = closedFolder(ROOT);
+  if (!inside) return null;
   const better = path.join(os.homedir(), path.basename(ROOT));
   return `macOS does not let ${APP} work in the background from your ${inside} folder. Move it first, then install it there:\n` +
     `  mv "${ROOT}" "${better}" && cd "${better}" && sh scripts/install.sh`;
 }
+
+const urlOf = ({ host, port }) => `http://${host}:${port}`;
 
 const isFree = ({ host, port }) => new Promise((resolve) => {
   const probe = net.createServer();
@@ -48,24 +45,17 @@ const canServe = () => MAC || run(SYSTEMCTL, ['--user', 'show-environment']).the
 /** On Linux the programs of a user end when they log out, unless this was said once. */
 const endsAtLogout = () => !MAC && !fs.existsSync(path.join('/var/lib/systemd/linger', os.userInfo().username));
 
-/** Starts it through its login service, which is made first unless someone made one by hand. */
-async function serve(p, own) {
-  if (own && !fs.readFileSync(own.file, 'utf8').includes(MARK)) return start(p, own);
-  await run('bash', [path.join(p.root, 'scripts', 'keep-running.sh'), 'install', '--name', own?.name ?? NAME]);
-}
-
 async function install(p, given) {
   const running = await howItRuns(p);
-  if (running) {
+  // A login service whose program ends after each start is what this is there to mend.
+  if (running && (running.kind === 'terminal' || await answers(running.url ?? urlOf(address())))) {
     return say(`${APP} is already installed here and runs${running.url ? ` at ${running.url}` : ''}.`,
       'Bring it to the newest version with: sh scripts/update.sh',
       ...(running.kind === 'terminal' && (await canServe()) ? ['To start it at every login, stop it with Ctrl+C in its terminal and run this again.'] : []));
   }
   // The files here can still be the old ones, and an old version must not open an inbox that a newer one changed.
-  if (readState(p).pending && buildOf(folderOf(p, currentVersion(p) ?? ''))) {
-    throw new Stop('The last update was cut off. End it first, with: sh scripts/update.sh');
-  }
-  const other = servedFolder(NAME);
+  refuseHalfAnUpdate(p);
+  const other = servedFolder();
   if (other && other !== p.root) {
     throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${other}"`);
   }
@@ -89,6 +79,7 @@ async function install(p, given) {
   const folder = await makeVersion(p, next);
   const { url, problem, t3 } = await tryVersion(p, folder, { port });
   const at = await toTheEnd(async () => {
+    if (running) await stop(p, running);
     if (port) savePort(where.port);
     const before = currentVersion(p);
     const copy = fs.existsSync(p.inbox) ? nameCopy(p, 'before-update') : null;
@@ -102,7 +93,9 @@ async function install(p, given) {
     if (problem) throw new Stop(`${APP} is built and cannot start yet. ${problem}`);
     if (!service) return null;
     return step('Starting it', async () => {
-      await serve(p, servicesOf(p.root)[0]).catch((err) => {
+      // One that someone made by hand stays as it is.
+      const [own] = servicesOf(p.root);
+      await (own && !own.ours ? start(p, own) : keepRunning(p.root, 'install', own?.name)).catch((err) => {
         throw new Stop(`The login service could not be set up:\n${tail(err.output ?? err.message)}\nTo run ${APP} in this terminal instead: sh scripts/start.sh`);
       });
       const [made] = servicesOf(p.root);

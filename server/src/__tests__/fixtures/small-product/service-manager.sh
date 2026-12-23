@@ -56,7 +56,7 @@ case $tool in
           start "$name" "$@"
         fi
         ;;
-      show) read_or "$name.pid" 0 ;;
+      show) printf 'MainPID=%s\nActiveState=%s\n' "$(read_or "$name.pid" 0)" "$(alive "$name" && echo activating || echo inactive)" ;;
     esac
     ;;
   launchctl)
@@ -83,7 +83,9 @@ WORDS
     # The real one can answer before the job is gone, too.
     if [ "$1" = bootout ]; then kill "$(read_or "$name.manager")"; fi
     if [ "$1" = print ]; then
-      printf 'gui/501/%s = {\n\tpath = %s\n\tstate = running\n\tpid = %s\n}\n' "$name" "$(read_or "$name.file")" "$(read_or "$name.pid")"
+      pid=$(read_or "$name.pid")
+      now=${pid:+"state = running\n\tpid = $pid"}
+      printf "gui/501/%s = {\n\tpath = %s\n\t${now:-state = spawn scheduled}\n}\n" "$name" "$(read_or "$name.file")"
     fi
     ;;
   journalctl)

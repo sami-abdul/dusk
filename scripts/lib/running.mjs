@@ -27,6 +27,13 @@ async function until(done, seconds) {
 
 // ---- Login services ----
 
+/** What `keep-running.sh` calls the service it makes, and what it writes in the file. */
+const NAME = 'command-inbox';
+const MARK = 'Written by scripts/keep-running.sh';
+
+/** Makes the login service of a copy and starts it, or stops it and takes it away. */
+export const keepRunning = (root, action, name = NAME) => run('bash', [path.join(root, 'scripts', 'keep-running.sh'), action, '--name', name]);
+
 const serviceFolder = () => MAC
   ? path.join(HOME, 'Library', 'LaunchAgents')
   : path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'systemd', 'user');
@@ -43,7 +50,10 @@ function workingFolder(text) {
   return folder && fs.existsSync(folder) ? fs.realpathSync(folder) : null;
 }
 
-/** The login services that start the server of this folder, whoever wrote them. A backup of the inbox only names the folder. */
+/**
+ * The login services that start the server of this folder. `ours` are the ones that `keep-running.sh`
+ * made, and the others were made by hand. A backup of the inbox only names the folder.
+ */
 export function servicesOf(root) {
   const folder = serviceFolder();
   const found = [];
@@ -59,37 +69,56 @@ export function servicesOf(root) {
     const starts = [`${root}/server/dist/`, `${root}/scripts/start`].some((program) => text.includes(program));
     if (!starts && workingFolder(text) !== root) continue;
     const label = MAC ? /<key>Label<\/key>\s*<string>([^<]*)</.exec(text)?.[1] : name.slice(0, -EXTENSION.length);
-    if (label) found.push({ kind: MAC ? 'launchd' : 'systemd', name: label, file });
+    if (label) found.push({ kind: MAC ? 'launchd' : 'systemd', name: label, file, ours: text.includes(MARK) });
   }
   return found;
 }
 
-/** The folder that the login service of this name works in. */
-export function servedFolder(name) {
+/** Ends a command that takes the folder away from a login service which someone made by hand. */
+export function refuseServiceByHand(services) {
+  const other = services.find((service) => !service.ours);
+  if (other) {
+    throw new Stop(`The login service ${other.name} starts ${APP} from this folder, and someone made it by hand. ` +
+      `Nothing was changed. Remove that service first, then run this again. Its file is\n  ${other.file}`);
+  }
+}
+
+/** The folder that the login service made here works in. */
+export function servedFolder(name = NAME) {
   const file = path.join(serviceFolder(), `${name}${EXTENSION}`);
   return fs.existsSync(file) ? workingFolder(plain(fs.readFileSync(file, 'utf8'))) : null;
 }
 
-/** Whether launchd knows the service, and the process it runs now. */
+/** Whether launchd knows the service, and the same as `stateOf`. */
 const printed = (service) => run(LAUNCHCTL, ['print', `${domain}/${service.name}`]).then(
-  (out) => ({ loaded: true, pid: Number(/^\s*pid = (\d+)/m.exec(out)?.[1] ?? 0) }),
+  (out) => {
+    const pid = Number(/^\s*pid = (\d+)/m.exec(out)?.[1] ?? 0);
+    return { loaded: true, pid, kept: pid > 0 || /^\s*state = spawn scheduled/m.test(out) };
+  },
   (err) => {
     // What it answers when it knows no such service.
-    if (err.exit === 113) return { loaded: false, pid: 0 };
+    if (err.exit === 113) return { loaded: false, pid: 0, kept: false };
     throw err;
   },
 );
 
-/** The process a service runs now, or 0. */
-async function mainPid(service) {
+/** The process a service runs now, or 0, and whether it is `kept` running, which it is between two starts too. */
+async function stateOf(service) {
   try {
-    if (service.kind === 'launchd') return (await printed(service)).pid;
-    return Number(await run(SYSTEMCTL, ['--user', 'show', '-p', 'MainPID', '--value', `${service.name}.service`]));
+    if (service.kind === 'launchd') return await printed(service);
+    const out = await run(SYSTEMCTL, ['--user', 'show', '-p', 'MainPID', '-p', 'ActiveState', `${service.name}.service`]);
+    return { pid: Number(/^MainPID=(\d+)$/m.exec(out)?.[1] ?? 0), kept: /^ActiveState=(active|activating|reloading)$/m.test(out) };
   } catch (err) {
     if (err instanceof Stop) throw err;
     throw new Stop(`This cannot tell whether the login service ${service.name} runs. Run it again in a terminal on this computer, ` +
       `signed in as yourself. ${service.kind === 'systemd' ? 'systemctl' : 'launchctl'} says:\n${tail(err.output, 3)}`);
   }
+}
+
+/** The folder of a Mac that no program in the background may read, when a path is in it. */
+export function closedFolder(at) {
+  const first = path.relative(HOME, at).split(path.sep)[0];
+  return MAC && ['Desktop', 'Documents', 'Downloads'].includes(first) ? first : null;
 }
 
 // ---- What runs now ----
@@ -134,7 +163,7 @@ async function childOf(parent) {
 
 /**
  * How the server runs now: under a login service, or in a terminal through `scripts/start.mjs`. Null
- * when it does not run. Ends the command when it runs in a way that nothing here can stop and start.
+ * when nothing runs it. Ends the command when it runs in a way that nothing here can stop and start.
  */
 export async function howItRuns(p) {
   const inUse = await inboxInUse(p);
@@ -142,12 +171,16 @@ export async function howItRuns(p) {
   const note = inUse ? readNote(p) : null;
   const line = [];
   for (let pid = note?.pid ?? 0; pid > 1 && line.length < 20; pid = await parentOf(pid)) line.push(pid);
+  const terminal = note?.parent && isAlive(note.parent) ? { kind: 'terminal', parent: note.parent, url: note.url } : null;
   for (const service of servicesOf(p.root)) {
-    const pid = await mainPid(service);
-    // A copy from before this command leaves no note, so there the service alone says that it runs.
-    if (pid && (!note || line.includes(pid))) return { ...service, url: note?.url ?? null };
+    const { pid, kept } = await stateOf(service);
+    // A copy from before this command leaves no note, and neither does one that ends right after each start.
+    if (kept && (!note || line.includes(pid))) return { ...service, url: note?.url ?? null };
+    if (kept && terminal) {
+      throw new Stop(`${APP} runs in a terminal, and the login service ${service.name} tries to start it too. Stop it in the terminal with Ctrl+C, then run this again.`);
+    }
   }
-  if (note?.parent && isAlive(note.parent)) return { kind: 'terminal', parent: note.parent, url: note.url };
+  if (terminal) return terminal;
   if (!inUse) return null;
   throw new Stop(`${APP} runs, but not in a way this command can stop and start. Stop it first, with Ctrl+C in its terminal ` +
     'or in the program that started it. Then run this again.');
@@ -176,6 +209,13 @@ export async function stop(p, runner) {
     if (pid) process.kill(pid, 'SIGTERM');
     if (pid && !(await until(() => !isAlive(pid), WAIT)) && isAlive(pid)) process.kill(pid, 'SIGKILL');
   }
+  if (!(await until(async () => !(await inboxInUse(p)), WAIT))) throw new Error(`${APP} was told to stop, and a program still has its inbox open.`);
+}
+
+/** Stops the server for good: a login service that was made here is taken away, and a terminal gets its prompt back. */
+export async function quit(p, runner) {
+  if (runner.kind === 'terminal') process.kill(runner.parent, 'SIGTERM');
+  else await keepRunning(p.root, 'uninstall', runner.name);
   if (!(await until(async () => !(await inboxInUse(p)), WAIT))) throw new Error(`${APP} was told to stop, and a program still has its inbox open.`);
 }
 
@@ -245,7 +285,7 @@ export async function waitUntilItAnswers(p, runner, build, seconds) {
   /** Whether it ended again. A login service tries once more by itself, and twice is enough to know. */
   const fellOver = async () => {
     if (runner.kind === 'terminal') return !canStart(runner) || readJson(p.ended)?.run === readJson(p.hold)?.run;
-    seen.add(await mainPid(runner).catch(() => 0));
+    seen.add(await stateOf(runner).then(({ pid }) => pid, () => 0));
     seen.delete(0);
     return seen.size > 2;
   };
@@ -253,7 +293,7 @@ export async function waitUntilItAnswers(p, runner, build, seconds) {
     const note = readNote(p);
     const url = note?.url ?? (build ? null : runner.url);
     if (url) return (await answers(url, build)) && { url, pid: note?.pid };
-    const pid = !build && runner.kind !== 'terminal' && (await mainPid(runner));
+    const { pid } = !build && runner.kind !== 'terminal' ? await stateOf(runner) : {};
     return pid && { url: null, pid };
   };
   let first;
@@ -264,13 +304,15 @@ export async function waitUntilItAnswers(p, runner, build, seconds) {
   return second && second.pid === first.pid ? second : null;
 }
 
+/** The file launchd writes the server's lines to. */
+export const logOf = (service) => /<key>StandardErrorPath<\/key>\s*<string>([^<]*)</.exec(plain(fs.readFileSync(service.file, 'utf8')))?.[1];
+
 /** The last lines the server wrote, or where to look for them. */
 export async function lastWords(runner) {
   if (runner.kind === 'terminal') return `  They are in the terminal ${APP} runs in.`;
   try {
     if (runner.kind === 'systemd') return tail(await run('journalctl', ['--user', '-u', runner.name, '-n', '15', '--no-pager', '-o', 'cat']));
-    const log = /<key>StandardErrorPath<\/key>\s*<string>([^<]*)</.exec(plain(fs.readFileSync(runner.file, 'utf8')))?.[1];
-    return tail(fs.readFileSync(log, 'utf8').slice(-4000));
+    return tail(fs.readFileSync(logOf(runner), 'utf8').slice(-4000));
   } catch {
     return '  Its log could not be read.';
   }
