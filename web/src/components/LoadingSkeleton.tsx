@@ -667,39 +667,56 @@ export function ViewSkeleton({
         aria-live="polite"
         aria-busy="true"
         data-loading-skeleton="view-comms"
-        className={cn('flex h-full min-h-0 w-full overflow-hidden bg-[var(--surface)]', className)}
+        className={cn('flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--surface)]', className)}
       >
         <span className="sr-only">{srText}</span>
-        <div className="flex min-h-0 w-full shrink-0 flex-col border-r border-[var(--hairline)] lg:w-[348px]">
-          <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline)] px-3.5">
-            <SkeletonBone className="h-4 w-28" />
-            <SkeletonBone className="h-5 w-16 rounded-full" />
+        <div className="flex h-[84px] shrink-0 flex-col justify-center gap-2.5 px-4 md:h-[52px] md:flex-row md:items-center md:justify-start md:gap-5 md:border-b md:border-[var(--hairline)] md:px-5">
+          <SkeletonBone className="h-4 w-16" />
+          <div className="flex items-center gap-1.5">
+            <SkeletonBone className="h-7 w-28 rounded-lg" />
+            <SkeletonBone className="h-7 w-16 rounded-lg" />
+            <SkeletonBone className="h-7 w-12 rounded-lg" />
           </div>
-          <div className="space-y-2 border-b border-[var(--hairline)] px-3 py-2.5">
-            <div className="flex items-center gap-1.5">
-              <SkeletonBone className="h-7 w-24 rounded-lg" />
-              <SkeletonBone className="h-7 w-16 rounded-lg" />
-              <SkeletonBone className="h-7 w-12 rounded-lg" />
+        </div>
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-h-0 w-full shrink-0 flex-col lg:w-[clamp(276px,25%,340px)] lg:border-r lg:border-[var(--hairline)]">
+            <div className="space-y-2.5 px-3 pt-3 pb-3">
+              <SkeletonBone className="h-8 w-full rounded-lg pointer-coarse:h-10" />
+              <div className="flex items-center justify-between px-1">
+                <SkeletonBone className="h-3.5 w-14" />
+                <SkeletonBone className="h-3.5 w-16" />
+              </div>
             </div>
-            <SkeletonBone className="h-8 w-full rounded-lg" />
-          </div>
-          <div className="flex-1 space-y-1.5 overflow-hidden px-2.5 py-2">
-            {[0, 1, 2, 3, 4].map((i) => (
-              <div key={i} className="flex items-start gap-2.5 rounded-xl px-2.5 py-2.5">
-                <SkeletonBone className="mt-0.5 size-7 shrink-0 rounded-full" />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <SkeletonBone className="h-3.5 w-32" />
-                    <SkeletonBone className="h-2.5 w-10" />
+            <div className="flex-1 overflow-hidden px-2">
+              {[132, 96, 148, 112, 84, 124, 104].map((width, i) => (
+                <div key={i} className="flex h-[54px] items-center gap-2.5 pr-2.5 pl-2">
+                  <SkeletonBone className="size-8 shrink-0 rounded-full" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <SkeletonBone className="h-3.5" style={{ width }} />
+                      <SkeletonBone className="h-2.5 w-14" />
+                    </div>
+                    <SkeletonBone className="h-3 w-[88%]" />
                   </div>
-                  <SkeletonBone className="h-3 w-[85%]" />
-                  <SkeletonBone className="h-4 w-20 rounded-full" />
                 </div>
+              ))}
+            </div>
+          </div>
+          <SplitDetailSkeleton />
+          <div className="hidden w-[clamp(272px,26%,340px)] shrink-0 flex-col gap-5 border-l border-[var(--hairline)] px-5 pt-5 min-[1280px]:flex">
+            <div className="space-y-2">
+              <SkeletonBone className="h-4 w-32" />
+              <SkeletonBone className="h-3 w-[80%]" />
+            </div>
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="space-y-2">
+                <SkeletonBone className="h-3 w-24" />
+                <SkeletonBone className="h-3.5 w-[92%]" />
+                <SkeletonBone className="h-3.5 w-[64%]" />
               </div>
             ))}
           </div>
         </div>
-        <SplitDetailSkeleton />
       </div>
     );
   }

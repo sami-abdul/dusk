@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError } from '@/lib/api';
+import { commsApi } from '@/lib/comms-api';
+import { withOlder, type CommsPerson } from '@/lib/comms-people';
+import type { CommsItem } from '@/lib/types';
+import type { ReadState } from './useStoredItems';
+
+/** What the server says about one conversation. `failed`: it did not answer. */
+export type AskedAnswer = { item: CommsItem; person: CommsPerson | null } | 'gone' | 'failed';
+
+interface Whole {
+  person: CommsPerson;
+  /** They were on the list when this was read. Without that they are here only because someone asked for them. */
+  listed: boolean;
+}
+
+/** Changes when something new came in, so the older part is read again. */
+const stampOf = (person: CommsPerson) => `${person.lastActivityAt}:${person.conversations.length}:${person.olderConversations ?? 0}`;
+
+/**
+ * Everyone the snapshot lists, with the older conversations of those that were opened. The snapshot
+ * carries only the newest conversations of a person, and not everybody who ever wrote.
+ */
+export function useWholePeople(listed: readonly CommsPerson[]): {
+  everyone: readonly CommsPerson[];
+  /** Reads what is missing of a person. Call it whenever they change. */
+  readAll: (person: CommsPerson) => void;
+  stateOf: (person: CommsPerson) => ReadState;
+  retry: () => void;
+  /** Asks the server for a conversation the page does not know. Its person joins `everyone`. */
+  ask: (itemId: string) => Promise<AskedAnswer>;
+} {
+  const [whole, setWhole] = useState<ReadonlyMap<string, Whole>>(() => new Map());
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const asked = useRef(new Map<string, string>());
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const latest = useRef(listed);
+  latest.current = listed;
+
+  const everyone = useMemo(() => {
+    if (whole.size === 0) return listed;
+    const rest = new Map(whole);
+    const all = listed.map((person) => {
+      const read = whole.get(person.id);
+      rest.delete(person.id);
+      return read ? withOlder(person, read.person.conversations) : person;
+    });
+    for (const { person, listed: wasListed } of rest.values()) if (!wasListed) all.push(person);
+    return all;
+  }, [listed, whole]);
+
+  const ask = useCallback(async (id: string): Promise<AskedAnswer> => {
+    try {
+      const { item, person } = await commsApi.item(id);
+      if (person && alive.current) {
+        const isListed = latest.current.some((entry) => entry.id === person.id);
+        setWhole((prev) => new Map(prev).set(person.id, { person, listed: isListed }));
+      }
+      return { item, person };
+    } catch (error) {
+      return error instanceof ApiError && error.status === 404 ? 'gone' : 'failed';
+    }
+  }, []);
+
+  const readAll = useCallback(
+    (person: CommsPerson) => {
+      if (!person.olderConversations || failed.has(person.id)) return;
+      const stamp = stampOf(person);
+      if (asked.current.get(person.id) === stamp) return;
+      asked.current.set(person.id, stamp);
+      void ask(person.id).then((answer) => {
+        if (answer !== 'failed') return;
+        asked.current.delete(person.id);
+        if (alive.current) setFailed((prev) => new Set(prev).add(person.id));
+      });
+    },
+    [ask, failed]
+  );
+  const stateOf = useCallback(
+    (person: CommsPerson): ReadState =>
+      !person.olderConversations ? 'ready' : failed.has(person.id) ? 'failed' : whole.has(person.id) ? 'ready' : 'loading',
+    [failed, whole]
+  );
+  const retry = useCallback(() => setFailed(new Set()), []);
+
+  return { everyone, readAll, stateOf, retry, ask };
+}
