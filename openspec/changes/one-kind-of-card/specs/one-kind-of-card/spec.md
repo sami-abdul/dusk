@@ -34,6 +34,10 @@ An ask of this computer SHALL stay one card while the history reader stops, come
 - **WHEN** a card was filed over the link and the history reader then files the same ask
 - **THEN** there is one card with the same ID and what the person did to it
 
+#### Scenario: Answer while the reader is away
+- **WHEN** this computer is paired, its history reader has failed for a while, and a person answers a card that the reader filed
+- **THEN** the answer goes out over the link, and a reply that was half typed before is still in the box
+
 ### Requirement: What a Person Does to a Card Stays
 Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and with Select, whatever machine it came from and whether that machine can be reached. News from the machine about the same ask SHALL NOT undo them. A new ask on the thread SHALL show.
 
@@ -48,6 +52,10 @@ Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and
 #### Scenario: Snoozed card and a repeated question
 - **WHEN** a person snoozes a linked card and the agent then asks the same question in a new message
 - **THEN** there is one card, still snoozed
+
+#### Scenario: Hidden card and a repeated question
+- **WHEN** a person hides a linked card, the agent asks the same question in a new message, and the person presses Undo or Reopen
+- **THEN** the card is back, stays on the list, and its answer goes to the question that is open now
 
 #### Scenario: New question
 - **WHEN** a person marks a linked card done and the thread later asks something else
@@ -101,6 +109,10 @@ A run that failed SHALL make one card that says that the run failed and the reas
 #### Scenario: Failed closing block
 - **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED
 - **THEN** the thread has one card that says what failed
+
+#### Scenario: Newer run that fails in the same words
+- **WHEN** a card says that a run failed, and a newer run of the same thread fails in the same words
+- **THEN** there is one card, with the time of the newer run, and it alerts again
 
 #### Scenario: Failed run that ends with an ask
 - **WHEN** a run fails and its last message asks the person for something

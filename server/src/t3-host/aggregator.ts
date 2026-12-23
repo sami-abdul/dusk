@@ -318,8 +318,8 @@ function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
 }
 
 /** Whether a thread is snoozed in T3: as T3's list says, or as last stored with its ask while that list is not here. */
-const snoozed = (state: Thread | undefined, ask: () => Pick<StoredAsk, 'snoozedUntil'> | null) =>
-  time(state ? state.row.snoozedUntil : ask()?.snoozedUntil) > Date.now();
+const snoozed = (state: Thread | undefined, stored: () => string | null) =>
+  time(state ? state.row.snoozedUntil : stored()) > Date.now();
 /** How many removed threads keep their workspace on record, so news of their removal can be filtered. */
 const REMOVED_LIMIT = 1000;
 
@@ -391,7 +391,7 @@ export class EnvironmentAggregator {
     const source = linkedSource(card);
     if (!source) return true;
     const host = this.hosts.get(source.environmentId);
-    return Boolean(host?.adapter.host.enabled) && !snoozed(host!.threads.get(source.threadId), () => this.asks.get(shownAsk(source)));
+    return Boolean(host?.adapter.host.enabled) && !snoozed(host!.threads.get(source.threadId), () => this.asks.snoozedUntil(shownAsk(source)));
   }
 
   /** The open cards the links keep, those off the list too. */

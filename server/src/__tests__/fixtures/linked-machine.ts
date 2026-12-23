@@ -10,6 +10,7 @@ import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
+import { THIS_COMPUTER } from '../../own-devices.js';
 import { linkedSource } from '../../t3-host/linked-source.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import * as transport from '../../t3-host/transport.js';
@@ -274,7 +275,7 @@ export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }) {
   const seed = new Store(dbPath);
   const environments = new EnvironmentStore(seed.db, dbPath);
   for (const { kind } of routes) environments.pair(machine, kind, by[kind]!.session);
-  seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth' });
+  seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
   seed.close();
   if (by.lan && !vi.isMockFunction(transport.target)) {
     const { target } = transport;

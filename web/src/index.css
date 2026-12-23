@@ -561,6 +561,19 @@ textarea {
   }
 }
 
+@keyframes ci-mark {
+  0% {
+    outline-color: transparent;
+  }
+  10%,
+  70% {
+    outline-color: color-mix(in oklab, var(--brand) 65%, transparent);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}
+
 @keyframes ci-shimmer {
   0% {
     background-position: 200% 0;
@@ -600,7 +613,8 @@ textarea {
   .ci-urgent-ring,
   .ci-breathe,
   .ci-view-reveal,
-  .ci-skeleton {
+  .ci-skeleton,
+  [data-chat-row][data-marked] [data-chat-bubble] {
     animation: none !important;
   }
   .ci-skeleton {
@@ -620,6 +634,13 @@ textarea {
 }
 [data-chat-thread]:not([data-scrolling]) [data-date-pill-row][data-stuck] {
   opacity: 0;
+}
+
+/* The message a search hit, a point about the person or a link led to. */
+[data-chat-row][data-marked] [data-chat-bubble] {
+  outline: 2px solid color-mix(in oklab, var(--brand) 65%, transparent);
+  outline-offset: 2px;
+  animation: ci-mark 2.4s ease-out both;
 }
 
 /* Radix focuses a tab from script on mouse down, and the browser calls script focus visible

@@ -307,6 +307,12 @@ export class EnvironmentAskStore {
       .run(until, environmentId, nativeThreadId, until);
   }
 
+  /** Until when an ask's thread is snoozed in T3, as last stored with it. */
+  snoozedUntil(id: string): string | null {
+    const row = this.db.prepare('SELECT snoozed_until AS until FROM environment_asks WHERE id = ?').get(id) as { until: string | null } | undefined;
+    return row?.until ?? null;
+  }
+
   /**
    * Gives a thread's open asks the name their thread has now. A list without message bodies renames a
    * thread whose ask it does not show, and the name decides the context of the ask's card.
@@ -461,9 +467,30 @@ export class EnvironmentAskStore {
     this.db.prepare('UPDATE environment_asks SET card_due = 0, card_id = coalesce(?, card_id) WHERE id = ?').run(cardId, id);
   }
 
-  /** Has every open ask's card worded again, such as when the contexts changed. */
-  refile(): void {
-    this.db.prepare("UPDATE environment_asks SET card_due = 1 WHERE status = 'open'").run();
+  /** Has the card of every open ask, or of one machine's, looked at again, such as when the contexts changed. */
+  refile(environmentId?: string): void {
+    this.db.prepare(`UPDATE environment_asks SET card_due = 1 WHERE status = 'open' AND environment_id = coalesce(?, environment_id)`)
+      .run(environmentId ?? null);
+  }
+
+  /** The machines with an open ask. */
+  machines(): string[] {
+    return (this.db.prepare("SELECT DISTINCT environment_id AS id FROM environment_asks WHERE status = 'open'").all() as { id: string }[])
+      .map((row) => row.id);
+  }
+
+  /**
+   * The IDs of the open and snoozed cards of paired machines that show no open ask of one of these
+   * machines: a person opened a card again whose thread no longer waits, or its machine is gone. The
+   * database compares them itself, so that a full inbox is not read card by card.
+   */
+  cardsWithoutAsk(machines: readonly string[]): string[] {
+    const source = (name: string) => `json_extract(cards.metadata_json, '$.environment.${name}')`;
+    return (this.db.prepare(`SELECT id FROM cards WHERE status IN ('open', 'snoozed') AND ${source('threadId')} != '' AND ${source('askId')} != ''
+      AND NOT EXISTS (SELECT 1 FROM environment_asks ask
+        WHERE ask.id = '@' || ${source('environmentId')} || '/' || ${source('threadId')} || '/' || ${source('askId')}
+          AND ask.status = 'open' AND ask.environment_id IN (SELECT value FROM json_each(?)))`)
+      .all(JSON.stringify(machines)) as { id: string }[]).map((row) => row.id);
   }
 
   /** The thread's failed-run asks that have a card, newest first. */
@@ -837,7 +864,11 @@ export function sameFailure(a: Pick<StoredAsk, 'askId'> & { closure?: Closure | 
   b: Pick<StoredAsk, 'askId'> & { closure?: Closure | null; content?: RunOf }, runs: Iterable<RunStart> = []): boolean {
   const reportA = anchorOf(a);
   const reportB = anchorOf(b);
-  if (reportA && reportB) return reportA === reportB;
+  return reportA && reportB ? reportA === reportB : onOneRun(a, b, runs);
+}
+
+/** Whether two asks are known to come from one run of their thread. */
+export function onOneRun(a: { content?: RunOf }, b: { content?: RunOf }, runs: Iterable<RunStart> = []): boolean {
   const list = [...runs];
   return sameRun(resolveRun(failedRunOf(a), list), resolveRun(failedRunOf(b), list));
 }

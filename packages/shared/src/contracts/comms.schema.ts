@@ -18,6 +18,7 @@ export const commsPersonConversationSchema = z.object({
   lastActivityAt: nullableText,
   next: z.enum(COMMS_NEXT_MOVES),
   canSend: z.enum(COMMS_SEND_WAYS),
+  archived: z.literal(true).optional(),
 }) satisfies z.ZodType<CommsPersonConversation>;
 
 export const commsPersonSchema = z.object({

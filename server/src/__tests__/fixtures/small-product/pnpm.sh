@@ -11,6 +11,11 @@ case $1 in
     ;;
   build)
     node scripts/build-stamp.mjs begin || exit
+    # The real build runs its parts through pnpm, by name.
+    if ! command -v pnpm >/dev/null; then
+      echo 'sh: pnpm: command not found' >&2
+      exit 127
+    fi
     if [ -e waits-in-the-build ]; then sleep 60; fi
     if [ -e fails-to-build ]; then
       echo "src/index.ts(1,1): error TS1005: ';' expected." >&2

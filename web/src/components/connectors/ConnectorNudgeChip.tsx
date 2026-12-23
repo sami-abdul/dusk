@@ -1,5 +1,6 @@
-import { Link2, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { ToolLogo } from '../logos/Logo';
 
 export interface ConnectorNudgeDefinition {
   connectorId: string;
@@ -76,10 +77,10 @@ export const DEFAULT_CONNECTOR_NUDGE_RULES: readonly ConnectorNudgeDefinition[] 
   },
   {
     connectorId: 'outlook-zoho',
-    mentionLabel: 'Outlook / Zoho',
-    ctaLabel: 'Connect Outlook / Zoho (draft-only)',
+    mentionLabel: 'Outlook',
+    ctaLabel: 'Connect Outlook (draft-only)',
     accessSummary: 'draft-only',
-    patterns: [/\boutlook\b/i, /\bzoho(?:\s+mail)?\b/i],
+    patterns: [/\boutlook\b/i],
   },
 ];
 
@@ -145,7 +146,7 @@ export function ConnectorNudgeChip({
         className
       )}
     >
-      <Link2 className="size-3 shrink-0 text-[var(--brand-ink)]" aria-hidden />
+      <ToolLogo id={match.connectorId} name={match.mentionLabel} size={14} />
       <span className="truncate">
         <span className="font-medium text-[var(--ink)]">{match.mentionLabel} mentioned</span>
         <span className="mx-1 text-[var(--ink-tertiary)]" aria-hidden>

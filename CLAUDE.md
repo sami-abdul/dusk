@@ -18,10 +18,10 @@ Control plane and decision inbox sitting over stock T3 Code servers, host health
 2. Never commit real client names, personal names, secrets, or local runtime paths with private data into this repository. Runtime mappings live in `~/.config/command-inbox/workspaces.json` outside git.
 3. Never auto-send outbound messages to external people. Outbound message actions require explicit human confirmation (`GlassSlideToConfirm` or explicit copy/approve flow).
 4. Keep T3 Code read-only at the database layer (`t3-history sql`). Mutate T3 state only through T3's own interfaces: a paired machine's authenticated RPC session, where a reply is an `orchestration.dispatchCommand` `message.dispatch` that needs the `orchestration:operate` scope, or the official `t3 thread send` and `t3 thread configure` CLI subcommands on this device. A reply to a local card goes over RPC when this device is paired with itself, and through the CLI otherwise.
-5. Run `pnpm test` and `pnpm build` before opening a pull request.
+5. Push before you open a pull request and wait for a green `dusk/tests` on your commit. GitHub runs `pnpm typecheck`, `pnpm test`, `pnpm build` and `pnpm test:ui` there. Run them here only when GitHub is down.
 6. Read the product name, links and logo from `packages/shared/src/brand.ts`. Never write the name into code.
 7. Reach a tool that only some hosts have through an adapter in `server/src/adapters/`. When it is absent, return nothing: no alert, no error, no search of the disk.
 
 ## Merge Policy
 
-Agents may merge their own pull requests into `main` in this repository once `pnpm typecheck`, `pnpm test`, `pnpm build`, and the PR review loop complete with zero unfixed critical or high findings. After merging, fast-forward local `main`, rebuild if needed, and restart `command-inbox.service`.
+Agents may merge their own pull requests into `main` in this repository once `pnpm typecheck`, `pnpm test`, `pnpm build` and `pnpm test:ui` pass on exactly the commit that lands, as `dusk/tests` on GitHub says, and the PR review loop completes with zero unfixed critical or high findings. After merging, fast-forward local `main`, rebuild if needed, and restart `command-inbox.service`.
