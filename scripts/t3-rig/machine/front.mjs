@@ -9,6 +9,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { Transform, pipeline } from 'node:stream';
+import './idle.mjs';
 
 const { t3Port, doorAddress, duskPort } = JSON.parse(process.env.RIG_FRONT);
 
