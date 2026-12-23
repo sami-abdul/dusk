@@ -494,7 +494,7 @@ describe('facts, calls and work', () => {
   it('lists the threads of paired machines, and does not claim to know those of one that is away', () => {
     const live = new EnvironmentAggregator({ t3EnvironmentId: 'laptop', workspaces: [
       { ...config.workspaces[1], threadTitlePatterns: ['Northwind'] }, { ...config.workspaces[0], threadTitlePatterns: ['Dana'] },
-    ] } as unknown as RuntimeConfig, new EnvironmentAskStore(store.db));
+    ] } as unknown as RuntimeConfig, new EnvironmentAskStore(store.db), store);
     const row = (id: string, title: string, minute: number, patch: Partial<ShellThread> = {}) => ({
       id, title, status: 'completed', providerInstanceId: 'agent', modelSelection: { model: 'm' }, updatedAt: at(minute), createdBy: 'user', ...patch,
     }) as ShellThread;

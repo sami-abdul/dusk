@@ -66,7 +66,7 @@ describe('Paired-machine asks after Codex R3', () => {
       status: 'online',
     } as unknown as T3HostAdapter;
     const start = () => {
-      const aggregate = new EnvironmentAggregator(config, asks);
+      const aggregate = new EnvironmentAggregator(config, asks, store);
       aggregate.attach(adapter);
       const opened: string[] = [];
       aggregate.onOpened = (card) => opened.push(card.id);
@@ -215,7 +215,9 @@ describe('Paired-machine asks after Codex R3', () => {
       expect(feed.cards).toEqual([]);
       expect(feed.workstreams.map((w) => [w.status, w.blockedOnMeCount, w.blockedOnMeSummary])).toEqual([['idle', 0, []]]);
     }
-    expect(aggregate.pushable()).toEqual([]);
+    // One card, whichever reader brought the ask.
+    expect(store.listCards('open')).toEqual([]);
+    expect(store.listCards('snoozed').map((c) => c.id)).toEqual([live.id]);
   });
 });
 
