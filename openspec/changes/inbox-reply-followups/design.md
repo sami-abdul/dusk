@@ -1,0 +1,39 @@
+## Context
+
+Measured on two real T3 versions, `0.1.17-nightly.20261217` and `0.1.18-nightly.20261223`:
+
+- The same `commandId` twice, at once, later or after a restart of T3, gives one message and one run. The same `messageId` under a new `commandId` gives one message and a second run, so the agent reads it twice.
+- A command T3 refused can be sent again under the same ID. A command it took answers the same for other words, so an edited text needs a new ID.
+- A read of a thread returns only its newest messages, 38 to 52 in these tests. Its run list names the message that started each run.
+- `t3 thread send` takes no ID. What it sends is stored as written by an agent, never as by a person.
+
+Dusk makes a new command ID for every attempt, so a second attempt is a second message.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Fifty cards in a row with asks that move, a slow T3, a reload, two windows and a phone: no text lost, nothing sent twice, nothing sent to another ask.
+- Less code than today.
+
+**Non-Goals:**
+- Sharing unsent text between a phone and a computer. Each browser keeps its own. Both see what T3 has.
+- Exactly-once over the `t3` command, which only a device not paired with itself uses. There a person decides, as today.
+- What a draft check refuses or asks. That stays as it is.
+
+## Decisions
+
+- **The browser holds the text until T3 has it, and repeats the same request.** The ID covers the whole way, so neither the connection to Dusk nor the one to T3 needs its own bookkeeping. Rejected: a queue on the server, because the browser would still need the same loop for the way to the server.
+- **IDs come from the card and the request.** The command ID and the message ID in T3 are made from the card's ID and the request's ID, so a restarted server finds the same ones. The message ID is stored before the send.
+- **A repeat looks before it sends.** The server reads the thread first. If the message is there, by ID, in the messages or the runs, the answer is success. Otherwise the ask is checked as on a first try.
+- **Every failure says two things:** whether the message may have arrived, and whether the browser should repeat by itself. It repeats while T3 or Dusk cannot be reached or gave no answer. It stops when the ask moved, the card closed or T3 refused.
+- **`localStorage`, one key per card's box and one per message.** Windows learn of changes from `storage` events. One window sends at a time, by a lock where the browser has one. Two senders are harmless, since the ID is the same. Rejected: `sessionStorage`, which loses text with the tab and lets two windows differ.
+- **Lines are worked out, not stored.** The box keeps the ask its text was typed for. If the card's ask is another one, the line "The ask changed" shows. So no action can drop it or show the wrong one.
+- **Messages of one card go one after the other.** One goes only when the one before it arrived. If one stops, those behind it wait for it.
+- **Choices belong to their ask, words to the person.** On a newer ask the choices go, and an answer typed into a question moves to the box.
+- **The pane never leaves under a person who is typing.** While the open card holds unsent text it stays on screen when it closes.
+
+## Risks / Trade-offs
+
+- Text stays on the computer's disk, in the browser, until it is sent or deleted. Secret values are not part of this and stay in memory.
+- A message can go out long after Send, when T3 comes back. The server sends it only while its ask is still open.
+- A message sent over the `t3` command that gets no answer may still arrive twice if the person sends it again without looking. The line says to look first.

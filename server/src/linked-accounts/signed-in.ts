@@ -1,7 +1,8 @@
 import { BRAND } from '@dusk/shared/brand';
 import { getTodayPkt } from '../collectors/trackers.js';
 import { readProblemWords, ServiceError, type SignIn } from '../connectors/sign-in/index.js';
-import { endOfDayPkt, GITLAB_ACTIONS, siteOf } from './readers.js';
+import { endOfPersonDay } from '../person-time.js';
+import { GITLAB_ACTIONS, siteOf } from './readers.js';
 import type { LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
 
 /**
@@ -34,7 +35,7 @@ const readJira = (signIn: SignIn) => reader('jira', async (generation) => {
       title: `${key} ${title}`,
       where, from, updatedAt,
       url: `${site.url}/browse/${key}`,
-      dueAt: due ? endOfDayPkt(due) : null,
+      dueAt: endOfPersonDay(due),
       urgent: overdue,
     };
   }));

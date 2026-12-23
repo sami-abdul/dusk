@@ -7,6 +7,7 @@ import { expect, vi } from 'vitest';
 import type { HealthProbeRequest } from '../connectors/health-monitor.js';
 import { SIGN_IN_SERVICE_IDS, type SignInServiceId } from '../connectors/sign-in/services.js';
 import { createApp } from '../index.js';
+import { personToday } from '../person-time.js';
 import type { WorkspaceDefinition } from '../types.js';
 import { FakeCompanies, fakeIssue, fakeTodo, fetchWithKeys, pressOnPage } from './fake-company.js';
 
@@ -34,8 +35,8 @@ export interface SignInApp {
   close(): Promise<void>;
 }
 
-/** A day such as `2026-12-24`, counted from today as Dusk counts it, in Pakistan time. */
-export const dayFromNow = (days: number) => new Date(Date.now() + days * 24 * 3_600_000 + 5 * 3_600_000).toISOString().slice(0, 10);
+/** A day such as `2026-12-24`, counted from today where the person is. */
+export const dayFromNow = (days: number) => personToday(new Date(Date.now() + days * 24 * 3_600_000));
 
 const WORKSPACE = { id: 'tools', label: 'Tools', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear', 'plane'] } as unknown as WorkspaceDefinition;
 
