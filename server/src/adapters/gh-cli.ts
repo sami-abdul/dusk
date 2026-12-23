@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { commandPath } from './files.js';
 
 /**
  * The GitHub CLI's own sign-in: `ghAccount` reads it from the CLI's settings, and `ghSignIn` has
@@ -16,7 +17,7 @@ export const runGh: GhRunner = (args) =>
     execFile(
       'gh',
       args,
-      { timeout: 10_000, maxBuffer: 1024 * 1024, env: { ...process.env, ...QUIET } },
+      { timeout: 10_000, maxBuffer: 1024 * 1024, env: { ...process.env, PATH: commandPath(), ...QUIET } },
       (error, stdout, stderr) => {
         const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
         if (err && err.code === 'ENOENT') return resolve(null);

@@ -1,0 +1,36 @@
+import { vi } from 'vitest';
+
+/*
+ * What a sync reads besides T3, with nothing to say: no checks of this machine, no trackers and no
+ * alerts. A test file puts them in place itself, because `vi.mock` has to name the module:
+ *
+ *   vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
+ */
+
+export const quietHealth = () => ({
+  collectHealthAndUsage: vi.fn(async () => ({
+    health: [],
+    subscriptions: [],
+    alertCards: [],
+    failedSourcePrefixes: [],
+  })),
+  isActionableHealthIssue: () => false,
+  isTrackerAuthError: () => false,
+});
+
+export const quietTrackers = (today: string) => ({
+  getTodayPkt: () => today,
+  collectLinearTrackers: vi.fn(async () => ({ items: [], error: null })),
+  collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
+});
+
+export const quietPush = () => ({
+  PushService: class {
+    getPublicKey() {
+      return null;
+    }
+    async notifyForCard() {
+      return false;
+    }
+  },
+});

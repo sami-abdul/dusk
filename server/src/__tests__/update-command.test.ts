@@ -1,0 +1,546 @@
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it as test, type TestContext } from 'vitest';
+import { SmallProduct, until } from './fixtures/small-product.js';
+
+/** These start real programs and wait for them, so they run side by side and each gets a minute. */
+const it = (name: string, run: (context: TestContext) => Promise<void>) => test.concurrent(name, { timeout: 60_000 }, run);
+
+async function begin({ onTestFinished }: TestContext, system?: 'Linux' | 'Darwin'): Promise<SmallProduct> {
+  const product = new SmallProduct(system);
+  onTestFinished(() => product.end());
+  await product.begin();
+  return product;
+}
+
+const read = (...parts: string[]) => fs.readFileSync(path.join(...parts), 'utf8');
+const versions = (folder: string) => fs.readdirSync(path.join(folder, '.versions'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name);
+const copies = (folder: string) => (fs.existsSync(path.join(folder, 'backups')) ? fs.readdirSync(path.join(folder, 'backups')) : []);
+const git = (folder: string, ...args: string[]) => execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8' }).trim();
+
+/** A version that opens the inbox and then ends with an error. */
+const FALLS_OVER = {
+  'server/src/index.js': `
+    import { Store } from './db.js';
+    export function start() {
+      new Store(new URL('../../data/command-inbox.sqlite', import.meta.url).pathname.replaceAll('%20', ' ')).db.close();
+      console.error('the new version fell over');
+      process.exit(1);
+    }
+  `,
+};
+
+describe('Installing', () => {
+  it('names a port that is taken before it builds, and keeps another one', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    const other = http.createServer();
+    t.onTestFinished(() => void other.close());
+    await new Promise<void>((resolve) => other.listen(product.port, '127.0.0.1', resolve));
+    const refused = await product.run(folder, 'install', '--yes');
+    expect(refused.code).toBe(1);
+    const free = /^Another program already uses port \d+\. Stop it, or use another port: sh scripts\/install\.sh --port (\d+)\n$/.exec(refused.out)?.[1];
+    expect(versions(folder)).toEqual([]);
+    expect((await product.run(folder, 'install', '--yes', '--port', free!)).out).toContain(`Then open http://127.0.0.1:${free} in your browser.`);
+    expect(JSON.parse(read(product.home, '.config/command-inbox/workspaces.json'))).toEqual({ port: Number(free) });
+  });
+
+  it('says so when it runs already, here or in another folder', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('git');
+    expect((await product.run(folder, 'install', '--yes')).code).toBe(0);
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('is already installed here and runs at') });
+    const second = product.get('archive');
+    expect(await product.run(second, 'install', '--yes')).toEqual({
+      code: 1, out: `Small is already installed in ${folder}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${folder}"\n`,
+    });
+  });
+
+  it('says after the build what is in the way of the first start', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    const settings = path.join(product.home, '.config/command-inbox/workspaces.json');
+    fs.writeFileSync(settings, JSON.stringify({ host: 'nowhere', port: product.port }));
+    const installed = await product.run(folder, 'install', '--yes');
+    expect(installed).toMatchObject({ code: 1, out: expect.stringContaining('Small is built and cannot start yet. This computer has no address nowhere.') });
+    fs.writeFileSync(settings, JSON.stringify({ port: product.port }));
+    expect((await product.run(folder, 'install', '--yes')).out).toContain(`Small runs at http://127.0.0.1:${product.port} and starts by itself`);
+  });
+
+  it('keeps for the login service a port that is set only in the terminal', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    const settings = path.join(product.home, '.config/command-inbox/workspaces.json');
+    fs.writeFileSync(settings, JSON.stringify({ theme: 'mine' }));
+    product.terminal.COMMAND_INBOX_PORT = String(product.port);
+    expect((await product.run(folder, 'install', '--yes')).out).toContain(`Small runs at http://127.0.0.1:${product.port} and`);
+    expect(JSON.parse(read(settings))).toEqual({ theme: 'mine', port: product.port });
+  });
+
+  it('keeps the version in place when its trial fails on a second install', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    fs.writeFileSync(path.join(folder, 'data/command-inbox.sqlite'), 'not an inbox');
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('This version does not work here, so nothing was changed.') });
+    expect(versions(folder)).toEqual([fs.readlinkSync(path.join(folder, '.versions/current'))]);
+  });
+
+  it('keeps the version to go back to, when it is run again and when it puts another version in place', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    const first = product.open(folder, 'start');
+    await first.says('version 1 is up');
+    first.child.kill('SIGINT');
+    await first.ended;
+    product.release(2);
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(0);
+    const both = versions(folder).sort();
+    expect(both).toHaveLength(2);
+    expect((await product.run(folder, 'install', '--yes')).code).toBe(0);
+    expect(versions(folder).sort()).toEqual(both);
+    expect((await product.run(folder, 'update', '--back', '--yes')).out).toContain('The version before is back.');
+
+    // The files in the folder are still those of the second version, so an install puts that one in place again.
+    const back = fs.readlinkSync(path.join(folder, '.versions/current'));
+    expect((await product.run(folder, 'install', '--yes')).code).toBe(0);
+    expect(versions(folder).sort()).toEqual(both);
+    expect((await product.run(folder, 'update', '--back', '--yes')).code).toBe(0);
+    expect(fs.readlinkSync(path.join(folder, '.versions/current'))).toBe(back);
+  });
+
+  it('starts it in the terminal, with what to do, when the login service cannot be set up', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    const service = path.join(product.home, '.config/systemd/user/command-inbox.service');
+    fs.mkdirSync(path.dirname(service), { recursive: true });
+    fs.writeFileSync(service, '[Service]\nExecStart=/bin/true\n');
+    const installed = await product.run(folder, 'install', '--yes');
+    expect(installed.code).toBe(1);
+    expect(installed.out).toContain('was not written by this script, so it is left alone.');
+    expect(installed.out).toContain('in this terminal instead: sh scripts/start.sh');
+    const terminal = product.open(folder, 'start');
+    await terminal.says('version 1 is up');
+  });
+});
+
+describe('Updating under a login service', () => {
+  it('installs a checkout, updates it, and goes back, with the inbox that belongs to each', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('git');
+    // A proxy cannot reach this computer, and a service that only names the folder is not one of ours.
+    product.terminal.HTTP_PROXY = 'http://127.0.0.1:9';
+    const backup = path.join(product.home, '.config/systemd/user/backup.service');
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    fs.writeFileSync(backup, `[Service]\nExecStart=/bin/true "${folder}/data"\n`);
+    const installed = await product.run(folder, 'install', '--yes');
+    expect(installed.out).toContain(`Small runs at http://127.0.0.1:${product.port}`);
+    expect(installed.code).toBe(0);
+    const service = path.join(product.home, '.config/systemd/user/command-inbox.service');
+    const written = read(service);
+    const oldest = git(folder, 'rev-parse', 'HEAD');
+    const newest = product.release(2);
+
+    const updated = await product.run(folder, 'update', '--yes');
+    expect(updated.out).toContain('What is new:\n  Version 2\n');
+    expect(updated.code).toBe(0);
+    expect(product.used(folder)).toEqual([1, 2]);
+    expect(await product.answers()).toBe(true);
+    expect(git(folder, 'rev-parse', 'HEAD')).toBe(newest);
+    expect(git(folder, 'status', '--porcelain')).toBe('');
+    expect(read(service)).toBe(written);
+    const [copy] = copies(folder);
+    expect(read(folder, 'backups', copy!, 'settings-command-inbox', 'workspaces.json')).toContain(String(product.port));
+    expect(fs.statSync(path.join(folder, 'backups')).mode & 0o777).toBe(0o700);
+
+    expect((await product.run(folder, 'update', '--yes')).out).toContain('already the newest version');
+
+    const back = await product.run(folder, 'update', '--back', '--yes');
+    expect(back.code).toBe(0);
+    expect(product.used(folder)).toEqual([1, 1]);
+    expect(copies(folder)).toEqual([copy, expect.stringMatching(/-before-going-back$/)]);
+    // Each copy names the version that used it last.
+    expect(copies(folder).map((name) => JSON.parse(read(folder, 'backups', name, 'version.json')).commit)).toEqual([oldest, newest]);
+    expect((await product.run(folder, 'update', '--back', '--yes')).out).toContain('There is no version to go back to.');
+  });
+
+  it('goes back by itself when the new version falls over, and shows why', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    const before = versions(folder);
+    const head = git(folder, 'rev-parse', 'HEAD');
+    product.release(2, FALLS_OVER);
+    const updated = await product.run(folder, 'update', '--yes');
+    expect(updated.code).toBe(1);
+    expect(updated.out).toContain('the new version fell over');
+    expect(updated.out).toContain(`so the old one runs again at http://127.0.0.1:${product.port}. Your inbox is as it was.`);
+    expect(product.used(folder)).toEqual([1, 1]);
+    expect(versions(folder)).toEqual(before);
+    expect(git(folder, 'rev-parse', 'HEAD')).toBe(head);
+  });
+
+  it('goes on with the new version and its inbox when the one before does not start any more', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    fs.writeFileSync(path.join(folder, '.versions', previous.version, 'server/dist/index.js'), FALLS_OVER['server/src/index.js']);
+    const back = await product.run(folder, 'update', '--back', '--yes');
+    expect(back).toMatchObject({ code: 1, out: expect.stringMatching(/Going back did not work, so Small goes on as it was[^]*the new version fell over/) });
+    expect(await product.answers()).toBe(true);
+    expect(product.used(folder)).toEqual([1, 2, 2]);
+    expect(JSON.parse(read(file))).toEqual({ previous, pending: null });
+  });
+
+  it('never stops the old version when the new one cannot be built or cannot open the inbox', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    const { pid } = product.running(folder)!;
+    const before = versions(folder);
+    const attempt = async (version: number, files: Record<string, string | null>) => {
+      product.release(version, files);
+      const { code, out } = await product.run(folder, 'update', '--yes');
+      expect(code).toBe(1);
+      expect(product.running(folder)?.pid).toBe(pid);
+      expect(versions(folder)).toEqual(before);
+      return out;
+    };
+    expect(await attempt(2, { 'fails-to-install': '' })).toContain('Check the internet connection, then run this again.');
+    expect(await attempt(3, { 'fails-to-install': null, 'fails-to-build': '' })).toContain("error TS1005: ';' expected.");
+    const opens = "export class Store { constructor() { throw new Error('this inbox is too old for me'); } }";
+    expect(await attempt(4, { 'fails-to-build': null, 'server/src/db.js': opens })).toContain('this inbox is too old for me');
+    expect(copies(folder)).toEqual([]);
+  });
+
+  it('works the same under launchd, which lets a service go only after a moment', async (t) => {
+    const product = await begin(t, 'Darwin');
+    const folder = product.get('archive');
+    expect((await product.run(folder, 'install', '--yes')).code).toBe(0);
+    product.release(2);
+    expect((await product.run(folder, 'update', '--yes')).out).toContain(`runs at http://127.0.0.1:${product.port}`);
+    expect(product.used(folder)).toEqual([1, 2]);
+    product.release(3, FALLS_OVER);
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(1);
+    expect(product.used(folder)).toEqual([1, 2, 2]);
+    expect(await product.answers()).toBe(true);
+  });
+
+  it('brings a copy from before this command along, with its own service, and can go back to it', async (t) => {
+    const product = await begin(t, 'Linux');
+    // It was built by hand, notes nothing about itself, and its service runs the server file directly.
+    const folder = product.get('archive');
+    execFileSync('pnpm', ['install'], { cwd: folder, env: product.env });
+    execFileSync('pnpm', ['build'], { cwd: folder, env: product.env });
+    for (const file of ['scripts', 'server/dist/build.json', 'server/dist/start.js']) fs.rmSync(path.join(folder, file), { recursive: true });
+    const old = read(folder, 'server/dist/index.js')
+      .replace(/const \{ id \} = .*/, 'const id = undefined;').replace(/fs\.writeFileSync\(note.*/, '')
+      .concat("\nimport { fileURLToPath } from 'node:url';\nif (process.argv[1] === fileURLToPath(import.meta.url)) start();\n");
+    fs.writeFileSync(path.join(folder, 'server/dist/index.js'), old);
+    fs.mkdirSync(path.join(folder, 'data'));
+    fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
+    fs.mkdirSync(path.join(product.home, '.config/systemd/user'), { recursive: true });
+    const service = path.join(product.home, '.config/systemd/user/inbox-by-hand.service');
+    fs.writeFileSync(service, `[Service]\nExecStart=node "%h/my copy/server/dist/index.js"\n`.replace('%h', product.home));
+    execFileSync('systemctl', ['--user', 'start', 'inbox-by-hand.service'], { env: product.env });
+    await until(() => product.answers(), () => 'the old copy did not start');
+
+    product.release(2);
+    const fresh = path.join(product.dir, 'fresh');
+    fs.renameSync(product.unpack(), fresh);
+    const updated = await product.run(fresh, 'update', '--folder', folder, '--yes');
+    expect(updated.out).toContain('Nothing says what this copy came with, so its files are copied to backups/ too.');
+    expect(updated.code).toBe(0);
+    expect(product.used(folder)).toEqual([1, 2]);
+    expect(product.running(folder)?.url).toBe(`http://127.0.0.1:${product.port}`);
+    expect(read(folder, 'README.md')).toBe('Version 2.\n');
+    expect(read(folder, 'my notes.txt')).toBe('mine');
+
+    const back = await product.run(folder, 'update', '--back', '--yes');
+    expect(back.code).toBe(0);
+    expect(product.used(folder)).toEqual([1, 1]);
+    expect(await product.answers()).toBe(true);
+  });
+});
+
+describe('Updating in a terminal', () => {
+  it('goes on in the same terminal with the new version, or with the old one when the new one fails', async (t) => {
+    const product = await begin(t);
+    product.commit({ 'server/src/only-in-the-first.js': '' }, 'A file that goes');
+    const folder = product.get('archive');
+    fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
+    fs.writeFileSync(path.join(folder, 'server/my notes.txt'), 'mine too');
+    const installed = await product.run(folder, 'install', '--yes');
+    expect(installed.out).toContain('Start it with: sh scripts/start.sh');
+    const terminal = product.open(folder, 'start');
+    await terminal.says('version 1 is up');
+    expect(await product.run(folder, 'install', '--yes')).toEqual({
+      code: 0, out: `Small is already installed here and runs at http://127.0.0.1:${product.port}.\nBring it to the newest version with: sh scripts/update.sh\n`,
+    });
+    // What an update leaves behind when a power cut ends it after it asked this terminal for a start.
+    fs.writeFileSync(path.join(folder, '.versions/hold.json'), JSON.stringify({ pid: 2 ** 30, run: 1 }));
+    fs.writeFileSync(path.join(folder, '.versions/ended.json'), JSON.stringify({ run: 1 }));
+
+    product.release(2, { 'server/src/only-in-the-first.js': null });
+    const updated = await product.run(folder, 'update', '--yes');
+    expect(updated.out).toContain(`runs at http://127.0.0.1:${product.port}`);
+    expect(terminal.out()).toContain('It goes on here by itself.\nversion 2 is up');
+    expect(read(folder, 'README.md')).toBe('Version 2.\n');
+    expect(fs.existsSync(path.join(folder, 'server/src/only-in-the-first.js'))).toBe(false);
+    expect([read(folder, 'my notes.txt'), read(folder, 'server/my notes.txt')]).toEqual(['mine', 'mine too']);
+
+    product.release(3, FALLS_OVER);
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(1);
+    expect(terminal.out()).toMatch(/the new version fell over\nversion 2 is up\n$/);
+    expect(product.used(folder)).toEqual([1, 2, 2]);
+    terminal.child.kill('SIGINT');
+    expect(await terminal.ended).toBe(0);
+    expect(product.running(folder)).toBeNull();
+  });
+
+  it('does not start a copy that does not run, and leaves one alone that something else runs', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    const own = spawn('node', ['server/dist/start.js'], { cwd: folder, env: product.env, stdio: 'ignore' });
+    t.onTestFinished(() => void own.kill('SIGKILL'));
+    await until(() => product.answers(), () => 'it did not start');
+    product.release(2);
+    const refused = await product.run(folder, 'update', '--yes');
+    expect(refused).toMatchObject({ code: 1, out: expect.stringContaining('Small runs, but not in a way this command can stop and start.') });
+    own.kill('SIGTERM');
+    await new Promise((resolve) => own.once('exit', resolve));
+    // After a power cut the numbers in the note can belong to other programs.
+    fs.writeFileSync(path.join(folder, 'data/running.json'), JSON.stringify({ pid: process.pid, parent: process.pid, url: `http://127.0.0.1:${product.port}` }));
+
+    const updated = await product.run(folder, 'update', '--yes');
+    expect(updated).toMatchObject({ code: 0, out: expect.stringContaining('Start it with: sh scripts/start.sh') });
+    expect(await product.answers()).toBe(false);
+    expect(product.used(folder)).toEqual([1]);
+  });
+});
+
+describe('What a person changed', () => {
+  it('stops at changed files and names them, and copies them first when asked to', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2, { 'new.txt': 'theirs' });
+    fs.writeFileSync(path.join(folder, 'README.md'), 'My own words.\n');
+    fs.writeFileSync(path.join(folder, 'new.txt'), 'mine');
+    fs.rmSync(path.join(folder, 'voice/uv.lock'));
+    const stopped = await product.run(folder, 'update', '--yes');
+    expect(stopped.code).toBe(1);
+    expect(stopped.out).toContain('would replace them:\n  README.md\n  voice/uv.lock\n  new.txt\n');
+    expect(versions(folder)).toHaveLength(1);
+    expect(read(folder, 'README.md')).toBe('My own words.\n');
+
+    expect((await product.run(folder, 'update', '--yes', '--set-aside')).code).toBe(0);
+    expect([read(folder, 'README.md'), read(folder, 'new.txt')]).toEqual(['Version 2.\n', 'theirs']);
+    const kept = copies(folder).find((name) => name.endsWith('-your-files'))!;
+    expect([read(folder, 'backups', kept, 'README.md'), read(folder, 'backups', kept, 'new.txt')]).toEqual(['My own words.\n', 'mine']);
+  });
+
+  it('does the same in a checkout, and leaves a branch with commits of its own alone', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    product.release(2, { 'new.txt': 'theirs' });
+    fs.writeFileSync(path.join(folder, 'README.md'), 'My own words.\n');
+    fs.writeFileSync(path.join(folder, 'new.txt'), 'mine');
+    expect((await product.run(folder, 'update', '--yes')).out).toContain('would replace them:\n  README.md\n  new.txt\n');
+    expect((await product.run(folder, 'update', '--yes', '--set-aside')).code).toBe(0);
+    expect(git(folder, 'status', '--porcelain')).toBe('');
+    expect(read(folder, 'new.txt')).toBe('theirs');
+
+    git(folder, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'Mine');
+    product.release(3);
+    expect(await product.run(folder, 'update', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('has 1 commit of your own') });
+  });
+
+  it('names a build by hand that did not finish', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    fs.writeFileSync(path.join(folder, 'server/dist/start.js'), '');
+    fs.writeFileSync(path.join(folder, 'server/dist/build.json'), '{ "unfinished": true }');
+    expect(await product.run(folder, 'update', '--yes')).toEqual({
+      code: 1, out: `The last build in ${folder} did not finish. Run pnpm build there again, then run this again.\n`,
+    });
+  });
+
+  it('changes nothing without a terminal to ask in, and refuses an older version', async (t) => {
+    const product = await begin(t);
+    const first = product.get('archive');
+    const asked = await product.run(first, 'install');
+    expect(asked).toMatchObject({ code: 2, out: expect.stringContaining('This installs Small') });
+    expect(asked.out).toContain('Run it again with --yes to go on.');
+    expect(versions(first)).toEqual([]);
+    await product.run(first, 'install', '--yes');
+    product.release(2);
+    expect((await product.run(first, 'update')).code).toBe(2);
+    expect(versions(first)).toHaveLength(1);
+    const older = product.unpack();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    product.release(3);
+    expect((await product.run(first, 'update', '--yes')).code).toBe(0);
+    expect(await product.run(first, 'update', older, '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is older than the one in use') });
+  });
+});
+
+describe('The version before', () => {
+  it('stays when the same folder with changes is brought in twice, and is not used without its inbox', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    const fresh = product.unpack();
+    fs.writeFileSync(path.join(fresh, 'README.md'), 'My own words.\n');
+    expect((await product.run(fresh, 'update', '--folder', folder, '--yes')).code).toBe(0);
+    const both = versions(folder);
+    expect(both).toHaveLength(2);
+    expect(await product.run(fresh, 'update', '--folder', folder, '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('is already at that version') });
+    expect(versions(folder)).toEqual(both);
+
+    fs.rmSync(path.join(folder, 'backups'), { recursive: true });
+    const current = fs.readlinkSync(path.join(folder, '.versions/current'));
+    expect(await product.run(folder, 'update', '--back', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('that copy is no longer in backups/') });
+    expect(fs.readlinkSync(path.join(folder, '.versions/current'))).toBe(current);
+  });
+});
+
+describe('Trying a version', () => {
+  it('copies an inbox that a server writes to all the time', async ({ onTestFinished }) => {
+    const { copyInbox } = await import(path.resolve(import.meta.dirname, '../../../scripts/lib/trial.mjs'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'busy-inbox-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const inbox = path.join(dir, 'inbox.sqlite');
+    const server = spawn(process.execPath, ['--no-warnings', '-e', `
+      const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE t (text); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000) INSERT INTO t SELECT printf('%.4000c', 'x') FROM n");
+      console.log('ready');
+      setInterval(() => db.exec("INSERT INTO t VALUES ('more')"), 1);
+    `, inbox], { stdio: ['ignore', 'pipe', 'inherit'] });
+    onTestFinished(() => void server.kill('SIGKILL'));
+    await new Promise((resolve) => server.stdout.once('data', resolve));
+    await copyInbox(inbox, path.join(dir, 'copy.sqlite'));
+    const copy = new DatabaseSync(path.join(dir, 'copy.sqlite'));
+    onTestFinished(() => copy.close());
+    expect(copy.prepare('SELECT count(*) AS lines FROM t').get()!.lines).toBeGreaterThanOrEqual(4000);
+  });
+});
+
+describe('An update that is cut off', () => {
+  for (const line of ['✓ Trying', '✓ Stopping', '✓ Copying']) {
+    it(`starts a whole version and can be run again after a power cut at "${line}"`, async (t) => {
+      const product = await begin(t);
+      const folder = product.get('archive');
+      await product.run(folder, 'install', '--yes');
+      const terminal = product.open(folder, 'start');
+      await terminal.says('version 1 is up');
+      product.release(2);
+      const update = product.open(folder, 'update', '--yes');
+      await update.says(line);
+      product.cutPower();
+      await until(async () => !(await product.answers()), () => 'the server did not end');
+
+      const again = product.open(folder, 'start');
+      await again.says('is up');
+      expect([1, 2]).toContain(product.used(folder).at(-1));
+      const finished = await product.run(folder, 'update', '--yes');
+      expect(finished.code).toBe(0);
+      expect(product.used(folder)[0]).toBe(1);
+      expect(product.used(folder).at(-1)).toBe(2);
+      expect(read(folder, 'README.md')).toBe('Version 2.\n');
+      expect(versions(folder)).toHaveLength(2);
+    });
+  }
+
+  it('ends a cut off return to the version before, and installs nothing over it', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    const to = fs.readlinkSync(path.join(folder, '.versions/current'));
+    // What a power cut leaves before the version before is in place again.
+    fs.writeFileSync(file, JSON.stringify({ previous, pending: { from: previous.version, to, copy: previous.copy, runner: null, reason: 'before-going-back' } }));
+    expect(await product.run(folder, 'install', '--yes')).toEqual({ code: 1, out: 'The last update was cut off. End it first, with: sh scripts/update.sh\n' });
+    const ended = await product.run(folder, 'update', '--yes');
+    expect(ended).toMatchObject({ code: 0, out: expect.stringContaining('already the newest version') });
+    expect(ended.out).not.toContain('this went wrong');
+    expect(JSON.parse(read(file))).toEqual({ previous, pending: null });
+    expect(versions(folder)).toHaveLength(2);
+
+    // What one leaves after that, when the version before is in place and was not seen to answer yet.
+    expect((await product.run(folder, 'update', '--back', '--yes')).code).toBe(0);
+    fs.writeFileSync(file, JSON.stringify({ previous, pending: { from: previous.version, to, copy: previous.copy, runner: null, reason: 'before-going-back' } }));
+    expect(await product.run(folder, 'update', '--back', '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('is already back in place') });
+    expect(versions(folder)).toEqual([previous.version]);
+    expect(fs.readlinkSync(path.join(folder, '.versions/current'))).toBe(previous.version);
+  });
+
+  it('keeps a file that a person changed after the update was cut off between its files', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    const to = fs.readlinkSync(path.join(folder, '.versions/current'));
+    fs.writeFileSync(file, JSON.stringify({ previous, pending: { onlyFiles: true, from: previous.version, to, copy: previous.copy, gone: [], looked: Date.now() - 1000 } }));
+    fs.writeFileSync(path.join(folder, 'README.md'), 'My own words.\n');
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(0);
+    expect(read(folder, 'README.md')).toBe('Version 2.\n');
+    const kept = copies(folder).find((name) => name.endsWith('-your-files'))!;
+    expect(read(folder, 'backups', kept, 'README.md')).toBe('My own words.\n');
+  });
+
+  it('keeps a file of a checkout that a person changed again after the update was cut off', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    const old = git(folder, 'rev-parse', 'HEAD');
+    const newest = product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    const to = fs.readlinkSync(path.join(folder, '.versions/current'));
+    // What a power cut leaves right after the switch, when README.md was set aside before it.
+    git(folder, 'reset', '--quiet', '--hard', old);
+    const dropped = { changed: ['README.md'], inTheWay: [] };
+    fs.writeFileSync(file, JSON.stringify({ previous: null, pending: { from: previous.version, to, copy: previous.copy, runner: null, gone: [], dropped, looked: Date.now() - 1000 } }));
+    fs.writeFileSync(path.join(folder, 'README.md'), 'My newer words.\n');
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(0);
+    expect(git(folder, 'rev-parse', 'HEAD')).toBe(newest);
+    const kept = copies(folder).find((name) => name.endsWith('-your-files'))!;
+    expect(read(folder, 'backups', kept, 'README.md')).toBe('My newer words.\n');
+  });
+
+  it('deletes half a version when a person stops it with Ctrl+C', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    const before = versions(folder);
+    product.release(2, { 'waits-in-the-build': '' });
+    const update = product.open(folder, 'update', '--yes');
+    await update.says('✓ Fetching its packages');
+    update.child.kill('SIGINT');
+    expect(await update.ended).toBe(130);
+    expect(update.out()).toContain('Stopped. Nothing was changed.');
+    expect(versions(folder)).toEqual(before);
+    expect(fs.readdirSync(path.join(folder, '.versions'))).not.toContain('lock');
+  });
+});
