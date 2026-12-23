@@ -196,15 +196,19 @@ describe('A card of a paired machine', () => {
     const d = await dusk(t3);
     await have(d, 'Header');
     const { id } = (await d.board()).Header;
-    await press(d, { id } as InboxCard, 'hidden');
+    await press(d, { id } as InboxCard, 'hidden', { note: 'hidden_by_operator' });
+    // What the page sends with Undo: how its own press left the card, and no ask.
+    const undo = { expectedStatus: 'hidden', expectedResolutionNote: 'hidden_by_operator' };
     t3.hold({ ...row, updatedAt: at(5) }, [
       ...messages, said('header-go', 'user', 'Go on.', 4), said('header-again', 'assistant', NEEDS('Choose the header'), 5)]);
     t3.drop();
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'header/header-again': 'open' }), { timeout: 5000 });
     expect((await d.board()).Header).toMatchObject({ id, status: 'hidden' });
-    await press(d, { id } as InboxCard, 'open');
+    expect((await press(d, { id } as InboxCard, 'open', undo)).status).toBe(200);
     await d.environments.checkLocal();
     expect((await d.board()).Header).toMatchObject({ id, status: 'open', askMessageId: 'header-again' });
+    // A second press, or an Undo of a card that came back by itself, finds it open.
+    expect((await press(d, { id } as InboxCard, 'open', undo)).status).toBe(200);
     expect(await d.answer('header', 'Take the photo.')).toEqual([200, undefined]);
     expect(stored(d)).toHaveLength(1);
     expect(d.alerts).toEqual([id]);

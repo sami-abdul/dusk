@@ -121,6 +121,23 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(t3.answers()).toEqual(['Use blue']);
   });
 
+  it('says that nobody knows when it fails after T3 took the answer, and closes the card once it is sent again', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    const update = inbox.store.updateCardStatus.bind(inbox.store);
+    let full = true;
+    vi.spyOn(inbox.store, 'updateCardStatus').mockImplementation((id, status, options) => {
+      if (full && options?.resolutionNote === 'Use blue') throw new Error('database or disk is full');
+      return update(id, status, options);
+    });
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({
+      status: 500, repeat: true, mayHaveArrived: true, error: 'Something went wrong here before the result was saved.' });
+    full = false;
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
+  });
+
   it('never says that other words were sent because they came under a known ID', async () => {
     const { t3, inbox } = await studio();
     const requestId = randomUUID();

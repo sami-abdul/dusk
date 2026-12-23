@@ -10,7 +10,7 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import {
-  HOST_CAPABILITY_NAMES,
+  HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
   type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
@@ -474,8 +474,7 @@ export type CardExpectations = z.output<typeof cardExpectations>;
 
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
-  /** T3 takes 64,000 characters. The ask it quotes for the agent goes in front. */
-  message: z.string().max(60_000).trim().min(1),
+  message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),

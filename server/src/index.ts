@@ -1287,11 +1287,14 @@ export async function createApp(opts?: {
   async function sayOutcome(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
     if (reply.statusCode < 400 || !payload || typeof payload !== 'object') return payload;
     const failure = payload as ReplyFailure & { dispatchFailedBeforeDelivery?: boolean };
-    // That this try brought nothing to T3 says nothing about the one before it.
-    const unclear = failure.dispatchFailedBeforeDelivery === false || unclearTries.has(req);
+    // That this try brought nothing to T3 says nothing about the one before it. A crash says nothing at all,
+    // and the same request sent again looks first.
+    const crashed = reply.statusCode === 500;
+    const unclear = failure.dispatchFailedBeforeDelivery === false || crashed || unclearTries.has(req);
     return {
       ...failure,
-      ...(reply.statusCode === 503 && { repeat: true }),
+      ...(crashed && { error: 'Something went wrong here before the result was saved.' }),
+      ...((crashed || reply.statusCode === 503) && { repeat: true }),
       ...(unclear && { mayHaveArrived: true, dispatchFailedBeforeDelivery: false }),
     } satisfies ReplyFailure;
   }
@@ -3180,6 +3183,8 @@ export async function createApp(opts?: {
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
 
+    // Undo and Reopen have nothing left to do for a card that is back by itself, such as with a newer ask.
+    if (body.status === 'open' && card.status === 'open') return { ok: true, snapshot: sync.emitSnapshot() };
     if (!matchesCardExpectations(card, body) ||
         (body.expectedResolutionNote !== undefined && card.resolutionNote !== body.expectedResolutionNote)) {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its status.' });

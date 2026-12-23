@@ -111,8 +111,4 @@ export const environmentsApi = {
     const thread = key.slice(key.indexOf('/') + 1);
     return apiFetch<{ messages: ThreadMessageItem[] }>(base + path(id) + '/threads' + path(thread) + '/messages');
   },
-  reply: (source: Source, cardId: string, text: string, requestId: string) =>
-    post(path(source.environmentId) + '/reply', {
-      cardId, text, requestId, threadId: source.threadId, environmentId: source.environmentId, confirmed: true,
-    }),
 };

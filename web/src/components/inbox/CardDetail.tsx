@@ -212,21 +212,23 @@ export function buildCardStatusGuard(
   };
 }
 
+/**
+ * Undo takes back what this press did to the card, and nothing done to it since. It names no ask: the agent
+ * may have asked the same again while the card was away, and the card then comes back with the ask that
+ * waits now.
+ */
 export function buildUndoCardStatusGuard(
-  card: Pick<InboxCard, 'id' | 'askMessageId'>,
+  card: Pick<InboxCard, 'id'>,
   expectedStatusFallback: InboxCard['status'],
   snapshot: DashboardSnapshot
 ): {
   expectedStatus: InboxCard['status'];
-  expectedUpdatedAt: string | null;
-  expectedAskMessageId: string | null;
+  expectedResolutionNote?: string | null;
 } {
   const updated = snapshot.cards.find((c) => c.id === card.id);
-  return {
-    expectedStatus: updated?.status ?? expectedStatusFallback,
-    expectedUpdatedAt: updated?.updatedAt ?? null,
-    expectedAskMessageId: updated ? (updated.askMessageId ?? null) : (card.askMessageId ?? null),
-  };
+  return updated
+    ? { expectedStatus: updated.status, expectedResolutionNote: updated.resolutionNote ?? null }
+    : { expectedStatus: expectedStatusFallback };
 }
 
 /**
