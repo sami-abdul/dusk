@@ -1,0 +1,79 @@
+/* The list of tools, in setup and in Settings: the rows, and the scan of the computer Dusk runs on. */
+.onb-svc-list { container: tools / inline-size; }
+.onb-svc { outline-offset: 2px; transition: border-color 220ms ease; }
+.onb-svc[data-state="connected"] { border-color: var(--ok-edge); }
+.onb-svc[data-state="found"] { border-color: color-mix(in oklab, var(--brand) 26%, var(--hairline)); }
+.onb-svc[data-state="sign_in_again"] { border-color: var(--u-high-edge); }
+.tool-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-width: 0; }
+.tool-name strong { font-size: 13px; line-height: 18px; }
+.tool-name .onb-pill { max-width: 100%; min-width: 0; font-size: 10.5px; line-height: 15px; padding: 0 7px; }
+.tool-name .onb-pill > span { overflow: hidden; text-overflow: ellipsis; }
+.tool-name .onb-pill svg { width: 11px; height: 11px; flex: none; }
+.onb-svc-text .onb-svc-sub { font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.tool-note { font-size: 11.5px; line-height: 16px; color: var(--ink-tertiary); }
+.onb-svc[data-state="sign_in_again"] .tool-note { color: var(--u-high-ink); }
+.tool-intake { font-size: 11.5px; line-height: 16px; font-weight: 600; color: var(--ink); }
+.tool-intake[data-state="reading"] { font-weight: 450; color: var(--ink-tertiary); }
+.tool-intake[data-state="failed"] { font-weight: 450; color: var(--u-high-ink); }
+.tool-act { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.tool-act .onb-link { padding: 3px 5px; margin-right: -5px; font-size: 11.5px; line-height: 16px; border-radius: 6px; }
+.onb-link.tool-other { text-decoration: underline; text-decoration-color: var(--hairline-strong); text-underline-offset: 2px; border-bottom: 0; }
+.onb-link.tool-other:hover { text-decoration-color: currentColor; }
+.onb-btn[aria-disabled="true"], .tool-act .onb-link[aria-disabled="true"] { opacity: 0.55; cursor: default; transform: none; }
+.onb-btn[data-variant="warn"] { background: var(--u-urgent-soft); color: var(--u-urgent-ink); border-color: var(--u-urgent-edge); }
+
+.tool-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+.tool-ask p { flex: 1 1 200px; margin: 0; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
+.tool-wait { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--hairline); font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
+.tool-wait a { display: inline-flex; align-items: center; gap: 2px; font-weight: 600; color: var(--brand-ink); }
+.tool-wait a svg { width: 11px; height: 11px; }
+.tool-error { margin: 7px 0 0; line-height: 16px; }
+
+.tools-lost { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 4px 0 8px; }
+.tools-lost .onb-status { flex: 1 1 220px; margin: 0; }
+
+.tool-blank { display: flex; align-items: center; gap: 9px; min-height: 52px; }
+.tool-blank .onb-skeleton:first-child { width: 32px; height: 32px; flex: none; }
+.tool-blank .onb-skeleton:last-child { height: 12px; width: 52%; }
+
+/* The scan */
+.tool-scan { display: flex; flex-direction: column; gap: 9px; width: 100%; max-width: 340px; padding: 13px 14px; border: 1px solid var(--hairline); border-radius: 14px; background: var(--surface-raised); font-size: 12px; line-height: 1.45; }
+.tool-scan-head { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.tool-scan-head svg { width: 15px; height: 15px; flex: none; color: var(--brand-ink); }
+.tool-scan-head strong { min-width: 0; overflow-wrap: anywhere; }
+.tool-found { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tool-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 4px; border: 1px solid var(--hairline); border-radius: 9px; background: var(--surface-subtle); font-size: 12px; font-weight: 560; line-height: 18px; }
+.tool-chip > svg { width: 13px; height: 13px; color: var(--ok-ink); }
+.tool-chip-blank { width: 78px; height: 26px; }
+.tool-scan-what { margin: 0; color: var(--ink-tertiary); font-size: 11.5px; line-height: 16px; }
+.tool-scan-failed { margin: 0; color: var(--u-high-ink); }
+.tool-scan-foot { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }
+.tool-places { font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
+.tool-places summary { padding: 5px 0; cursor: pointer; color: var(--ink-tertiary); border-radius: 4px; }
+.tool-places summary:hover { color: var(--ink); }
+.tool-places[open] { flex-basis: 100%; }
+.tool-places ul { display: grid; gap: 4px; margin: 2px 0 0; padding: 0; list-style: none; }
+.tool-places li strong { font-weight: 600; color: var(--ink); }
+.tool-places li[data-state="failed"] { color: var(--u-high-ink); }
+
+/* A narrow list, as on a phone: long buttons go under the words they belong to */
+@container tools (max-width: 400px) {
+  .onb-svc[data-state="found"] .onb-svc-row,
+  .onb-svc[data-state="sign_in_again"] .onb-svc-row { flex-wrap: wrap; align-items: flex-start; }
+  .onb-svc[data-state="found"] .onb-svc-text,
+  .onb-svc[data-state="sign_in_again"] .onb-svc-text { flex-basis: calc(100% - 41px); }
+  .onb-svc[data-state="found"] .tool-act,
+  .onb-svc[data-state="sign_in_again"] .tool-act { flex: 1 1 100%; flex-flow: row wrap; align-items: center; gap: 2px 8px; padding-left: 41px; }
+}
+/* Every button is tall enough for a thumb */
+@media (pointer: coarse) {
+  .onb-svc .onb-btn, .tool-scan .onb-btn, .tools-lost .onb-btn { min-height: 44px; padding-inline: 13px; }
+  .tool-act .onb-link { min-height: 44px; }
+  .tool-places summary { padding-block: 14px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tool-scan svg[data-spin] { animation: tool-spin 900ms linear infinite; }
+  .tool-intake[data-state="reading"] { animation: tool-read 1.4s ease-in-out infinite; }
+}
+@keyframes tool-spin { to { transform: rotate(360deg); } }
+@keyframes tool-read { 50% { opacity: 0.55; } }
