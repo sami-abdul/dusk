@@ -1,9 +1,11 @@
+import { issueGroups, unsortable, type SignedInTracker } from '../collectors/signed-in-trackers.js';
 import { TrackerAccessChangedError } from '../collectors/tracker-credentials.js';
 import {
   claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
   selectorsUse, type TrackerEntity, type TrackerGroup, type TrackerScope, type TrackerSelectors,
 } from '../collectors/tracker-ownership.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from '../collectors/plane-pages.js';
+import { ServiceError } from '../connectors/sign-in/index.js';
 import type {
   RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
 } from '../types.js';
@@ -223,6 +225,31 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
       assigneeName: issue.assignee?.name ?? null, labels: labels.map(l => l.name),
       updatedAt: issue.updatedAt, pullRequests: [],
     }, scopes, project ? 'linearProjects' : 'linearTeams');
+  }
+  return groups.list();
+}
+
+/**
+ * The issues of a browser sign-in, sorted as those read with a key. They come from the read that the
+ * Inbox uses too, so a board and the Inbox never ask twice.
+ */
+export async function readSignedIn(config: TrackerConfig, tracker: Tracker, signedIn: SignedInTracker): Promise<SourceWorkstream[]> {
+  if (unsortable(config, tracker)) throw new TrackerReadError('This sign-in cannot sort the issues', 'sign_in_cannot_sort');
+  const groups = new Groups(tracker, config.workspaces);
+  try {
+    for (const issue of (await signedIn.issues()).issues) {
+      const { id, key, title, url, stateName, stateType, stateColor, priority, assigneeName, labels, updatedAt, project } = issue;
+      groups.add({
+        id, title, stateName, stateColor, assigneeName, labels, updatedAt, issueKey: key, pullRequests: [],
+        // Plane's links are always there. An issue whose link is not Linear's own leads to Linear itself.
+        url: url ?? 'https://linear.app/',
+        priority: tracker === 'linear' ? priority[0].toUpperCase() + priority.slice(1) : priority,
+        stateGroup: category(stateType),
+      }, issueGroups(tracker, issue), tracker === 'plane' ? 'planeProjects' : project ? 'linearProjects' : 'linearTeams');
+    }
+  } catch (error) {
+    if (!(error instanceof ServiceError)) throw error;
+    throw new TrackerReadError('The signed-in tracker could not be read', error.problem, undefined, error.retryAfterMs);
   }
   return groups.list();
 }

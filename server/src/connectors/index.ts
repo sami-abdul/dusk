@@ -6,6 +6,7 @@ import {
   type HealthProbeTransport,
 } from './health-monitor.js';
 import { ConnectorSetup, type ConnectorSetupDeps } from './machine-check.js';
+import { createSignIn, disconnectNote, type SignInStandIns } from './sign-in/index.js';
 import {
   OAuthPkceManager,
   type OAuthHttpTransport,
@@ -50,11 +51,15 @@ const BLOCKED_SEND_STATUSES: Partial<Record<ConnectorConnectionStatus, (name: st
 export interface CreateConnectorRuntimeOptions {
   /** Called after the person disconnects a connector, so what read through it can be refreshed. */
   onDisconnected?: (connectorId: string) => void;
+  /** Called after the person connects an account, so what waits there is read at once. */
+  onConnected?: (connectorId: string) => void;
   db: DatabaseSync;
   /** Directory inside Dusk's own user data dir for encrypted vault & key (`null` for in-memory). */
   vaultDir: string | null;
   allowedOrigins: ReadonlySet<string>;
   defaultOrigin: string;
+  /** Dusk's address on the computer it runs on, such as `http://127.0.0.1:8470`. */
+  localOrigin?: string;
   masterKey?: Buffer;
   t3McpProvider?: T3McpProvider;
   t3ApiBaseUrl?: string | null;
@@ -64,6 +69,8 @@ export interface CreateConnectorRuntimeOptions {
   now?: () => number;
   /** For setup's machine check: this device's T3, the settings files, the GitHub CLI and agent files. */
   setup?: Pick<ConnectorSetupDeps, 't3' | 'settingsFileHasKey' | 'ghSignIn' | 'readAgentFiles'>;
+  /** Stand-ins for the companies a person signs in at, for tests. */
+  signIn?: SignInStandIns;
 }
 
 /**
@@ -85,6 +92,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     now: opts.now,
     ghSignIn: opts.setup?.ghSignIn,
     settingsFileHasKey: opts.setup?.settingsFileHasKey,
+    checkSignIn: (connectorId, generation) => signIn.check(connectorId, generation),
   });
   const oauthManager = new OAuthPkceManager({
     tokenStore,
@@ -98,7 +106,30 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     },
     onDisconnected: (connectorId) => {
       healthMonitor.clearRecoveryAlert(connectorId, false);
+      signIn.attempts.disconnected(connectorId);
       opts.onDisconnected?.(connectorId);
+    },
+    endSignIn: async (token) => {
+      const ended = await signIn.sessions.end(token);
+      return { ended, note: ended ? null : disconnectNote(token.connectorId) };
+    },
+  });
+  const signIn = createSignIn({
+    ...opts.signIn,
+    connectorStore,
+    tokenStore,
+    now,
+    allowedOrigins: opts.allowedOrigins,
+    localOrigin: opts.localOrigin ?? opts.defaultOrigin,
+    holdFileKey: (id) => {
+      // With no key in the file nothing is noted: to the readers that note alone means a Disconnect.
+      if ((id === 'linear' || id === 'plane') && opts.setup?.settingsFileHasKey?.(id)) {
+        connectorStore.setFileKeyIgnored(id, new Date(now()).toISOString());
+      }
+    },
+    onConnected: (id) => {
+      healthMonitor.clearRecoveryAlert(id, false);
+      opts.onConnected?.(id);
     },
   });
   // The paired T3's MCP list is read from the bridge address set for this service, if any. Without
@@ -133,6 +164,8 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       }
     } else if (meta.authMode === 'api_key') {
       return { linked: false, account: null, generation, reason: `${name} is connected with a key, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
+    } else if (meta.authMode === 'remote_oauth') {
+      return { linked: false, account: null, generation, reason: `${name} is connected with a sign-in that only reads, so nothing can be sent through it.` };
     } else if (meta.authMode !== 'oauth_pkce') {
       return {
         linked: false,
@@ -172,6 +205,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     t3McpReuse,
     healthMonitor,
     sendGuard,
+    signIn,
     defaultOrigin: opts.defaultOrigin,
   };
 }

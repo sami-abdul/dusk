@@ -35,7 +35,18 @@ export class SignInSessions {
   private readonly renewals = new Map<string, Promise<SignInToken>>();
   private readonly pauses = new Map<SignInServiceId, { key: string; until: number; error: ServiceError }>();
 
-  constructor(private readonly deps: SignInSessionsDeps) {}
+  private readonly endings = new Map<string, Promise<boolean>>();
+
+  constructor(private readonly deps: SignInSessionsDeps) {
+    // Whatever takes the place of a sign-in, and a Disconnect, ends its session at the service. A
+    // renewal is the same session. An older one of the same person is left to run out: some services
+    // end every session of a person with one of them.
+    deps.tokenStore.onReplaced = (previous, next) => {
+      if (!isSignInToken(previous)) return;
+      if (isSignInToken(next) && next.signIn.accountId === previous.signIn.accountId) return;
+      void this.end(previous);
+    };
+  }
 
   /** The signed-in account of a service, or null when it is connected another way or not at all. */
   account(id: string): { service: SignInServiceId; generation: number; signIn: StoredSignIn } | null {
@@ -66,14 +77,23 @@ export class SignInSessions {
   }
 
   /** The reading tools of a session that is not stored yet. */
-  trial(id: SignInServiceId, accessToken: string): AskTool {
+  trial(id: SignInServiceId, accessToken: string): (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown> {
     const client = new ToolsClient(this.deps.services[id], this.deps);
-    return (tool, args) => client.call(tool, args, { accessToken });
+    return (tool, args, signal) => client.call(tool, args, { accessToken, signal });
   }
 
-  /** Ends a session at the service. False when it offers no way, or did not say that it did. */
+  /**
+   * Ends a session at the service. False when it offers no way, or did not say that it did. Whoever
+   * asks for the same session meanwhile gets the same answer.
+   */
   end(token: StoredOAuthToken): Promise<boolean> {
-    return isSignInToken(token) ? endSession(this.deps, token.signIn, token) : Promise.resolve(false);
+    if (!isSignInToken(token)) return Promise.resolve(false);
+    let ending = this.endings.get(token.accessToken);
+    if (!ending) {
+      ending = endSession(this.deps, token.signIn, token).finally(() => this.endings.delete(token.accessToken));
+      this.endings.set(token.accessToken, ending);
+    }
+    return ending;
   }
 
   private current(id: SignInServiceId, generation: number): SignInToken {

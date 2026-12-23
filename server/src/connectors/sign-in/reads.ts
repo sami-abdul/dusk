@@ -55,17 +55,19 @@ export class SignedInReads {
   }
 }
 
-/** Waits for a read this long at most. The read itself goes on. */
-export async function answerWithin<T>(read: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
+/** Waits for a read this long at most, or until `signal` ends the wait. The read itself goes on. */
+export async function answerWithin<T>(read: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+  let stop!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    stop = () => reject(new ServiceError('unreachable'));
+  });
+  const timer = setTimeout(stop, ms);
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
   try {
-    return await Promise.race([
-      read,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new ServiceError('unreachable')), ms);
-      }),
-    ]);
+    return await Promise.race([read, stopped]);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
   }
 }

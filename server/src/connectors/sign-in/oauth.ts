@@ -236,8 +236,11 @@ export async function endSession(deps: OAuthDeps, signIn: StoredSignIn, tokens: 
       return false;
     }
   };
-  // The one that renews goes first: with it gone, the other ends by itself within hours at most.
-  const renewing = tokens.refreshToken ? await end(tokens.refreshToken, 'refresh_token') : null;
-  const reading = await end(tokens.accessToken, 'access_token');
+  // Asked together, as the person may be waiting. The one that renews decides: with it gone, the
+  // other ends by itself within hours at most.
+  const [reading, renewing] = await Promise.all([
+    end(tokens.accessToken, 'access_token'),
+    tokens.refreshToken ? end(tokens.refreshToken, 'refresh_token') : null,
+  ]);
   return renewing ?? reading;
 }

@@ -20,6 +20,7 @@ import {
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
+import type { LinkedSites } from './linked-accounts/types.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -2279,7 +2280,7 @@ export class Store {
   resolveStaleLinkedItems(
     activeFingerprints: ReadonlySet<string>,
     connectorIds: ReadonlySet<string>,
-    scopes: ReadonlyMap<string, string> = new Map()
+    scopes: ReadonlyMap<string, string | LinkedSites> = new Map()
   ): number {
     const now = new Date().toISOString();
     const rows = this.db
@@ -2298,13 +2299,16 @@ export class Store {
       if (activeFingerprints.has(row.fingerprint)) continue;
       const connectorId = /^linked:([^:]+):/.exec(row.fingerprint)?.[1];
       if (!connectorId || !connectorIds.has(connectorId)) continue;
+      const scope = scopes.get(connectorId);
+      const sites = typeof scope === 'string' ? { whole: [scope], unread: [] } : scope;
+      const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
+      // An id from before ids named the site has no slash, and goes as before.
+      const site = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/') + 1) : null;
+      if (site && sites?.unread.includes(site)) continue;
       if (row.status === 'done') {
         // A read of one site says nothing about a closed card from another site of the same
-        // service, so switching sites and back leaves it closed. An id from before ids named the
-        // site has no slash, and goes as before.
-        const scope = scopes.get(connectorId);
-        const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
-        if (scope && rest.includes('/') && rest.slice(0, rest.lastIndexOf('/') + 1) !== scope) continue;
+        // service, so switching sites and back leaves it closed.
+        if (site && sites && !sites.whole.includes(site)) continue;
         if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
         continue;
       }

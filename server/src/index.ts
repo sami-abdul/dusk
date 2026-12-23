@@ -119,6 +119,7 @@ import {
   registerConnectorRoutes,
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
+import { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from './connectors/sign-in/index.js';
 import {
   createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
@@ -416,6 +417,10 @@ const OPEN_ROUTES: ReadonlySet<string> = new Set([
   // The phone has no session before it pairs. The single-use pairing code it posts is the
   // credential, the route is rate limited, and a redeem returns no token.
   'POST /api/onboarding/mobile-pair-redeem',
+  // A browser opens these two by itself: from an app on a phone, whose browser holds no session, and
+  // on the way back from a company's page, which sends none. Each checks a secret of its own.
+  `GET ${SIGN_IN_OPEN_ROUTE}`,
+  `GET ${SIGN_IN_RETURN_ROUTE}`,
 ]);
 const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
 
@@ -598,7 +603,7 @@ export async function createApp(opts?: {
   connectors?: Partial<
     Pick<
       CreateConnectorRuntimeOptions,
-      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'signIn' | 'env' | 'now'
     >
   > & {
     /** Stand-ins for the machine check's GitHub CLI and agent app files, for tests. */
@@ -1068,7 +1073,8 @@ export async function createApp(opts?: {
     const oauthCallbackId =
       req.method === 'GET' && route === OAUTH_CALLBACK_ROUTE ? (req.params as { id: string }).id : null;
     const isOAuthNavigateCallback =
-      oauthCallbackId !== null && String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
+      (oauthCallbackId !== null || (req.method === 'GET' && route === SIGN_IN_RETURN_ROUTE)) &&
+      String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
     if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
@@ -4488,11 +4494,13 @@ export async function createApp(opts?: {
           : path.join(dataDir, 'connectors'),
     allowedOrigins,
     defaultOrigin: connectorDefaultOrigin,
+    localOrigin: `http://127.0.0.1:${config.port}`,
     masterKey: opts?.connectors?.masterKey,
     t3McpProvider: opts?.connectors?.t3McpProvider,
     t3ApiBaseUrl: opts?.connectors?.t3ApiBaseUrl,
     oauthTransport: opts?.connectors?.oauthTransport,
     probeTransport: opts?.connectors?.probeTransport,
+    signIn: opts?.connectors?.signIn,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
     // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
@@ -4538,6 +4546,7 @@ export async function createApp(opts?: {
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
+  registerSignInRoutes(app, connectorRuntime.signIn);
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,

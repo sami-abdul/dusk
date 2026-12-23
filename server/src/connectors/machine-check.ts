@@ -12,6 +12,7 @@ import {
 import { getConnectorCatalogEntry } from './catalog.js';
 import type { HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
+import { isSignInServiceId } from './sign-in/services.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 
@@ -204,8 +205,11 @@ export class ConnectorSetup {
     if (id === 'github' && this.last?.ghLogin) methods.push('gh_cli');
     // Only what the check the user started found: the settings files are not read before it.
     if (isSettingsFileService(id) && this.last?.settingsFileServices.includes(id)) methods.push('settings_file');
+    const oauth = this.deps.oauthManager.isOAuthConfigured(id);
+    // An install with its own client ID keeps using it for the one sign-in button.
+    if (isSignInServiceId(id) && !oauth) methods.push('sign_in');
     if (apiKeyService(id)) methods.push('api_key');
-    if (this.deps.oauthManager.isOAuthConfigured(id)) methods.push('oauth');
+    if (oauth) methods.push('oauth');
     return methods;
   }
 

@@ -13,6 +13,7 @@ export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/onboarding.js';
+export * from './contracts/sign-in.js';
 export * from './contracts/contexts.js';
 export * from './contracts/workstreams.js';
 

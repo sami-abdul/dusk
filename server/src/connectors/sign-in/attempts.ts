@@ -10,7 +10,7 @@ import type { SignedInPerson } from './reading.js';
 import { SERVICE_READS } from './service-reads.js';
 import type { SignedInReads } from './reads.js';
 import { isLoopbackUrl, type SignInService, type SignInServiceId } from './services.js';
-import { isSignInToken, type SignInSessions, type SignInToken } from './sessions.js';
+import type { SignInSessions, SignInToken } from './sessions.js';
 import { companyName, problemWords, toolName, type SignInProblem } from './words.js';
 
 /**
@@ -27,6 +27,8 @@ const MOST_FLOWS = 4;
 /** A press this long after one that brought nothing back: the company may have shown an error page. */
 const STUCK_MS = 20_000;
 const ISSUER_FRESH_MS = 10 * 60_000;
+/** The first read may take this long before the person is told that they are signed in. */
+const FIRST_READ_MS = 15_000;
 
 /** Goes in an address or a cookie, and cannot be guessed. */
 const secret = () => crypto.randomBytes(32).toString('base64url');
@@ -269,7 +271,8 @@ export class SignInAttempts {
   private answerOf(attempt: Attempt): ReturnAnswer {
     if (attempt.state === 'connected') return { show: 'connected', account: attempt.account, attempt: attempt.id };
     if (attempt.state === 'failed') return { show: 'failed', problem: attempt.problem ?? 'not_understood', again: attempt.ticket };
-    return { show: 'finishing' };
+    // Pressed again since: the page of an earlier trip has nothing left to finish.
+    return { show: attempt.state === 'finishing' ? 'finishing' : 'unknown' };
   }
 
   // ---- To the company's page ----
@@ -402,7 +405,8 @@ export class SignInAttempts {
       Object.assign(signIn, { accountId: who.id, facts: who.facts });
       // One real read, so the row says connected only when the items can be read. A service that is
       // just slow or busy now has refused nothing.
-      const first = await list(ask, service, signIn).then((data) => ({ data }), (error: unknown) => {
+      const limit = AbortSignal.timeout(FIRST_READ_MS);
+      const first = await list((tool, args) => ask(tool, args, limit), service, signIn).then((data) => ({ data }), (error: unknown) => {
         if (error instanceof ServiceError && (error.passing || error.problem === 'too_many')) return null;
         throw error;
       });
@@ -421,7 +425,6 @@ export class SignInAttempts {
     const { connectorStore, tokenStore } = this.deps;
     const nowIso = new Date(this.deps.now()).toISOString();
     const accountLabel = who.place ? `${who.name}, ${who.place}` : who.name;
-    const previous = tokenStore.getToken(id);
     const token: SignInToken = {
       connectorId: id, accessToken: grant.accessToken, refreshToken: grant.refreshToken, tokenType: 'Bearer',
       scope: grant.scopes.join(' '), scopes: grant.scopes,
@@ -441,9 +444,6 @@ export class SignInAttempts {
       connectorId: id, eventType: 'reauthenticated', status: 'ok', summary: `${toolName(id)} connected by signing in.`, createdAt: nowIso,
     });
     if (first) this.deps.reads.keep(id, generation, first.data);
-    // Another person's session ends at the service. The same person's older one is left to run out:
-    // some services end all sessions of a person when one is ended.
-    if (isSignInToken(previous) && previous.signIn.accountId !== signIn.accountId) void this.deps.sessions.end(previous);
     this.deps.onConnected(id);
     return accountLabel;
   }

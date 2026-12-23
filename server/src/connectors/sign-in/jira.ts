@@ -8,7 +8,8 @@ import { cleanDay, cleanId, cleanMoment, cleanText } from './text.js';
 const PAGE = 100;
 /** As with a key. A longer list is read in part, and then closes no card. */
 const MOST_PAGES = 3;
-const MOST_SITES = 5;
+/** Read one after another. Nobody is known to need more, and each costs a request a minute. */
+const MOST_SITES = 10;
 const FIELDS = ['summary', 'duedate', 'priority', 'updated', 'reporter', 'project'];
 
 export interface JiraSite {
@@ -20,7 +21,7 @@ export interface JiraSite {
 
 export interface SignedInJiraIssue {
   key: string;
-  title: string | null;
+  title: string;
   due: string | null;
   where: string | null;
   from: string | null;
@@ -28,8 +29,10 @@ export interface SignedInJiraIssue {
 }
 
 export interface JiraRead {
-  /** Sites read, with their issues. One that turned the read down is left out, so nothing of it changes. */
-  sites: { site: JiraSite; issues: SignedInJiraIssue[]; truncated: boolean }[];
+  /** Sites that answered, with their issues. When a site was not read `whole`, one missing here may still be open. */
+  sites: { site: JiraSite; issues: SignedInJiraIssue[]; whole: boolean }[];
+  /** Sites that turned the read down, or were not asked. Nothing is known of their issues. */
+  unread: JiraSite[];
 }
 
 async function jiraSites(ask: AskTool, service: SignInService): Promise<JiraSite[]> {
@@ -59,10 +62,10 @@ export async function jiraPerson(ask: AskTool, service: SignInService): Promise<
   };
 }
 
-async function siteIssues(ask: AskTool, site: JiraSite, jql: string): Promise<{ issues: SignedInJiraIssue[]; truncated: boolean }> {
+async function siteIssues(ask: AskTool, site: JiraSite, jql: string): Promise<{ issues: SignedInJiraIssue[]; whole: boolean }> {
   const issues = new Map<string, SignedInJiraIssue>();
   let token: string | null = null;
-  let odd = false;
+  let whole = true;
   for (let page = 1; ; page++) {
     const answer: Record<string, unknown> = needRecord(await ask('searchJiraIssuesUsingJql', {
       cloudId: site.cloudId, jql, fields: FIELDS, maxResults: PAGE, ...(token ? { nextPageToken: token } : {}),
@@ -74,14 +77,15 @@ async function siteIssues(ask: AskTool, site: JiraSite, jql: string): Promise<{ 
       const row = asRecord(raw);
       const fields = asRecord(row?.fields) ?? {};
       const key = typeof row?.key === 'string' && /^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(row.key) ? row.key : null;
-      if (!key) {
+      const title = cleanText(fields.summary);
+      if (!key || !title) {
         // It is still open, so this read cannot say what is missing.
-        odd = true;
+        whole = false;
         continue;
       }
       issues.set(key, {
         key,
-        title: cleanText(fields.summary),
+        title,
         due: cleanDay(fields.duedate) ?? null,
         where: cleanText(asRecord(fields.project)?.name, 200),
         from: cleanText(asRecord(fields.reporter)?.displayName, 80),
@@ -93,8 +97,8 @@ async function siteIssues(ask: AskTool, site: JiraSite, jql: string): Promise<{ 
     const next: string | null = typeof rawNext === 'string' && rawNext ? rawNext : null;
     const said = typeof answer.isLast === 'boolean' ? !answer.isLast : typeof info?.hasNextPage === 'boolean' ? info.hasNextPage : null;
     const more = said ?? (next !== null || rows.length >= PAGE);
-    if (!more) return { issues: [...issues.values()], truncated: odd };
-    if (page >= MOST_PAGES || !next || next === token) return { issues: [...issues.values()], truncated: true };
+    if (!more) return { issues: [...issues.values()], whole };
+    if (page >= MOST_PAGES || !next || next === token) return { issues: [...issues.values()], whole: false };
     token = next;
   }
 }
@@ -103,16 +107,17 @@ async function siteIssues(ask: AskTool, site: JiraSite, jql: string): Promise<{ 
 export async function jiraIssues(ask: AskTool, service: SignInService, jql: string): Promise<JiraRead> {
   const all = await jiraSites(ask, service);
   if (!all.length) throw new ServiceError('no_site');
-  const sites: JiraRead['sites'] = [];
+  const read: JiraRead = { sites: [], unread: all.slice(MOST_SITES) };
   let refusal: unknown = null;
   for (const site of all.slice(0, MOST_SITES)) {
     try {
-      sites.push({ site, ...(await siteIssues(ask, site, jql)) });
+      read.sites.push({ site, ...(await siteIssues(ask, site, jql)) });
     } catch (error) {
       if (!(error instanceof ServiceError) || (error.problem !== 'forbidden' && error.problem !== 'tool_failed')) throw error;
       refusal = error;
+      read.unread.push(site);
     }
   }
-  if (!sites.length) throw refusal;
-  return { sites };
+  if (!read.sites.length) throw refusal;
+  return read;
 }

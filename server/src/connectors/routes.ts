@@ -22,6 +22,7 @@ import {
   ConnectorNotLinkedError,
   type OutboundSendGuard,
 } from './send-guard.js';
+import type { SignIn } from './sign-in/index.js';
 import type { ConnectorStore } from './store.js';
 import { isValidT3ServerName, type T3McpReuseService } from './t3-mcp-reuse.js';
 import type { EncryptedTokenStore } from './token-store.js';
@@ -54,6 +55,7 @@ export interface ConnectorRouteDeps {
   t3McpReuse: T3McpReuseService;
   healthMonitor: ConnectorHealthMonitor;
   sendGuard: OutboundSendGuard;
+  signIn: SignIn;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
   defaultOrigin: string;
 }

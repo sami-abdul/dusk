@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
+import type { SignedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { Tracker, TrackerSnapshot } from '../types.js';
 import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
 import {
-  readLinear, readPlane, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
+  readLinear, readPlane, readSignedIn, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
 } from './sources.js';
 
 export interface TrackerDependencies {
@@ -120,12 +121,20 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const pins = new Map<Tracker, { fromFile: boolean; key: string | null; generation?: number }>();
     if (plane) pins.set('plane', planeFileKey ? { fromFile: true, key: planeFileKey } : { fromFile: false, key: null, generation: linked?.plane?.generation });
     if (linear) pins.set('linear', linearFileKey ? { fromFile: true, key: linearFileKey } : { fromFile: false, key: null, generation: linked?.linear?.generation });
-    return { plane, linear, accounts, pins };
+    // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
+    const signedIn = new Map<Tracker, SignedInTracker>();
+    for (const tracker of ['plane', 'linear'] as const) {
+      const access = linked?.[tracker];
+      if (!access?.signedIn || !enabled(tracker) || (tracker === 'plane' ? planeFileKey : linearFileKey)) continue;
+      signedIn.set(tracker, access.signedIn);
+      accounts.set(tracker, linkedId(access.generation, null));
+    }
+    return { plane, linear, accounts, pins, signedIn };
   }
 
   async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number; stale: boolean }> {
     const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
-    const { plane, linear, accounts, pins } = chooseKeys();
+    const { plane, linear, accounts, pins, signedIn } = chooseKeys();
     // Every request of a read, retries included, goes out only while the account it started with is
     // still the one connected; a Disconnect or a new account stops the read at its next request.
     const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
@@ -134,6 +143,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       sources.set('plane', () => readPlane(read.config, read.key, pinned('plane'), deps.plane));
     }
     if (linear) sources.set('linear', () => readLinear(config, linear, pinned('linear')));
+    for (const [tracker, account] of signedIn) sources.set(tracker, () => readSignedIn(config, tracker, account));
     const configured = [...sources.keys()];
     // Rows read with another account, or a tracker no longer read, are never shown again.
     for (const [tracker, cached] of previous) {

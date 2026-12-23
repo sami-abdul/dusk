@@ -6,6 +6,7 @@ import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
   type TrackerEntity, type TrackerGroup,
 } from './tracker-ownership.js';
+import type { SignedInTracker } from './signed-in-trackers.js';
 import type { Priority, RuntimeConfig, TrackerItem } from '../types.js';
 
 /** A tracker row with the groups its owner was worked out from. Only the server keeps them. */
@@ -70,6 +71,10 @@ export interface LinkedTrackerAccess {
   workspace?: string;
   /** The connector's generation when the key was taken, so a read for a gone account is dropped. */
   generation?: number;
+  /** Reads with a browser sign-in in place of a key. Nothing can be changed with it. */
+  signedIn?: SignedInTracker;
+  /** The account waits for a new sign-in. Nothing is read with it, and what it brought in stays. */
+  waiting?: boolean;
 }
 
 /** Whether a tracker read used a linked account's key, because its settings file holds none. */
@@ -79,9 +84,9 @@ export function linkedTrackerKeyInUse(
   linked?: LinkedTrackerAccess | null
 ): boolean {
   if (source === 'linear') {
-    return !readTrackerFileKey(config, 'linear') && Boolean(linked?.authorization);
+    return !readTrackerFileKey(config, 'linear') && Boolean(linked?.authorization || linked?.signedIn);
   }
-  return !readTrackerFileKey(config, 'plane') && Boolean(linked?.headers);
+  return !readTrackerFileKey(config, 'plane') && Boolean(linked?.headers || linked?.signedIn);
 }
 
 /** What a tracker read found. `disconnected` means the person disconnected it, so its stored items go. */
@@ -98,6 +103,8 @@ export interface TrackerReadResult {
   incomplete?: boolean;
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
+  /** What to do about `error`, when it is not a key to check. */
+  repair?: string;
 }
 
 /** Stamps written before they were keyed have no prefix and count as no stamp at all. */
@@ -158,9 +165,14 @@ function readWithOtherAccount(
   };
 }
 
-/** No key anywhere: a tracker the person disconnected, or one nobody set up. */
-function noKey(config: RuntimeConfig, tracker: 'linear' | 'plane', error: string): TrackerReadResult {
-  return trackerDisconnected(config, tracker)
+/** A browser sign-in is asked only to read, so a change stays the person's to make at the tracker. */
+const onlyReads = (name: string) => ({
+  ok: false, detail: `${BRAND.name} only reads ${name} with this sign-in. Make the change in ${name}, or connect ${name} with a key.`,
+});
+
+/** No key anywhere: a tracker the person disconnected, one that waits for a new sign-in, or one nobody set up. */
+function noKey(config: RuntimeConfig, tracker: 'linear' | 'plane', error: string, linked?: LinkedTrackerAccess | null): TrackerReadResult {
+  return trackerDisconnected(config, tracker) && !linked?.waiting
     ? { items: [], error: `${error}: disconnected in Connectors`, disconnected: true }
     : { items: [], error };
 }
@@ -169,8 +181,9 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
   // The settings file wins, so a host set up by hand reads as it always has, unless the person
   // disconnected Linear in Connectors.
   const fileKey = readTrackerFileKey(config, 'linear');
+  if (!fileKey && linked?.signedIn) return linked.signedIn.read(config);
   const apiKey = fileKey || linked?.authorization || null;
-  if (!apiKey) return noKey(config, 'linear', 'Linear API key file not configured');
+  if (!apiKey) return noKey(config, 'linear', 'Linear API key file not configured', linked);
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'linear', { fromFile: Boolean(fileKey), key: fileKey, generation: fileKey ? undefined : linked?.generation });
   const fetch = guard.fetch;
@@ -514,11 +527,12 @@ function planeAccount(
 }
 
 export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<TrackerReadResult> {
+  if (linked?.signedIn && !readTrackerFileKey(config, 'plane')) return linked.signedIn.read(config);
   const access = resolvePlaneAccess(config, linked);
   if ('error' in access) {
     // Without a key, a Disconnect is told apart from a tracker nobody set up.
     const keyed = Boolean(readTrackerFileKey(config, 'plane')) || Boolean(linked?.headers);
-    return keyed ? { items: [], error: access.error } : noKey(config, 'plane', access.error);
+    return keyed ? { items: [], error: access.error } : noKey(config, 'plane', access.error, linked);
   }
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
@@ -919,6 +933,7 @@ export async function mutateLinearIssue(
 ): Promise<{ ok: boolean; detail: string; changed?: boolean }> {
   // The same key the collector read the item with: the settings file, else a linked account's.
   const fileKey = readTrackerFileKey(config, 'linear');
+  if (!fileKey && linked?.signedIn) return onlyReads('Linear');
   const apiKey = fileKey || linked?.authorization || null;
   if (!apiKey) return { ok: false, detail: 'Linear API key missing' };
   const other = readWithOtherAccount('linear', readWith, trackerAccountStamp(config, 'linear', fileKey, fileKey ? null : linked));
@@ -975,6 +990,7 @@ export async function mutatePlaneIssue(
   linked?: LinkedTrackerAccess | null,
   readWith?: string | null
 ): Promise<{ ok: boolean; detail: string; changed?: boolean }> {
+  if (linked?.signedIn && !readTrackerFileKey(config, 'plane')) return onlyReads('Plane');
   // The same address and key the collector read the item with.
   const access = resolvePlaneAccess(config, linked);
   if ('error' in access) {

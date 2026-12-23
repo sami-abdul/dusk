@@ -23,7 +23,7 @@ export interface SignInService {
   headers?: Readonly<Record<string, string>>;
   /** The only tools ever called here, with the `action` each may be asked for when it takes one. All of them read. */
   tools: Readonly<Record<string, readonly string[] | null>>;
-  /** Where the person finds the apps they let in, for what a Disconnect leaves behind. */
+  /** Where the person can remove an app they let in, for a Disconnect that the service did not confirm. */
   appsPlace: string | null;
 }
 
@@ -36,7 +36,7 @@ export const SIGN_IN_SERVICES: Readonly<Record<SignInServiceId, SignInService>> 
     scopes: ['read'],
     httpsReturn: true,
     tools: { ListIssues: null, GetCurrentUser: null, list_issues: null, get_user: null, get_workspace: null },
-    appsPlace: 'Settings, Security & access in Linear',
+    appsPlace: 'in Linear, under Settings, Security & access',
   },
   jira: {
     resource: 'https://mcp.atlassian.com/v2/mcp',
@@ -47,7 +47,7 @@ export const SIGN_IN_SERVICES: Readonly<Record<SignInServiceId, SignInService>> 
     // Atlassian then shows its page every time, so every sign-in gets a session that can be renewed.
     authorizeParams: { prompt: 'consent' },
     tools: { searchJiraIssuesUsingJql: null, atlassianUserInfo: null, getAccessibleAtlassianResources: null },
-    appsPlace: 'id.atlassian.com/manage-profile/apps',
+    appsPlace: 'at id.atlassian.com/manage-profile/apps',
   },
   plane: {
     resource: 'https://mcp.plane.so/http/mcp',
@@ -68,7 +68,7 @@ export const SIGN_IN_SERVICES: Readonly<Record<SignInServiceId, SignInService>> 
     httpsReturn: true,
     headers: { 'X-Gitlab-Mcp-Server-Read-Only': 'true', 'X-Gitlab-Enabled-Mcp-Server-Toolsets': 'core' },
     tools: { list_todos: null, get_user: null },
-    appsPlace: 'gitlab.com/-/user_settings/applications',
+    appsPlace: 'at gitlab.com/-/user_settings/applications',
   },
 };
 

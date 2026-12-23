@@ -7,7 +7,11 @@ import { createApp } from '../index.js';
 
 const TOKEN = 'a-made-up-access-token';
 /** The routes that answer without the token. Adding one here is a decision, never a side effect. */
-const OPEN = ['GET /api/health', 'HEAD /api/health', 'POST /api/auth/session', 'POST /api/onboarding/mobile-pair-redeem'];
+const OPEN = [
+  'GET /api/health', 'HEAD /api/health', 'POST /api/auth/session', 'POST /api/onboarding/mobile-pair-redeem',
+  // A browser opens these two by itself while signing in to a tool, and each asks for its own proof.
+  'GET /api/connectors/:id/sign-in/open', 'GET /api/connectors/:id/sign-in/return',
+];
 
 let dir = '';
 let app: Awaited<ReturnType<typeof createApp>>['app'];
@@ -75,6 +79,9 @@ describe('The token check follows the matched route', () => {
       ['POST', '/api/health'], ['DELETE', '/api/health'],
       ['GET', '/api/auth/session'], ['DELETE', '/api/auth/session'],
       ['GET', '/api/onboarding/mobile-pair-redeem'],
+      ['POST', '/api/connectors/linear/sign-in/open'], ['HEAD', '/api/connectors/linear/sign-in/return'],
+      // The token of an attempt that is called `open` or `return` is no way in.
+      ['POST', '/api/connectors/linear/sign-in/open/return'], ['POST', '/api/connectors/linear/sign-in/return'],
     ] as const) {
       expect((await app.inject({ method, url })).statusCode, `${method} ${url}`).toBe(401);
     }

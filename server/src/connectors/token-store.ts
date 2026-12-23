@@ -223,6 +223,8 @@ export class EncryptedTokenStore {
   readonly vaultDir: string | null;
   readonly vaultPath: string | null;
   readonly keyPath: string | null;
+  /** Told about a stored sign-in once another one took its place. `next` is null when it was deleted. */
+  onReplaced?: (previous: StoredOAuthToken, next: StoredOAuthToken | null) => void;
   private injectedMasterKey: Buffer | null;
   private cachedMasterKey: Buffer | null = null;
   private memoryEnvelope: EncryptedVaultEnvelope | null = null;
@@ -454,12 +456,15 @@ export class EncryptedTokenStore {
     }
     // Under the vault lock the key is settled before the vault is read, so another start's sign-in
     // is in what is read here, and the save keeps it.
-    this.withVaultLock(() => {
+    const previous = this.withVaultLock(() => {
       this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
       const all = this.loadAll();
+      const before = all[token.connectorId];
       all[token.connectorId] = { ...token };
       this.saveAll(all);
+      return before;
     });
+    if (previous) this.onReplaced?.(previous, token);
   }
 
   /**
@@ -478,13 +483,16 @@ export class EncryptedTokenStore {
   }
 
   deleteToken(connectorId: string): boolean {
-    return this.withVaultLock(() => {
+    const previous = this.withVaultLock(() => {
       const all = this.loadAll();
-      if (!(connectorId in all)) return false;
+      const before = all[connectorId];
+      if (!before) return null;
       delete all[connectorId];
       this.saveAll(all);
-      return true;
+      return before;
     });
+    if (previous) this.onReplaced?.(previous, null);
+    return previous !== null;
   }
 
   listConnectorIds(): string[] {

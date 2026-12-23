@@ -284,8 +284,11 @@ export interface DismissNudgeResponse {
 
 // ---- Setup: connecting tools on the spot ----
 
-/** The ways a service can be connected, in the order they are offered. */
-export const CONNECT_METHODS = ['gh_cli', 'settings_file', 'api_key', 'oauth'] as const;
+/**
+ * The ways a service can be connected, in the order they are offered. `sign_in` needs nothing
+ * prepared: Dusk registers itself with the service. `oauth` needs this install's own client ID.
+ */
+export const CONNECT_METHODS = ['gh_cli', 'settings_file', 'sign_in', 'api_key', 'oauth'] as const;
 export type ConnectMethod = (typeof CONNECT_METHODS)[number];
 
 /** One field of a key form. Only `apiKey` is secret; the others are stored beside it in the clear. */

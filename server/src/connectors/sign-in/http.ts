@@ -56,15 +56,20 @@ export interface CallOptions {
 }
 
 export async function callService(fetchImpl: typeof fetch, url: string, options: CallOptions): Promise<CallAnswer> {
-  const { limits } = options;
-  const timeout = AbortSignal.timeout(limits.timeoutMs);
+  const { limits, signal } = options;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  // Runs until the whole answer is read, so one that trickles in ends here too.
+  const timer = setTimeout(stop, limits.timeoutMs);
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
   try {
     const response = await fetchImpl(url, {
       method: options.method,
       headers: options.headers,
       body: options.body,
       redirect: 'manual',
-      signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
+      signal: controller.signal,
     });
     let body = '';
     let size = 0;
@@ -82,6 +87,9 @@ export async function callService(fetchImpl: typeof fetch, url: string, options:
   } catch (error) {
     if (error instanceof ServiceError) throw error;
     throw new ServiceError('unreachable');
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
   }
 }
 

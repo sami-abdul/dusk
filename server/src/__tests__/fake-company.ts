@@ -308,10 +308,13 @@ export class FakeCompany {
         const at = Number(String(args.cursor ?? `${size}:0:0`).split(':')[1]);
         const { rows: list, more } = page(rows, at * size, size);
         const fields = new Set(String(args.fields).split(','));
+        const expand = new Set(String(args.expand ?? '').split(','));
+        const person = (id: string, first: string) => (expand.has('assignees') ? { id, first_name: first, last_name: '', display_name: first.toLowerCase() } : id);
         const results = list.map((i) => Object.fromEntries(Object.entries({
           id: i.id, name: i.title, sequence_id: Number(i.key.split('-')[1]), priority: PLANE_PRIORITIES[i.priority], target_date: i.due, updated_at: i.updated,
           state: { id: fakeUuid(700), name: i.state, group: i.stateType, color: '#f59e0b' }, project: { id: PROJECT_ID, name: 'Website', identifier: 'WEB' },
-          assignees: i.mine ? [this.me.id] : i.assignee ? [fakeUuid(900)] : [], labels: [], module_ids: [],
+          assignees: i.mine ? [person(this.me.id, 'Dana')] : i.assignee ? [person(fakeUuid(900), i.assignee)] : [],
+          labels: (i.labels ?? []).map((name, at) => (expand.has('labels') ? { id: fakeUuid(800 + at), name } : fakeUuid(800 + at))), module_ids: [],
         }).filter(([key]) => fields.has(key))));
         return { results, total_count: rows.length, count: results.length, next_cursor: `${size}:${at + 1}:0`, prev_cursor: `${size}:${at - 1}:1`, next_page_results: more, prev_page_results: at > 0 };
       }

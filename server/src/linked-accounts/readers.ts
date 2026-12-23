@@ -109,7 +109,7 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
   return { items: [...items.values()], truncated };
 };
 
-const GITLAB_ACTIONS: Record<string, string> = {
+export const GITLAB_ACTIONS: Record<string, string> = {
   assigned: 'Assigned',
   review_requested: 'Review requested',
   mentioned: 'Mentioned',
@@ -124,7 +124,7 @@ const GITLAB_ACTIONS: Record<string, string> = {
  * The host, lower case, and the path a site's address names, or the address itself when it does not
  * parse. A path keeps its case: GitLab paths are case sensitive, so /A and /a are two servers.
  */
-function siteOf(address: string): string {
+export function siteOf(address: string): string {
   try {
     const url = new URL(address);
     return url.host.toLowerCase() + url.pathname.replace(/\/+$/, '');
@@ -186,13 +186,13 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
 };
 
 /** The end of a due day in Pakistan time, in UTC, or null for a date that does not parse. */
-function endOfDayPkt(day: string): string | null {
+export function endOfDayPkt(day: string): string | null {
   const ms = Date.parse(`${day}T23:59:00+05:00`);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
 /** Issues assigned to the user that are due by tomorrow or marked highest or high. */
-const JIRA_JQL =
+export const JIRA_JQL =
   'assignee = currentUser() AND statusCategory != Done AND (duedate <= endOfDay("+1d") OR priority in (Highest, High)) ORDER BY updated DESC';
 
 export const readJira: LinkedReader = async (cred, ctx) => {

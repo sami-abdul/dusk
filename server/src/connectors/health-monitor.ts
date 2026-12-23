@@ -123,6 +123,14 @@ export interface ConnectorHealthMonitorOptions {
   ghSignIn?: () => Promise<GhSignIn>;
   /** Whether Dusk's own settings file still holds a key, for a service connected through it. */
   settingsFileHasKey?: (serviceId: 'linear' | 'plane') => boolean;
+  /** Asks a service whether a browser sign-in still works. */
+  checkSignIn?: (connectorId: string, generation: number) => Promise<SignInCheck>;
+}
+
+/** How a browser sign-in stands at its service, with a sentence for the person. */
+export interface SignInCheck {
+  state: 'ok' | 'signed_out' | 'failed';
+  words: string;
 }
 
 export function recoveryAlertFingerprint(connectorId: string): string {
@@ -146,10 +154,12 @@ export class ConnectorHealthMonitor {
     this.onRecoveryAlertResolved = opts.onRecoveryAlertResolved;
     this.ghSignIn = opts.ghSignIn ?? (() => ghSignIn());
     this.settingsFileHasKey = opts.settingsFileHasKey ?? (() => false);
+    this.checkSignIn = opts.checkSignIn;
   }
 
   private readonly ghSignIn: () => Promise<GhSignIn>;
   private readonly settingsFileHasKey: (serviceId: 'linear' | 'plane') => boolean;
+  private readonly checkSignIn: ConnectorHealthMonitorOptions['checkSignIn'];
 
   /** A connection that keeps no token: through the GitHub CLI, or a key in Dusk's own settings file. */
   private tokenlessMode(connectorId: string): 'gh_cli' | 'settings_file' | null {
@@ -496,6 +506,30 @@ export class ConnectorHealthMonitor {
         needsReconnect: false,
         alertCard: null,
       };
+    }
+
+    if (token.authMode === 'remote_oauth') {
+      // The session goes only to the address it was made for, which this monitor does not know.
+      const answer = await this.checkSignIn?.(entry.id, generation).catch((): SignInCheck => ({ state: 'failed', words: `${entry.name} could not be checked.` }))
+        ?? { state: 'failed' as const, words: `${entry.name} could not be checked.` };
+      const latencyMs = Math.max(0, this.now() - startMs);
+      const stale = disconnectedMeanwhile(latencyMs);
+      if (stale) return stale;
+      if (answer.state === 'signed_out') {
+        const { card } = this.fileRecoveryAlert(entry.id, 'token_revoked', answer.words);
+        return { connectorId: entry.id, ok: false, status: 'expired', latencyMs, checkedAt, summary: card.summary, needsReconnect: true, alertCard: card };
+      }
+      const ok = answer.state === 'ok';
+      const status = ok ? 'connected' : 'error';
+      this.connectorStore.upsertConnector({
+        id: entry.id, tier: 'tier_b', status, lastProbeAt: checkedAt, lastProbeOk: ok, lastProbeLatencyMs: latencyMs,
+        lastProbeError: ok ? null : answer.words, updatedAt: checkedAt,
+      });
+      this.connectorStore.recordHealthEvent({
+        connectorId: entry.id, eventType: ok ? 'probe_ok' : 'probe_failed', status: ok ? 'ok' : 'degraded', summary: answer.words, latencyMs, createdAt: checkedAt,
+      });
+      if (ok) this.clearRecoveryAlert(entry.id, false);
+      return { connectorId: entry.id, ok, status, latencyMs, checkedAt, summary: answer.words, needsReconnect: false, alertCard: null };
     }
 
     try {

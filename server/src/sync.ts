@@ -2070,7 +2070,7 @@ export class SyncEngine {
           ? `Linear read partial: ${linearRes.items.length} open issues synced, and some it sent incomplete were left out`
           : null),
       `${linearRes.items.length} open issues synced`,
-      'Verify Linear API key configuration in local runtime settings.'
+      linearRes.repair ?? 'Verify Linear API key configuration in local runtime settings.'
     );
     // A partial read is not a failure, so it starts no clock toward a broken alert.
     if (linearPartial) this.trackerFailureSince.delete('connector:linear');
@@ -2080,7 +2080,7 @@ export class SyncEngine {
       'Plane Tracker',
       planeRes.error,
       `${planeRes.items.length} open work items synced`,
-      'Verify Plane API key and workspace slug in local runtime settings.'
+      planeRes.repair ?? 'Verify Plane API key and workspace slug in local runtime settings.'
     );
 
     // Preserve previously signed-out subscriptions until the SAME account has a newer positive

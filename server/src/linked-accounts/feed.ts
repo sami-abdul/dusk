@@ -17,6 +17,7 @@ import type {
   LinkedCredentialSource,
   LinkedHttp,
   LinkedReader,
+  LinkedSites,
 } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
@@ -37,8 +38,8 @@ export interface LinkedFeedResult {
   seenFingerprints: Set<string>;
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
   settledConnectorIds: Set<string>;
-  /** For a settled connector read on one site, the start of that site's item ids. */
-  settledScopes: Map<string, string>;
+  /** For a settled connector with sites, the start of the item ids of those that were read. */
+  settledScopes: Map<string, string | LinkedSites>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
   signInConnectorIds: Set<string>;
   /** The generation each connector read, or raised as waiting, was on when this pass took it. */
@@ -143,7 +144,7 @@ export async function collectLinkedAccounts(
   const health: HealthCheck[] = [];
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
-  const settledScopes = new Map<string, string>();
+  const settledScopes = new Map<string, string | LinkedSites>();
   const scanned = new Map<string, string[]>();
   const seen = new Set<string>();
   const generations = new Map<string, number>();
@@ -245,9 +246,8 @@ export async function collectLinkedAccounts(
       settled.add(id);
       if (res.scope) settledScopes.set(id, res.scope);
     }
-    health.push(
-      linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)
-    );
+    const summary = count === 1 ? '1 item needs you.' : `${count} items need you.`;
+    health.push(linkedHealthCheck(id, 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso));
   }
 
   // Every account waiting for a new sign-in reaches Needs You, read here or by a tracker collector.

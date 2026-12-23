@@ -5,12 +5,12 @@
  */
 
 /** How the account was linked. Only the server sees this, and nothing in it is ever logged. */
-export type LinkedCredentialVia = 'oauth' | 'api_key' | 'gh_cli';
+export type LinkedCredentialVia = 'oauth' | 'api_key' | 'gh_cli' | 'sign_in';
 
 export interface LinkedCredential {
   connectorId: string;
   via: LinkedCredentialVia;
-  /** The secret to send. Null for `gh_cli`, whose token stays in the GitHub CLI. */
+  /** The secret to send. Null for `gh_cli`, whose token stays in the GitHub CLI, and for `sign_in`, whose session only `connectors/sign-in` uses. */
   token: string | null;
   /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
   settings: Record<string, string>;
@@ -74,6 +74,13 @@ export interface LinkedItem {
   urgent?: boolean;
 }
 
+/** Sites by the start their item ids share. A read says which items cleared only for the sites it read whole. */
+export interface LinkedSites {
+  whole: readonly string[];
+  /** Sites of the account that could not be read whole. Their cards stay as they are. */
+  unread: readonly string[];
+}
+
 export interface LinkedReadResult {
   /** Acknowledge reader progress only after sync stores the rows and cards. */
   afterStored?: () => void;
@@ -89,9 +96,11 @@ export interface LinkedReadResult {
   /**
    * The start every item id from this read shares, such as a Jira site, when the service has more
    * than one. A full read then says nothing about cards from another site, so one the user closed
-   * there stays closed.
+   * there stays closed. An account with several sites names them all.
    */
-  scope?: string;
+  scope?: string | LinkedSites;
+  /** Said beside the count of items, such as a site that could not be read. */
+  note?: string;
   /** Set when the tool it needs is not on this host, such as the GitHub CLI. Nothing is shown or closed. */
   unavailable?: boolean;
 }
