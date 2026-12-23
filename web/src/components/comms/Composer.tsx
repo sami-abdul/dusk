@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
 import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
-import { dropLeftText, leftFromDraft, leftReply } from '@/lib/comms-begun-replies';
+import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-replies';
 import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
 import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
-import { readDraftText, readReply, writeReply } from '@/lib/comms-typed';
+import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame } from './ComposerFrame';
@@ -45,8 +45,13 @@ export function heldChoice(
   return firstChoice(choices);
 }
 
-/** The draft that was open last in each conversation, for as long as this page stays. */
-const lastDrafts = new Map<string, CommsItem>();
+/** The drafts that were open in each conversation, the last one at the end, for as long as this page stays. */
+const openedDrafts = new Map<string, Map<string, CommsItem>>();
+const NO_DRAFTS: ReadonlySet<string> = new Set();
+
+/** Whether the words in a field may be with the person already: a send without an answer, or a reply opened in WhatsApp. */
+const mayBeOut = ({ kind, item }: ComposerChoice) =>
+  readReplyLock(item.id) !== null || (kind === 'whatsapp' && replyOpenedWith(item) !== null);
 
 export interface ComposerProps {
   person: CommsPerson;
@@ -95,30 +100,37 @@ export function Composer({
     if (key !== chosen) setHeld({ chosen: key, picked: false });
   }, [key, chosen]);
 
-  // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere
-  const waiting = useMemo(() => waitingDrafts(person), [person]);
+  // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere.
+  // Of someone who is gone this is the last look, and nothing waits there any more
+  const waiting = useMemo(() => (status === 'gone' ? NO_DRAFTS : waitingDrafts(person)), [person, status]);
   const place = `${person.workspace}:${thread.key}`;
   const openDraft = choice?.kind === 'draft' ? choice.item : null;
   useEffect(() => {
-    if (openDraft) lastDrafts.set(place, openDraft);
+    if (!openDraft) return;
+    const here = openedDrafts.get(place) ?? new Map<string, CommsItem>();
+    here.delete(openDraft.id);
+    openedDrafts.set(place, here.set(openDraft.id, openDraft));
   }, [place, openDraft]);
-  const fromDraft = leftFromDraft(openDraft ?? lastDrafts.get(place) ?? null, choices);
   // A draft that was all there was stands below as it last looked
-  const left = leftReply(thread, choices) ?? (status === 'gone' && fromDraft?.kind === 'draft' ? null : fromDraft);
+  const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
+  const opened = [...(openedDrafts.get(place)?.values() ?? [])].reverse();
+  const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, waiting, shownId);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
-  const fieldLock = useSyncExternalStore(subscribeReplyLocks, () => (field ? readReplyLock(field.item.id)?.at ?? null : null), () => null);
+  const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
   /** Changes with every text that is put into the field from outside, so the field reads it. */
   const [filled, setFilled] = useState(0);
   const [, setDropped] = useState(0);
   const drop = () => {
-    if (left) dropLeftText(left, waiting);
+    if (left) dropLeftText(left);
     setDropped((n) => n + 1);
   };
   const takeLeft = () => {
-    if (!left || !field || readReplyLock(field.item.id)) return;
+    if (!left || !field) return;
+    // It was opened in WhatsApp since this was drawn: draw it again, without the button
+    if (mayBeOut(field)) return setDropped((n) => n + 1);
     const own = readReply(field.item);
     writeReply(field.item, own.trim() ? `${left.text.trimEnd()}\n\n${own}` : left.text);
-    dropLeftText(left, waiting);
+    dropLeftText(left);
     setHeld({ chosen: choiceKey(field), picked: true });
     setFilled((n) => n + 1);
   };
@@ -228,7 +240,7 @@ export function Composer({
         <LeftTextNotice
           left={left}
           status={choices.length > 0 ? 'answerable' : status}
-          onUse={field && !fieldLock && !left.lockedAt && left.kind !== 'note' ? takeLeft : null}
+          onUse={field && !fieldMayBeOut && !left.lockedAt && left.kind !== 'note' ? takeLeft : null}
           onDrop={drop}
         />
       )}

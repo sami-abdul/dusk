@@ -91,6 +91,12 @@ export function forgetTyped(item: Draft, waiting: ReadonlySet<string> = NONE): v
   clearScopedDraft(noteKey(item));
 }
 
+/** Drops the changed text of a draft or the note about it, and nothing else that was typed. */
+export function forgetPart(item: Draft, part: 'text' | 'note'): void {
+  clearScopedDraft(part === 'text' ? draftKey(item) : noteKey(item));
+  rememberTyped(item, part === 'text' ? { text: item.fullText } : { note: '' });
+}
+
 /** The text in a draft's field: the operator's, or the agent's. */
 export function readDraftText(item: Draft): { text: string; sourceChanged: boolean } {
   const saved = readScopedDraft(draftKey(item), sha256Hex(item.fullText));

@@ -84,6 +84,10 @@ A confirmation or a reply SHALL name the exact text the operator saw. A reply SH
 - **WHEN** a reply ends with an answer that leaves its delivery open
 - **THEN** the reply cannot be sent again until the operator says that it did not arrive
 
+#### Scenario: The operator finds the reply there
+- **WHEN** the operator looked in the channel and says that a locked reply arrived
+- **THEN** it counts as an answer from here, at the time it went out, and the person stays under "All"
+
 #### Scenario: The page is reloaded while a reply is on its way
 - **WHEN** the operator reloads the page before the answer to a send came back
 - **THEN** the reply is locked with its text, and the screen asks to look in the channel first

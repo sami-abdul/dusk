@@ -1,7 +1,7 @@
 import { isWaitingOnOperator } from './comms';
 import { timeOf, type CommsThread, type ComposerChoice } from './comms-people';
 import { pruneReplyLocks, readReplyLock, unlockReply } from './comms-reply-lock';
-import { forgetTyped, readReply, typedForDraft, writeReply } from './comms-typed';
+import { forgetPart, readReply, typedForDraft, writeReply } from './comms-typed';
 import { typedSlotOf } from './draft-store';
 import type { CommsItem } from './types';
 
@@ -63,19 +63,26 @@ export function leftReply(thread: CommsThread, choices: readonly ComposerChoice[
 }
 
 /**
- * What was typed for a draft that was open here and closed elsewhere. A new draft in its place offers
- * the words itself.
+ * What was typed for the drafts that were open here and closed elsewhere, the first of `items` that has
+ * something. A draft that still waits has its own field, also when it moved to another channel, and a
+ * new one in the place of an old one offers its words itself. `shownId` is the draft whose text stands
+ * below anyway.
  */
-export function leftFromDraft(item: CommsItem | null, choices: readonly ComposerChoice[]): LeftText | null {
-  if (!item || choices.some((choice) => choice.kind === 'draft' && typedSlotOf(choice.item) === typedSlotOf(item))) return null;
-  const typed = typedForDraft(item);
-  const text = typed?.text ?? typed?.note;
-  return typed && text?.trim() ? { kind: typed.text === null ? 'note' : 'draft', item, text, lockedAt: null } : null;
+export function leftFromDrafts(
+  items: readonly CommsItem[], choices: readonly ComposerChoice[], waiting: ReadonlySet<string>, shownId: string | null
+): LeftText | null {
+  const open = new Set(choices.flatMap(({ kind, item }) => (kind === 'draft' ? [typedSlotOf(item)] : [])));
+  for (const item of items) {
+    const typed = waiting.has(item.id) || open.has(typedSlotOf(item)) ? null : typedForDraft(item);
+    if (typed?.text?.trim() && item.id !== shownId) return { kind: 'draft', item, text: typed.text, lockedAt: null };
+    if (typed?.note?.trim()) return { kind: 'note', item, text: typed.note, lockedAt: null };
+  }
+  return null;
 }
 
-/** Lets go of them. `waiting` are the drafts that still wait to be checked. */
-export function dropLeftText({ kind, item }: LeftText, waiting: ReadonlySet<string>): void {
-  if (kind !== 'reply') return forgetTyped(item, waiting);
+/** Lets go of them, and of nothing else that was typed. */
+export function dropLeftText({ kind, item }: LeftText): void {
+  if (kind !== 'reply') return forgetPart(item, kind === 'note' ? 'note' : 'text');
   writeReply(item, '');
   unlockReply(item.id);
 }

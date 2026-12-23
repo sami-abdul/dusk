@@ -5,7 +5,7 @@ import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-co
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
 import { settleReplies } from '@/lib/comms-begun-replies';
-import { pruneReplyLocks, readReplyLock } from '@/lib/comms-reply-lock';
+import { lockReply, pruneReplyLocks, readReplyLock } from '@/lib/comms-reply-lock';
 import { readReply } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import { ago, chat, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
@@ -126,13 +126,21 @@ describe('a reply in a linked account', () => {
     const archive = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
     const view = await open();
     await send(view);
+    const { at } = readReplyLock(view.item.id)!;
     await press(withData(view.now(), 'data-reply-arrived'));
-    expect(archive).toHaveBeenCalledWith(view.item.id, 'archive', undefined, {
-      expectedBodyHash: sha256Hex(view.item.fullText), expectedEventId: view.item.sourceMessageId, expectedLastInboundAt: ago(30),
-    });
+    const asSeen = { expectedBodyHash: sha256Hex(view.item.fullText), expectedEventId: view.item.sourceMessageId, expectedLastInboundAt: ago(30) };
+    expect(archive).toHaveBeenLastCalledWith(view.item.id, 'archive', undefined, { ...asSeen, arrivedReply: { text: 'Looks good to me.', at } });
     expect(sends()).toHaveLength(1);
     expect(view.onSent).toHaveBeenCalledTimes(1);
+    expect(view.onSent).toHaveBeenCalledWith({ itemId: view.item.id, text: 'Looks good to me.', at });
     expect(readReplyLock(view.item.id)).toBeNull();
+
+    // The browser was closed since, and the words went with it
+    lockReply(view.item.id, at);
+    const later = await open(view.item);
+    expect(withData(later.now(), 'data-locked-text')).toBeNull();
+    await press(withData(later.now(), 'data-reply-arrived'));
+    expect(archive).toHaveBeenLastCalledWith(view.item.id, 'archive', undefined, asSeen);
   });
 
   it('lets go of its text once the account shows that it did arrive', async () => {

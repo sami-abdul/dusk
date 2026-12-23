@@ -522,6 +522,10 @@ function matchesDraftRecipient(
     (expectedChannel === undefined || draftChannelKey(draft.channel) === draftChannelKey(expectedChannel));
 }
 
+/** When a reply went out by the browser's clock: not before the message it answers, and not in the future. */
+const replySentAt = (at: string, item: CommsItem) =>
+  new Date(Math.min(Date.now(), Math.max(Date.parse(at), Date.parse(item.lastInboundAt ?? '') || 0))).toISOString();
+
 const changedDraft = {
   error: 'This draft recipient, channel, or content changed. Review the latest version before confirming.',
   dispatchFailedBeforeDelivery: true,
@@ -4353,9 +4357,11 @@ export async function createApp(opts?: {
         return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
       }
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
+      const arrived = body.action === 'archive' && item.linkedReply && item.state === 'needs_reply' ? body.arrivedReply : undefined;
       try {
         store.transaction(() => {
-          store.updateCommsState(item.id, nextState);
+          if (arrived) store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
+          else store.updateCommsState(item.id, nextState);
           if (body.action === 'approved_sent' && item.threadId) {
             store.resolveConfirmedDraft(item);
           }
@@ -4385,7 +4391,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {

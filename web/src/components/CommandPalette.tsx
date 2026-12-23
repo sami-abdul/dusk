@@ -305,7 +305,10 @@ export function CommandPalette({
     }
 
     // Apply query filter across ALL non-archived conversations BEFORE truncating so #21..#113 remain searchable.
-    const activeComms = snapshot.comms.filter((x) => !isPutAway(x));
+    // An answered message can be put away with the last one of its chat. Only the person's entry says so.
+    const putAway = new Set((snapshot.people ?? []).flatMap(({ conversations }) =>
+      conversations.flatMap(({ archived, itemId }) => (archived ? [itemId] : []))));
+    const activeComms = snapshot.comms.filter((x) => !isPutAway(x) && !putAway.has(x.id));
     const orderedComms = [
       ...activeComms.filter((cm) => inScope(cm.workspace)),
       ...activeComms.filter((cm) => !inScope(cm.workspace)),

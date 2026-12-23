@@ -2,10 +2,12 @@ import type { CommsOpenPoint } from '@dusk/shared';
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CommandPalette } from '@/components/CommandPalette';
 import { CommsView } from '@/components/CommsView';
 import { AboutPanel } from '@/components/comms/AboutPanel';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
+import { FluidProvider } from '@/lib/fluid-provider';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { installBrowser } from './harness';
@@ -102,6 +104,23 @@ it('lists in the panel what a summary lists, so it agrees with its own status li
   expect(markup.match(/data-about-point="you"/g)).toHaveLength(1);
   expect(markup).toContain('Say whether Thursday works');
   expect(markup).toContain('You wait for nothing from Dana.');
+});
+
+it('finds whoever was answered in the search over everything, and nobody who was put away', () => {
+  installBrowser();
+  const closed = (id: string, contact: string, minutesAgo: number, answered: boolean) => chat({
+    id, contact, channel: 'Slack', conversationKey: `D-${contact}`, lines: [[HOUR, 'them', 'Does Thursday work?']], state: 'archived', updatedAt: ago(minutesAgo),
+    linkedReply: { connectorId: 'slack', generation: 1, recipient: contact, subject: 'x', ...(answered ? { answer: { text: 'Yes', at: ago(minutesAgo) } } : {}) },
+  });
+  // Archive names the last message of a chat, and an answer from before goes with it
+  const snapshot = snapshotOf([closed('answered', 'Dana Reyes', 40, true), closed('answered-before', 'Mira Holt', 40, true), closed('put-away', 'Mira Holt', 5, false)], { trackers: [], recentAudit: [] });
+  const nothing = () => {};
+  const markup = renderToStaticMarkup(
+    <FluidProvider>
+      <CommandPalette open snapshot={snapshot} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} />
+    </FluidProvider>
+  );
+  expect(['answered', 'answered-before', 'put-away'].filter((id) => markup.includes(`data-palette-result="${id}"`))).toEqual(['answered']);
 });
 
 describe('what an empty place says', () => {

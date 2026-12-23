@@ -141,6 +141,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   };
   /** The operator looked and found the reply there: the conversation is answered. */
   const itArrived = async () => {
+    const at = lock ?? new Date().toISOString();
     setResolving(true);
     try {
       if (!savesDraft) {
@@ -148,13 +149,15 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           expectedBodyHash: sha256Hex(item.fullText),
           expectedEventId: item.sourceMessageId ?? null,
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
+          // The words are gone when the browser was closed since. Then there is no answer to show
+          ...(body.trim() ? { arrivedReply: { text: body, at } } : {}),
         });
         onSnapshot(res.snapshot);
       }
       writeReply(item, '');
       setBodyState('');
       unlockReply(item.id);
-      if (!savesDraft) onSent({ itemId: item.id, text: body, at: lock ?? new Date().toISOString() });
+      if (!savesDraft) onSent({ itemId: item.id, text: body, at });
     } catch (error) {
       toast.error('Could not close the conversation', { description: errorWords(error) });
     } finally {

@@ -3048,7 +3048,9 @@ export class Store {
       (existing.state === 'approved' || existing.state === 'archived') &&
       state === existing.state &&
       Number.isFinite(Date.parse(existing.updatedAt)) &&
-      (!Number.isFinite(Date.parse(item.updatedAt)) ||
+      // The moment of an answer says what closed the row, also when the account's clock is ahead
+      ((!changed && existing.linkedReply?.answer) ||
+        !Number.isFinite(Date.parse(item.updatedAt)) ||
         Date.parse(existing.updatedAt) > Date.parse(item.updatedAt))
         ? existing.updatedAt
         : item.updatedAt;

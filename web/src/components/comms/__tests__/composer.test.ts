@@ -4,9 +4,9 @@ import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type Compos
 import { LeftTextNotice, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
 import { ReplyComposer } from '@/components/comms/ReplyComposer';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { buildThreads, composerChoices } from '@/lib/comms-people';
+import { buildThreads, composerChoices, type CommsThread } from '@/lib/comms-people';
 import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
-import { readReply, rememberTyped, typedForDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
+import { readDraftText, readReply, rememberTyped, typedForDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
@@ -71,10 +71,11 @@ describe('words whose field is gone', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const answered = (id: string) => ({ ...message(id, 30), state: 'waiting' as const, direction: 'waiting_external' as const });
-  const using = (items: CommsItem[], status: ComposerProps['status'] = 'open') => {
+  const using = (items: CommsItem[], status: ComposerProps['status'] = 'open', on: CommsThread['channelGroup'] | null = null) => {
     const { people, items: known } = directoryOf(items);
+    const threads = buildThreads(people[0]!, known);
     const props: ComposerProps = {
-      person: people[0]!, thread: buildThreads(people[0]!, known)[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
+      person: people[0]!, thread: threads.find(({ channelGroup }) => channelGroup === on) ?? threads[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
       thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
     };
     return () => Composer(props);
@@ -189,6 +190,57 @@ describe('words whose field is gone', () => {
     expect(withData(noticeIn(view), 'data-use-left')).toBeNull();
     await press(withData(noticeIn(view), 'data-drop-left'));
     expect([noticeIn(view), typedForDraft(answer)]).toEqual([null, null]);
+  });
+
+  it('keeps the changes to a draft that closed while another one waits beside it', async () => {
+    const asked = message('asked-twice', 30);
+    const mine = draft({ id: 'mine', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-a', minutesAgo: 1 });
+    const other = draft({ id: 'other', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-b', minutesAgo: 5, text: 'About the logo.' });
+    writeDraftText(mine, 'Sunday is better');
+    const view = await open([asked, mine]);
+    await view.again(using([asked, mine, other]));
+    expect(noticeIn(view)).toBeNull();
+    await view.again(using([asked, other]));
+    await view.again(using([asked, other]));
+    expect(wordsOf(noticeIn(view))).toContain('Sunday is better');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), typedForDraft(mine)]).toEqual([null, null]);
+  });
+
+  it('shows the note after the changed text, and never drops it unseen', async () => {
+    const asked = message('asked-both', 30);
+    const answer = draft({ id: 'both', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, answer]);
+    writeDraftText(answer, 'Tuesday is better');
+    rememberTyped(answer, { note: 'Say why' });
+    await view.again(using([asked]));
+    expect(wordsOf(noticeIn(view))).toContain('Tuesday is better');
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect(readReply(asked)).toBe('Tuesday is better');
+    expect(wordsOf(noticeIn(view))).toContain('Say why');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), typedForDraft(answer)]).toEqual([null, null]);
+  });
+
+  it('drops the note alone, when the changed text stands below', async () => {
+    const answer = draft({ id: 'gone-with-both', contact: 'Mira Holt', channel: 'Slack' });
+    await open([answer]);
+    writeDraftText(answer, 'Wednesday is better');
+    rememberTyped(answer, { note: 'Say it shorter' });
+    const view = await open([answer], 'gone');
+    expect(wordsOf(withData(view.now(), 'data-closed-draft')!.children)).toBe('Wednesday is better');
+    expect(wordsOf(noticeIn(view))).toContain('Say it shorter');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), readDraftText(answer).text]).toEqual([null, 'Wednesday is better']);
+  });
+
+  it('leaves them to a draft that only moved to another channel', async () => {
+    const asked = message('asked-here', 30);
+    const moved = draft({ id: 'moved', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, moved]);
+    writeDraftText(moved, 'Thursday is better');
+    await view.again(using([asked, { ...moved, channel: 'WhatsApp' }], 'open', 'Slack'));
+    expect([noticeIn(view), readDraftText(moved).text]).toEqual([null, 'Thursday is better']);
   });
 
   it('leaves them to the draft that took the place of the old one', async () => {
