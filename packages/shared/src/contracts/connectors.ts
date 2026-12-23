@@ -288,6 +288,10 @@ export interface DismissNudgeResponse {
 export const CONNECT_METHODS = ['gh_cli', 'settings_file', 'api_key', 'oauth'] as const;
 export type ConnectMethod = (typeof CONNECT_METHODS)[number];
 
+/** Sign-ins already on the computer that Dusk can use as they are, so one press connects them. */
+export const READY_METHODS = ['gh_cli', 'settings_file'] as const satisfies readonly ConnectMethod[];
+export type ReadyConnectMethod = (typeof READY_METHODS)[number];
+
 /** One field of a key form. Only `apiKey` is secret; the others are stored beside it in the clear. */
 export interface ApiKeyField {
   id: 'apiKey' | 'baseUrl' | 'workspace' | 'site' | 'email';
@@ -307,7 +311,18 @@ export interface ApiKeyForm {
   helpText: string;
 }
 
-/** A service as setup's tools screen shows it. */
+/** How far Dusk has read a connected tool, in words for the person. */
+export interface ToolIntake {
+  /**
+   * `reading`: no read that began after the connect has stored its items yet. `read`: the line says
+   * how much waits there. `failed`: the last read did not work, and the line holds no count.
+   */
+  state: 'reading' | 'read' | 'failed';
+  /** Such as `4 pull requests wait on you`. */
+  line: string;
+}
+
+/** A tool as setup's tools screen shows it. */
 export interface ConnectorSetupService {
   id: string;
   name: string;
@@ -320,56 +335,67 @@ export interface ConnectorSetupService {
   /** The methods this host can offer now, best first. Empty when none works yet. */
   methods: ConnectMethod[];
   apiKey: ApiKeyForm | null;
-  /** The GitHub CLI login the last check found, for the `gh_cli` method. */
+  /** The GitHub CLI login the last scan found, for the `gh_cli` method. */
   ghLogin: string | null;
-  /** The agent apps the last check saw using this service, such as `Claude Code`. */
+  /** The agent apps the last scan saw using this tool, such as `Claude Code`. */
   usedBy: string[];
+  /** What came in since it was connected. Null while it is not connected, or when Dusk reads nothing from it. */
+  intake: ToolIntake | null;
 }
 
-export const MACHINE_CHECK_SOURCES = ['gh_cli', 't3', 'agent_files', 'settings_files'] as const;
-export type MachineCheckSource = (typeof MACHINE_CHECK_SOURCES)[number];
+/**
+ * Where a tool stands. Every screen that lists tools takes it from `toolState`, so one tool cannot
+ * say two things.
+ */
+export const TOOL_STATES = ['connected', 'sign_in_again', 'found', 'not_connected'] as const;
+export type ToolState = (typeof TOOL_STATES)[number];
 
-/** One thing the check would look at, in words, before it looks. */
-export interface MachineCheckPlanItem {
-  source: MachineCheckSource;
-  label: string;
-  detail: string;
+/** The sign-in on the computer that one press connects a tool with, or null when there is none. */
+export function readyMethod(service: Pick<ConnectorSetupService, 'methods'>): ReadyConnectMethod | null {
+  return READY_METHODS.find((method) => service.methods.includes(method)) ?? null;
 }
 
-/** What one source of the check found, or why it found nothing. */
+/**
+ * `error` means the last check of the account failed, such as on a timeout. The account is still
+ * connected, and `intake` says whether it can be read. `expired` covers a sign-in that ran out and
+ * one the service refused.
+ */
+export function toolState(service: Pick<ConnectorSetupService, 'status' | 'methods' | 'usedBy'>): ToolState {
+  if (service.status === 'connected' || service.status === 'error') return 'connected';
+  if (service.status === 'expired') return 'sign_in_again';
+  return readyMethod(service) || service.usedBy.length > 0 ? 'found' : 'not_connected';
+}
+
+/** One place the scan looked at, and how that went. */
 export interface MachineCheckSourceResult {
-  source: MachineCheckSource;
+  source: 'gh_cli' | 'agent_app';
+  /** The program or app, such as `GitHub CLI` or `Claude Code`. */
   label: string;
-  /** `found`: something was found. `none`: looked and found nothing. `unavailable`: could not look. */
-  state: 'found' | 'none' | 'unavailable';
+  /** `none`: nothing there, also when the app is not on the computer. `failed`: it is there and could not be read. */
+  state: 'found' | 'none' | 'failed';
   summary: string;
-}
-
-/** An MCP server an agent app uses, with no value from its settings. */
-export interface MachineCheckMcpFinding {
-  name: string;
-  /** The catalog service it points at, when one matches. */
-  serviceId: string | null;
-  /** Agent apps that use it, such as `Claude Code` or `Codex`. */
-  usedBy: string[];
 }
 
 export interface MachineCheckResult {
   checkedAt: string;
   sources: MachineCheckSourceResult[];
-  ghLogin: string | null;
-  mcpServers: MachineCheckMcpFinding[];
-  /** Services whose key is in Dusk's own settings files. */
-  settingsFileServices: string[];
+}
+
+/** The computer Dusk runs on, for a page that is open on another one. */
+export interface DuskComputer {
+  name: string;
+  mac: boolean;
 }
 
 /** `GET /api/connectors/setup`. */
 export interface ConnectorSetupResponse {
+  /** Connected tools first, then found ones, then the rest. */
   services: ConnectorSetupService[];
-  plan: MachineCheckPlanItem[];
+  /** The last scan for tools, or null when Dusk has not looked since it started. */
   lastCheck: MachineCheckResult | null;
-  /** Whether Dusk can ask this device's T3 now. */
-  t3Reachable: boolean;
+  /** Whether the last scan is missing or old, so a page that lists tools asks for a new one. */
+  scanDue: boolean;
+  computer: DuskComputer;
 }
 
 /** `POST /api/connectors/:id/connect`. */

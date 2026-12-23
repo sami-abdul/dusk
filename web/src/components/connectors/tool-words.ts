@@ -1,0 +1,149 @@
+import {
+  BRAND, readyMethod, toolState,
+  type ConnectMethod, type ConnectorSetupService, type DuskComputer, type ReadyConnectMethod, type ToolState,
+} from '@dusk/shared';
+
+/** What a row of the tools list says, and what its buttons do. Setup and Settings share it. */
+export interface ToolWords {
+  state: ToolState;
+  pill: { tone: 'ok' | 'brand' | 'high'; text: string } | null;
+  /** As whom it is connected, where it was found, or what it brings. */
+  line: string | null;
+  /** What is still needed, or what to do about a sign-in that stopped working. */
+  note: string | null;
+  /** The one main button. Null for a connected tool, and for one this install cannot connect again. */
+  main: { text: string; press: ToolPress } | null;
+  /** A quiet second way next to the main button, which opens the panel. */
+  other: string | null;
+}
+
+/** `open` shows the panel under the row. The others connect with one press. */
+export type ToolPress = { kind: 'connect'; method: ReadyConnectMethod } | { kind: 'sign_in' } | { kind: 'open' };
+
+/** Whether this page is open on the computer Dusk runs on. */
+export function onDuskComputer(hostname: string | undefined = globalThis.window?.location?.hostname): boolean {
+  return hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname ?? '');
+}
+
+/** `this Mac` is true only on that Mac, so a page open on another device names the computer. */
+export function computerWords(computer: DuskComputer, here: boolean): string {
+  if (!here) return computer.name || `the computer ${BRAND.name} runs on`;
+  return computer.mac ? 'this Mac' : 'this computer';
+}
+
+/** `Codex`, `Claude Code and Codex`, `Claude Code, Codex and Cursor`. */
+export function listWords(names: readonly string[]): string {
+  if (names.length < 2) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * What the panel under a row offers: a key to paste, or the tool's own sign-in page. A sign-in on
+ * the computer is there too when no button of the row uses it, as after a pasted key stopped working.
+ */
+export function panelMethods(service: Pick<ConnectorSetupService, 'status' | 'authMode' | 'methods' | 'usedBy'>): ConnectMethod[] {
+  const { authMode, methods } = service;
+  if (toolState(service) === 'sign_in_again' && authMode !== 'gh_cli' && authMode !== 'settings_file') return methods;
+  return methods.filter((method) => method === 'api_key' || method === 'oauth');
+}
+
+/** Whether the scan saw this tool on the computer, connected or not. */
+export function foundOnComputer(service: Pick<ConnectorSetupService, 'methods' | 'usedBy'>): boolean {
+  return readyMethod(service) !== null || service.usedBy.length > 0;
+}
+
+function connectedLine({ id, authMode, accountLabel }: ConnectorSetupService): string | null {
+  if (authMode === 'settings_file') return `With the key in ${id}.env`;
+  if (!accountLabel) return null;
+  return authMode === 'gh_cli' ? `As ${accountLabel}, through the GitHub CLI` : `As ${accountLabel}`;
+}
+
+/** A sign-in that stopped working: what happened, what to do, and the shortest way back. */
+function signInAgain(service: ConnectorSetupService): Pick<ToolWords, 'line' | 'note' | 'main' | 'other'> {
+  const { id, name, authMode, methods } = service;
+  const panel = panelMethods(service);
+  const again = (press: ToolPress) => ({ text: 'Connect again', press });
+  if (authMode === 'gh_cli') {
+    return {
+      line: 'The GitHub CLI sign-in stopped working',
+      note: service.ghLogin ? `It is signed in as ${service.ghLogin} now.` : 'Run gh auth login in a terminal, then connect again.',
+      main: again({ kind: 'connect', method: 'gh_cli' }),
+      other: panel.length > 0 ? 'Use another account' : null,
+    };
+  }
+  if (authMode === 'settings_file') {
+    const hasKey = methods.includes('settings_file');
+    return {
+      // Turned down by the tool, or gone from the file for a while and back in it.
+      line: hasKey ? `${BRAND.name} could not read ${name} with the key in ${id}.env` : `There is no key in ${id}.env any more`,
+      note: hasKey ? 'Connect again. If that fails, put a new key in that file first.' : null,
+      main: hasKey ? again({ kind: 'connect', method: 'settings_file' }) : panel.length > 0 ? again({ kind: 'open' }) : null,
+      other: hasKey && panel.length > 0 ? 'Use another key' : null,
+    };
+  }
+  const line = authMode === 'api_key' ? `${name} no longer accepts this key` : `Your ${name} sign-in ran out`;
+  if (authMode !== 'api_key' && methods.includes('oauth')) {
+    return { line, note: null, main: again({ kind: 'sign_in' }), other: panel.includes('api_key') ? 'Use a key' : null };
+  }
+  return {
+    line,
+    note: panel.length > 0 ? null : `${BRAND.name} cannot sign in to ${name} on this computer.`,
+    main: panel.length > 0 ? again({ kind: 'open' }) : null,
+    other: null,
+  };
+}
+
+/** `place` is where Dusk runs, from `computerWords`. */
+export function toolWords(service: ConnectorSetupService, place: string): ToolWords {
+  const state = toolState(service);
+  const panel = panelMethods(service);
+  const connect = panel.length > 0 ? ({ text: 'Connect', press: { kind: 'open' } } as const) : null;
+  switch (state) {
+    case 'connected':
+      return {
+        state, pill: { tone: 'ok', text: 'Connected' }, line: connectedLine(service),
+        // What came in says what it brings. A tool Dusk counts nothing in says what it is for.
+        note: service.intake ? null : service.status === 'error' ? 'The last check of this account did not work.' : service.blurb,
+        main: null, other: null,
+      };
+    case 'sign_in_again':
+      return { state, pill: { tone: 'high', text: 'Sign in again' }, ...signInAgain(service) };
+    case 'found': {
+      const found = { state, pill: { tone: 'brand', text: `Found on ${place}` } } as const;
+      const method = readyMethod(service);
+      if (method === 'gh_cli') {
+        return {
+          ...found, line: `Signed in to GitHub as ${service.ghLogin}`, note: null,
+          main: { text: 'Use this sign-in', press: { kind: 'connect', method } }, other: panel.length > 0 ? 'Use another account' : null,
+        };
+      }
+      if (method === 'settings_file') {
+        return {
+          ...found, line: `Its key is in ${service.id}.env`, note: null,
+          main: { text: 'Use this key', press: { kind: 'connect', method } }, other: panel.length > 0 ? 'Use another key' : null,
+        };
+      }
+      return {
+        ...found, line: `Your agents in ${listWords(service.usedBy)} use it`,
+        note: `${BRAND.name} needs ${panel.includes('oauth') ? 'a sign-in' : 'a key'} of its own.`, main: connect, other: null,
+      };
+    }
+    default:
+      return { state, pill: null, line: service.blurb, note: null, main: connect, other: null };
+  }
+}
+
+/** Asked in the row before anything is disconnected: what stops, and what is left as it is. */
+export function disconnectWords({ id, name, authMode }: Pick<ConnectorSetupService, 'id' | 'name' | 'authMode'>): string {
+  const stops = `${BRAND.name} stops reading ${name}`;
+  switch (authMode) {
+    case 'gh_cli':
+      return `${stops}. The GitHub CLI stays signed in.`;
+    case 'settings_file':
+      return `${stops}. The key stays in ${id}.env.`;
+    case 'api_key':
+      return `${stops} and deletes its key.`;
+    default:
+      return `${stops} and signs out.`;
+  }
+}
