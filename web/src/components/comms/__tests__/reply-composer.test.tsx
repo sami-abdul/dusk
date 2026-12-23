@@ -4,6 +4,7 @@ import { ReplyComposer, type ReplyComposerProps } from '@/components/comms/Reply
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
+import { settleReplies } from '@/lib/comms-begun-replies';
 import { pruneReplyLocks, readReplyLock } from '@/lib/comms-reply-lock';
 import { readReply } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
@@ -109,6 +110,18 @@ describe('a reply in a linked account', () => {
     expect(sends()).toHaveLength(1);
     expect(view.onSent).toHaveBeenCalledTimes(1);
     expect(readReplyLock(view.item.id)).toBeNull();
+  });
+
+  it('lets go of its text once the account shows that it did arrive', async () => {
+    answer = async () => json({ error: 'Slack did not answer' }, 502);
+    const view = await open();
+    await send(view);
+    const arrived = { id: 'own', isOperator: true, sender: 'You', sentAt: new Date().toISOString(), text: 'Looks good to me.' };
+    await act(async () => settleReplies([{ ...view.item, messages: [...view.item.messages!, arrived] }]));
+    expect(withData(view.now(), 'data-reply-locked')).toBeNull();
+    expect(find(view.now(), (_, kind) => kind === 'textarea')!.value).toBe('');
+    expect(withData(view.now(), 'data-review-reply')!.disabled).toBe(true);
+    expect(sends()).toHaveLength(1);
   });
 
   it('stays open for another try when the server says that nothing went out', async () => {

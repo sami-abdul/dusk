@@ -20,7 +20,8 @@ import { useWholePeople } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { useBackLayer } from '@/hooks/useBackLayer';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
-import { isPendingDraft, isWaitingOnOperator } from '@/lib/comms';
+import { isPendingDraft } from '@/lib/comms';
+import { settleReplies } from '@/lib/comms-begun-replies';
 import {
   buildCommsChat,
   countChannels,
@@ -37,7 +38,6 @@ import {
   type PeopleTab,
   type PersonHit,
 } from '@/lib/comms-people';
-import { pruneReplyLocks } from '@/lib/comms-reply-lock';
 import { pruneStaleUncertainCommsRevisions } from '@/lib/comms-revision';
 import { shortName } from '@/lib/comms-words';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
@@ -313,8 +313,7 @@ export function CommsView({
   // ---- What the browser keeps ----
   useEffect(() => {
     pruneStaleUncertainCommsRevisions(snapshot.comms);
-    const waits = new Map(snapshot.comms.map((item) => [item.id, isWaitingOnOperator(item)]));
-    pruneReplyLocks((itemId) => waits.get(itemId) ?? true);
+    settleReplies(snapshot.comms);
   }, [snapshot.comms]);
   const [unsaved, setUnsaved] = useState(false);
   useEffect(() => onBusyChange?.(unsaved), [unsaved, onBusyChange]);

@@ -242,7 +242,7 @@ async function main() {
       );
       equal(rows.length, 3, 'the default tab lists exactly the people the badge counts');
       check(rows.every((row) => row.attention === 'waiting_on_you' && row.text.includes('Your turn')), 'every default row says that it is the operator\'s turn');
-      for (const contact of ['Contact A', 'Partner One', 'Client Tech (Missive)']) {
+      for (const contact of ['Contact A', 'Partner One', 'Client Tech']) {
         check(rows.some((row) => row.text.includes(contact)), `${contact} is waiting`);
       }
       for (const quiet of ['Tracker', 'Vendor News', 'Billing', 'Contact B', 'Contact D', 'Contact E', 'Partner Weekly Sync']) {
@@ -279,7 +279,7 @@ async function main() {
       await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
       await waitBadge('comms', 1);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one Beta row');
-      check((await text('[data-comms-row]')).includes('Client Tech (Missive)'), 'the teammate thread sits in Beta');
+      check((await text('[data-comms-row]')).includes('Client Tech'), 'the teammate thread sits in Beta');
       equal(await navBadge('inbox'), 1, 'Beta has one open card');
       await cdp.click('[data-workspace="all"]', 'All workspaces');
       await waitBadge('comms', 3);

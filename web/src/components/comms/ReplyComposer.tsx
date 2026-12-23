@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AlertTriangle, Check, CloudOff, Mail, Reply } from 'lucide-react';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
@@ -59,7 +60,25 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     setBodyState(text);
     writeReply(item, text);
   };
+  // New data can settle a reply that was not sure to have arrived. Then its text is gone from here too
+  const wasLocked = useRef(lock !== null);
+  useEffect(() => {
+    if (wasLocked.current && !lock) setBodyState(readReply(item));
+    wasLocked.current = lock !== null;
+  }, [lock, item]);
   const payload = { commsId: item.id, recipient: target.recipient, subject: target.subject, body };
+
+  // A press changed what stands here. The keys go on with it, not with the page behind
+  const sliderRef = useRef<HTMLDivElement>(null);
+  const goTo = useRef<'field' | 'slider' | null>(null);
+  useEffect(() => {
+    const [to, slider] = [goTo.current, sliderRef.current?.querySelector<HTMLElement>('[role="slider"]')];
+    goTo.current = null;
+    const next = to === 'field' ? fieldRef.current : to === 'slider' ? slider : null;
+    // Unless the operator went on somewhere else meanwhile
+    const at = next && document.activeElement;
+    if (next && (!at || at === document.body || next.closest('[data-composer]')?.contains(at))) next.focus({ preventScroll: true });
+  }, [token, lock]);
 
   const unsaved = body.trim().length > 0 && !done;
   useEffect(() => onUnsaved(unsaved), [unsaved, onUnsaved]);
@@ -69,7 +88,9 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     if (busy || !body.trim()) return;
     setBusy(true);
     try {
-      setToken((await connectorsApi.reviewReply(target.connectorId, payload)).confirmationToken);
+      const { confirmationToken } = await connectorsApi.reviewReply(target.connectorId, payload);
+      goTo.current = 'slider';
+      setToken(confirmationToken);
     } catch (error) {
       toast.error('Could not prepare the reply', { description: (error as Error).message });
     } finally {
@@ -104,6 +125,11 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     }
   };
 
+  const writeAgain = () => {
+    goTo.current = 'field';
+    setToken('');
+    unlockReply(item.id);
+  };
   /** The operator looked and found the reply there: the conversation is answered. */
   const itArrived = async () => {
     setResolving(true);
@@ -153,7 +179,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           </Button>
         }
         right={
-          <Button type="button" size="compact" variant="ghost" data-reply-not-arrived disabled={resolving} onClick={() => unlockReply(item.id)}>
+          <Button type="button" size="compact" variant="ghost" data-reply-not-arrived disabled={resolving} onClick={writeAgain}>
             {savesDraft ? 'It is not there, write it again' : 'It did not arrive'}
           </Button>
         }
@@ -176,11 +202,11 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         to={to}
         hint={done
           ? savesDraft ? 'Open Outlook and send it there.' : 'It stands in the conversation now.'
-          : offline ? 'You are offline. Your reply is kept, and you can send it when the connection is back.' : what}
+          : offline ? `${BRAND.name} does not answer. Your reply is kept, and you can send it once it is back.` : what}
         then={savesDraft || done ? null : then}
-        left={<Button type="button" size="compact" variant="ghost" data-edit-reply disabled={busy || done} onClick={() => setToken('')}>Change it</Button>}
+        left={<Button type="button" size="compact" variant="ghost" data-edit-reply disabled={busy || done} onClick={writeAgain}>Change it</Button>}
         right={
-          <div className="w-[200px] max-w-full shrink-0" data-reply-slider>
+          <div ref={sliderRef} className="w-[200px] max-w-full shrink-0" data-reply-slider>
             <GlassSlideToConfirm
               size="sm"
               shimmer={false}
@@ -209,7 +235,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           : { tone: 'brand', icon: Reply, label: 'You can answer here' }}
       to={to}
       menu={menu}
-      hint={offline ? 'You are offline. Your text is kept, and you can send it when the connection is back.' : what}
+      hint={offline ? `${BRAND.name} does not answer. Your text is kept, and you can send it once it is back.` : what}
       then={savesDraft ? null : then}
       right={
         <>

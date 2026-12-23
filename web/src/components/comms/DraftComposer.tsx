@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lucide-react';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
@@ -85,7 +86,7 @@ export function DraftComposer({
   const where = onChannel(item.channel);
   const self = account ? `from ${account} yourself` : 'yourself';
   const hint = offline ? (
-    'You are offline. Your changes are kept, and you can confirm when the connection is back.'
+    `${BRAND.name} does not answer. Your changes are kept, and you can confirm once it is back.`
   ) : draft.copied ? (
     <>Copied. Send it {where}, then slide{item.threadId ? ', and the agent knows' : ' to mark it sent'}.</>
   ) : (

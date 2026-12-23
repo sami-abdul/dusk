@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { choiceKey, firstChoice, heldChoice, readOnlyLine } from '@/components/comms/Composer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type ComposerProps } from '@/components/comms/Composer';
+import { LeftReplyNotice, type LeftReplyNoticeProps } from '@/components/comms/LeftReplyNotice';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { buildThreads, composerChoices } from '@/lib/comms-people';
-import { writeReply } from '@/lib/comms-typed';
-import { chat, directoryOf, draft, HOUR } from '@/lib/__tests__/comms-builders';
+import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
+import { readReply, writeReply } from '@/lib/comms-typed';
+import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
-import { installBrowser } from './harness';
+import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
 
 const linkedReply = { connectorId: 'slack' as const, generation: 1, recipient: 'Mira Holt', subject: 'x' };
 const message = (id: string, minutesAgo: number) =>
@@ -57,5 +60,61 @@ describe('the way to answer that is open', () => {
     expect(line(mail, { status: 'gone' })).toBe('This conversation is not stored here any more.');
     expect(line(mail, { status: 'archived', person: { kind: 'group' } })).toBe('It comes back with the next message.');
     expect(line({ ...mail, linkedReply: { ...linkedReply, connectorId: 'outlook-zoho', draftSaved: true } })).toBe('Your answer is a draft in Outlook. Open Outlook and send it there.');
+  });
+});
+
+describe('a reply whose field is gone', () => {
+  beforeEach(() => void installBrowser());
+  afterEach(() => vi.unstubAllGlobals());
+
+  const answered = (id: string) => ({ ...message(id, 30), state: 'waiting' as const, direction: 'waiting_external' as const });
+  const open = (items: CommsItem[], status: ComposerProps['status'] = 'open') => {
+    const { people, items: known } = directoryOf(items);
+    const props: ComposerProps = {
+      person: people[0]!, thread: buildThreads(people[0]!, known)[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
+      thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
+    };
+    return mount(() => Composer(props));
+  };
+  const noticeIn = (view: Awaited<ReturnType<typeof open>>) => {
+    const props = find(view.now(), (_, kind) => kind === LeftReplyNotice);
+    return props && LeftReplyNotice(props as unknown as LeftReplyNoticeProps);
+  };
+
+  it('stays in view, says why it cannot go out, and can be copied or dropped', async () => {
+    const item = answered('left');
+    writeReply(item, 'I look at it tonight');
+    const view = await open([item]);
+    expect(wordsOf(noticeIn(view))).toContain('Nobody waits for it any more, so it cannot go out from here.');
+    expect(wordsOf(noticeIn(view))).toContain('I look at it tonight');
+
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    vi.spyOn(toast, 'success').mockReturnValue('copied');
+    await press(withData(noticeIn(view), 'data-copy-left'));
+    expect(writeText).toHaveBeenCalledWith('I look at it tonight');
+    expect(readReply(item)).toBe('I look at it tonight');
+
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect(noticeIn(view)).toBeNull();
+    expect(readReply(item)).toBe('');
+  });
+
+  it('claims nothing about the field below, which answers a newer message', async () => {
+    const old = answered('older');
+    writeReply(old, 'I look at it tonight');
+    const words = wordsOf(noticeIn(await open([old, message('newer', 1)])));
+    expect(words).toContain('You began this reply to an earlier message.');
+    expect(words).not.toContain('cannot go out');
+  });
+
+  it('warns when it may have arrived, and lets go of the lock with the text', async () => {
+    const item = answered('unsure');
+    writeReply(item, 'I look at it tonight');
+    lockReply(item.id, ago(5));
+    const view = await open([item], 'archived');
+    expect(wordsOf(noticeIn(view))).toContain('Your reply may have arrived already. Look in Slack before you use it again.');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([readReply(item), readReplyLock(item.id)]).toEqual(['', null]);
   });
 });

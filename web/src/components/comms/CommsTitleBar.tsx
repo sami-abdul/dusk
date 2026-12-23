@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { CloudOff, RefreshCw } from 'lucide-react';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
@@ -28,7 +29,7 @@ export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, offline, sync
     <ToneBadge
       tone="high"
       data-comms-offline
-      title={`The server does not answer. This is what it showed at ${fullMoment(readAt)}.`}
+      title={`${BRAND.name} does not answer. This is what it showed at ${fullMoment(readAt)}.`}
       icon={<CloudOff className="size-3" strokeWidth={2} aria-hidden />}
     >
       Offline

@@ -3,6 +3,7 @@ import { ChevronDown, Eye } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
+import { leftReply } from '@/lib/comms-begun-replies';
 import { readReplyLock } from '@/lib/comms-reply-lock';
 import { composerChoices, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
 import { readReply } from '@/lib/comms-typed';
@@ -10,6 +11,7 @@ import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame } from './ComposerFrame';
 import { DraftComposer } from './DraftComposer';
+import { LeftReplyNotice } from './LeftReplyNotice';
 import { ReplyComposer } from './ReplyComposer';
 import { ThenNext } from './ThenNext';
 import type { OpenView } from './useOpenConversation';
@@ -90,6 +92,8 @@ export function Composer({
   useEffect(() => {
     if (key !== chosen) setHeld({ chosen: key, picked: false });
   }, [key, chosen]);
+  const [, setDropped] = useState(0);
+  const left = leftReply(thread, choices);
 
   const name = shortName(person);
   const accountOf = useCallback(
@@ -172,7 +176,12 @@ export function Composer({
       />
     );
   }
-  return <div ref={rootRef}>{composer}</div>;
+  return (
+    <div ref={rootRef}>
+      {left && <LeftReplyNotice left={left} status={choices.length > 0 ? 'answerable' : status} onDropped={() => setDropped((n) => n + 1)} />}
+      {composer}
+    </div>
+  );
 }
 
 /** Where to answer when this screen cannot, and what happens then. */

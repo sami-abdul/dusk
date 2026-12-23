@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -159,7 +160,7 @@ export function Nobody({
       icon={CheckCheck}
       tone="ok"
       title={workspaceLabel ? `Nobody waits on you in ${workspaceLabel}` : 'Nobody waits on you'}
-      line="When someone writes and you have not answered, they show up here."
+      line="Whoever writes and has no answer yet shows up here."
     >
       {counts.drafts > 0 && (
         <Button type="button" variant="primary" data-show-drafts onClick={() => onTab('drafts')}>
@@ -204,7 +205,7 @@ const LOST: Record<Exclude<LostReason, 'asking'>, { title: string; line: string 
   replaced: { title: 'This draft is not here any more', line: 'The agent wrote a newer one, or it was put away.' },
   sent: { title: 'This draft was sent already', line: 'It was marked as sent, so there is nothing left to check.' },
   gone: { title: 'This conversation is not stored here any more', line: 'No other conversation was opened in its place.' },
-  unread: { title: 'This conversation could not be read', line: 'The server did not answer.' },
+  unread: { title: 'This conversation could not be read', line: `${BRAND.name} did not answer.` },
 };
 
 /** A card or a link named a conversation that is closed or gone. No other one opens in its place. */
