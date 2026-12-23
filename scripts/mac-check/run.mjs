@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Checks a branch on a real, clean Mac of GitHub's, from any computer. It waits for the end, says which
+ * Checks a branch on a real, clean Mac at GitHub, from any computer. It waits for the end, says which
  * points failed, and saves the logs and pictures.
  *
  *   pnpm check:mac                        every part, on the branch of this folder

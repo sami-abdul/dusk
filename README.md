@@ -211,7 +211,7 @@ A run with a failing test still ends as successful, because GitHub mails the own
 
 ### Dusk on a real Mac
 
-`pnpm check:mac` tries your pushed branch on clean Macs of GitHub's and answers as the commit status `dusk/mac`. It types the commands of this README, keeps Dusk running, connects the real T3 for Mac and runs every test there. The [guide](scripts/mac-check/README.md) names the parts.
+`pnpm check:mac` tries your pushed branch on clean Macs at GitHub and answers as the commit status `dusk/mac`. It types the commands of this README, keeps Dusk running, connects the real T3 for Mac and runs every test there. The [guide](scripts/mac-check/README.md) names the parts.
 
 ## Settings
 

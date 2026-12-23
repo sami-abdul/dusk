@@ -3,10 +3,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
+import { answerCard, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { BASE, buildDusk, INSTALL, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { check } from '../lib/report.mjs';
-import { installT3App, rigFolder, T3OnMac } from '../lib/t3-mac.mjs';
+import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
+import { rigFolder } from '../lib/t3-server.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'Dusk with the real T3 for Mac';
@@ -165,11 +166,10 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: [open, 'The folders T3 made, against what the README names'] });
   const paired = 'Dusk finds T3 and pairs by itself';
 
-  const threads = {};
+  let threads = {};
   await report.point('Made-up threads that ask for something', async () => {
-    const { CONTENT } = await import(pathToFileURL(path.join(t3.rig, 'lib', 'content.mjs')).href);
     await t3.addAgent(execFileSync('/usr/bin/which', ['node'], { encoding: 'utf8' }).trim());
-    for (const one of CONTENT.filter(({ key }) => ['one-ask', 'done', 'approval', 'failed-run'].includes(key))) threads[one.key] = await t3.thread(one);
+    threads = await t3.content('one-ask', 'done', 'approval', 'failed-run');
     return Object.keys(threads).join(', ');
   }, { needs: paired });
   await report.point('The rest of setup, with T3', async () => {
@@ -205,16 +205,8 @@ export default async function run(report, { repo, out, home, temp }) {
     const card = await cardOf(threads['one-ask']);
     const before = await (await t3.connect()).thread(threads['one-ask']);
     t3.script(threads['one-ask'], [{ say: 'Headline 1 is on the page now.\n\nDONE\nNeeds operator: none\nDefault: none' }]);
-    await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
-    await page.locator(`[data-card-id="${card.id}"]`).first().click({ timeout: 15_000 });
-    const field = page.locator('[data-prompt-composer] textarea').first();
-    await field.click();
-    await field.pressSequentially('Headline 1, please.');
-    await shot('8-answer-typed');
-    await field.press('Enter');
+    await answerCard(page, BASE, card.id, 'Headline 1, please.', { shot: (name) => shot(`8-${name}`) });
     const now = await t3.settled(threads['one-ask'], before.runs.length, 45);
-    await page.waitForTimeout(1500);
-    await shot('9-answer-sent');
     const got = now.messages.filter((one) => one.role === 'user').at(-1)?.text ?? '';
     check(got.includes('Headline 1, please.'), `T3 shows as the last message of the person: ${got}`);
     return `T3 got "${got.split('\n')[0]}", and the agent answered "${now.messages.at(-1).text.split('\n')[0]}"`;

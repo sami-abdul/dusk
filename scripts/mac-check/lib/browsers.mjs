@@ -118,3 +118,26 @@ export async function walkScreens(page, base, { shot }) {
   }
   return words;
 }
+
+/**
+ * Opens a card and answers it on the page, as a person does. A card of a machine that Dusk is paired with
+ * may have a plain field with two buttons instead of the composer.
+ */
+export async function answerCard(page, base, cardId, text, { shot }) {
+  await page.goto(`${base}/?view=inbox`, { waitUntil: 'domcontentloaded' });
+  await page.locator(`[data-card-id="${cardId}"]`).first().click({ timeout: 15_000 });
+  const composer = page.locator('[data-prompt-composer] textarea').first();
+  const plain = page.getByLabel(/^Reply to /).first();
+  await composer.or(plain).first().waitFor({ timeout: 15_000 });
+  const field = (await composer.count()) > 0 ? composer : plain;
+  await field.click();
+  await field.pressSequentially(text);
+  await shot('answer-typed');
+  if (field === composer) await field.press('Enter');
+  else {
+    await page.getByRole('button', { name: 'Review reply' }).click({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Confirm and send' }).click({ timeout: 10_000 });
+  }
+  await page.waitForTimeout(1500);
+  await shot('answer-sent');
+}
