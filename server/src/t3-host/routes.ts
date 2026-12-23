@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EnvironmentView, ReplyFailure } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { localHistoryReadable } from '../adapters/t3-history.js';
+import { localHistoryReadable, localHistoryState } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
@@ -14,6 +14,7 @@ import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem }
 import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectLogin } from './connect.js';
+import type { Conversation } from './conversation.js';
 import { scoped } from './linked-cards.js';
 import { replyIds, type ReplyIds } from './reply-ids.js';
 import { EnvironmentStore } from './store.js';
@@ -105,8 +106,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const unknown = event?.type === 'thread.removed' && !aggregate.lookup(id, event.threadId);
     if (event) aggregate.update(id, event);
     if (deps.listening && !deps.listening()) return;
-    if (event && 'threadId' in event && !unknown) changed.add(scoped(id, event.threadId));
-    else if (event?.type === 'thread.updated') changed.add(scoped(id, event.thread.id));
+    const thread = event?.type === 'thread.updated' ? event.thread.id
+      : event && 'threadId' in event && !unknown ? event.threadId : null;
+    if (thread) {
+      changed.add(scoped(id, thread));
+      // The history reader tells of this computer's threads itself. While it does not read, the link does.
+      if (id === config.t3EnvironmentId && localHistoryState(config) === 'unreadable') changed.add(thread);
+    }
     sync.announce();
     if (!changed.size) return;
     flush ??= setTimeout(() => {
@@ -720,6 +726,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
+    /** The conversation of a thread, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
+    conversation(name: string): Conversation {
+      const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+      const adapter = hosts.get(id);
+      if (!adapter?.host.enabled) throw new HostError('This machine is not connected.', 404);
+      return adapter.conversation(threadId.parse(thread));
+    },
     /**
      * Whether a reply to this device's T3 goes over its connection now, under an ID of ours. Otherwise
      * it goes through the `t3` command, which gives it an ID of T3's own.

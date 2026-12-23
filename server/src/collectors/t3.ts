@@ -3236,8 +3236,9 @@ export async function lookupActiveT3Project(
   };
 }
 
+/** An ID T3 gives a message. An agent's own ID stands in it encoded, so it can hold a `%` and be long. */
 export function isValidMessageId(id: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(id);
+  return /^[A-Za-z0-9][A-Za-z0-9:%._/-]{0,511}$/.test(id);
 }
 
 const T3_DB_CANDIDATES = [

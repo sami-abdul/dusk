@@ -90,8 +90,9 @@ export function directTarget(input: Extract<PairRequest, { mode: 'direct' }>, al
 
 export async function requestJson(
   to: Target, path: string, signal: AbortSignal,
-  options: { method?: string; headers?: Record<string, string>; body?: URLSearchParams | object } = {},
+  options: { method?: string; headers?: Record<string, string>; body?: URLSearchParams | object; maxBytes?: number } = {},
 ) {
+  const { maxBytes = 512 * 1024 } = options;
   const url = new URL(path, to.origin);
   if (url.origin !== to.origin) throw invalid();
   const form = options.body instanceof URLSearchParams;
@@ -112,7 +113,7 @@ export async function requestJson(
       res.on('error', reject);
       res.on('data', (chunk: Buffer) => {
         bytes += chunk.length;
-        if (bytes > 512 * 1024) res.destroy(new Error('Response too large'));
+        if (bytes > maxBytes) res.destroy(new Error('Response too large'));
         else chunks.push(chunk);
       });
       res.on('end', () => {

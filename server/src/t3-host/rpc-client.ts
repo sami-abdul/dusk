@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
-import { safeLookup, socketUrl, type Target } from './transport.js';
+import { authorization, requestJson, safeLookup, socketUrl, type Target } from './transport.js';
 import {
   AuthError, HostError, UnknownOutcome, dispatchPayload, message, projection, provider, run, runtimeRequest, sequence, shellThread,
-  threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
+  threadId, threadPart, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -49,6 +49,9 @@ const detail = z.object({
 /** T3 cannot be asked now, so nothing was read or sent. */
 export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
+/** How long a part of a thread may take on a slow line, and how large it may be. T3 ends one at about 2 MB. */
+const PART_MS = 60_000;
+const PART_BYTES = 8 * 1024 * 1024;
 // `peerLinks.list` adds addresses and a status to what `peerLinks.names` gives. Access, dates and
 // errors are not read.
 const peerLink = z.object({
@@ -489,6 +492,27 @@ export class RpcClient {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'],
       acceptPrunedOffWindowMessages: true, omitCheckpointFiles: true,
     }));
+  }
+
+  /** The newest messages of a thread, with no gap between them. `timeline` has older ones too, but not all of them. */
+  async newest(id: string) {
+    return projection.parse(await this.call('orchestration.getThreadProjection', {
+      threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'], omitCheckpointFiles: true,
+    }));
+  }
+
+  /** The part of a thread before the place `cursor` names, or with `null` its newest part. */
+  async part(id: string, cursor: string | null) {
+    if (!this.ready) throw offline();
+    const { target, session } = this.options;
+    const path = `/api/orchestration/threads/${encodeURIComponent(threadId.parse(id))}/${cursor === null ? 'bounded' : 'history'}`;
+    const query = cursor === null ? '' : '?' + new URLSearchParams({ cursor, view: 'conversation' });
+    const answer = await requestJson(target, path + query, AbortSignal.any([this.controller!.signal, AbortSignal.timeout(PART_MS)]), {
+      headers: authorization(session, 'GET', target.origin + path), maxBytes: PART_BYTES,
+    }).catch(() => null);
+    const part = threadPart.safeParse(answer?.data).data;
+    if (!part) throw new HostError('T3 did not give the earlier messages.', 502);
+    return part;
   }
 
   /** Writes a message. An error without an answer from T3 is an `UnknownOutcome`. */

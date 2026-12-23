@@ -58,6 +58,8 @@ export const message = z.object({
   id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
+  // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
+  delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
 });
 // Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
 // threads out of the inbox, so a paired machine must not drop them at the wire.
@@ -91,6 +93,7 @@ export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
   userMessageId: z.string().nullish(),
+  providerInstanceId: z.string().nullish(),
 });
 export type Run = z.infer<typeof run>;
 export const projection = z.object({
@@ -103,6 +106,24 @@ export const projection = z.object({
   runs: z.array(run).default([]),
 });
 export type Projection = z.infer<typeof projection>;
+/** One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. */
+const entry = z.object({ item: z.object({
+  type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
+  createdBy: z.string().nullish(), text: z.string().nullish(),
+  startedAt: z.string().nullish(), completedAt: z.string().nullish(), updatedAt: z.string(),
+}) });
+const entries = z.array(z.unknown()).transform((items) => items.flatMap((item) => entry.safeParse(item).data?.item ?? []));
+/**
+ * A part of a thread, in T3's order, and the place where the part before it is found. With `null`, nothing
+ * is before it. T3 has one answer for the newest part and another for the ones before.
+ */
+export const threadPart = z.union([
+  z.object({ projection: z.object({ visibleTurnItems: entries }), historyCursor: z.string().nullish() })
+    .transform((part) => ({ entries: part.projection.visibleTurnItems, cursor: part.historyCursor ?? null })),
+  z.object({ items: entries, nextCursor: z.string().nullish() })
+    .transform((part) => ({ entries: part.items, cursor: part.nextCursor ?? null })),
+]);
+export type ThreadPart = z.infer<typeof threadPart>;
 /**
  * T3's number of a message. It counts everything that happens on a machine, so of a row of T3's list and
  * a message of the thread itself it says which one is older. A T3 that sends no number is taken at its word.

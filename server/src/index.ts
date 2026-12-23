@@ -44,7 +44,7 @@ import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/what
 import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
-import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
+import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
@@ -1166,6 +1166,7 @@ export async function createApp(opts?: {
     if (err instanceof VoiceBusyError) {
       return reply.code(429).send({ error: err.message });
     }
+    if (err instanceof HostError) return reply.code(err.status).send({ error: err.message });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {
       return reply.code(status).send({ error: (err as Error).message });
@@ -3384,12 +3385,17 @@ export async function createApp(opts?: {
     return { ok: true, threadId: res.threadId, threadLink, snapshot };
   });
 
+  /** Whether a thread is read over its paired link: every other machine's, and this one's while nothing here reads T3's history. */
+  const readOverLink = (threadId: string) =>
+    threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localConnected());
+
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    if (!isValidThreadId(threadId)) {
+    const overLink = readOverLink(threadId);
+    if (!overLink && !isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
-    const msgExclusion = await checkThreadExclusionStatus(config, threadId);
+    const msgExclusion = overLink ? 'allowed' : await checkThreadExclusionStatus(config, threadId);
     if (msgExclusion === 'unavailable') {
       return reply.code(503).send({
         error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
@@ -3410,6 +3416,16 @@ export async function createApp(opts?: {
     if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId))) {
       return reply.code(400).send({ error: 'Invalid thread history cursor' });
     }
+    if (overLink) {
+      const { messages, activeRun } = await environments.conversation(threadId)
+        .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
+      // Answers to a thread of this computer are kept under its own ID, whichever way the page names it.
+      const own = '@' + config.t3EnvironmentId + '/';
+      const stored = threadId.startsWith(own) ? threadId.slice(own.length) : threadId;
+      const receipts = (store.getRecentDispatchedReplies(null, stored).get(stored) ?? []).filter((r) => r.messageId);
+      reply.header('Cache-Control', 'private, no-store');
+      return { ok: true, threadId, messages: markOperatorMessages(messages, receipts), activeRun };
+    }
     const timeline = await getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId);
     if (timeline === null) {
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
@@ -3428,6 +3444,12 @@ export async function createApp(opts?: {
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
+    if (readOverLink(threadId)) {
+      const message = await environments.conversation(threadId).message(messageId);
+      if (!message) return reply.code(404).send({ error: 'Message not found' });
+      reply.header('Cache-Control', 'private, no-store');
+      return { ok: true, threadId, message };
+    }
     if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) {
       return reply.code(400).send({ error: 'Invalid thread or message identifier' });
     }

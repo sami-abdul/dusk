@@ -1,0 +1,165 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { asCollectedText } from '../collectors/t3.js';
+import type { ActiveRunInfo, ThreadMessageItem } from '../types.js';
+import { HostError, type Projection, type ThreadPart } from './types.js';
+
+/** What T3 gives of one thread. */
+export interface ThreadReader {
+  /** The newest messages, with no gap between them, and the runs of the thread. */
+  newest(): Promise<Projection>;
+  /** The part before the place `cursor` names, or with `null` the newest part. */
+  part(cursor: string | null): Promise<ThreadPart>;
+}
+/** A place in a conversation: the message it stands at. */
+export type Place = Pick<ThreadMessageItem, 'createdAt' | 'id'>;
+
+export const CONVERSATION_BOUNDS = {
+  /** The newest messages are read this often at most, however many pages and events ask for them. */
+  everyMs: 1_000,
+  /** How long one answer reads on through earlier parts. The next one goes on from there. */
+  readBackMs: 15_000,
+};
+/** The longest text one message brings, as the history reader has it. */
+const WHOLE_TEXT = 500_000;
+
+const now = () => performance.now();
+const inOrder = (a: Place, b: Place) =>
+  a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+/** What was taken back or rolled back in T3 is not part of the conversation. */
+const gone = (status: string | null | undefined) => ['rolled_back', 'cancelled', 'canceled', 'deleted'].includes(status ?? '');
+
+/** What was said in the newest messages of a thread. */
+function newestLines({ messages, runs }: Projection): ThreadMessageItem[] {
+  const lines = messages.map((message) => {
+    const started = message.role === 'user' ? runs.find((r) => r.userMessageId === message.id) : undefined;
+    const run = started ?? runs.find((r) => r.id === message.runId);
+    return {
+      added: message.delegatedCompletion !== undefined || message.workflowScript !== undefined,
+      hidden: run?.status === 'rolled_back' || (message.role === 'user' && gone(run?.status) && !run?.startedAt),
+      line: {
+        id: message.id, runId: message.runId, role: message.role, createdBy: message.createdBy ?? null, text: message.text.trim(),
+        // A message that waited for its turn stands where the agent began with it, as in T3.
+        createdAt: started?.startedAt ?? message.createdAt ?? message.updatedAt,
+        ...(message.role === 'user' ? { deliveryState: run?.status === 'queued' ? 'queued' as const : 'sent' as const } : {}),
+      } satisfies ThreadMessageItem,
+    };
+  }).sort((a, b) => inOrder(a.line, b.line));
+  // T3 adds a few messages from anywhere before. They come again with the part they stand in.
+  const from = lines.findIndex(({ added }) => !added);
+  return from === -1 ? [] : lines.slice(from).flatMap(({ hidden, line }) => (hidden || !line.text ? [] : [line]));
+}
+
+/** What was said in one part of a thread. */
+function partLines({ entries }: ThreadPart): ThreadMessageItem[] {
+  return entries.flatMap(({ type, status, messageId, runId, createdBy, text, startedAt, completedAt, updatedAt }) => {
+    const person = type === 'user_message';
+    if ((!person && type !== 'assistant_message') || !messageId || !text?.trim() || gone(status)) return [];
+    const at = startedAt ?? completedAt;
+    return [{
+      id: messageId, runId, role: person ? 'user' as const : 'assistant' as const, createdBy: createdBy ?? (person ? null : 'agent'),
+      text: text.trim(), createdAt: at ?? updatedAt, ...(person ? { deliveryState: at ? 'sent' as const : 'queued' as const } : {}),
+    }];
+  });
+}
+
+/** The run that works now. While it waits for an answer of the person, none does. */
+function workingRun({ runs, runtimeRequests }: Projection): ActiveRunInfo | null {
+  if (runtimeRequests.some((request) => request.status === 'pending')) return null;
+  const run = runs.findLast(({ status }) => ['running', 'waiting', 'starting', 'preparing'].includes(status));
+  return run ? {
+    runId: run.id, status: run.status === 'running' || run.status === 'waiting' ? 'running' : 'starting',
+    startedAt: run.startedAt ?? new Date().toISOString(), provider: run.providerInstanceId ?? null,
+  } : null;
+}
+
+/**
+ * The conversation of one thread, read over a paired link. T3 gives the newest messages in one read and what
+ * was said before them part by part, so the parts that were read are kept for the next look.
+ */
+export class Conversation {
+  /** Every message from the first one on that was read, in the order of time, with no gap between them. */
+  private lines: ThreadMessageItem[] = [];
+  /** The place of the part before them. `null`: nothing is before them. `undefined`: T3 was not asked yet. */
+  private cursor?: string | null;
+  private activeRun: ActiveRunInfo | null = null;
+  /** When the last read of the newest messages began. */
+  private readAt = -Infinity;
+  /** The answers are put together one after the other, so none changes what another one stands on. */
+  private turn: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly reader: ThreadReader) {}
+
+  /** The newest messages, or the ones before a place. It is fewer than `limit` only at the beginning of the thread. */
+  page(limit: number, before?: Place): Promise<{ messages: ThreadMessageItem[]; activeRun: ActiveRunInfo | null }> {
+    return this.next(async (asked) => {
+      if (!before || this.cursor === undefined) await this.readNewest(asked);
+      // The message the page stands at is left out by its ID too: its time can differ by a moment between T3's two answers.
+      const there = () => (before ? this.lines.filter((line) => line.id !== before.id && inOrder(line, before) < 0) : this.lines);
+      await this.readBack(() => there().length >= limit);
+      return {
+        messages: there().slice(-limit).map((line) => {
+          const text = asCollectedText(line.text);
+          return { ...line, text, truncated: text !== line.text };
+        }),
+        activeRun: this.activeRun,
+      };
+    });
+  }
+
+  /** One message with its whole text, or null when the thread has none with this ID. */
+  message(id: string): Promise<ThreadMessageItem | null> {
+    return this.next(async (asked) => {
+      const line = () => this.lines.find((l) => l.id === id);
+      if (!line()) await this.readNewest(asked);
+      await this.readBack(() => Boolean(line()));
+      const found = line();
+      return found ? { ...found, text: found.text.slice(0, WHOLE_TEXT), truncated: found.text.length > WHOLE_TEXT } : null;
+    });
+  }
+
+  private next<T>(answer: (asked: number) => Promise<T>): Promise<T> {
+    const asked = now();
+    const mine = this.turn.then(() => answer(asked));
+    this.turn = mine.catch(() => undefined);
+    return mine;
+  }
+
+  /** Reads the newest messages, unless a read that began after `asked` has them already. */
+  private async readNewest(asked: number) {
+    if (this.readAt > asked) return;
+    const wait = this.readAt + CONVERSATION_BOUNDS.everyMs - now();
+    if (wait > 0) await delay(wait);
+    const began = now();
+    const newest = await this.reader.newest();
+    const lines = newestLines(newest);
+    const known = new Set(this.lines.map((line) => line.id));
+    // After a long time nothing of what is known may be among them. Then there is a gap, so it starts over.
+    if (!lines.some((line) => known.has(line.id))) {
+      this.lines = [];
+      this.cursor = undefined;
+    }
+    // What is known of this part and is not among them was taken out in T3.
+    const named = new Set(lines.map((line) => line.id));
+    this.lines = [...this.lines.filter((line) => !named.has(line.id) && inOrder(line, lines[0]) < 0), ...lines];
+    this.activeRun = workingRun(newest);
+    this.readAt = began;
+  }
+
+  /** Reads the parts before, one after the other, until there is enough or nothing is before them. */
+  private async readBack(enough: () => boolean) {
+    const until = now() + CONVERSATION_BOUNDS.readBackMs;
+    while (!enough() && this.cursor !== null) {
+      if (now() > until) throw new HostError('T3 is still looking for the earlier messages. Try again.', 503);
+      try {
+        const part = await this.reader.part(this.cursor ?? null);
+        const known = new Set(this.lines.map((line) => line.id));
+        this.lines = [...partLines(part).filter((line) => !known.has(line.id)), ...this.lines].sort(inOrder);
+        this.cursor = part.cursor;
+      } catch (error) {
+        // T3 may no longer know the place, such as after a rollback. The next try looks for it from the end.
+        this.cursor = undefined;
+        throw error;
+      }
+    }
+  }
+}
