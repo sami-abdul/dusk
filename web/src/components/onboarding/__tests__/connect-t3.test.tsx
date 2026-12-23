@@ -410,6 +410,20 @@ describe('step 2 in setup', () => {
     expect(calls).toHaveLength(asked);
   });
 
+  it('reads T3 again for a machine that was connected as setup opened, went away and comes back', async () => {
+    const { flow, set } = await atConnect([here, withState(studio, joined)]);
+    await call(main(flow).onContinue);
+    expect(step(flow)).toBe(3);
+    const reads = scans().length;
+    set('env-studio', asleep);
+    await later(MACHINES_RECHECK_MS);
+    expect(scans()).toHaveLength(reads);
+    set('env-studio', joined);
+    await later(MACHINES_RECHECK_MS);
+    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(step(flow)).toBe(3);
+  });
+
   it('brings the plans of this device to the tidying step when it connects only then, and keeps the pick', async () => {
     const { flow, set } = await atConnect([newHere]);
     await call(main(flow).onContinue);

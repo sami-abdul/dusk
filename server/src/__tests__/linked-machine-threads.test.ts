@@ -16,7 +16,7 @@ import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
 import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import { EnvironmentStore } from '../t3-host/store.js';
-import { HostError, type Environment, type Route, type StreamEvent } from '../t3-host/types.js';
+import { AuthError, HostError, type Environment, type Route, type StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -1104,7 +1104,9 @@ describe('The first list of a machine', () => {
 
 describe('A check of the route in use', () => {
   const silent = () => new Promise<never>(() => undefined);
-  const refuses = async () => { throw new HostError('Another T3 answers there.', 503); };
+  const refuses = async () => { throw new AuthError(); };
+  /** A relay on the way answers in T3's place. */
+  const errorPage = async () => { throw new HostError('No T3 answers at that address.', 502); };
   /** A machine in use over Tailscale, where a check ends as `check` does. Its LAN address answers. */
   function machine(check: () => Promise<unknown>, line: { brings: boolean; loading: boolean }) {
     const route = (kind: 'tailscale' | 'lan'): Route => ({ kind, origin: 'https://' + kind, latencyMs: null, mode: 'rpc', health: 'healthy',
@@ -1120,12 +1122,27 @@ describe('A check of the route in use', () => {
   it.each([
     ['says nothing when no answer comes while the connection brings something', silent, { brings: true, loading: false }, 'tailscale'],
     ['says nothing when no answer comes while T3 puts its first list together', silent, { brings: false, loading: true }, 'tailscale'],
+    ['says nothing when a relay answers with an error while the connection brings something', errorPage, { brings: true, loading: true }, 'tailscale'],
+    ['ends the route when a relay answers with an error and nothing else comes', errorPage, { brings: false, loading: true }, 'lan'],
     ['ends the route when neither an answer nor anything else comes', silent, { brings: false, loading: false }, 'lan'],
-    ['ends the route when T3 says no, whatever the connection brings', refuses, { brings: true, loading: true }, 'lan'],
+    ['ends the route when T3 refuses the pairing, whatever the connection brings', refuses, { brings: true, loading: true }, 'lan'],
   ] as const)('%s', async (_what, check, line, active) => {
     const { host, manager } = machine(check, line);
     await manager.refresh();
     expect(host.activeRoute).toBe(active);
+  });
+
+  it.each([
+    ['opens', undefined],
+    ['is replaced by a new one, which has brought less so far,', 5_000_000],
+  ] as const)('says nothing when no answer comes while the connection %s', async (_what, before) => {
+    const { host, manager } = machine(silent, { brings: false, loading: false });
+    let heard: number | undefined = before;
+    manager.connection = (r) => (r.kind === 'tailscale' && heard !== undefined ? { heard, loading: false } : undefined);
+    const checked = manager.refresh();
+    heard = 400;
+    await checked;
+    expect(host.activeRoute).toBe('tailscale');
   });
 
   it.each([

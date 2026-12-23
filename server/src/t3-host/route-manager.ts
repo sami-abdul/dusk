@@ -110,11 +110,15 @@ export class RouteManager {
 
   /**
    * Tells whether the connection on a route brought anything from now on. A long message fills a slow line
-   * and leaves no room for a check, so a check that got no answer says nothing about the route then.
+   * and leaves no room for a check, so a check that got no answer says nothing about the route then. A
+   * connection that opened meanwhile counts too. It counts its bytes from nothing, so any other number is news.
    */
   private listen(route: Route): () => boolean {
-    const before = this.connection(route)?.heard ?? Infinity;
-    return () => (this.connection(route)?.heard ?? 0) > before;
+    const before = this.connection(route)?.heard;
+    return () => {
+      const now = this.connection(route)?.heard;
+      return now !== undefined && now !== before;
+    };
   }
 
   private async check(route: Route) {
@@ -130,9 +134,11 @@ export class RouteManager {
       if (!this.host.activeRoute) this.takeFirst(route);
     } catch (error) {
       if (this.pending.get(route) !== controller) return;
-      // No answer, while the connection brought something or waits for a first list that T3 still puts
-      // together. That one ends by its own limit. A T3 that says no counts all the same.
-      if (!(error instanceof HostError) && (alive() || this.connection(route)?.loading)) return;
+      // The connection brought something, so T3 is there, whatever a relay on the way answers. One that
+      // waits for its first list ends by its own limit, so there no answer says nothing either. A T3 that
+      // refuses the pairing counts all the same.
+      const holds = alive() || (this.connection(route)?.loading && !(error instanceof HostError));
+      if (holds && !(error instanceof AuthError)) return;
       this.record(route, error instanceof AuthError ? 'unauthorized' : 'offline', null);
       if (this.host.activeRoute === route.kind) this.select();
     } finally {

@@ -28,7 +28,7 @@ The server SHALL ask T3 to leave idle agent-made threads and older settled threa
 - **THEN** the connection ends after the next Ping without an answer, and the machine counts as lost
 
 ### Requirement: A Slow Line Is Not an Offline Machine
-A check of the address in use that gets no answer SHALL change nothing while the connection brought something since the check began, or while it waits for its first thread list. A check that T3 answers with a refusal SHALL count whatever the connection brings. The read of a thread a person opened and a reply SHALL wait up to about half a minute for T3's answer, and the read of a thread nobody opened up to two minutes, as long as the line brings something. Each SHALL end after eight seconds in which it brought nothing.
+A check of the address in use that fails SHALL change nothing while the connection brought something since the check began, also when a relay on the way answered in T3's place. One without any answer SHALL change nothing either while the connection waits for its first thread list. A T3 that refuses the pairing SHALL count whatever the connection brings. The read of a thread a person opened and each step of a reply, which reads the thread before it sends, SHALL wait up to about half a minute for T3's answer, and the read of a thread nobody opened up to two minutes, as long as the line brings something. Each SHALL end after eight seconds in which it brought nothing.
 
 #### Scenario: Long list and the checks beside it
 - **WHEN** a thread list takes a minute to arrive and leaves the checks of that address no room

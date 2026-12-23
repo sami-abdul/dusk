@@ -400,7 +400,10 @@ export function OnboardingFlow({
   const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
   const connected = machines.machines?.filter(isConnected).map((m) => m.environmentId).join('\n') ?? null;
   const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isConnected(thisDevice));
-  /** The machines T3 was last read with. At first those already connected when setup opened. */
+  /**
+   * The machines T3 was last read with, at first those already connected when setup opened. One that goes
+   * away leaves, so T3 is read again when it comes back.
+   */
   const readWith = useRef<ReadonlySet<string> | null>(null);
   useEffect(() => {
     const ids = connected?.split('\n').filter(Boolean) ?? [];
@@ -408,7 +411,7 @@ export function OnboardingFlow({
     const more = ids.some((id) => !before.has(id));
     const first = flow.scan.status === 'idle';
     const read = flow.step >= 2 && (first ? !waitsForDevice : more);
-    if (connected !== null) readWith.current = read ? new Set([...before, ...ids]) : before;
+    if (connected !== null) readWith.current = read ? new Set(ids) : new Set(ids.filter((id) => before.has(id)));
     if (read) void loadScan(more, !first && flow.step > 2);
   }, [connected, flow.step, flow.scan.status, loadScan, waitsForDevice]);
 
