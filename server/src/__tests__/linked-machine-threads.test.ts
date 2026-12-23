@@ -9,11 +9,13 @@ import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
+import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { Environment, StreamEvent } from '../t3-host/types.js';
-import type { InboxCard } from '../types.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -782,4 +784,12 @@ describe('The scan in setup', () => {
     await inbox.app.inject({ method: 'PATCH', url: '/api/environments/studio', payload: { enabled: false } });
     await says(0, 'off');
   }, 30_000);
+
+  it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
+    'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore);
+      const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
+      machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
+      expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [] }]);
+    });
 });

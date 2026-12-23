@@ -82,6 +82,11 @@ export interface MachineThreadList {
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
   online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
 };
+/** How far a machine's list is. While another route to it is still being tried, one that refused its session says nothing yet. */
+function listState({ host, status }: T3HostAdapter): ScanMachineState {
+  const trying = status === 'sign_in' && host.routes.some((r) => r.health === 'unknown' || r.health === 'healthy');
+  return trying ? 'sending' : LIST_STATE[status];
+}
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
 const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
 // A dashboard key cannot pass the local CLI's thread ID validator, even for an identical T3 ID.
@@ -692,7 +697,7 @@ export class EnvironmentAggregator {
       environmentId: adapter.host.id,
       ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
       label: adapter.host.name,
-      state: LIST_STATE[adapter.status],
+      state: listState(adapter),
       threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
     }));
   }

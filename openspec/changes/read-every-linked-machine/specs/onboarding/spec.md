@@ -24,8 +24,12 @@ The scan's answer SHALL list this device when its T3 was read and every machine 
 - **THEN** the next read scans again and lists it as read
 
 #### Scenario: Machine turned off
-- **WHEN** a machine is turned off in Connections
-- **THEN** it is listed as turned off with no threads
+- **WHEN** a machine is turned off in Connections, also the device the server runs on
+- **THEN** it is listed as turned off with no threads, and none of its threads count
+
+#### Scenario: One of two routes no longer accepted
+- **WHEN** a machine refuses the pairing on one route while the server still tries another
+- **THEN** it is listed as still sending, and as signed out only once no other route is left to try
 
 ### Requirement: The Import Step Follows a Machine That Is Still Sending
 While a machine is still sending its thread list, the open import step SHALL read again by itself and show that machine's threads once they arrive, also when the threads of other machines are already shown. Renamed and merged workspaces SHALL stay as the person left them. After a minute the step SHALL stop reading, and SHALL keep showing what it has.
