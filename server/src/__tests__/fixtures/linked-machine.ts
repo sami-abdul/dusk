@@ -225,7 +225,9 @@ process.exitCode = rows.length ? 0 : 1;
  * and work again.
  */
 export function ownHistory(id = 'studio') {
-  const dir = folder('own-history-');
+  // The `t3` command is used only with a folder that T3 would name this way.
+  const dir = path.join(folder('own-history-'), 'userdata');
+  mkdirSync(dir);
   writeFileSync(path.join(dir, 'environment-id'), id);
   writeFileSync(path.join(dir, 't3-history'), READER, { mode: 0o755 });
   const db = new DatabaseSync(path.join(dir, 'statev2.sqlite'));

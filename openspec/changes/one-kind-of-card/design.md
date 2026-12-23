@@ -25,6 +25,7 @@ Rejected: a second table for what a person did to a linked ask. Every route, lis
 - A row found by the message it came from is the same ask. What the person did stays: done, snoozed, hidden, priority. It opens again only when the thread had closed it, never when the person had.
 - A row found by its words, with another message, is a question asked again. It stays one card. It opens as a new ask when the person had finished the earlier one, and stays as it is while it is open, snoozed or hidden. It always names the message that is open now, so a hidden card that a person opens again takes an answer.
 - Clocks of two machines are never compared to decide this.
+- An answered card counts as finished since its answer went out, by this computer's clock, and for a repeated try since the first one. The agent may ask the same again before Dusk has written the answer down.
 - A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it.
 - One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run failed.
 

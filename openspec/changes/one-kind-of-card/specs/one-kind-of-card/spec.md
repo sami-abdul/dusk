@@ -72,6 +72,10 @@ An answer given in Dusk SHALL go to the thread and the ask the card shows, over 
 - **WHEN** an answer to a card is on its way, the history reader comes back or stops, and the person sends again from the card that shows then
 - **THEN** the second press is refused because an answer is on its way, and T3 holds one message
 
+#### Scenario: Same question again before the answer is written down
+- **WHEN** an answer went out, and the agent asks the same question again before Dusk has written the answer down
+- **THEN** the card opens again with the new question, on every machine
+
 #### Scenario: Ask changed meanwhile
 - **WHEN** the thread asked something newer before the answer left
 - **THEN** nothing is sent, the card says that the ask changed, and the typed text stays
