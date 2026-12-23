@@ -27,6 +27,8 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
     const dialog = ref.current;
     if (!dialog) return;
     dialog.showModal();
+    // Opening a dialog gives its first button the keyboard's place. The person is here to paste.
+    dialog.querySelector<HTMLElement>('input, textarea')?.focus();
     return () => dialog.close();
   }, []);
 
