@@ -1013,7 +1013,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     const matched = findDispatchedMessageIndices(
       [
         // Index 0: delayed 5-minute inbox echo of "Proceed." -> matched & consumed
-        { message_id: 'm1', role: 'user', created_by: 'user', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
+        { message_id: 'm1', role: 'user', created_by: 'agent', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
         // Index 1: operator types "Proceed." directly in T3 2 minutes later -> NOT matched (already consumed!)
         { message_id: 'm2', role: 'user', created_by: 'user', created_at: '2026-12-16T10:07:00.000Z', text: 'Proceed.' },
         // Index 2: exact message_id match even hours later -> matched unconditionally
