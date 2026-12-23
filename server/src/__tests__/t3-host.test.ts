@@ -10,7 +10,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { T3_PROFILE_UNREADABLE, t3ProfileMismatch } from '../config.js';
-import { localHistoryState, READER_BOUNDS } from '../adapters/t3-history.js';
+import { localHistoryState, noteHistoryRead, READER_BOUNDS } from '../adapters/t3-history.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
@@ -2383,6 +2383,38 @@ describe('This device joins Connections on its own', () => {
     expect(pairings()).toBe(2);
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
     expect((await machines())[0]?.localFallback).toBe(false);
+  });
+
+  it('starts the history reader to check it only when no read through it worked lately', async () => {
+    // A session with an hour left, so no check renews the pairing, which reads as well.
+    const exchange = transport.exchange;
+    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
+      ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
+    const host = await mockServer('dev-laptop');
+    // An ask that waits for the reader keeps every check going.
+    host.state.lastMessage = { ...ask, text: 'The compact layout is done.' };
+    const t3 = localT3(host);
+    t3.readable();
+    const log = path.join(t3.root, 'starts');
+    writeFileSync(t3.reader, WORKING_READER.replace('\n', `\necho start >> '${log}'\n`), { mode: 0o755 });
+    const { machines, environments, config } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    await environments.checkLocal();
+    const starts = () => readFileSync(log, 'utf8').split('\n').length;
+    const before = starts();
+    await environments.checkLocal();
+    await environments.checkLocal();
+    expect(starts()).toBe(before);
+
+    // A sync's read failed: the next check looks for itself.
+    noteHistoryRead(config, false);
+    await environments.checkLocal();
+    expect(starts()).toBe(before + 1);
+
+    const now = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + 6 * 60_000);
+    await environments.checkLocal();
+    expect(starts()).toBe(before + 2);
   });
 
   it('keeps a disconnect the operator makes while a renewal runs, across a restart', async () => {

@@ -11,6 +11,37 @@ With 5,000 threads on a paired T3 and no page open, the server SHALL use under 1
 - **WHEN** a thread asks for the person while no page is connected
 - **THEN** the card is stored and its alert is sent as before
 
+### Requirement: Read Only What T3 Changed
+On a host with a reader for T3's history, the server SHALL start it only after T3 wrote to its files, and SHALL read the messages of a thread again only after T3 recorded a change of that thread or something Dusk knows about it changed. Cards, drafts and threads SHALL be the same as after reading everything. It SHALL keep nothing from a read that failed, and what it kept SHALL file no card while the reader is known to fail. It SHALL read everything again when T3 changed its own tables, for another database file, reader or T3 profile, on a T3 that numbers no changes, when a person presses Sync, and at least once an hour.
+
+#### Scenario: T3 writes nothing
+- **WHEN** the 30-second sync runs, and T3's files are as they were at the last read that worked, which began two seconds or more after T3 wrote to them
+- **THEN** it starts no reader, for an hour at most, except two small reads of the last 24 hours once in five minutes and the list of threads once in an hour. A device paired with itself also checks the reader once in five minutes
+
+#### Scenario: T3 writes while Dusk reads
+- **WHEN** T3 wrote less than two seconds before a read, or between two reads of one pass
+- **THEN** the next 30-second sync reads what the first read may have missed
+
+#### Scenario: One thread changes
+- **WHEN** a message, run or step of one thread changes in T3
+- **THEN** the next read takes the messages of that thread and of no other, and its card is as a new server would make it
+
+#### Scenario: T3 updates itself
+- **WHEN** T3 comes back with newer tables
+- **THEN** the next read takes the messages of every thread, and a T3 whose numbers went away is read without them in the same pass, with no alert about the reader
+
+#### Scenario: The reader is checked
+- **WHEN** a sync read T3 through the reader in the last five minutes, no read failed since, and no ask waits for it
+- **THEN** the 15-second check of this device starts no reader of its own, and looks at the cards of paired machines as before
+
+#### Scenario: The reader fails while T3 writes nothing
+- **WHEN** the reader of a device paired with itself fails, and T3 wrote nothing since the last read
+- **THEN** the first read that fails, five minutes later at most, makes the next check look, and the paired link keeps the cards until the reader reads again
+
+#### Scenario: A send
+- **WHEN** a person answers a card or sends a draft
+- **THEN** the thread is read from T3 at that moment, whatever is kept
+
 ### Requirement: Bounded Memory
 The server SHALL stay under 300 MB of memory after a day of use with 5,000 threads, whatever the pages do.
 
