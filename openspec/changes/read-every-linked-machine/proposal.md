@@ -12,6 +12,7 @@ The list itself is large and has little time. T3 sends every subagent thread and
 - A slow line no longer passes for an offline machine: a check that gets no answer while the connection brings something changes nothing, and reads and replies wait as long as something comes, up to a limit.
 - A machine whose clock is some minutes behind connects. Before, it never did.
 - A newer T3 that says something new of itself, such as a new kind of address, no longer costs the connection.
+- Connecting a machine sends no alert for the threads that already wait there. Each one alerted, all at once.
 - While a machine is still sending its list, the import step reads again by itself, also when other machines are already shown.
 - A machine that wakes up or is connected in another window while the import step is open brings its threads without a press.
 

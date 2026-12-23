@@ -11,6 +11,7 @@
 - [x] 2.4 Checks of an address, reads and replies wait as long as a slow line brings something, up to a limit
 - [x] 2.5 A machine whose clock is behind connects
 - [x] 2.6 A machine whose newer T3 says something new of itself connects
+- [x] 2.7 Connecting a machine sends no alert for the threads that already wait there
 
 ## 3. The import step keeps up
 

@@ -553,9 +553,14 @@ export class EnvironmentAggregator {
     }
   }
 
-  /** Keeps the card of an ask that was just first seen, or just opened again, from alerting when the ask is an old one. */
+  /**
+   * Keeps the card of an ask that was just first seen, or just opened again, from alerting when the ask is
+   * an old one, or waited on another machine before that was connected, where dozens can wait at once.
+   */
   private quietIfOld(host: Host, ask: StoredAsk, state: Thread): boolean {
-    if (time(ask.askAt) > this.oldUntil) return false;
+    const { id, addedAt } = host.adapter.host;
+    const at = time(ask.askAt);
+    if (at > this.oldUntil && (id === this.config.t3EnvironmentId || at >= time(addedAt))) return false;
     this.onQuiet?.(askCard(this.config, host.adapter, ask, state));
     return true;
   }

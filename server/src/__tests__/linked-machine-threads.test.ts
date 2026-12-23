@@ -235,11 +235,11 @@ function database() {
 }
 
 /** Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. */
-async function dusk(t3: Machine, dbPath = database()) {
+async function dusk(t3: Machine, dbPath = database(), pairedAt = at(0)) {
   const seed = new Store(dbPath);
   const machine: Environment = {
     id: t3.id, name: 'Studio', kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: false,
-    linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
+    linkOut: 'app', addedAt: pairedAt, t3Version: null, switchedAt: 0,
     routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
   };
   new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', t3.session);
@@ -988,6 +988,23 @@ describe('The first list of a machine', () => {
     await vi.waitFor(() => expect(states).toEqual(['up']), { timeout: 5000 });
     expect(lists).toEqual([['colour', 'totals']]);
     expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('brings a card for each thread that waits, and rings only for what came after the machine was connected', async () => {
+    const t3 = await twoThreads();
+    t3.hold(listed('labels', 'Order labels', { status: 'failed' }));
+    t3.hold(listed('import', 'Nightly import', { status: 'waiting', activeRunId: 'run:import:1', latestRunCompletedAt: null }), [],
+      [{ id: 'request-import', kind: 'user_input', status: 'pending', createdAt: at(1) }]);
+    const inbox = await dusk(t3, database(), at(5));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'labels']), { timeout: 5000 });
+    t3.hold({ ...t3.rows.get('totals')!, updatedAt: at(6), latestUserAuthoredMessageAt: at(5) }, [
+      said('u4', 'user', 'One more', 5), said('ask-totals', 'assistant', NEEDS('round up or down'), 6)]);
+    t3.send(t3.updated(t3.rows.get('totals')!));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'labels', 'totals']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await vi.waitFor(() => expect(inbox.alerts.map((id) => id.split('/')[1])).toContain('totals'), { timeout: 5000 });
+    await later();
+    expect(inbox.alerts).toHaveLength(1);
   }, 20_000);
 
   it('is given up when nothing more of it came for a minute', async () => {

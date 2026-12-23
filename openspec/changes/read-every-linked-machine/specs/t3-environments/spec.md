@@ -67,3 +67,14 @@ The server SHALL leave out what it cannot read of the settings T3 sends beside t
 #### Scenario: Another machine
 - **WHEN** the settings name another machine than the paired one
 - **THEN** the connection ends, and the machine does not count as online
+
+### Requirement: Connecting a Machine Rings for Nothing That Already Waited
+An ask that an agent wrote on another machine before that machine was connected SHALL get its card and SHALL NOT alert. An ask written later SHALL alert once.
+
+#### Scenario: Machine with waiting threads
+- **WHEN** a person connects a machine on which thirty threads wait
+- **THEN** thirty cards appear, and no alert goes out
+
+#### Scenario: Next ask
+- **WHEN** an agent on that machine asks for something afterwards
+- **THEN** its card appears, and it alerts once
