@@ -1,6 +1,7 @@
 import { act, Children, isValidElement, useState, type ComponentProps, type ElementType, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { BRAND } from '@dusk/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { MenuItem } from '@/components/ui/menu-item';
@@ -154,7 +155,7 @@ describe('tracker tab', () => {
   it('says what to do for a tracker that waits for a new sign-in, which a refresh cannot help', () => {
     const waits = (over: Partial<TrackerSnapshot>, shown = contexts) =>
       render(<WorkstreamsBoard {...board} contexts={shown} data={{ ...data, unavailable: ['linear'], signedOut: ['linear'], ...over }} />);
-    const words = 'Dusk can no longer read Linear. Connect it again in Settings, Connectors.';
+    const words = `${BRAND.name} can no longer read Linear. Connect it again in Settings, Connectors.`;
     const kept = waits({});
     expect(kept).toContain(`${words} Its issues here may be out of date.`);
     expect(kept).toContain('Payments');

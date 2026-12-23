@@ -44,7 +44,7 @@ import type { WorkspaceDefinition } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import type { ConnectorSetupService, ConnectRequest } from '@dusk/shared';
 import { ConnectPanel, type ConnectValues } from './ConnectPanel';
-import { ServiceLogo } from './service-logos';
+import { ToolLogo } from '../logos/Logo';
 import { signsInAtOnce } from './tool-words';
 
 export interface ConnectorsViewProps {
@@ -607,7 +607,7 @@ export function ConnectorsView({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 flex-1 items-start gap-3">
             <div className="mt-0.5">
-              <ServiceLogo id={connector.id} name={connector.name} />
+              <ToolLogo id={connector.id} name={connector.name} />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">

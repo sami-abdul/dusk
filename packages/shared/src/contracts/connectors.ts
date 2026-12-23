@@ -7,6 +7,16 @@
  * settings, stay in `server/src/connectors/types.ts`.
  */
 
+/**
+ * Every tool Dusk connects to, by the id its connection is stored under. The server's catalog and the
+ * web app's logos are both typed by this list, so a tool cannot be added without its logo.
+ * `outlook-zoho` is Outlook: the id is older than the name.
+ */
+export const TOOL_IDS = [
+  'github', 'gitlab', 'linear', 'plane', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho', 'gmail',
+] as const;
+export type ToolId = (typeof TOOL_IDS)[number];
+
 export const CONNECTOR_CATEGORIES = ['code_and_trackers', 'client_and_team_comms'] as const;
 export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number];
 
