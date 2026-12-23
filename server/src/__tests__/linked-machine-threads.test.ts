@@ -926,7 +926,13 @@ describe('A machine that ended its pairing', () => {
     const [card] = (await inbox.feed()).cards;
     expect(card.id).toBe('@signin/studio');
     expect(Math.abs(new Date(card.askCreatedAt).getTime() - ended.getTime())).toBeLessThan(60_000);
-    expect(await alerts(7)).toEqual(['@signin/studio']);
+    // A check that gets no answer says nothing about the pairing, so the wait goes on.
+    expect(await alerts(4)).toEqual([]);
+    t3.state.away = true;
+    await status('degraded');
+    t3.state.away = false;
+    await status('sign_in');
+    expect(await alerts(3)).toEqual(['@signin/studio']);
     expect(await alerts(7)).toEqual([]);
     await inbox.close();
     inbox = await dusk(t3, inbox.dbPath);

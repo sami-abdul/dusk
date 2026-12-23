@@ -146,6 +146,10 @@ The card of a machine whose T3 no longer takes the pairing SHALL be as old as th
 - **WHEN** the server starts after a longer stop and a machine refuses the pairing
 - **THEN** no alert goes out at once, and one goes out when the machine still refuses it six minutes later
 
+#### Scenario: Check without an answer
+- **WHEN** a machine refuses the pairing, does not answer some checks and then refuses it again
+- **THEN** the six minutes count from its first refusal
+
 #### Scenario: Ended again
 - **WHEN** the person connected the machine again and T3 ends that pairing weeks later
 - **THEN** one new alert goes out

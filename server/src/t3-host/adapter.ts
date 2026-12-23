@@ -118,7 +118,10 @@ export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?:
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
-  /** Since when the machine counts as signed out, as far as this run of the server saw. Null while it does not. */
+  /**
+   * When this run of the server first saw the machine refuse its pairing. Null once it takes it. A check
+   * without an answer changes nothing.
+   */
   refusedSince: number | null = null;
   private client?: RpcClient;
   private selected?: Route;
@@ -276,7 +279,8 @@ export class T3HostAdapter {
         catch { this.manager.drop(next, true); return; }
       }
     }
-    this.refusedSince = this.status === 'sign_in' ? this.refusedSince ?? Date.now() : null;
+    if (this.status === 'sign_in') this.refusedSince ??= Date.now();
+    else if (this.host.activeRoute || !this.host.enabled) this.refusedSince = null;
     this.event();
   }
 
