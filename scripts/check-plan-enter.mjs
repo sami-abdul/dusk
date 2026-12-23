@@ -36,6 +36,18 @@ const stubScan = (n) => `(() => {
   };
 })();`;
 
+/**
+ * Turns WebGL off in the page. A headless browser draws the glass of the inbox behind setup in
+ * software, which freezes the page for seconds, and these checks time key presses. The glass falls
+ * back to a plain look, as it does in a browser without WebGL.
+ */
+const NO_WEBGL = `(() => {
+  const real = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+    return String(kind).startsWith('webgl') ? null : real.call(this, kind, ...rest);
+  };
+})();`;
+
 /** Whether an element is fully inside the window and every ancestor that clips it. */
 const FULLY_VISIBLE = `(el) => {
   if (!el) return false;
@@ -60,9 +72,12 @@ fs.writeFileSync(path.join(synthetic.tmpRoot, 't3', 'userdata', 'settings.json')
 }));
 const browser = await openBrowser();
 const { cdp } = browser;
+await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: NO_WEBGL });
 const js = (expression) => cdp.evalJs(expression);
+// The step comes from the header, which changes at once. The old screen stays in the page while it
+// fades out, for longer than these checks wait when the browser draws only a few frames a second.
 const state = () => js(`JSON.stringify({
-  step: Number(document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step')),
+  step: Number(document.querySelector('[data-onb-dash][aria-current="step"]')?.getAttribute('data-onb-dash')),
   sentence: (${FULLY_VISIBLE})(document.querySelector('[data-onb-tidy-foot]')),
   button: (${FULLY_VISIBLE})(document.querySelector('[data-onb-continue]')),
   focused: document.activeElement?.hasAttribute('data-onb-continue') ?? false,
