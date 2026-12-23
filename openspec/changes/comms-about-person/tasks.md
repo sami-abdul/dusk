@@ -14,6 +14,6 @@
 
 ## 3. The summary
 
-- [ ] 3.1 A tidying task that sends only waiting conversations the person can see, after they agreed
-- [ ] 3.2 One stored summary per state of the conversation, with the last message, the plan and the time, and a cap per day
-- [ ] 3.3 Tests: no agreement, hidden and removed conversations, an instruction inside a message, a new message while the model runs
+- [x] 3.1 A tidying task that sends only waiting conversations the person can see, after they agreed
+- [x] 3.2 One stored summary per state of the conversation, with the last message, the plan and the time, and a cap per day
+- [x] 3.3 Tests: no agreement, hidden and removed conversations, an instruction inside a message, a new message while the model runs

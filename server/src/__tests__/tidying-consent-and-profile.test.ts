@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { TIDYING_DISCLOSURE } from '@dusk/shared';
 import { loadConfig, t3ProfileOnDisk, T3_PROFILE_MISMATCH } from '../config.js';
 import { Store } from '../db.js';
 import * as llm from '../services/automation-llm.js';
@@ -86,7 +87,7 @@ describe('tidying waits for the person to pick a plan', () => {
     const card = store.getCardById(PICK_CARD_ID);
     expect(card?.status).toBe('open');
     expect(card?.body).toMatch(/Codex/);
-    expect(card?.body).toMatch(/sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run/);
+    expect(card?.body).toContain(TIDYING_DISCLOSURE);
     expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
     await automation.run();
     expect(assist).not.toHaveBeenCalled();

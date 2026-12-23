@@ -1,0 +1,83 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError } from '@/lib/api';
+import { commsApi } from '@/lib/comms-api';
+import type { CommsPersonConversation } from '@/lib/comms-people';
+import type { CommsItem } from '@/lib/types';
+
+/** One call per conversation, so only a few run at once. */
+const AT_ONCE = 4;
+
+interface Fetched {
+  /** The conversation's last activity when it was read, to notice a newer one. */
+  stamp: string | null;
+  item: CommsItem | null;
+}
+
+export type ReadState = 'ready' | 'loading' | 'failed';
+
+/**
+ * The conversations the snapshot carries, and the older ones that were read by ID. The snapshot
+ * always wins, because it is newer.
+ */
+export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
+  items: ReadonlyMap<string, CommsItem>;
+  /** Reads what is missing of these. Call it again whenever it changes: it takes a few at a time. */
+  read: (conversations: readonly CommsPersonConversation[]) => void;
+  stateOf: (itemIds: readonly string[]) => ReadState;
+  retry: () => void;
+} {
+  const [fetched, setFetched] = useState<ReadonlyMap<string, Fetched>>(() => new Map());
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const running = useRef(new Set<string>());
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const read = useCallback(
+    (conversations: readonly CommsPersonConversation[]) => {
+      for (const { itemId, lastActivityAt } of conversations) {
+        if (running.current.size >= AT_ONCE) return;
+        if (known.has(itemId) || running.current.has(itemId) || failed.has(itemId)) continue;
+        if (fetched.get(itemId)?.stamp === lastActivityAt) continue;
+        running.current.add(itemId);
+        const settle = (item: CommsItem | null) => {
+          running.current.delete(itemId);
+          if (alive.current) setFetched((prev) => new Map(prev).set(itemId, { stamp: lastActivityAt, item }));
+        };
+        commsApi.item(itemId).then(
+          ({ item }) => settle(item),
+          (error: unknown) => {
+            // The server has it no more: nothing to show, and nothing to try again
+            if (error instanceof ApiError && error.status === 404) return settle(null);
+            running.current.delete(itemId);
+            if (alive.current) setFailed((prev) => new Set(prev).add(itemId));
+          }
+        );
+      }
+    },
+    [known, fetched, failed]
+  );
+
+  const items = useMemo(() => {
+    if (fetched.size === 0) return known;
+    const all = new Map(known);
+    for (const [id, { item }] of fetched) if (item && !all.has(id)) all.set(id, item);
+    return all;
+  }, [known, fetched]);
+
+  const stateOf = useCallback(
+    (itemIds: readonly string[]): ReadState => {
+      const open = itemIds.filter((id) => !known.has(id) && !fetched.has(id));
+      if (open.some((id) => failed.has(id))) return 'failed';
+      return open.length > 0 ? 'loading' : 'ready';
+    },
+    [known, fetched, failed]
+  );
+  const retry = useCallback(() => setFailed(new Set()), []);
+
+  return { items, read, stateOf, retry };
+}
