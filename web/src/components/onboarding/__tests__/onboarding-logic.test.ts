@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { machineClusterId, resolveClusterOverrides, type WorkspaceCluster } from '@dusk/shared';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
+import { clockValue } from '../clock-value';
 import {
   chooseRoute,
   emptyMapSelection,
@@ -39,7 +40,6 @@ import {
   splitCluster,
   type ScanState,
 } from '../import-plan';
-import { clockValue, formatCountdown, qrPath } from '../mobile-pair';
 import { isOnboardingState } from '../onboarding-api';
 import {
   applyClusterOverrides,
@@ -167,21 +167,11 @@ describe('environments map', () => {
   });
 });
 
-describe('pairing helpers', () => {
-  it('draws runs of dark modules inside the quiet zone', () => {
-    expect(qrPath(['0110', '1000'])).toBe('M5 4h2v1h-2zM4 5h1v1h-1z');
-    expect(qrPath(['000'])).toBe('');
-  });
-
-  it('formats the countdown and reads time inputs', () => {
-    expect(formatCountdown(600_000)).toBe('10:00');
-    expect(formatCountdown(61_001)).toBe('1:02');
-    expect(formatCountdown(-5)).toBe('0:00');
-    expect(clockValue('22:30')).toBe('22:30');
-    expect(clockValue('07:05:00')).toBe('07:05');
-    expect(clockValue('24:00')).toBeNull();
-    expect(clockValue('')).toBeNull();
-  });
+it('reads a time field only when it holds a full time', () => {
+  expect(clockValue('22:30')).toBe('22:30');
+  expect(clockValue('07:05:00')).toBe('07:05');
+  expect(clockValue('24:00')).toBeNull();
+  expect(clockValue('')).toBeNull();
 });
 
 describe('flow state', () => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Check } from 'lucide-react';
-import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingPlans } from '@dusk/shared';
+import { samePlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type TidyingPlans } from '@dusk/shared';
 import { ProviderLogo } from '../ProviderLogo';
 import { cardPick, fitPick, heldOrder, pickModelText, planOnScreen, planRoom, recommendedPlan, roomAgain, waitingText } from './plans';
 import './plan-cards.css';
@@ -19,6 +19,7 @@ export function PlanCards({
   onPick,
   labelledBy,
   disabled = false,
+  wide = false,
 }: {
   plans: TidyingPlans;
   pick: MaintenanceModelConfig | null;
@@ -26,6 +27,8 @@ export function PlanCards({
   /** The id of the text that says what is being picked. */
   labelledBy: string;
   disabled?: boolean;
+  /** Two cards beside each other where there is room, as in Settings. */
+  wide?: boolean;
 }) {
   /** The plan whose model and thinking level are open for a change. */
   const [changing, setChanging] = useState<string | null>(null);
@@ -72,20 +75,34 @@ export function PlanCards({
   };
 
   return (
-    <div className="plan-cards" role="radiogroup" aria-labelledby={labelledBy} aria-disabled={disabled || undefined} onKeyDown={onKeyDown}>
+    <div
+      className="plan-cards"
+      data-wide={wide || undefined}
+      role="radiogroup"
+      aria-labelledby={labelledBy}
+      aria-disabled={disabled || undefined}
+      onKeyDown={onKeyDown}
+    >
       {shown.map((plan) => {
         const id = plan.providerInstanceId;
         const checked = id === picked;
         const blocked = !plan.quota.healthy && !checked;
         const mine = checked && pick ? pick : cardPick(plan, plans.inUse);
         const model = plan.models.find((m) => m.id === mine.model);
-        const canChange = checked && (plan.models.length > 1 || (model?.efforts.length ?? 0) > 1);
         const room = planRoom(plan);
         const again = roomAgain(plan);
         const waiting = checked ? waitingText(plan, plans.candidates) : null;
-        const change = (next: MaintenanceModelConfig) => {
-          const fitted = fitPick(plan, next);
-          if (fitted) onPick(fitted);
+        /** What tidying runs on now, on the card that offers exactly that. */
+        const now = plans.inUse && samePlan(fitPick(plan, plans.inUse), plans.inUse) ? plans.inUse : null;
+        // "Default" is no level to pick, but the way back to a plan in use that was saved without one.
+        const noLevel = mine.effort === null || (now?.model === mine.model && now.effort === null);
+        // A single level is a choice too beside "Default".
+        const levels = model?.efforts.length ? model.efforts.length + (noLevel ? 1 : 0) : 0;
+        const canChange = checked && (plan.models.length > 1 || levels > 1);
+        const changeModel = (id: string) => {
+          const next = plan.models.find((m) => m.id === id);
+          if (!next) return;
+          onPick({ ...mine, model: id, effort: next.efforts.some((e) => e.value === mine.effort) ? mine.effort : next.recommendedEffort });
         };
         return (
           <div key={id} className="plan-card" data-plan-card={id} data-state={checked ? 'picked' : blocked ? 'blocked' : undefined}>
@@ -108,7 +125,7 @@ export function PlanCards({
                 <span className="plan-name">
                   <span className="plan-name-text" title={plan.displayName}>{plan.displayName}</span>
                   {id === recommended && <span className="plan-tag" data-tone="brand">Recommended</span>}
-                  {id === plans.inUse?.providerInstanceId && <span className="plan-tag">In use now</span>}
+                  {now && <span className="plan-tag">In use now</span>}
                 </span>
                 <span className="plan-model" data-plan-model>{pickModelText(plan, mine)}</span>
               </span>
@@ -164,17 +181,18 @@ export function PlanCards({
                 {plan.models.length > 1 && (
                   <label>
                     Model
-                    <select data-plan-model-select value={mine.model} disabled={disabled} onChange={(e) => change({ ...mine, model: e.target.value })}>
+                    <select data-plan-model-select value={mine.model} disabled={disabled} onChange={(e) => changeModel(e.target.value)}>
                       {plan.models.map((m) => (
                         <option key={m.id} value={m.id}>{m.label}</option>
                       ))}
                     </select>
                   </label>
                 )}
-                {(model?.efforts.length ?? 0) > 1 && (
+                {levels > 1 && (
                   <label>
                     Effort
-                    <select data-plan-effort-select value={mine.effort ?? ''} disabled={disabled} onChange={(e) => change({ ...mine, effort: e.target.value })}>
+                    <select data-plan-effort-select value={mine.effort ?? ''} disabled={disabled} onChange={(e) => onPick({ ...mine, effort: e.target.value || null })}>
+                      {noLevel && <option value="">Default</option>}
                       {model!.efforts.map((e) => (
                         <option key={e.value} value={e.value}>{e.label}</option>
                       ))}
