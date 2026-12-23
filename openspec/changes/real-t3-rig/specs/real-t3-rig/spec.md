@@ -34,6 +34,10 @@ The rig SHALL fill its machines through T3's interfaces with a scripted agent, s
 - **WHEN** a plan is added to a machine with a share of its limits used
 - **THEN** T3 itself reads that share and reports it, and a turn on a plan that is out of room fails as T3 reports a reached limit
 
+#### Scenario: Alerts
+- **WHEN** Dusk sends an alert to the browser the rig stands for
+- **THEN** the rig keeps it, and shows its title and words as that browser would
+
 ### Requirement: Faults On Demand
 The rig SHALL cut and restore one address of a machine, slow a machine's connection, take a machine offline and bring it back, and restart T3 or Dusk, each with one command.
 
@@ -56,12 +60,39 @@ Rigs SHALL start one after another, and no more SHALL run on one host at once th
 - **WHEN** a request or a command comes after the first container of a forgotten rig has ended
 - **THEN** the others end too, and a command says that the rig is down and how to start it again
 
-### Requirement: Real T3 Test Suite
-`pnpm test:real-t3` SHALL run Dusk's main flows against the rig on each T3 version it is given, and SHALL say in one line that it was skipped when no T3 program is given.
+### Requirement: Checked Against Real T3 Servers
+Dusk SHALL be checked against two real, linked T3 servers, once with the newest T3 next to it and the released one on the linked machine, and once the other way round. The check SHALL say for each point whether it holds: Dusk finds and pairs T3 by itself, the linked machine connects over each route and when the first or the used one is cut, threads and cards of both machines stay over time and through restarts of Dusk and both T3 servers in every order, an answer arrives, a failed run alerts once, a snoozed card stays away, a machine that comes back brings its cards, and no old ask alerts after an update.
+
+#### Scenario: On demand
+- **WHEN** a person asks for a commit
+- **THEN** GitHub's machines answer in under ten minutes with one line for each point, and the commit gets a status that no merge waits for
+
+#### Scenario: Every night
+- **WHEN** it is night and the newest commit of `main` has no answer yet
+- **THEN** it is checked without anybody asking, and threads and cards are watched for ten minutes
+
+#### Scenario: Something is gone for a moment
+- **WHEN** a thread or a card that Dusk showed is missing or doubled in one look, and neither T3 nor a person changed it
+- **THEN** the point fails and names the thread, its machine, when it was and for how long
+
+#### Scenario: The same answer twice
+- **WHEN** the request of an answer is sent again, right away and after the agent is done
+- **THEN** T3 holds the answer once, in the right thread, and in no other thread of either machine
+
+#### Scenario: One known fault
+- **WHEN** one kind of card is missing from the start
+- **THEN** one point fails for it, and the others still say whether they hold
+
+#### Scenario: T3's program
+- **WHEN** the check runs at GitHub
+- **THEN** T3's program comes from its maker's own release, and is in no artifact, cache or image
+
+### Requirement: The Same Check On A Person's Computer
+`pnpm test:real-t3` SHALL run the check on the computer it is called on, with the T3 versions it finds there.
 
 #### Scenario: No T3 program
-- **WHEN** no T3 program is named
-- **THEN** the command prints one line that says what to set, and exits without failure
+- **WHEN** the computer has no T3 program
+- **THEN** the command prints one line that says how to get one, and exits without failure
 
 ### Requirement: Stand-In As Strict As T3
 The stand-in T3 server in the tests SHALL refuse a method the session's permissions do not cover, and SHALL send its messages in the real server's order.
