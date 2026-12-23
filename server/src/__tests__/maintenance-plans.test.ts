@@ -7,7 +7,7 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { OnboardingStore } from '../onboarding/store.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
-import { MaintenancePlanner } from '../services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { RuntimeConfig } from '../types.js';
@@ -48,14 +48,14 @@ function limits(id: string, usedPercent: number | null, extra: Partial<T3Provide
 function setup(t3: () => T3ProviderLimits[] | null) {
   const store = new Store(':memory:');
   const planner = new MaintenancePlanner({
-    getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')],
+    getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
     t3Limits: async () => t3(),
     listSubscriptions: () => [],
     canRun: () => true,
     t3TtlMs: 0,
   });
   const automation = new AutomationService(store, config(), () => ({}) as never, planner);
-  return { store, automation };
+  return { store, automation, planner };
 }
 
 describe('tidying plan at run time', () => {
@@ -127,7 +127,7 @@ describe('tidying plan at run time', () => {
     const planner = new MaintenancePlanner({
       getCatalog: async () => {
         await gate;
-        return [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')];
+        return { live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] };
       },
       t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
       listSubscriptions: () => [],
@@ -148,6 +148,56 @@ describe('tidying plan at run time', () => {
     expect(automation.settings.providerNote).toBe(WAITING_NOTE);
     expect(store.getCardById(PICK_CARD_ID)?.body).toMatch(/Claude is signed in and ready/);
     expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
+  });
+});
+
+describe('the list of plans setup and Settings show', () => {
+  it('puts the best plan first, names the one in use and picks none', async () => {
+    const { automation, planner } = setup(() => [limits('claude-main', 70), limits('codex-main', 20)]);
+    const list = () => listTidyingPlans(planner, { profile: () => t3ProfileOnDisk(config()), inUse: () => automation.planInUse() });
+    const before = await list();
+    expect(before.candidates.map((c) => c.providerInstanceId)).toEqual(['codex-main', 'claude-main']);
+    expect(before).toMatchObject({ inUse: null, notes: [], profile: t3ProfileOnDisk(config()) });
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    expect((await list()).inUse).toEqual({ providerInstanceId: 'claude-main', model: 'small-haiku', effort: null });
+  });
+
+  it('asks T3 again when told to, though its last answer is seconds old', async () => {
+    let now = 0;
+    let signedIn = false;
+    const catalogReads: boolean[] = [];
+    const planner = new MaintenancePlanner({
+      getCatalog: async (fresh) => { catalogReads.push(fresh); return { live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }; },
+      t3Limits: async () => [limits('claude-main', 30, signedIn ? {} : { auth: 'unauthenticated' })],
+      listSubscriptions: () => [], canRun: () => true, now: () => now,
+    });
+    const note = async (fresh: boolean) => (await planner.candidates({ fresh })).candidates[0].quota.note;
+    expect(await note(false)).toBe('Signed out in T3');
+    signedIn = true;
+    now = 5_000;
+    expect(await note(false)).toBe('Signed out in T3');
+    expect(await note(true)).toBeNull();
+    expect(catalogReads).toEqual([false, false, true]);
+    // The new answer is the one reused from then on.
+    expect(await note(false)).toBeNull();
+  });
+
+  it('keeps the last answer when T3 does not answer a new read', async () => {
+    let answers = true;
+    let now = 0;
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
+      t3Limits: async () => answers ? [limits('claude-main', 30)] : null,
+      listSubscriptions: () => [], canRun: () => true, now: () => now,
+    });
+    const room = async () => (await planner.candidates({ fresh: true })).candidates[0].quota.headroomPct;
+    expect(await room()).toBe(70);
+    answers = false;
+    now = 10_000;
+    expect(await room()).toBe(70);
+    // An answer over a minute old says nothing about now.
+    now = 90_000;
+    expect(await room()).toBeNull();
   });
 });
 

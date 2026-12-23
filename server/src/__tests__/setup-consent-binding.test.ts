@@ -184,8 +184,11 @@ describe('consent names the plan and the T3 profile on screen', () => {
     let profile = 'A';
     let limitReads = 0;
     const planner = new MaintenancePlanner({
-      getCatalog: async () => [], listSubscriptions: () => [], canRun: () => true,
-      t3Limits: async () => { limitReads++; return []; },
+      getCatalog: async () => ({ live: true, providers: [] }), listSubscriptions: () => [], canRun: () => true,
+      t3Limits: async () => {
+        limitReads++;
+        return [{ instanceId: 'first', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated', limits: null }];
+      },
       profile: () => profile,
     });
     await planner.candidates();
