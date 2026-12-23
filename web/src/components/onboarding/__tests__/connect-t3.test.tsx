@@ -390,6 +390,26 @@ describe('step 2 in setup', () => {
     expect(step(flow)).toBe(3);
   });
 
+  it('brings the threads of a machine that is connected in another window while the import step is open', async () => {
+    const { flow, set, calls } = await atConnect([here, withState(studio, asleep)]);
+    await call(main(flow).onWithout);
+    expect(step(flow)).toBe(3);
+    const reads = scans().length;
+    await later(MACHINES_RECHECK_MS * 2);
+    expect(scans()).toHaveLength(reads);
+    set('env-studio', joined);
+    await later(MACHINES_RECHECK_MS);
+    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
+    expect(step(flow)).toBe(3);
+    // Past the import step nobody asks any more.
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    await settle();
+    const asked = calls.length;
+    await later(MACHINES_RECHECK_MS * 3);
+    expect(calls).toHaveLength(asked);
+  });
+
   it('brings the plans of this device to the tidying step when it connects only then, and keeps the pick', async () => {
     const { flow, set } = await atConnect([newHere]);
     await call(main(flow).onContinue);

@@ -367,8 +367,9 @@ export function OnboardingFlow({
 
   // The person's T3 machines and what step 2's buttons do with them. The main button connects every
   // machine it can, and setup moves on by itself once they are all connected. Nothing but the button
-  // that says so goes on without one.
-  const machines = useMachines(flow.step === 2);
+  // that says so goes on without one. The import screen follows them too, for one that wakes up or is
+  // connected in another window meanwhile.
+  const machines = useMachines(flow.step === 2 || flow.step === 3);
   const plan = firstRun ? connectPlan(machines) : REPLAY_PLAN;
   const connectRef = useRef({ machines, plan });
   connectRef.current = { machines, plan };

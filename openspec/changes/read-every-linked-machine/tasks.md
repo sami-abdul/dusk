@@ -14,7 +14,7 @@
 ## 3. The import step keeps up
 
 - [ ] 3.1 Read again while a machine is still sending, also when others are already shown
-- [ ] 3.2 A machine paired on any screen is read by itself
+- [x] 3.2 A machine paired on any screen is read by itself
 
 ## 4. Check
 
