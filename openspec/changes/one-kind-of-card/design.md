@@ -53,7 +53,7 @@ Rows are named by the machine and not by the route, so two routes give one card.
 
 ## When an answer leaves over a link
 
-The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
+The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. A card has one answer on its way at a time, whichever route brings it. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
 
 ## What a link cannot do
 

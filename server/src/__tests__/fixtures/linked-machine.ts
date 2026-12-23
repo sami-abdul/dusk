@@ -84,8 +84,10 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     away: false,
     /** The person ended Dusk's session in T3. */
     signedOut: false,
-    /** The answers T3 was given, in order. */
-    answers: [] as string[],
+    /** The answers T3 was given, in order, and the same as commands with the IDs Dusk gave them. */
+    answers: [] as string[], commands: [] as { threadId: string; messageId: string; text: string }[],
+    /** T3 says that it took an answer once this is over. `null`: the connection breaks before it says so. */
+    says: Promise.resolve() as Promise<void> | null,
   };
   const server = createServer((req, res) => {
     if (state.away) return void req.socket.destroy();
@@ -159,8 +161,12 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
           : { _tag: 'Success', value: projection(payload.threadId) });
         return state.afterRead(payload.threadId);
       }
-      if (tag === 'orchestration.dispatchCommand') state.answers.push(`${payload.threadId}: ${payload.text}`);
-      exit({ _tag: 'Success', value: { sequence: 2 } });
+      const taken = () => exit({ _tag: 'Success', value: { sequence: 2 } });
+      if (tag !== 'orchestration.dispatchCommand') return taken();
+      state.answers.push(`${payload.threadId}: ${payload.text}`);
+      state.commands.push(payload);
+      if (!state.says) return client.terminate();
+      void state.says.then(taken);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

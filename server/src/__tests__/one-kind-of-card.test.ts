@@ -4,7 +4,8 @@ import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, listed, NEEDS, ownHistory, pair, said, type Listed, type Machine, type Said,
+  anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said,
+  type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -656,6 +657,57 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     expect((await d.board()).Open).toMatchObject({ id, status: 'open' });
     expect(stored(d)).toHaveLength(1);
+  });
+
+  /** A card of this computer, and T3 as it takes the next answer: it has it, and says so once `over` is called. */
+  const answering = async (config: object = {}) => {
+    const ask = waiting('open', 'Open', NEEDS('Choose the header').replace('wait', 'use the plain one'));
+    const parts = await studio(ask);
+    const dbPath = database();
+    pair(dbPath, { local: parts.t3 });
+    const d = await dusk(null, dbPath, { ...parts.history.config, ...config });
+    await check(d);
+    let over = () => {};
+    parts.t3.state.says = new Promise((resolve) => { over = resolve; });
+    return { ...parts, d, ask, card: (await d.board()).Open, over };
+  };
+  type Answer = [route: string, body: object];
+  const linkedReply = (): Answer => ['/environments/studio/reply', { environmentId: 'studio', threadId: 'open',
+    cardId: '@studio/open/open-ask', text: 'Take the photo.', requestId: '00000000-0000-4000-8000-000000000001', confirmed: true }];
+  const ownReply = (card: InboxCard, clientRequestId = 'r-1'): Answer => [`/cards/${card.id}/reply`,
+    { message: 'Take the photo.', clientRequestId, expectedAskMessageId: card.askMessageId }];
+  const decision = (card: InboxCard, clientRequestId = 'r-1'): Answer => [`/cards/${card.id}/decide`, { clientRequestId,
+    decisions: [{ index: 0, choice: 'default', expectedAsk: card.items[0].ask }] }];
+
+  it('sends one answer to a card when the reader comes back or goes while it is on its way', async () => {
+    for (const second of [ownReply, decision]) {
+      const { t3, history, d, card, over } = await answering();
+      history.breaks();
+      await check(d);
+      const first = d.call('POST', ...linkedReply());
+      await vi.waitFor(() => expect(t3.state.answers).toHaveLength(1));
+      // The full card opens in the place of the linked one, with what was typed still in its box.
+      history.works();
+      await check(d);
+      expect(linkedSource((await d.board()).Open)).toBeNull();
+      const again = d.call('POST', ...second(card, 'r-2'));
+      await later();
+      over();
+      expect((await first).status).toBe(200);
+      expect(t3.state.answers).toEqual(['open: Take the photo.']);
+      expect(await again).toMatchObject({ status: 409, body: { error: expect.stringContaining('already in flight') } });
+    }
+    const { t3, history, d, card, over } = await answering();
+    const first = d.call('POST', ...ownReply(card));
+    await vi.waitFor(() => expect(t3.state.answers).toHaveLength(1));
+    history.breaks();
+    await check(d);
+    const again = d.call('POST', ...linkedReply());
+    await later();
+    over();
+    expect((await first).status).toBe(200);
+    expect(t3.state.answers).toHaveLength(1);
+    expect(await again).toMatchObject({ status: 503, body: { error: 'Another answer is on its way to this thread.' } });
   });
 
   it('closes a card answered while the reader was away, files a new ask once, and neither changes when the reader is back', async () => {

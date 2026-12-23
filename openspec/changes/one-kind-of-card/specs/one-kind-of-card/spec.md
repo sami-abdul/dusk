@@ -68,6 +68,10 @@ An answer given in Dusk SHALL go to the thread and the ask the card shows, over 
 - **WHEN** the connection drops while an answer is on its way
 - **THEN** the card says that it is not known yet whether the answer arrived and offers to send it again, and after that T3 holds the message once and the card says it was sent
 
+#### Scenario: Second press while an answer is on its way
+- **WHEN** an answer to a card is on its way, the history reader comes back or stops, and the person sends again from the card that shows then
+- **THEN** the second press is refused because an answer is on its way, and T3 holds one message
+
 #### Scenario: Ask changed meanwhile
 - **WHEN** the thread asked something newer before the answer left
 - **THEN** nothing is sent, the card says that the ask changed, and the typed text stays

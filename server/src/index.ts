@@ -1181,9 +1181,11 @@ export async function createApp(opts?: {
   });
   sync.subscribe(() => pages.changed());
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
+  /** The cards with an answer on its way. A card takes one at a time, whichever route brings it. */
+  const inFlightCardMutations = new Set<string>();
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented,
+    autoRegister: t3Consented, answering: inFlightCardMutations,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -1207,7 +1209,6 @@ export async function createApp(opts?: {
     }
   };
   pages.onCount = updateFastWatchLoop;
-  const inFlightCardMutations = new Set<string>();
   const inFlightCommsMutations = new Set<string>();
   const inFlightDraftConfirmKeys = new Set<string>();
   const inFlightSettleThreads = new Set<string>();

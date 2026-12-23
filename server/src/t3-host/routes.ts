@@ -35,6 +35,8 @@ type Dependencies = {
    * is completed. A fresh install waits for the operator.
    */
   autoRegister?: () => boolean;
+  /** The cards with an answer on its way, which the cards' own routes keep too. */
+  answering: Set<string>;
 };
 
 /** Waits between automatic attempts to add this device while T3 is not ready. */
@@ -649,8 +651,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { commandId, messageId } = replyIds('reply', cardId, data.requestId, data.text);
       const reservation = 'environment-reply:' + commandId;
       const busy = () => new HostError('Another answer is on its way to this thread.', 503);
-      if (sending.has(key)) throw busy();
+      // The page names the ask. Once the history reader is back, the same card is answered by its own ID.
+      const card = asks.get(cardId)?.cardId ?? cardId;
+      if (sending.has(key) || deps.answering.has(card)) throw busy();
       sending.add(key);
+      deps.answering.add(card);
       let triedBefore = false;
       try {
         if (deps.store.isClientRequestConfirmed(reservation)) return { ok: true, messageId };
@@ -683,6 +688,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         throw wentOut && error instanceof HostError ? new UnknownOutcome(error.message, error.status) : error;
       } finally {
         sending.delete(key);
+        deps.answering.delete(card);
       }
     });
   }, { prefix: '/api/environments' });
