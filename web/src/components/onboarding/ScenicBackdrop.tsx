@@ -36,6 +36,14 @@ const SCENES: Scene[] = [
     ],
   },
   {
+    sun: { cx: 290, cy: 205, r: 180, gx: '62%', gy: '48%', stops: ['#FFE9C4', '#EFA79A', '#EFA79A'] },
+    clouds: [{ className: 'onb-cloud-b', opacity: 0.36, fill: '#FFF8F0', ellipses: [[100, 90, 80, 20], [335, 70, 74, 17]] }],
+    hills: [
+      ['M0,346 Q150,302 290,340 T460,316 L460,440 L0,440 Z', '#5B5480', 0.43],
+      ['M0,386 Q160,354 325,386 T460,366 L460,440 L0,440 Z', '#302D4A', 0.57],
+    ],
+  },
+  {
     sun: { cx: 330, cy: 145, r: 185, gx: '72%', gy: '35%', stops: ['#FFE6C2', '#E2A4B4', '#E2A4B4'] },
     clouds: [{ className: 'onb-cloud-a', opacity: 0.38, fill: '#FFF7EE', ellipses: [[90, 84, 78, 20], [290, 64, 68, 16]] }],
     hills: [

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { isIPv4 } from 'node:net';
+import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { isFile } from './files.js';
@@ -17,7 +18,8 @@ const KNOWN = ['/usr/bin/tailscale', '/usr/local/bin/tailscale', '/opt/homebrew/
 export function tailscaleBin(env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.TAILSCALE_BIN !== undefined) return isFile(env.TAILSCALE_BIN) ? env.TAILSCALE_BIN : null;
   for (const dir of (env.PATH ?? '').split(':')) {
-    if (dir && isFile(dir + '/tailscale')) return dir + '/tailscale';
+    // A folder without its full path would be one in the folder the server runs in.
+    if (isAbsolute(dir) && isFile(dir + '/tailscale')) return dir + '/tailscale';
   }
   return KNOWN.find((bin) => isFile(bin)) ?? null;
 }
@@ -64,7 +66,11 @@ export async function tailnetPeers(signal: AbortSignal, env: NodeJS.ProcessEnv =
   const bin = tailscaleBin(env);
   if (!bin) return [];
   try {
-    const { stdout } = await promisify(execFile)(bin, ['status', '--json'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024, signal });
+    const { stdout } = await promisify(execFile)(bin, ['status', '--json'], {
+      timeout: 5000, maxBuffer: 4 * 1024 * 1024, signal,
+      // On a Mac the command can be the app itself, which opens its window unless a terminal starts it.
+      env: { ...env, TAILSCALE_BE_CLI: '1' },
+    });
     return parseTailnetPeers(JSON.parse(stdout));
   } catch {
     return [];

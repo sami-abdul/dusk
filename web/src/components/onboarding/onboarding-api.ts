@@ -1,12 +1,12 @@
 import { ApiError, notifyUnauthorized } from '@/lib/api';
 import { reach } from '@/lib/reach';
+import type { ScanPreviewRequest } from '@dusk/shared';
 import type {
   MobilePairSession,
   OnboardingPreferencesPatch,
   OnboardingStateDto,
   OnboardingStatePatch,
   ScanPreviewResult,
-  WorkspaceClusterOverride,
 } from './onboarding-types';
 
 /** Another window, or the phone pairing, saved setup first. `state` is what the server holds now. */
@@ -134,7 +134,7 @@ export const onboardingApi = {
       return next;
     });
   },
-  async scanPreview(body: { workspaceOverrides?: WorkspaceClusterOverride[]; refresh?: boolean } = {}): Promise<ScanPreviewResult> {
+  async scanPreview(body: ScanPreviewRequest = {}): Promise<ScanPreviewResult> {
     const res = await request<{ preview?: ScanPreviewResult }>('/api/onboarding/scan-preview', post(body));
     if (!isRecord(res?.preview) || !Array.isArray(res.preview.clusters)) {
       throw new ApiError('Unexpected scan response', 200, false);
