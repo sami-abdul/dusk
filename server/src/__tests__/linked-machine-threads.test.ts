@@ -9,6 +9,7 @@ import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
+import { THIS_COMPUTER } from '../own-devices.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
@@ -236,7 +237,7 @@ async function dusk(t3: Machine, dbPath = database()) {
     routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
   };
   new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', t3.session);
-  seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth' });
+  seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
   seed.close();
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {

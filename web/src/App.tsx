@@ -33,8 +33,9 @@ import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
-import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
+import { phoneAddress } from '@/components/onboarding/phone-address';
+import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
@@ -43,10 +44,13 @@ import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { NotLetIn } from '@/components/NotLetIn';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useRenewedAlerts } from '@/hooks/usePushNotifications';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -359,12 +363,15 @@ export function App() {
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
+  const letIn = Boolean(snapshot) && !authRequired;
+  // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
+  const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
-  const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
+  const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
   // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
   const connectorNudges = useConnectorNudges(
-    Boolean(snapshot) && !authRequired && view === 'inbox',
+    letIn && view === 'inbox',
     snapshot?.health ?? NO_HEALTH
   );
 
@@ -502,6 +509,8 @@ export function App() {
     });
     return () => setUnauthorizedHandler(null);
   }, []);
+
+  const lock = useLock(authRequired);
 
   // Clear any pending overlays and toasts whenever authentication lock activates.
   useEffect(() => {
@@ -943,7 +952,7 @@ export function App() {
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && (
+      {sseDisconnected && !authRequired && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -1088,7 +1097,7 @@ export function App() {
             <div className="mt-auto pt-3">
               {!authRequired && onboarding.showPill && (
                 <div className="px-0.5 pb-2.5">
-                  <MobilePairPill onDismiss={onboarding.dismissPill} />
+                  <PhoneReminder address={phoneAddress(snapshot?.tailscaleUrl)} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
@@ -1157,7 +1166,22 @@ export function App() {
             </AnimatePresence>
 
             <div className="min-h-0 flex-1 overflow-hidden">
-            {authRequired ? (
+            {authRequired && !lock ? (
+              // Still loading until the server has said which of the two it is, so no wrong form flashes up.
+              <AppBootSkeleton />
+            ) : authRequired && !lock?.asksForToken ? (
+              <div className="flex h-full items-center justify-center p-8">
+                <NotLetIn
+                  login={lock?.login ?? null}
+                  onRetry={() => {
+                    // Whoever was let in before may not be now, so the old inbox stays hidden until the answer.
+                    setSnapshotRaw(null);
+                    setAuthRequired(false);
+                    setAuthNonce((n) => n + 1);
+                  }}
+                />
+              </div>
+            ) : authRequired ? (
               <div className="flex h-full items-center justify-center p-8">
                 <form
                   onSubmit={async (e) => {
@@ -1319,10 +1343,10 @@ export function App() {
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     snapshot={snapshot}
-                    providerCatalog={providerCatalog}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
+                    alerts={alerts}
                     onOpenHealth={() => setView('health')}
                     intro={
                       <OnboardingSettingsEntry
@@ -1504,6 +1528,7 @@ export function App() {
                     dark={dark}
                     onToggleTheme={toggleTheme}
                     onDone={onboarding.finish}
+                    phoneAddress={phoneAddress(snapshot?.tailscaleUrl)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

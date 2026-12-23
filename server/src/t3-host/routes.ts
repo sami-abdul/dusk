@@ -56,9 +56,9 @@ type Automatic = {
   signal: AbortSignal;
 };
 
-/** This device's name when T3 does not give one. */
+/** This device's name when T3 does not give one. macOS adds `.local` to the one the person gave it. */
 function deviceName() {
-  const name = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().slice(0, 64);
+  const name = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
   return name || 'This device';
 }
 
@@ -197,6 +197,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     connectHere: (dropped) => pair({ mode: 'local' }, undefined, dropped),
     store: (to, info, session) => join({ to, info, session, operator: true }),
     changed: (id, linksToo) => {
+      // A press cut off by closing ends after it, and then asks T3 for nothing more.
+      if (closing.signal.aborted) return;
       if (linksToo) {
         void localAdapter()?.refreshLinks(true);
         listedAt = -Infinity;
@@ -662,7 +664,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     });
     // Starts a press for each machine and answers at once. The map says how each one stands.
     api.post('/connect', async (req) => {
-      const ids = new Set(z.object({ environmentIds: z.array(environmentId).min(1).max(50) }).strict().parse(req.body).environmentIds);
+      // One press names this device and every machine that is ready: up to fifty links, and those paired before.
+      const ids = new Set(z.object({ environmentIds: z.array(environmentId).min(1).max(200) }).strict().parse(req.body).environmentIds);
       for (const id of ids) {
         if (id !== config.t3EnvironmentId && !hosts.has(id) && !seen.has(id)) throw new HostError('Machine not found.', 404);
       }

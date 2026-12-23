@@ -9,6 +9,8 @@
  * run never calls /api/sync.
  *
  *   pnpm build && pnpm test:ui
+ *
+ * When E2E_FAILED_PICTURE names a file, a failing run puts a picture of the page there.
  */
 
 import assert from 'node:assert/strict';
@@ -62,7 +64,12 @@ async function main() {
   };
   const section = async (name, run) => {
     const started = Date.now();
-    await run();
+    try {
+      await run();
+    } catch (err) {
+      console.log(`FAILED  ${name}`);
+      throw err;
+    }
     flows += 1;
     console.log(`ok  ${name} (${Date.now() - started} ms)`);
   };
@@ -98,6 +105,11 @@ async function main() {
   };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
+  /** Presses Escape. A window that has just opened listens for it only once the page has come to rest. */
+  const closeWindow = async () => {
+    await js(`new Promise((rest) => requestIdleCallback(rest, { timeout: 2000 }))`);
+    await cdp.press('Escape');
+  };
   const blurActive = () => js(`(document.activeElement instanceof HTMLElement && document.activeElement.blur(), true)`);
   const requestsTo = (path) => browser.requests.filter((r) => r.path === path);
   const waitRequest = async (path, wanted = 1) => {
@@ -671,7 +683,7 @@ async function main() {
       await cdp.click(`${ask} [data-image-card] button`, 'image card');
       await cdp.waitFor(`Boolean(document.querySelector('[data-lightbox]'))`, 'image viewer open');
       check((await js(`document.querySelector('[data-lightbox]').getAttribute('aria-label')`)).includes('weekly-signups.png'), 'the viewer names the image');
-      await cdp.press('Escape');
+      await closeWindow();
       await until(`!document.querySelector('[data-lightbox]')`, 'Escape closes the viewer');
 
       const frame = await js(`(() => {
@@ -708,7 +720,7 @@ async function main() {
       await sleep(120);
       await cdp.type('Portal');
       await cdp.waitFor(`document.querySelector('[aria-label="Command palette"]').innerText.includes('Portal Thread')`, 'palette finds a workstream');
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
 
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
@@ -716,7 +728,7 @@ async function main() {
       for (const entry of ['Requested revision on draft for Contact C', 'Restored 5 cards from batch action']) {
         check(await bodyHas(entry), `the activity list records "${entry}"`);
       }
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.body.innerText.includes('Synthetic E2E audit entry')`, 'activity closed');
 
       await blurActive();
@@ -726,7 +738,7 @@ async function main() {
       for (const label of ['Use every safe default', 'Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
 
       // A modal the app shell does not own, such as a Connectors dialog, keeps the keyboard.
@@ -810,18 +822,18 @@ async function main() {
       await waitText('Start a new thread');
       await cdp.clickText('Start a new thread');
       await cdp.waitFor(`Boolean(document.querySelector('#nw-project'))`, 'new workstream form');
-      await cdp.press('Escape');
+      await closeWindow();
       await cdp.waitFor(`!document.querySelector('#nw-project')`, 'form closed');
 
       await goTo('health');
       await waitText('All connectors healthy', 'health');
       check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
-      check(!(await bodyHas('Push & Local Voice')), 'Health no longer renders Push & Local Voice');
+      check(!(await bodyHas('Alerts and voice')), 'Health no longer renders Alerts and voice');
       check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
       await goTo('settings');
-      await waitText('Push & Local Voice', 'settings push & local voice');
+      await waitText('Alerts and voice', 'settings alerts and voice');
       check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
     });
 
@@ -1060,6 +1072,8 @@ async function main() {
     equal(browser.consoleErrors, [], 'no console errors');
     console.log(`E2E_UI_SMOKE_PASSED (${checks} checks in ${flows} flows)`);
   } catch (err) {
+    const picture = process.env.E2E_FAILED_PICTURE;
+    if (picture) await cdp.screenshot(picture).catch(() => {});
     if (browser.pageErrors.length) console.error('Page errors:', browser.pageErrors);
     if (browser.consoleErrors.length) console.error('Console errors:', browser.consoleErrors);
     throw err;

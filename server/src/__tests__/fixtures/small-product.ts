@@ -17,6 +17,8 @@ const STAND_INS = path.join(REPO, 'server/src/__tests__/fixtures/small-product')
 const FILES: Record<string, string> = {
   '.gitignore': 'node_modules/\ndist/\ndata/\n.versions/\nbackups/\n.venv/\n*.log\n',
   '.gitattributes': 'scripts/lib/version.txt export-subst\n',
+  // The tests run in an unpacked archive too, and there this file holds a version.
+  'scripts/lib/version.txt': 'commit $Format:%H$\ntree $Format:%T$\ntime $Format:%ct$\n',
   'README.md': 'One.\n',
   'packages/shared/src/brand.ts': "export const BRAND = {\n  name: 'Small',\n  configDirNames: ['command-inbox', 'dusk'],\n};\n",
   'server/package.json': '{ "type": "module" }\n',
@@ -65,16 +67,19 @@ const FILES: Record<string, string> = {
   `,
   'server/src/config.js': `
     import fs from 'node:fs';
+    const file = process.env.HOME + '/.config/command-inbox/workspaces.json';
     export const loadConfig = () => ({
-      host: '127.0.0.1', ...JSON.parse(fs.readFileSync(process.env.HOME + '/.config/command-inbox/workspaces.json', 'utf8')),
+      host: '127.0.0.1', ...(fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8'))),
       ...(process.env.COMMAND_INBOX_PORT && { port: Number(process.env.COMMAND_INBOX_PORT) }),
     });
   `,
   'server/src/start-checks.js': `
     export const localUrl = ({ host, port }) => 'http://' + host + ':' + port;
     export const startProblem = async ({ host }) => (host === 'nowhere' ? 'This computer has no address nowhere.' : null);
+    export const explainStartError = async (err) => (err.errcode === 26 ? 'The inbox is damaged.' : null);
   `,
   'server/src/adapters/t3-install.js': "export const t3InstallState = () => 'missing';\nexport const t3StartLine = () => 'T3 is not here yet.';\n",
+  'web/package.json': '{ "type": "module" }\n',
   'web/src/index.html': '<script type="module" src="/app.js"></script>',
   'voice/uv.lock': 'one\n',
 };
@@ -183,6 +188,13 @@ export class SmallProduct {
     });
   }
 
+  /** The same for a command that has to work. Gives what it said. */
+  async works(folder: string, command: string, ...args: string[]): Promise<string> {
+    const { code, out } = await this.run(folder, command, ...args);
+    if (code) throw new Error(`${command} ended with ${code} and said:\n${out}`);
+    return out;
+  }
+
   /** Starts a command that goes on, and ends it when the test does. */
   open(folder: string, command: string, ...args: string[]): { child: ChildProcess; out: () => string; says: (text: string) => Promise<void>; ended: Promise<number> } {
     const child = spawn('sh', [`scripts/${command}.sh`, ...args], { cwd: folder, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
@@ -248,11 +260,17 @@ export async function until(done: () => boolean | Promise<boolean>, otherwise: (
   }
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = http.createServer().listen(0, '127.0.0.1', () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
+/**
+ * A free port that stays free until the product takes it. The system gives the ports above 32767 to any
+ * program that connects somewhere, and each test process starts looking in a place of its own.
+ */
+let nextPort = 20_000 + (process.pid % 120) * 100;
+async function freePort(): Promise<number> {
+  for (;;) {
+    const port = nextPort++;
+    const free = await new Promise((resolve) => {
+      const probe = http.createServer().once('error', () => resolve(false)).listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
     });
-  });
+    if (free) return port;
+  }
 }

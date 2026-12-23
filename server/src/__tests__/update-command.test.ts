@@ -45,6 +45,10 @@ describe('Installing', () => {
     expect(refused.code).toBe(1);
     const free = /^Another program already uses port \d+\. Stop it, or use another port: sh scripts\/install\.sh --port (\d+)\n$/.exec(refused.out)?.[1];
     expect(versions(folder)).toEqual([]);
+    // A pnpm in the folder of its installer, which only a new terminal knows.
+    const theirs = path.join(product.home, '.local/bin/pnpm');
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    fs.renameSync(path.join(product.dir, 'bin/pnpm'), theirs);
     expect((await product.run(folder, 'install', '--yes', '--port', free!)).out).toContain(`Then open http://127.0.0.1:${free} in your browser.`);
     expect(JSON.parse(read(product.home, '.config/command-inbox/workspaces.json'))).toEqual({ port: Number(free) });
   });
@@ -58,6 +62,14 @@ describe('Installing', () => {
     expect(await product.run(second, 'install', '--yes')).toEqual({
       code: 1, out: `Small is already installed in ${folder}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${folder}"\n`,
     });
+    // Something of the same name that answers at the address of the settings is not this copy.
+    const service = (action: string) => execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', action, 'command-inbox.service'], { env: product.env });
+    service('stop');
+    const other = http.createServer((request, response) => void response.end(request.url === '/api/health' ? '{"ok":true,"build":"another"}' : '<script src="/a.js"></script>'));
+    t.onTestFinished(() => void other.close());
+    await new Promise<void>((resolve) => other.listen(product.port, '127.0.0.1', resolve));
+    service('start');
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`Another program already uses port ${product.port}.`) });
   });
 
   it('says after the build what is in the way of the first start', async (t) => {
@@ -81,12 +93,40 @@ describe('Installing', () => {
     expect(JSON.parse(read(settings))).toEqual({ theme: 'mine', port: product.port });
   });
 
+  it('mends a login service that runs and does not answer', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    process.kill(product.running(folder)!.pid, 'SIGSTOP');
+    // From where the service is stopped for the trial, Ctrl+C waits for the end.
+    const install = product.open(folder, 'install', '--yes');
+    await install.says('it fetches for the next time.');
+    install.child.kill('SIGINT');
+    expect(await install.ended).toBe(0);
+    expect(install.out()).toMatch(/One moment\. This has to finish first\.[^]*Small runs at \S+ and starts by itself/);
+    expect(product.used(folder)).toEqual([1, 1]);
+  });
+
+  it('mends a login service whose Node.js is gone', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    const service = path.join(product.home, '.config/systemd/user/command-inbox.service');
+    fs.writeFileSync(service, read(service).replace(/^ExecStart="[^"]*"/m, `ExecStart="${product.home}/gone/node"`));
+    // That another copy has a login service too does not matter here.
+    fs.writeFileSync(path.join(path.dirname(service), 'another.service'), `[Service]\nExecStart=node "${product.get('git')}/server/dist/start.js"\n`);
+    execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', 'restart', 'command-inbox.service'], { env: product.env });
+    expect(await product.answers()).toBe(false);
+    expect(await product.works(folder, 'install', '--yes')).toContain(`Small runs at http://127.0.0.1:${product.port} and starts by itself`);
+    expect(product.used(folder)).toEqual([1, 1]);
+  });
+
   it('keeps the version in place when its trial fails on a second install', async (t) => {
     const product = await begin(t);
     const folder = product.get('archive');
     await product.run(folder, 'install', '--yes');
     fs.writeFileSync(path.join(folder, 'data/command-inbox.sqlite'), 'not an inbox');
-    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('This version does not work here, so nothing was changed.') });
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringMatching(/\nYour inbox in .* is damaged\. Nothing was changed\. .* run: sh scripts\/start-over\.sh\n$/) });
     expect(versions(folder)).toEqual([fs.readlinkSync(path.join(folder, '.versions/current'))]);
   });
 
@@ -269,6 +309,10 @@ describe('Updating under a login service', () => {
     expect(back.code).toBe(0);
     expect(product.used(folder)).toEqual([1, 1]);
     expect(await product.answers()).toBe(true);
+    // The old build says nothing about its age, and must not open the inbox that the newer one used either.
+    const newer = copies(folder).find((name) => name.endsWith('-before-going-back'))!;
+    expect(await product.run(folder, 'start-over', '--with', newer, '--yes'))
+      .toMatchObject({ code: 1, out: expect.stringContaining('which is newer than the version here. Nothing was changed.') });
   });
 });
 
@@ -452,6 +496,9 @@ describe('An update that is cut off', () => {
       await update.says(line);
       product.cutPower();
       await until(async () => !(await product.answers()), () => 'the server did not end');
+      // The other cuts are too late for this one, which comes between the two halves of the switch.
+      const current = path.join(folder, '.versions/current');
+      if (line === '✓ Trying') fs.symlinkSync(fs.readlinkSync(current), `${current}.new`);
 
       const again = product.open(folder, 'start');
       await again.says('is up');

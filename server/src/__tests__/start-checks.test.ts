@@ -129,7 +129,7 @@ describe('what stands in the way of a start', () => {
     }
   });
 
-  it('says that a damaged inbox can be moved aside', async () => {
+  it('names the command that puts another inbox in the place of a damaged one', async () => {
     fs.mkdirSync(dataDir);
     const file = path.join(dataDir, 'command-inbox.sqlite');
     fs.writeFileSync(file, 'not a database, only words'.repeat(100));
@@ -140,7 +140,7 @@ describe('what stands in the way of a start', () => {
         return err;
       }
     })();
-    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. /);
+    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. .+ run: sh scripts\/start-over\.sh$/);
   });
 
   it('keeps the words of a refusal, and leaves an unknown error to its stack trace', async () => {

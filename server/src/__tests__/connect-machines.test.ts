@@ -8,7 +8,7 @@ import type { EnvironmentView, MachineConnection, SetupMap, SetupMapMachine } fr
 import * as t3Links from '../adapters/t3-links.js';
 import * as tailscale from '../adapters/tailscale.js';
 import { createApp } from '../index.js';
-import { PRESS_BOUNDS } from '../t3-host/connector.js';
+import { Connector, PRESS_BOUNDS } from '../t3-host/connector.js';
 import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { AuthSession, Environment, Route, RouteKind } from '../t3-host/types.js';
@@ -228,6 +228,17 @@ describe('One press connects a machine', () => {
     }
     expect(d.ran('auth')).toBe(0);
   });
+
+  it('takes this device and as many linked machines as it lists in one press', async () => {
+    const d = await desk();
+    d.laptop.state.links = Array.from({ length: 50 }, (_, i) => (
+      { environmentId: 'box-' + i, label: 'Box ' + i, status: 'expired' as const, access: 'full-access', urls: [] }));
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(51), PATIENT);
+    // Stands for the main button, which names every machine that is ready.
+    vi.spyOn(Connector.prototype, 'connect').mockResolvedValue();
+    expect((await dusk.press(...(await dusk.map()).machines.map((m) => m.environmentId))).status).toBe(200);
+  });
 });
 
 describe('Where a code goes', () => {
@@ -340,6 +351,15 @@ describe('A machine that cannot be connected says why', () => {
       reason: 'Tailscale is off on this device. Turn it on, or turn on T3 Connect on that machine.' });
   });
 
+  it('one that also has a LAN address is asleep, whether or not Tailscale is on here', async () => {
+    const d = await desk();
+    await d.link('studio', [TAILSCALE, LAN], { status: 'unreachable' });
+    d.onTailscale.mockReturnValue(new Set());
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
+  });
+
   it('one that T3 no longer links to: its row stays with the reason, and nothing waits for it', async () => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE]);
@@ -379,8 +399,11 @@ describe('A machine that cannot be connected says why', () => {
     await d.link('studio', [TAILSCALE]);
     await d.link('mini', ['https://mini.example.ts.net']);
     d.runs(1024);
+    vi.spyOn(os, 'hostname').mockReturnValue('Danas-MacBook-Pro.local');
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
+    // Until T3 says its name, this device has the one the person gave it. The end of it is from macOS.
+    expect((await dusk.machine('laptop'))?.label).toBe('Danas-MacBook-Pro');
     const closed = await dusk.stands('laptop');
     expect(closed).toMatchObject({ state: 'asleep', route: null, fix: 'press' });
     const waits = { state: 'asleep', route: null, reason: 'Needs T3 open on this device.', fix: 'press' };
@@ -454,6 +477,21 @@ describe('A machine that was paired before', () => {
     await dusk.until('studio', 'connected');
     expect((await dusk.reply('studio')).status).toBe(200);
   });
+
+  it('still takes a pairing link when T3 dropped its link and a press finds that out', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'connected');
+    studio.endSessions();
+    await dusk.call('POST', '/probe-all');
+    await dusk.until('studio', 'refused');
+    d.laptop.state.links = [];
+    await dusk.press('studio');
+    await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual({ state: 'refused', route: null, fix: 'link',
+      reason: 'T3 on this device no longer links to it. Link it again in T3 to connect it.' }), PATIENT);
+  }, 15_000);
 
   it('is found again at a new address that T3 holds for it, with the session it has', async () => {
     const d = await desk();

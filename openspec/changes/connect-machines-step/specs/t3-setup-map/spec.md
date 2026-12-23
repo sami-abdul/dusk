@@ -40,3 +40,7 @@ The server SHALL pair a machine this device's T3 links to without a pairing code
 #### Scenario: Removed in T3
 - **WHEN** the machine was removed in T3 after the list was read, and the user connects it
 - **THEN** its row says T3 no longer links to it, and it does not hold setup back
+
+#### Scenario: Removed in T3 after it was connected
+- **WHEN** the connection to a machine that was connected before has ended, T3 on this device no longer links to it, and the user connects it again
+- **THEN** its row says T3 no longer links to it and takes a pairing link from that machine's own T3

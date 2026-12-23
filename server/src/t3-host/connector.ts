@@ -275,7 +275,7 @@ export class Connector {
 
   /** A machine that nothing answers for. When only Tailscale leads there and it is off here, that is the reason. */
   private asleep(kinds: ReadonlySet<RouteKind>): Failure {
-    const off = kinds.has('tailscale') && !kinds.has('t3_connect') && !tailscaleAddresses().size;
+    const off = kinds.has('tailscale') && kinds.size === 1 && !tailscaleAddresses().size;
     return { state: 'asleep', reason: off ? SAY.tailscaleOff : SAY.asleep, fix: 'press' };
   }
 
@@ -315,7 +315,8 @@ export class Connector {
     if (state === 'read_only') {
       return { state, route, reason: attempt?.failure?.reason ?? SAY.readOnly, fix: attempt?.failure?.fix ?? this.again(id, here) };
     }
-    if (attempt?.failure) return { route: null, ...attempt.failure };
+    // A pairing link still connects a machine that T3 here no longer links to.
+    if (attempt?.failure) return { route: null, ...attempt.failure, fix: attempt.failure.fix ?? (here ? null : this.again(id, here)) };
     if (state === 'refused') return { state, route: null, reason: SAY.ended, fix: this.again(id, here) };
     if (here) return { route: null, ...(this.hereProblem() ?? { state: 'asleep', reason: t3NotAnsweringMessage(t3InstallState(this.deps.config)), fix: 'press' }) };
     return { route: null, ...this.asleep(machine.kinds) };

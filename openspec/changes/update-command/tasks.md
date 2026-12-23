@@ -12,7 +12,7 @@
 
 ## 3. Move, start over, remove
 
-- [ ] 3.1 `move.sh`, `start-over.sh` and `remove.sh`
+- [x] 3.1 `move.sh`, `start-over.sh` and `remove.sh`
 
 ## 4. Notices
 
