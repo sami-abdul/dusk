@@ -24,5 +24,6 @@ Comms lists conversations, not people. One person who writes on WhatsApp and by 
 ## Impact
 
 - `web/src/components/CommsView.tsx`, new `web/src/components/comms/`, `web/src/lib/comms.ts`, the Comms part of the loading skeleton, the shortcut guide, and the smoke test and capture scripts.
-- `packages/shared/src/sorting.ts`: the Comms badge counts people.
-- The panel reads `GET /api/comms/people/:id/about`, and Copy reads `GET /api/comms/:id/later-activity`. Both arrive with their own changes. Until then the panel shows what the page already knows, and Copy works as today.
+- `packages/shared/src/badges.ts`, new: the badges of the menu, out of `sorting.ts`. The Comms badge counts people.
+- `packages/shared/src/comms-people.ts`: a chat whose answer went out as a draft no longer waits.
+- The panel reads `GET /api/comms/people/:id/about`. Copy reads `GET /api/comms/:id/later-activity`, which arrives with its own change. Until then Copy works as before.

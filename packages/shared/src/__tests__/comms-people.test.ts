@@ -343,6 +343,8 @@ describe('a person', () => {
     expect(answered).toMatchObject({ next: 'them', waitingSince: at(6), lastLine: { fromYou: true, text: 'Thursday works.' } });
     expect(answered!.conversations.map(({ next }) => next)).toEqual(['them', 'them']);
     expect(countCommsPeople([answered!]).waiting).toBe(0);
+    // An older draft for something else that goes out after it takes nothing back
+    expect(groupCommsPeople([asked, sent(), sent({ createdAt: at(2), updatedAt: at(8) })])[0]!.next).toBe('them');
     // They wrote again, also when that was before you sent it, or the draft went out on another channel, or never
     expect(groupCommsPeople([{ ...asked, lastActivityAt: at(7) }, sent()])[0]!.next).toBe('you');
     expect(groupCommsPeople([{ ...asked, lastActivityAt: at(5) }, sent()])[0]!.next).toBe('you');

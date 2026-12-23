@@ -37,7 +37,7 @@ The conversation SHALL show its place in the list, and buttons and the `J` and `
 - **THEN** the third person opens and the place reads "3 of 5"
 
 ### Requirement: How Things Stand
-Each conversation SHALL carry one line that says who wrote last, when, and whether an answer is due. Channel tabs SHALL appear only for more than one channel. A draft confirmed as sent after the last message SHALL count as the answer when it is the person's only conversation on that channel.
+Each conversation SHALL carry one line that says who wrote last, when, and whether an answer is due. Channel tabs SHALL appear only for more than one channel. A draft confirmed as sent SHALL count as the answer when it was written after the last message and that is the person's only conversation on its channel. A reply that went out from here SHALL stand in its conversation until the account reports it, also after a reload.
 
 #### Scenario: Unanswered message
 - **WHEN** the person wrote last and waits on the operator
@@ -46,6 +46,14 @@ Each conversation SHALL carry one line that says who wrote last, when, and wheth
 #### Scenario: Answered with a draft
 - **WHEN** the operator confirms the draft that answers the last message, and the log does not show the answer yet
 - **THEN** the person no longer waits on the operator, in the list, in the line and in the badge
+
+#### Scenario: They wrote while the draft waited
+- **WHEN** the person wrote after the draft was written, and the operator confirms that draft
+- **THEN** the person still waits on the operator, and the line says that the operator wrote since
+
+#### Scenario: Answered from a linked account
+- **WHEN** a reply went out from here and the page is reloaded before the account was read again
+- **THEN** the reply stands in the conversation, and the line says when the operator answered
 
 ### Requirement: Long Conversations
 A conversation SHALL open at its newest message. Older messages SHALL join while the operator reads up, without moving the text in view. When a message arrives while the operator reads higher up, a "New messages" button SHALL appear and the view SHALL stay where it is.

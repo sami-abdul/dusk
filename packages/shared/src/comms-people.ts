@@ -413,11 +413,11 @@ type Listed = CommsRow & { conversation: CommsPersonConversation };
  * answer only later. With two chats on that channel nothing says which one it answers, so both go on
  * waiting.
  */
-function withSentDrafts(shown: readonly Listed[]): Listed[] {
+function withSentDrafts(rows: readonly Listed[]): Listed[] {
   const placeOf = ({ channelGroup, conversation }: Listed) => (channelGroup === 'Other' ? conversation.channel : channelGroup);
-  return shown.map((row) => {
+  return rows.map((row) => {
     if (row.kind !== 'chat' || row.conversation.next !== 'you') return row;
-    const near = shown.filter((other) => placeOf(other) === placeOf(row));
+    const near = rows.filter((other) => placeOf(other) === placeOf(row));
     const sent = near.find((other) => other.kind === 'draft' && other.conversation.next === 'them' && (other.writtenAt ?? 0) > row.time);
     const chats = new Set(near.filter((other) => other.kind === 'chat').map((other) => other.directChat ?? other.itemId));
     if (!sent || chats.size > 1) return row;
@@ -430,12 +430,12 @@ function toPerson(rows: readonly CommsRow[]): CommsPerson | null {
   const listed = rows.filter((row): row is Listed => row.conversation !== null).sort((a, b) => b.time - a.time);
   // Of the drafts already sent, the newest on each channel is news. The rest is history of the thread.
   const sentOn = new Set<string>();
-  const shown = withSentDrafts(listed.filter(({ conversation }) => {
+  const shown = withSentDrafts(listed).filter(({ conversation }) => {
     if (conversation.kind !== 'draft' || conversation.next === 'draft') return true;
     if (sentOn.has(conversation.channelGroup)) return false;
     sentOn.add(conversation.channelGroup);
     return true;
-  }));
+  });
   if (shown.length === 0) return null;
 
   const isGroup = rows.some((row) => row.group);
