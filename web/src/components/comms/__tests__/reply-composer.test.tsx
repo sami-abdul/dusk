@@ -45,7 +45,7 @@ describe('a reply in a linked account', () => {
       item, answering: null, offline: false, nowMs: NOW, onSnapshot: vi.fn(), onSent: vi.fn(), onUnsaved: vi.fn(), ...more,
     };
     const hook = await mount(() => ReplyComposer(props));
-    return { item, ...props, ...hook };
+    return { ...props, ...hook };
   };
   const type = (tree: unknown, text: string) => press(find(tree, (_, kind) => kind === 'textarea'), 'onChange', { target: { value: text } });
   const slider = (tree: unknown) => find(tree, (_, kind) => kind === GlassSlideToConfirm);

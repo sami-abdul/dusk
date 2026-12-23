@@ -76,7 +76,7 @@ describe('the Comms screen', () => {
   });
 
   it('draws three hundred people at once in little markup', () => {
-    const firsts = ['Ana', 'Bo', 'Cleo', 'Dara', 'Emil', 'Finn', 'Gita', 'Hugo', 'Ines', 'Jon', 'Kim', 'Lea', 'Milo', 'Nora', 'Otto'];
+    const firsts = ['Ana', 'Bo', 'Cleo', 'Dara', 'Emil', 'Finn', 'Gita', 'Hugo', 'Ines', 'Joris', 'Kim', 'Lea', 'Milo', 'Nora', 'Otto'];
     const lasts = ['Abel', 'Berg', 'Cole', 'Diaz', 'Eker', 'Ford', 'Gale', 'Hahn', 'Ivers', 'Jung', 'Kane', 'Lund', 'Moss', 'Nash', 'Ode', 'Pohl', 'Rowe', 'Sato', 'Thorn', 'Unger'];
     const many = firsts.flatMap((first, i) => lasts.map((last, k) =>
       chat({ id: `p${i}-${k}`, contact: `${first} ${last}`, lines: [[i * 20 + k, 'them', 'Hello there '.repeat(20)]], createdAt: ago(DAY) })));
