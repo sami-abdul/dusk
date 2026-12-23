@@ -11,3 +11,15 @@
 - [x] 2.4 Failing tests and fix: name the program's folder only when T3's settings do, and word for word, as T3 starts it
 - [x] 2.5 Say so in plain words when a company sets the tools of Claude Code, since no run can switch those off
 - [x] 2.6 Proof with both real programs against made-up models: nothing started, nothing sent, nothing saved, with a folder named in T3 and without one
+
+## 3. Private on a tailnet
+
+- [x] 3.1 Failing tests: without a token, no closed route runs for a colleague, a guest, a tagged device, Funnel, another proxy, a made-up login or an unknown device
+- [x] 3.2 Failing tests: this computer, the owner's devices and the people named in `tailscaleUsers` get in with nothing else to do
+- [x] 3.3 Ask Tailscale whose device a request came from, and keep the answer long enough that a slow answer locks nobody out
+- [x] 3.4 The page for somebody who is not let in, looked at in a browser at three sizes, light and dark
+- [x] 3.5 Proof with the real Tailscale Serve on a closed test network
+- [x] 3.6 README
+- [x] 3.7 Failing tests: alerts for a browser from before, a person who is not let in any more, a phone that left, a changed token, the owner's own browsers and a browser that opens the page again
+- [x] 3.8 Ask the rule in front of the API again before every alert, and give the subscription again when the page is let in
+- [x] 3.9 Failing tests and fix: try again when the subscription could not be given, say so in Settings when that does not help, and replace a subscription made for an older key

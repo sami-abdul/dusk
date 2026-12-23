@@ -342,6 +342,8 @@ export class SyncEngine {
   private async checkThenNotify(card: InboxCard): Promise<boolean> {
     const local = card.threadId && !card.threadId.startsWith('@') && t3HistoryAvailable(this.config);
     if (local && (this.push.wouldNotify?.(card) ?? true)) {
+      // First, because Tailscale can take seconds to answer, and the read below is the last word on the card.
+      await this.push.recheck?.();
       const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
       const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId }).catch(() => 'unreadable' as const);
       if (now !== 'due') return false;
@@ -2240,7 +2242,7 @@ export class SyncEngine {
       recentAudit,
       pushStatus: {
         enabled: Boolean(this.push.getPublicKey()),
-        subscriptionCount: this.store.listPushSubscriptions().length,
+        subscriptionCount: this.push.deviceCount ?? 0,
         vapidPublicKey: this.push.getPublicKey(),
         quietHoursPkt: this.config.quietHoursPkt,
       },
