@@ -41,7 +41,10 @@ type Writer = 'you' | 'them' | 'team';
 
 /** The messages of one person that a summary is about. */
 export interface Covered {
-  /** Names exactly these messages. With one more, one less or a changed one it is another state. */
+  /**
+   * Names exactly these messages. With one more, one less or a changed one it is another state. Their time
+   * is not part of it: a message without one gets that of its file, whenever the file is written.
+   */
   state: string;
   isGroup: boolean;
   /** `subject` tells one mail from another, and is null when it says no more than the name. */
@@ -55,10 +58,12 @@ export interface Covered {
  */
 export function coveredBy({ person, own }: PersonDetails, itemOf: (itemId: string) => CommsItem | null | undefined): Covered | null {
   if (person.next !== 'you') return null;
+  const waiting = person.conversations.filter(({ kind, next }) => kind === 'chat' && next === 'you');
   let room = MESSAGES_IN_ALL;
   const chats: Covered['chats'] = [];
-  for (const { kind, next, itemId, subject } of person.conversations) {
-    if (kind !== 'chat' || next !== 'you' || room === 0) continue;
+  // No more than the panel reads of someone, or the two would not mean the same messages.
+  for (const { itemId, subject } of waiting.slice(0, MESSAGES_IN_ALL)) {
+    if (room === 0) break;
     const item = itemOf(itemId);
     const since = ms(item?.messages?.at(-1)?.sentAt) - OLDEST_MS;
     const messages = (item?.messages ?? []).slice(-Math.min(room, MESSAGES_OF_ONE))
@@ -70,12 +75,12 @@ export function coveredBy({ person, own }: PersonDetails, itemOf: (itemId: strin
   }
   const said = chats.flatMap(({ messages }) => messages);
   if (said.length < ENOUGH_MESSAGES && said.reduce((sum, { text }) => sum + text.length, 0) < ENOUGH_CHARS) return null;
-  const read = new Set(chats.map(({ item }) => item.id));
+  const mayLook = new Set(waiting.map(({ itemId }) => itemId));
   const newest = Math.max(...said.map(({ sentAt }) => ms(sentAt)));
-  if (own.some(({ row, firstAt, theirsAt, yoursAt }) => !read.has(row.itemId) && [firstAt, theirsAt, yoursAt].some((at) => ms(at) > newest))) return null;
+  if (own.some(({ row, firstAt, theirsAt, yoursAt }) => !mayLook.has(row.itemId) && [firstAt, theirsAt, yoursAt].some((at) => ms(at) > newest))) return null;
   const isGroup = person.kind === 'group';
   const words = chats.map(({ item, subject, messages }) =>
-    [item.id, subject, messages.map(({ id, sender, isOperator, external, sentAt, text }) => [id, sender, isOperator, external, sentAt, text])]);
+    [item.id, subject, messages.map(({ id, sender, isOperator, external, text }) => [id, sender, isOperator, external, text])]);
   return { state: createHash('sha256').update(JSON.stringify([VERSION, isGroup, words])).digest('hex'), isGroup, chats };
 }
 

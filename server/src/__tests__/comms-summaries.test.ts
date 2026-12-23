@@ -299,10 +299,11 @@ describe('what comes back', () => {
     expect(result.run).toMatchObject({ status: 'ok', summary: 'Wrote 1 summary of who waits.' });
 
     expect((await summarize()).run.summary).toBe('No new summary.');
-    // Read again from the app, with nothing new in it.
-    store.upsertCommsItem({ ...item, updatedAt: ago(0) });
+    // Read again from its file, with nothing new in it. A message without a time gets that of the file.
+    store.upsertCommsItem({ ...item, messages: item.messages!.map((message) => ({ ...message, sentAt: ago(1) })), updatedAt: ago(0) });
     await summarize();
     expect(asked).toHaveLength(1);
+    expect(about(item).summary).not.toBeNull();
   });
 
   it('is gone as soon as something new comes in, until the plan has read that too', async () => {
@@ -335,6 +336,16 @@ describe('what comes back', () => {
     expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'No new summary.' });
     expect(about(item).summary).toBeNull();
     expect(store.db.prepare('SELECT count(*) AS n FROM comms_summaries').get()).toEqual({ n: 0 });
+  });
+
+  it('shows for someone with more waiting conversations than the panel reads', async () => {
+    agree();
+    // A linked account stores each message by itself, and some of them are only a picture.
+    const items = Array.from({ length: 70 }, (_, index) => chat('Dana Reyes', [index % 3 ? `Message ${index}` : ''], { channel: 'Slack', conversationKey: 'D100', last: index + 1 }));
+    const asked = plan();
+    await summarize();
+    expect(texts(asked[0]).at(-1)).toBe('Message 1');
+    expect(about(items[0]).summary?.text).toBe('Dana waits for the price list.');
   });
 
   it('cannot hide a question, change who has the next move or bring in a link, whatever a message says', async () => {
