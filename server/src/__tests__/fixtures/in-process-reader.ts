@@ -6,10 +6,17 @@ import { vi } from 'vitest';
 import * as history from '../../adapters/t3-history.js';
 import type { ReaderRun } from '../../adapters/t3-history.js';
 
+type Read = typeof history.runReader;
+
+// Taken as this file loads, so a test that replaces the clock does not hold up a read.
+const nextTurn = globalThis.setImmediate;
+const now = performance.now.bind(performance);
+
+/** The longest argument Linux passes to a program. A longer query fails to start, so it is not run here. */
+const MAX_ARGUMENT = 128 * 1024;
+
 /** A fixture's `process.exit()`, caught so the script ends without ending the test run. */
-class Exit {
-  constructor(readonly code: number) {}
-}
+class Exit {}
 
 /**
  * Runs a fixture reader script, a `#!/usr/bin/env node` CommonJS file, in this process with the
@@ -18,34 +25,64 @@ class Exit {
  * they would for a child process.
  */
 export function runFixtureScript(bin: string, args: readonly string[]): ReaderRun {
-  const source = fs.readFileSync(bin, 'utf8').replace(/^#!.*\n/, '');
+  return runScript(bin, compile(fs.readFileSync(bin, 'utf8')), args);
+}
+
+type Script = (...given: unknown[]) => void;
+const compile = (source: string) =>
+  new Function('require', '__dirname', '__filename', 'process', 'console', source.replace(/^#!.*\n/, '')) as Script;
+
+function runScript(bin: string, script: Script, args: readonly string[]): ReaderRun {
   let stdout = '';
   let stderr = '';
   let code = 0;
+  let exited = false;
   const child = {
     argv: [process.execPath, bin, ...args],
     env: process.env,
     platform: process.platform,
-    stdout: { write: (chunk: string) => { stdout += chunk; return true; } },
-    stderr: { write: (chunk: string) => { stderr += chunk; return true; } },
-    exit: (exitCode = code) => { throw new Exit(exitCode); },
+    stdout: { write: (chunk: string) => { if (!exited) stdout += chunk; return true; } },
+    stderr: { write: (chunk: string) => { if (!exited) stderr += chunk; return true; } },
+    // The first exit is the one that counts, also when the script catches what it throws.
+    exit: (exitCode = code) => { if (!exited) code = exitCode; exited = true; throw new Exit(); },
     get exitCode() { return code; },
-    set exitCode(value: number) { code = value; },
+    set exitCode(value: number) { if (!exited) code = value; },
+    removeAllListeners: () => child,
   };
-  const toOut = (...parts: unknown[]) => { stdout += format(...parts) + '\n'; };
-  const toErr = (...parts: unknown[]) => { stderr += format(...parts) + '\n'; };
+  const toOut = (...parts: unknown[]) => child.stdout.write(format(...parts) + '\n');
+  const toErr = (...parts: unknown[]) => child.stderr.write(format(...parts) + '\n');
   const output = { log: toOut, info: toOut, debug: toOut, error: toErr, warn: toErr };
+  // A process of its own would read the files it requires afresh, so none is kept for the next run.
+  const require = createRequire(bin);
+  const loaded = new Set(Object.keys(require.cache));
   try {
-    new Function('require', '__dirname', '__filename', 'process', 'console', source)(
-      createRequire(bin), path.dirname(bin), bin, child, output);
+    script(require, path.dirname(bin), bin, child, output);
   } catch (error) {
-    if (error instanceof Exit) code = error.code;
-    else {
+    if (!exited) {
       stderr += error instanceof Error ? error.stack ?? error.message : String(error);
       code = 1;
     }
+  } finally {
+    for (const file of Object.keys(require.cache)) if (!loaded.has(file)) delete require.cache[file];
   }
   return { code, stdout, stderr, failure: null };
+}
+
+/**
+ * The script to run here, or null when only a process will do: no such file, one that may not be
+ * run, a program that is not a node script, or a script that uses modules or waits for something.
+ */
+function scriptAt(bin: string): Script | null {
+  try {
+    fs.accessSync(bin, fs.constants.X_OK);
+    if (!fs.statSync(bin).isFile()) return null;
+    const source = fs.readFileSync(bin, 'utf8');
+    if (!/^#!.*\bnode\b/.test(source.split('\n', 1)[0])) return null;
+    if (/\b(?:await|Promise|setTimeout|setInterval|setImmediate)\b/.test(source)) return null;
+    return compile(source);
+  } catch {
+    return null;
+  }
 }
 
 let inFlight = 0;
@@ -61,20 +98,23 @@ export function readsInFlight(): number {
  * reads, so a moment with no read in flight does not mean the sync is done.
  */
 export function msSinceLastRead(): number {
-  return lastAnswered === 0 ? Infinity : performance.now() - lastAnswered;
+  return lastAnswered === 0 ? Infinity : now() - lastAnswered;
 }
 
 /**
  * Answers every history read with the fixture reader run in this process, instead of starting a node
  * process per read, which cost 40 to 80 ms each and dozens per sync. A server that closed still gets
  * no answer, as `runReader` gives it. Each answer waits one turn of the event loop, so reads stay
- * asynchronous. Call it in `beforeEach`: `vi.restoreAllMocks()` removes it.
+ * asynchronous. Anything but a plain node script is started as a process, as it is outside tests.
+ *
+ * Every test file gets this before each test, from `test/in-process-history.ts`. Call it again after
+ * a `vi.restoreAllMocks()` inside a test, which removes it. A test about the reader's process calls
+ * `readFixturesAsProcesses()`.
  */
 export function readFixturesInProcess() {
   // Installed twice without a restore, the second spy would capture the first as the real reader
   // and call itself.
-  if (vi.isMockFunction(history.runReader)) vi.mocked(history.runReader).mockRestore();
-  if (vi.isMockFunction(history.stopReaders)) vi.mocked(history.stopReaders).mockRestore();
+  readFixturesAsProcesses();
   const stopped = new WeakSet<object>();
   const stop = history.stopReaders;
   const real = history.runReader;
@@ -88,15 +128,20 @@ export function readFixturesInProcess() {
       return await answer(config, args, ms);
     } finally {
       inFlight -= 1;
-      lastAnswered = performance.now();
+      lastAnswered = now();
     }
   });
-  async function answer(...[config, args, ms]: Parameters<typeof history.runReader>): Promise<ReaderRun> {
-    await new Promise((resolve) => setImmediate(resolve));
+  async function answer(...[config, args, ms]: Parameters<Read>): Promise<ReaderRun> {
+    await new Promise<void>((resolve) => { nextTurn(resolve); });
     if (stopped.has(config)) return { code: null, stdout: '', stderr: '', failure: 'stopped' };
-    if (!fs.existsSync(config.t3HistoryBin)) return { code: null, stdout: '', stderr: '', failure: 'spawn' };
-    // Only a node script runs here. Any other reader starts as a process, as it would outside tests.
-    if (!/^#!.*\bnode\b/.test(fs.readFileSync(config.t3HistoryBin, 'utf8').split('\n', 1)[0])) return real(config, args, ms);
-    return runFixtureScript(config.t3HistoryBin, args);
+    const tooLong = args.some((arg) => Buffer.byteLength(arg) >= MAX_ARGUMENT);
+    const script = tooLong ? null : scriptAt(config.t3HistoryBin);
+    return script ? runScript(config.t3HistoryBin, script, args) : real(config, args, ms);
   }
+}
+
+/** Starts a process for every history read again, for a test about that process: its exit codes, its time limit or its end. */
+export function readFixturesAsProcesses() {
+  if (vi.isMockFunction(history.runReader)) vi.mocked(history.runReader).mockRestore();
+  if (vi.isMockFunction(history.stopReaders)) vi.mocked(history.stopReaders).mockRestore();
 }

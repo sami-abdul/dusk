@@ -1,0 +1,20 @@
+## 1. Find them
+
+- [x] 1.1 Run the whole suite once and list every test over one second, every wait for real time and every check on a stopwatch
+- [x] 1.2 Time the slow ones alone and write the list in `slow-tests.md`
+- [x] 1.3 Find out whether the 502 where 504 was expected is a fault in the product or in the test
+
+## 2. Make them steady, a file or two per pull request
+
+- [x] 2.1 Answer history reads inside the test process in every server test that is not about the process
+- [ ] 2.2 Split the tests that hold many promises, and give each a name that says what a person gets
+- [ ] 2.3 Replace each sleep with the event it stood for, or with a clock the test moves
+- [ ] 2.4 Turn each stopwatch check into a count of work, and put its old fault back to see it fail
+- [ ] 2.5 Fix what turns out to be a fault in the product, with a test that fails without the fix
+
+## 3. Prove it
+
+- [ ] 3.1 Compare the checks before and after: none is gone
+- [ ] 3.2 Five passes in a row in a container with two cores and 4 GB
+- [ ] 3.3 One pass in that container while other work keeps the cores busy
+- [ ] 3.4 The time the suite takes there and on four cores

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   classifyVaultSourceStatus,
   collectHealthAndUsage,
@@ -13,6 +13,7 @@ import { Store } from '../db.js';
 import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
+import { readFixturesAsProcesses } from './fixtures/in-process-reader.js';
 
 vi.mock('../collectors/t3.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../collectors/t3.js')>();
@@ -608,6 +609,9 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
   });
 
   describe('4. runT3Sql silent exit-1 error handling (question-interrupted.mjs / late-read-error)', () => {
+    // These are about how the reader's process ends.
+    beforeEach(() => readFixturesAsProcesses());
+
     function writeStub(dir: string, name: string, script: string): string {
       const bin = path.join(dir, name);
       fs.writeFileSync(bin, `#!/usr/bin/env node\n${script}\n`, { mode: 0o755 });
