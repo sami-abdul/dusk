@@ -36,8 +36,8 @@ export function ToggleSwitch({
       <span
         aria-hidden
         className={cn(
-          'block size-4.5 rounded-full bg-[var(--surface-raised)] shadow-xs transition-transform duration-150',
-          checked ? 'translate-x-4' : 'translate-x-0'
+          'block size-4.5 rounded-full shadow-xs transition-transform duration-150',
+          checked ? 'translate-x-4 bg-[var(--surface-raised)]' : 'translate-x-0 bg-[var(--ink-tertiary)]'
         )}
       />
     </button>

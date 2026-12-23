@@ -1,4 +1,4 @@
-import { mergeAlertSettings, type AlertRefusal, type AlertSettings, type AlertSettingsPatch, type TestAlertResult } from '@dusk/shared';
+import { BRAND, mergeAlertSettings, type AlertRefusal, type AlertSettings, type AlertSettingsPatch, type TestAlertResult } from '@dusk/shared';
 import { apiFetch, assertMutationResult } from './api';
 import type { DashboardSnapshot } from './types';
 
@@ -21,6 +21,11 @@ export const alertsApi = {
 
   test: (endpoint: string) => post<TestAlertResult>('/api/push/test', { endpoint }),
 };
+
+/** What went wrong, in a sentence. A browser reports a server that does not answer as a bare TypeError. */
+export function failureText(err: unknown): string {
+  return err instanceof Error && err.message && !(err instanceof TypeError) ? err.message : `${BRAND.name} did not answer.`;
+}
 
 /** Whether the server's settings already hold this change. */
 export function holdsAlertPatch(settings: AlertSettings | undefined, patch: AlertSettingsPatch): boolean {

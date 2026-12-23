@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND, type AlertRefusal } from '@dusk/shared';
-import { alertsApi } from '@/lib/alerts-api';
+import { alertsApi, failureText } from '@/lib/alerts-api';
 import type { DashboardSnapshot } from '@/lib/types';
 
 /** Whether this browser gets alerts, or why it cannot. */
@@ -124,8 +124,7 @@ export function useBrowserAlerts(
     try {
       result = await work();
     } catch (err) {
-      const detail = err instanceof Error && err.message ? ` ${err.message}` : '';
-      result = { tone: 'high', text: `${failed}${detail}` };
+      result = { tone: 'high', text: `${failed} ${failureText(err)}` };
     }
     working.current = false;
     await check();

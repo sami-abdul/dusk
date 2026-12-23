@@ -3503,13 +3503,14 @@ export class Store {
     this.db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
   }
 
-  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string } }[] {
+  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions')
-      .all() as { endpoint: string; p256dh: string; auth: string }[];
+      .prepare('SELECT endpoint, p256dh, auth, created_at FROM push_subscriptions')
+      .all() as { endpoint: string; p256dh: string; auth: string; created_at: string }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
       keys: { p256dh: r.p256dh, auth: r.auth },
+      createdAt: r.created_at,
     }));
   }
 

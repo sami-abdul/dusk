@@ -2,7 +2,7 @@ import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mergeAlertSettings, type AlertRefusal, type AlertSettings } from '@dusk/shared';
+import { BRAND, mergeAlertSettings, type AlertRefusal, type AlertSettings } from '@dusk/shared';
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
 import { VoiceSection } from '@/components/settings/VoiceSection';
 import { madeWithKey } from '@/hooks/useBrowserAlerts';
@@ -291,6 +291,10 @@ describe('what alerts the person, and when', () => {
     await flip('alert-asks', true);
     expect(isOn('alert-asks')).toBe(false);
     expect(text()).toContain('Could not save. Gateway error');
+    // Nobody answers. Each browser words that in its own way, so the page has its own.
+    answer.mockRejectedValueOnce(new TypeError('Load failed')).mockRejectedValueOnce(new TypeError('Load failed'));
+    await flip('alert-asks', true);
+    expect(text()).toContain(`Could not save. ${BRAND.name} did not answer.`);
     await press('Try again');
     expect(isOn('alert-asks')).toBe(true);
     expect(markup()).not.toContain('data-alerts-error');

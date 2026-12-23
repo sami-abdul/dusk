@@ -83,6 +83,7 @@ describe('quiet hours on the clock where they were saved', () => {
     const config = { quietHoursPkt: { start: 22, end: 7 }, t3EnvironmentId: 'here' } as RuntimeConfig;
     const committed = { ...defaultOnboardingPreferences(), quietHours: { enabled: true, start: '22:30', end: '07:15', timezone: 'America/New_York' } };
     const push = new OnboardingAwarePushService(store, config, null, { committedPreferences: () => committed });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-01T12:00:00Z') });
     store.savePushSubscription({ endpoint: LAPTOP, p256dh: 'key', auth: 'auth' });
     const alertsAt = (iso: string) => push.wouldNotify(card({ askCreatedAt: iso }), new Date(iso));
     // Five hours behind UTC on 7 March 2026, four from the next morning on.
@@ -148,6 +149,27 @@ describe('changing alerts in Settings', () => {
     expect(server!.config.quietHoursPkt).toEqual({ start: 0, end: 0 });
   });
 
+  it('alerts only for what comes next when a kind is turned on again', async () => {
+    await start();
+    await signUp(LAPTOP);
+    const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
+    const add = (id: string, kind: InboxCard['kind']) => server!.store.upsertCard({
+      ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt: new Date().toISOString() }),
+      workspace: 'work', basePriority: 'normal', score: 50, body: id, recommendedDefault: null, defaultDeadlinePkt: null,
+      reversibleDefault: false, items: [], threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null,
+      buriedTurns: 0, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
+    });
+    const quiet = { quietHours: { enabled: false } };
+    await send('PATCH', '/api/alerts', { ...quiet, alerts: { urgentFailures: false } });
+    add('failed-while-off', 'failed_run');
+    add('question', 'decision');
+    await send('PATCH', '/api/alerts', { alerts: { urgentFailures: true } });
+    add('failed-later', 'failed_run');
+    await server!.sync.syncNow();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+    expect(sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId).sort()).toEqual(['failed-later', 'question']);
+  });
+
   it('refuses what it does not know', async () => {
     await start();
     const before = (await pushStatus()).settings;
@@ -210,6 +232,29 @@ describe('alerts of one browser', () => {
     sent.mockResolvedValue(took);
     await send('POST', '/api/push/test', { endpoint: PHONE });
     expect((await pushStatus()).refusal).toBeNull();
+  });
+
+  it('alerts a browser for what comes after it signed up, not for what already waits', async () => {
+    const store = new Store(':memory:');
+    const config = { quietHoursPkt: { start: 0, end: 0 }, t3EnvironmentId: 'here' } as RuntimeConfig;
+    const push = new OnboardingAwarePushService(store, config, null, { committedPreferences: () => null });
+    const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-15T12:00:00Z') });
+    store.savePushSubscription({ endpoint: LAPTOP, p256dh: 'key', auth: 'auth' });
+    vi.setSystemTime(new Date('2026-01-16T12:00:00Z'));
+    store.savePushSubscription({ endpoint: PHONE, p256dh: 'key', auth: 'auth' });
+
+    const asked = (at: string, over: Partial<InboxCard> = {}) => card({ id: at, fingerprint: at, askMessageId: at, askCreatedAt: `${at}:00.000Z`, ...over });
+    expect(push.wouldNotify(asked('2026-01-15T11:59'))).toBe(false);
+    for (const at of ['2026-01-15T11:59', '2026-01-15T12:01', '2026-01-16T12:01']) await push.notifyForCard(asked(at));
+    // A machine's sign-in card names the day the machine was added.
+    await push.notifyForCard(asked('2025-12-01T09:00', { kind: 'auth_grant', metadata: { environment: { signIn: true } } }));
+    expect(sent.mock.calls.map(([sub, body]) => [JSON.parse(String(body)).cardId, sub.endpoint])).toEqual([
+      ['2026-01-15T12:01', LAPTOP],
+      ['2026-01-16T12:01', LAPTOP], ['2026-01-16T12:01', PHONE],
+      ['2025-12-01T09:00', LAPTOP], ['2025-12-01T09:00', PHONE],
+    ]);
+    store.close();
   });
 
   it('forgets a browser whose sign-up is gone', async () => {

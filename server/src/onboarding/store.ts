@@ -15,7 +15,6 @@ import {
   onboardingStatusSchema,
   quietHoursConfigSchema,
   workspaceOverridesSchema,
-  type AlertPreferences,
   type AlertSettings,
   type AlertSettingsPatch,
   type InstallKind,
@@ -154,7 +153,7 @@ export function mergePreferences(
 }
 
 /** Which committed alert toggle governs a card kind. Kinds without a toggle are always allowed. */
-export function alertAllows(alerts: AlertPreferences, kind: CardKind): boolean {
+export function alertAllows(alerts: AlertSettings['alerts'], kind: CardKind): boolean {
   switch (kind) {
     case 'decision':
     case 'auth_grant':

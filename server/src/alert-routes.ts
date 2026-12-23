@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { alertSettingsInForce, applyQuietHours } from './onboarding/apply.js';
-import type { OnboardingStore } from './onboarding/store.js';
+import { alertAllows, type OnboardingStore } from './onboarding/store.js';
 import { alertSettingsPatchSchema } from './onboarding/types.js';
 import { isValidPushEndpoint, type PushService } from './services/push.js';
 import type { DashboardSnapshot, RuntimeConfig } from './types.js';
@@ -28,9 +28,13 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
 
   app.patch('/api/alerts', async (req) => {
     const patch = alertSettingsPatchSchema.parse(req.body);
-    const inForce = alertSettingsInForce(config, onboarding.committedPreferences());
-    applyQuietHours(config, onboarding.saveAlerts(patch, inForce));
-    return { ok: true, snapshot: announce() };
+    const before = alertSettingsInForce(config, onboarding.committedPreferences());
+    const saved = onboarding.saveAlerts(patch, before);
+    applyQuietHours(config, saved);
+    const snapshot = announce();
+    // What came while its kind was off waits in the inbox. Only what comes next alerts.
+    push.skip(snapshot.cards.filter(({ kind }) => !alertAllows(before.alerts, kind) && alertAllows(saved.alerts, kind)));
+    return { ok: true, snapshot };
   });
 
   app.post('/api/push/subscribe', async (req, reply) => {

@@ -226,14 +226,31 @@ export class PushService {
     }
   }
 
+  /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
+  private browsersFor(card: InboxCard) {
+    const browsers = this.store.listPushSubscriptions();
+    // A machine's sign-in card names the day the machine was added, not the day it was signed out.
+    if ((card.metadata?.environment as Partial<EnvironmentSource> | undefined)?.signIn) return browsers;
+    return browsers.filter((sub) => !(Date.parse(card.askCreatedAt) < Date.parse(sub.createdAt)));
+  }
+
+  /** Under which names an alert counts as sent. */
+  private alertKeys(card: InboxCard): string[] {
+    const alias = askPushAlias(card, this.config.t3EnvironmentId);
+    return [`${card.fingerprint}:${card.askCreatedAt}`, ...(alias ? [alias] : [])];
+  }
+
+  /** Counts these cards as alerted without an alert, because the person has them in view already. */
+  skip(cards: readonly InboxCard[]): void {
+    for (const card of cards) this.store.claimPush(this.alertKeys(card), card.id);
+  }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
     if (!this.keys) return false;
     if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
-    const alias = askPushAlias(card, this.config.t3EnvironmentId);
-    const keys = [`${card.fingerprint}:${card.askCreatedAt}`, ...(alias ? [alias] : [])];
-    if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
-    return this.store.listPushSubscriptions().length > 0;
+    if (this.alertKeys(card).some((key) => this.store.hasPushBeenSent(key))) return false;
+    return this.browsersFor(card).length > 0;
   }
 
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
@@ -241,14 +258,12 @@ export class PushService {
     const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
     if (!verdict.shouldSend) return false;
 
-    const dedupeKey = `${card.fingerprint}:${card.askCreatedAt}`;
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. The keys are claimed before the first await, so only one of them sends.
-    const alias = askPushAlias(card, this.config.t3EnvironmentId);
-    const keys = alias ? [dedupeKey, alias] : [dedupeKey];
+    const keys = this.alertKeys(card);
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
 
-    const subs = this.store.listPushSubscriptions();
+    const subs = this.browsersFor(card);
     if (subs.length === 0) return false;
     if (!this.store.claimPush(keys, card.id)) return false;
 

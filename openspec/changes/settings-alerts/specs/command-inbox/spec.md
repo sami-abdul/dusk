@@ -16,6 +16,10 @@ Settings SHALL show and change when Dusk may alert the person: which kinds of ca
 - **WHEN** a person turns off "Questions, approvals and sign-ins"
 - **THEN** no question, approval, draft or sign-in alerts any browser
 
+#### Scenario: A kind turned on again
+- **WHEN** a person turns alerts for failed runs on after two runs failed while they were off
+- **THEN** those two send no alert and the next failed run does
+
 ### Requirement: Quiet Hours Keep Their Minutes
 Quiet hours SHALL start and end at the minute the person saved, on the clock of the zone they were saved in, also after that clock changes for summer time. Equal start and end times SHALL mean no quiet hours, and Settings SHALL say so.
 
@@ -33,6 +37,10 @@ Settings SHALL show whether this browser gets alerts, from the browser's own per
 #### Scenario: Turned off
 - **WHEN** a person turns alerts off in one browser
 - **THEN** that browser gets no further alert and the person's other browsers still do
+
+#### Scenario: Cards that wait already
+- **WHEN** a person turns alerts on in a browser while twenty cards wait
+- **THEN** none of the twenty alerts that browser, and the next card does
 
 #### Scenario: Blocked by the browser
 - **WHEN** the browser blocks notifications for this address

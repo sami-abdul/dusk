@@ -7,7 +7,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { refusalText, useBrowserAlerts, type BrowserAlertState } from '@/hooks/useBrowserAlerts';
-import { alertsApi, holdsAlertPatch } from '@/lib/alerts-api';
+import { alertsApi, failureText, holdsAlertPatch } from '@/lib/alerts-api';
 import { api, ApiError } from '@/lib/api';
 import type { DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -152,7 +152,7 @@ export function AlertsSection({
       if (holdsAlertPatch(latest?.pushStatus.settings, patch)) {
         setConfirmation('saved', 'Saved');
       } else {
-        const message = `Could not save. ${err instanceof Error ? err.message : 'The server did not answer.'}`;
+        const message = `Could not save. ${failureText(err)}`;
         if (mounted.current) setFailure({ patch, message });
         else toast.error(message);
       }
@@ -167,7 +167,11 @@ export function AlertsSection({
   const saved = getConfirmation('saved');
   const on = browser.state === 'on';
   const others = Math.max(0, pushStatus.subscriptionCount - (on ? 1 : 0));
-  const message = browser.message ?? (browser.refusal ? { tone: 'high' as const, text: `The last alert did not get through. ${refusalText(browser.refusal)}` } : null);
+  // Nothing about the last alert while a change or a test is on its way.
+  const message = browser.busy
+    ? null
+    : browser.message ??
+      (browser.refusal ? { tone: 'high' as const, text: `The last alert did not get through. ${refusalText(browser.refusal)}` } : null);
 
   return (
     <section

@@ -457,8 +457,8 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
   });
 });
 
-describe('Slice 4: Move Push & Local Voice and Priority & Noise Rules from Health to Settings', () => {
-  it('removes Push & Local Voice and Priority & Noise Rules from HealthView while keeping connector, auth, sync, and activity controls', () => {
+describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from Health to Settings', () => {
+  it('removes alerts, spoken answers and Priority & Noise Rules from HealthView while keeping connector, auth, sync, and activity controls', () => {
     const snapshot = makeSnapshot();
     const healthHtml = renderToStaticMarkup(
       createElement(
@@ -479,13 +479,13 @@ describe('Slice 4: Move Push & Local Voice and Priority & Noise Rules from Healt
     expect(healthHtml).toContain('1 account signed in');
     expect(healthHtml).toContain('Sync now');
     expect(healthHtml).toContain('Recent activity (1)');
-    expect(healthHtml).not.toContain('Push &amp; Local Voice');
+    expect(healthHtml).not.toContain('Speak your answers');
     expect(healthHtml).not.toContain('Priority &amp; Noise Rules');
-    expect(healthHtml).not.toContain('Enable Push');
+    expect(healthHtml).not.toContain('Quiet hours');
     expect(healthHtml).not.toContain('Mute routine staging notices');
   });
 
-  it('renders Push & Local Voice and Priority & Noise Rules inside AutomationSettingsView with interactive controls', () => {
+  it('renders alerts, spoken answers and Priority & Noise Rules inside AutomationSettingsView with interactive controls', () => {
     const snapshot = makeSnapshot();
     const settingsHtml = renderToStaticMarkup(
       createElement(
@@ -500,13 +500,12 @@ describe('Slice 4: Move Push & Local Voice and Priority & Noise Rules from Healt
     );
 
     expect(settingsHtml).toContain('data-settings-view');
-    expect(settingsHtml).toContain('data-settings-push-voice');
-    expect(settingsHtml).toContain('Push &amp; Local Voice');
-    expect(settingsHtml).toContain('Enable Push (2)');
-    expect(settingsHtml).toContain('Send Test');
-    expect(settingsHtml).toContain('22:00-07:00');
-    expect(settingsHtml).toContain('faster-whisper (base.en)');
-    expect(settingsHtml).toContain('Warm');
+    expect(settingsHtml).toContain('data-settings-alerts');
+    expect(settingsHtml).toContain('Alerts in this browser');
+    expect(settingsHtml).toContain('2 other browsers get alerts.');
+    expect(settingsHtml).toContain('data-settings-voice');
+    expect(settingsHtml).toContain('Speak your answers');
+    expect(settingsHtml).toContain('Ready');
 
     expect(settingsHtml).toContain('data-settings-rules');
     expect(settingsHtml).toContain('Priority &amp; Noise Rules (2)');
