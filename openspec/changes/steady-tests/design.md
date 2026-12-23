@@ -41,7 +41,7 @@ Each one counts what its fault did too often: reads, comparisons, or steps betwe
 
 For a long thread that is the characters Dusk's patterns go through, set against the length of the thread. `textRead()` counts them where every pattern passes, in `RegExp.prototype.exec`. The result is the same on every computer, and it does not grow with the thread. Node runs patterns slower for the rest of a process after that, so these tests have a file of their own.
 
-An open page waits as long as the work between two turns of the event loop takes. `textReadInTurns()` gives the most characters gone through between two turns, as a share of all. Dusk also lets other work in after 8 ms by the clock. So such a test sets the clock: eight milliseconds further at each look, or standing still when the turn between two threads is what counts.
+An open page waits as long as the work between two turns of the event loop takes. `textReadInTurns()` gives the most characters gone through between two turns, and a test sets that against the number of all. Dusk also lets other work in after 8 ms by the clock. So such a test sets the clock: eight milliseconds further at each look, or standing still when the turn between two threads is what counts.
 
 For a sync of many threads it is the queries Dusk sends T3 and the rows it gets back.
 

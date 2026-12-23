@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { vi } from 'vitest';
 import { loadConfig } from '../../config.js';
 import { Store } from '../../db.js';
 import type { PushService } from '../../services/push.js';
@@ -10,7 +9,7 @@ import type { VoiceService } from '../../services/voice.js';
 import { SyncEngine } from '../../sync.js';
 import type { RuntimeConfig } from '../../types.js';
 
-/** Answers history reads from the stand-in database, and a started thread or sent message with fixed IDs. */
+/** Answers history reads from the stand-in database, and any other command with fixed IDs. */
 const historyCommand = `#!/usr/bin/env node
 const path = require('node:path');
 const file = (name) => path.join(__dirname, name);
@@ -25,7 +24,7 @@ if (args[0] === 'sql') {
   process.stdout.write(JSON.stringify(rows.slice(0, maxRows)));
   if (rows.length === 0) process.exitCode = 1;
 } else {
-  process.stdout.write(JSON.stringify({ ok: true, threadId: 'new-thread', messageId: 'msg-cli' }));
+  process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
 }
 `;
 
@@ -36,15 +35,12 @@ export function minsAgo(minutes: number): string {
 /**
  * An inbox over a stand-in T3: a database with T3's tables in a folder of its own, and a command that
  * answers from it. Seed threads and messages, sync, and look at the cards. There are no other
- * machines, no trackers and no alerts. Call `cleanup` when the test ends.
+ * machines, no trackers and no alerts, and Dusk sends nothing to T3: this folder is not laid out as a
+ * T3 home, so a test about a reply puts a stand-in for the sending in place. Call `cleanup` when the
+ * test ends.
  */
 export function createHarness() {
-  // T3 keeps its data in a folder named userdata under its home, the only layout the t3 command can
-  // be pointed at. This folder is that home, so the command takes no extra flag.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-harness-'));
-  const dir = path.join(home, 'userdata');
-  fs.mkdirSync(dir);
-  vi.stubEnv('T3CODE_HOME', home);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-harness-'));
   const file = (name: string) => path.join(dir, name);
   fs.writeFileSync(file('config.json'), JSON.stringify({ t3EnvironmentId: 'local', t3DataDir: dir }));
   fs.writeFileSync(file('t3.cjs'), historyCommand, { mode: 0o700 });
@@ -246,8 +242,7 @@ export function createHarness() {
   const cleanup = () => {
     store.close();
     projection.close();
-    fs.rmSync(home, { recursive: true, force: true });
-    vi.unstubAllEnvs();
+    fs.rmSync(dir, { recursive: true, force: true });
   };
 
   return {

@@ -1,3 +1,5 @@
+import { onTestFinished } from 'vitest';
+
 /**
  * Runs `work` and counts the characters its patterns went through. Work that runs its patterns over
  * the same text again and again gives a high count on every computer, where a stopwatch would
@@ -26,11 +28,15 @@ export function textRead<T>(work: () => T): { result: T; characters: number } {
 /**
  * The same count for work that gives way to other work now and then. `mostAtOnce` is the most it went
  * through between two turns of the event loop, which is how long an open page can wait for an answer.
+ * Whatever else runs patterns meanwhile is counted too. In a sync that is the stand-in history reader,
+ * with a few thousand characters for each read.
  */
 export async function textReadInTurns<T>(
   work: () => Promise<T>
 ): Promise<{ result: T; characters: number; mostAtOnce: number }> {
   const count = countPatterns();
+  // A test that ran out of time leaves its work running, and the next test counts from the start.
+  onTestFinished(count.stop);
   let before = 0;
   let mostAtOnce = 0;
   let working = true;
@@ -53,8 +59,8 @@ export async function textReadInTurns<T>(
 
 function countPatterns() {
   const exec = RegExp.prototype.exec;
-  const count = { characters: 0, stop: () => { RegExp.prototype.exec = exec; } };
-  RegExp.prototype.exec = function (this: RegExp, text: string) {
+  const count = { characters: 0, stop: () => { if (RegExp.prototype.exec === counting) RegExp.prototype.exec = exec; } };
+  const counting = function (this: RegExp, text: string) {
     const from = this.global || this.sticky ? this.lastIndex : 0;
     const match = exec.call(this, text);
     if (match) count.characters += match.index + match[0].length - from;
@@ -64,6 +70,7 @@ function countPatterns() {
     else count.characters += this.sticky || matchesOnlyAtStart(this) ? 1 : Math.max(0, String(text).length - from);
     return match;
   };
+  RegExp.prototype.exec = counting;
   return count;
 }
 

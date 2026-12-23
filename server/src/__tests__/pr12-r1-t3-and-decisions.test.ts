@@ -1836,28 +1836,27 @@ if (args[0] === 'sql') {
     let unchanged: Read;
     let oneChanged: Read;
     const open = (snapshot: Snapshot) => snapshot.cards.filter((c) => c.status === 'open');
+    const reading = async (sync: () => Promise<unknown>): Promise<Read> => {
+      fs.rmSync(h.file('sql-log.jsonl'), { force: true });
+      await sync();
+      const log = fs.readFileSync(h.file('sql-log.jsonl'), 'utf8').trim().split('\n')
+        .map((line) => JSON.parse(line) as { sql: string; rows: number });
+      const queries = log.map((q) => q.sql);
+      return {
+        snapshot: h.syncEngine.buildSnapshot(),
+        queries,
+        rows: log.reduce((sum, q) => sum + q.rows, 0),
+        furtherBack: queries.filter((q) => q.includes('WHERE rn >')),
+      };
+    };
+    const baseMs = Date.now() - 4 * 3600_000;
+    const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
 
-    beforeAll(async () => {
+    // One inbox for all four tests, made in steps, so a busy computer has time for each.
+    beforeAll(() => {
       readFixturesInProcess();
       h = createHarness();
       fs.writeFileSync(h.file('t3.cjs'), loggingCli, { mode: 0o700 });
-      const reading = async (sync: () => Promise<unknown>): Promise<Read> => {
-        fs.rmSync(h.file('sql-log.jsonl'), { force: true });
-        await sync();
-        const log = fs.readFileSync(h.file('sql-log.jsonl'), 'utf8').trim().split('\n')
-          .map((line) => JSON.parse(line) as { sql: string; rows: number });
-        const queries = log.map((q) => q.sql);
-        return {
-          snapshot: h.syncEngine.buildSnapshot(),
-          queries,
-          rows: log.reduce((sum, q) => sum + q.rows, 0),
-          furtherBack: queries.filter((q) => q.includes('WHERE rn >')),
-        };
-      };
-
-      const baseMs = Date.now() - 4 * 3600_000;
-      const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
-
       h.projection.exec('BEGIN');
       // An open ask at the start of each thread, and 99 turns after it.
       for (let t = 0; t < 20; t++) {
@@ -1916,10 +1915,17 @@ if (args[0] === 'sql') {
         }
       }
       h.projection.exec('COMMIT');
+    });
 
+    beforeAll(async () => {
       first = await reading(() => h.syncEngine.syncNow(false));
-      unchanged = await reading(() => h.syncEngine.syncT3Fast({ force: true }));
+    });
 
+    beforeAll(async () => {
+      unchanged = await reading(() => h.syncEngine.syncT3Fast({ force: true }));
+    });
+
+    beforeAll(async () => {
       const updatedAt = at(120);
       h.seedMessage('th-busy-00-m-100', 'th-busy-00', 'assistant', 'Progress update 100', updatedAt);
       h.seedTurnItem('ti-th-busy-00-m-100', 'th-busy-00', 'assistant_message', 'completed', updatedAt, {
