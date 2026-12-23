@@ -11,8 +11,15 @@ import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
 import type { RuntimeConfig } from './types.js';
 
-/** Where the inbox and everything else the server keeps is: the `data` folder of this copy. */
-export const DATA_DIR = fileURLToPath(new URL('../../data', import.meta.url));
+/**
+ * Where the inbox and everything else the server keeps is: the `data` folder of this copy. A version that
+ * an update made has a link there to the one folder that all versions use.
+ */
+export const DATA_DIR = realFolder(fileURLToPath(new URL('../../data', import.meta.url)));
+
+function realFolder(folder: string): string {
+  return fs.existsSync(folder) ? fs.realpathSync(folder) : folder;
+}
 
 /** A start that cannot go on, with a message made for the person who started it. */
 export class StartProblem extends Error {}
@@ -43,6 +50,13 @@ export interface Running {
   url: string;
   /** The build that runs, or null when it runs from its source. */
   build: string | null;
+  /** The `scripts/start.mjs` that runs it in a terminal. An update asks that one to start the next version. */
+  parent?: number | null;
+}
+
+/** Its number when `scripts/start.mjs` started this process, and null under a login service. */
+export function startParent(): number | null {
+  return Number(process.env.COMMAND_INBOX_PARENT) === process.ppid ? process.ppid : null;
 }
 
 const runningFile = (dataDir: string) => path.join(dataDir, 'running.json');
@@ -127,7 +141,7 @@ export async function explainStartError(err: unknown, config: Address, dataDir =
     return `${BRAND.name} cannot write to its data folder. If another user owns it, run: sudo chown -R "$(id -un)" "${folder}"`;
   }
   if (sqlite === 11 || sqlite === 26) {
-    return `The inbox in ${dataDir} is damaged and cannot be opened. Move that folder aside, and ${BRAND.name} starts with an empty one.`;
+    return `The inbox in ${dataDir} is damaged and cannot be opened. To begin with an empty one, or with a kept copy, run: sh scripts/start-over.sh`;
   }
   if (code === 'ERR_MODULE_NOT_FOUND') {
     return `A part of ${BRAND.name} is missing. Run pnpm install and pnpm build, then start it again.`;
@@ -152,7 +166,7 @@ async function portInUse(config: Address): Promise<string> {
   const first = config.port < 1023 || config.port > 65_515 ? 8480 : config.port + 1;
   let free = first;
   while (free < first + 20 && (await listenError({ ...config, port: free }))) free++;
-  return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} pnpm start`;
+  return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} sh scripts/start.sh`;
 }
 
 /** The error from listening there, or null when the port is free. */

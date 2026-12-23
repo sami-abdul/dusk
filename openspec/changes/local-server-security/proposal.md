@@ -7,10 +7,16 @@ Dusk runs on the person's own computer, holds their sign-ins for mail and tools,
 One small pull request for each fault, worst first. Each has a test that fails without the fix.
 
 - **Access token.** The server decides which few routes are open from the route that will answer the request, and from nothing else. Every other route needs the token, whatever the request looks like.
+- **Private on a tailnet.** A copy without a token that Tailscale Serve publishes opens only on the devices of the person who owns the computer. Alerts follow the same rule.
 - **Tidying can only answer.** The model that sorts waiting conversations reads text written by other people. It gets no tools, tool servers, plugins, hooks or connectors of the person, works in an empty folder and keeps no copy of the text. The program starts from the same folder as in T3, so it finds the person's sign-in on a Mac too.
 
 ## Impact
 
 - `server/src/index.ts`: the check in front of the API.
+- `server/src/own-devices.ts` and `server/src/adapters/tailscale.ts`: whose device a request came from.
+- `web/src/App.tsx`: what somebody sees who is not let in.
+- `server/src/services/push.ts` and `server/src/db.ts`: which browsers an alert goes to.
+- `web/src/hooks/usePushNotifications.ts` and `web/src/components/AutomationSettingsView.tsx`: how a browser keeps its alerts, and what Settings says when they may not come.
+- A new setting `tailscaleUsers`, for people the owner lets in by their Tailscale login.
 - `server/src/services/automation-llm.ts`: how the subscription's program is started.
 - `server/src/services/provider-catalog.ts`: which folder T3's settings name for a subscription, if any.

@@ -54,9 +54,19 @@ mkdir "$HOME/dusk" && tar -xzf "$HOME/Downloads/dusk.tar.gz" -C "$HOME/dusk" && 
 
 Use the same commands in your terminal. Adjust the Downloads path if you saved the archive elsewhere.
 
+### Install with one command
+
+From the folder containing `pnpm-workspace.yaml`, run this. It says what it will do and asks before it changes anything. Then it fetches the packages, builds Dusk, starts it, and starts it again whenever you log in. It needs internet access, and pnpm only if you want to use your own.
+
+```bash
+sh scripts/install.sh
+```
+
+Open the address it prints and go on with [the first screen](#the-first-screen). If another program uses the port, the command names a free one to run it with.
+
 ### Build and run on either system
 
-From the folder containing `pnpm-workspace.yaml`, run each command after the previous one succeeds. The install needs internet access. You do not need Git or the Wattson kit.
+This does the same by hand, for example to work on the code. Run each command after the previous one succeeds. You do not need Git or the Wattson kit.
 
 ```bash
 pnpm install
@@ -66,6 +76,8 @@ pnpm start
 
 Leave the terminal open. When Dusk prints its address, open <http://127.0.0.1:8470>. To close Terminal and keep using Dusk, follow [Keep Dusk running](#keep-dusk-running).
 
+### The first screen
+
 The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, choose **Scan T3** to pair this device. If Dusk cannot find T3, open T3 and choose **Try again**. For a custom installation, check [Where Dusk looks for T3](#where-dusk-looks-for-t3).
 
 If you chose **Continue without pairing**, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
@@ -74,13 +86,13 @@ A new install starts with two workspaces, Work and Personal. Anything no workspa
 
 ### Keep Dusk running
 
-`pnpm start` stops when the terminal or agent that started it closes. If you use Dusk from another machine, [save the service access token](#access-from-another-machine) first. After `pnpm build`, stop any `pnpm start` you ran and install the login service.
+`sh scripts/install.sh` does this for you. `pnpm start` stops when the terminal or agent that started it closes. If you use Dusk from another machine, [save the service access token](#access-from-another-machine) first. After `pnpm build`, stop any `pnpm start` you ran and install the login service.
 
 ```bash
 scripts/keep-running.sh install
 ```
 
-On macOS this writes a launchd agent to `~/Library/LaunchAgents/command-inbox.plist`, with logs in `~/Library/Logs/command-inbox.log`. On Linux it writes a systemd user unit to `~/.config/systemd/user/command-inbox.service`; read its logs with `journalctl --user -u command-inbox -f`, and run `loginctl enable-linger` once if Dusk should keep running after you log out. Neither needs `sudo`. The service restarts Dusk if it stops, and runs the `node` and `PATH` of the shell you installed it from, so run install again after changing Node.js or moving the checkout.
+On macOS this writes a launchd agent to `~/Library/LaunchAgents/command-inbox.plist`, with logs in `~/Library/Logs/command-inbox.log`. On Linux it writes a systemd user unit to `~/.config/systemd/user/command-inbox.service`; read its logs with `journalctl --user -u command-inbox -f`, and run `loginctl enable-linger` once if Dusk should keep running after you log out. Neither needs `sudo`. The service restarts Dusk if it stops, and runs the `node` and `PATH` of the shell you installed it from, so run install again after changing Node.js. To move the folder, use [the command for it](#move-start-over-or-remove-dusk).
 
 ```bash
 scripts/keep-running.sh status
@@ -108,77 +120,56 @@ Dusk's data folder, `data/` in the checkout, is bound to the T3 profile it first
 
 ## Update Dusk
 
-On macOS or Linux, save the new archive as `~/Downloads/dusk-update.tar.gz`. Check the download date and filename first. If your browser added a number, rename the new download or use its actual name below. **Unpack into a new folder.** Extracting over the old one can leave files that break the build.
-
-These steps assume you installed Dusk in `~/dusk`. Adjust the paths if yours differ. If you installed pnpm under `~/.local`, run `export PATH="$HOME/.local/bin:$PATH"` in each terminal you use. Check the tools and archive before stopping Dusk.
+Open a terminal in Dusk's folder and run one command. It is the same for a git checkout and for an unpacked archive, and Dusk can go on running.
 
 ```bash
-node --version
-pnpm --version
-tar -tzf "$HOME/Downloads/dusk-update.tar.gz" > /dev/null
+sh scripts/update.sh
 ```
 
-If a check fails, fix it first. See [Quick start](#quick-start) for the required versions.
+It says which version it found and what it will do, and asks before it changes anything. It builds the new version next to the old one and tries it on a copy of your inbox. Then it stops Dusk for a few seconds, copies your inbox and settings to `backups/`, and starts the new version. If that one does not start, the old one comes back by itself.
 
-If Dusk listens beyond this machine, it needs an access token. For the login service, [save `apiToken` in your private `workspaces.json`](#access-from-another-machine) **before stopping the old copy**. The service cannot see `COMMAND_INBOX_API_TOKEN` exported in Terminal. The default local address needs no token.
-
-### Stop the old copy
-
-If you run `pnpm start`, press Ctrl+C in its terminal. If you installed the login service, run this instead. If you chose a custom service name, add the same `--name` and its value to both service commands.
+To return to the version before the last update, with your inbox as it was then, run this. The inbox you have now is kept in `backups/`.
 
 ```bash
-cd "$HOME/dusk" && scripts/keep-running.sh uninstall
+sh scripts/update.sh --back
 ```
 
-Check that the old address has stopped answering before you copy the database.
+If you have the new version as a file, name the file: `sh scripts/update.sh ~/Downloads/dusk.tar.gz`. If you changed files that came with Dusk, the command names them and stops. Run it again with `--set-aside` to copy them to `backups/` and go on.
 
-### Keep the old folder and copy your data
+### A copy from before this command
 
-If `~/dusk-previous` already exists, give it another name first. Run the block below. If it fails after the move, [restore the old copy](#restore-the-old-copy) before trying again.
+If your folder has no `scripts/update.sh`, bring it along once like this. In a git checkout, run `git pull && sh scripts/update.sh`. For an unpacked archive, unpack the new one into a folder of its own and let it update the old folder:
 
 ```bash
-cd "$HOME" &&
-  test ! -e dusk-previous &&
-  mv dusk dusk-previous &&
-  mkdir dusk &&
-  tar -xzf Downloads/dusk-update.tar.gz -C dusk &&
-  cp -Rp dusk-previous/data dusk/ &&
-  cd dusk &&
-  pnpm install &&
-  pnpm build
+mkdir ~/dusk-new && tar -xzf ~/Downloads/dusk.tar.gz -C ~/dusk-new
+sh ~/dusk-new/scripts/update.sh --folder ~/dusk
 ```
 
-The whole `data/` folder goes across, including the database and connector keys. Keep both copies private. Leave `workspaces.json`, `linear.env` and `plane.env` in their usual [settings folders](#settings). Your T3 files stay where they are.
+Afterwards you can delete `~/dusk-new`. Your inbox stays in `~/dusk/data`.
 
-If you use dictation, rebuild its Python environment before starting Dusk.
+## Move, start over or remove Dusk
+
+Each of these commands says what it will do and asks before it changes anything. Run it in Dusk's folder.
+
+To move Dusk with its inbox, name a folder that is not there yet, in one that is. The login service then starts it from there.
 
 ```bash
-cd "$HOME/dusk/voice" && uv sync
+sh scripts/move.sh ~/dusk-moved
 ```
 
-### Start and check the update
-
-If you used the login service, reinstall it from the new folder. On macOS, if launchd has a job with the same name loaded from another path, the installer leaves it alone and stops. Check the service name and use an unused name with `--name` if the other job is unrelated.
+To begin with an empty inbox, run this. The inbox you have now goes to `backups/`, and your settings stay. It ends with the command that takes the old inbox back.
 
 ```bash
-cd "$HOME/dusk" && scripts/keep-running.sh install
+sh scripts/start-over.sh
 ```
 
-If you run Dusk in Terminal, use this instead and leave the terminal open.
+To take Dusk off this computer, run this. It deletes the login service, the code, your inbox and your settings, and first copies what is yours to one folder in your home folder. Files in Dusk's folder that did not come with it stay, and so does a git checkout with work that is nowhere else. At the end it names what only you can remove, such as the access you gave in T3 Code.
 
 ```bash
-cd "$HOME/dusk" && pnpm start
+sh scripts/remove.sh
 ```
 
-Open <http://127.0.0.1:8470> or your usual address. Check that setup stays complete and your cards, conversations and settings are still there. You can delete `~/dusk-previous` once those checks pass and you have saved any other files you kept there.
-
-### Restore the old copy
-
-If the update failed after the move, or you want to go back, check that `~/dusk-previous` holds your old installation. Stop the new copy as above if it started. Move any new or partly built `~/dusk` folder aside under an unused name. Then run this command and [start Dusk](#start-and-check-the-update) as before. The old copy has your data from before the update.
-
-```bash
-cd "$HOME" && test ! -e dusk && mv dusk-previous dusk
-```
+`sh scripts/remove.sh --keep-nothing` keeps no copy.
 
 ## Stack
 
@@ -226,7 +217,23 @@ The first folder that has the file wins, so adding the second folder never chang
 
 ### Access from another machine
 
-Skip this section if you use the default `127.0.0.1`. Dusk requires an access token to listen beyond this machine.
+There are two ways: Tailscale Serve, which needs no token, or an access token.
+
+**With Tailscale Serve.** Dusk keeps listening on `127.0.0.1`, and Tailscale on the same computer publishes it to your tailnet:
+
+```bash
+tailscale serve --bg 8470
+```
+
+Set `tailscaleUrl` to the address that command prints, such as `https://laptop.example.ts.net`, and restart Dusk. It then opens on your own devices, the ones signed in to Tailscale as you, with nothing else to set up. Everybody else on the tailnet, and anyone who comes through Tailscale Funnel or another proxy, sees a page that says this Dusk is private.
+
+- To let somebody else in, name their Tailscale login in `workspaces.json`: `"tailscaleUsers": ["sam@example.com"]`. They can then do everything you can.
+- A computer that carries a Tailscale tag, such as a server, belongs to nobody. It lets you in by itself only on a tailnet that carries your login as its name and has nobody else on it. Otherwise name your own login the same way.
+- Use the command above, not its `--tcp` form. That form passes on bare connections, and Dusk cannot tell them from your own computer. The same is true for a proxy that adds no headers. Set an access token if you use either.
+
+**With an access token.** Dusk requires one to listen beyond this machine, and then asks for it on every device.
+
+Alerts follow the same rule either way. A browser that would not be let in gets none. That goes for a phone you removed from your tailnet, and for every device after you change the token. A browser that is let in again gets its alerts back when it opens Dusk.
 
 For `pnpm start`, you can export `COMMAND_INBOX_API_TOKEN` in the same terminal. On macOS and Linux, the login service saves only `PATH` from that terminal. Put `apiToken` in `~/.config/command-inbox/workspaces.json` before you install or update the service.
 
