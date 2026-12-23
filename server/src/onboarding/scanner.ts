@@ -5,12 +5,14 @@ import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import { resolveProviderHomePath } from '../services/provider-catalog.js';
-import { chooseSmartDefault, MaintenancePlanner, rankPlans } from '../services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type {
+  MaintenanceModelConfig,
   ScanPreviewResult,
+  TidyingPlans,
   WorkspaceCluster,
   WorkspaceClusterOverride,
 } from './types.js';
@@ -77,7 +79,7 @@ function sortClusters(clusters: WorkspaceCluster[]): WorkspaceCluster[] {
 }
 
 // The plan rules live with the automation service's planner, so setup and runtime agree.
-export { buildMaintenanceCandidates, chooseSmartDefault } from '../services/maintenance-plans.js';
+export { buildMaintenanceCandidates } from '../services/maintenance-plans.js';
 
 /** A sample for a host without T3, built from generic engineering examples. */
 export function syntheticClusters(): WorkspaceCluster[] {
@@ -133,8 +135,8 @@ export interface OnboardingScannerDeps {
   };
   /** The provider catalog the composer uses. */
   getCatalog: () => Promise<ProviderCatalogEntry[]>;
-  /** The automation settings in force, so an existing choice is kept as the default. */
-  currentMaintenance?: () => { provider: string; model: string; effort: string | null } | null;
+  /** The plan tidying runs on now, marked in the list. Null while the person has picked none. */
+  tidyingPlanInUse?: () => MaintenanceModelConfig | null;
   runSql?: SqlRunner;
   /**
    * Whether the history reader passes its check now. Only then are its answers trusted; otherwise the
@@ -180,7 +182,7 @@ export class OnboardingScanner {
     this.planner =
       deps.planner ??
       new MaintenancePlanner({
-        getCatalog: deps.getCatalog,
+        getCatalog: async () => ({ providers: await deps.getCatalog(), live: true }),
         t3Limits: deps.t3Limits,
         listSubscriptions: () => deps.store.listSubscriptions(),
         canRun:
@@ -197,7 +199,9 @@ export class OnboardingScanner {
     this.ttl = deps.cacheTtlMs ?? 20_000;
   }
 
-  async preview(options: { overrides?: readonly WorkspaceClusterOverride[]; refresh?: boolean } = {}): Promise<ScanPreviewResult> {
+  async preview(
+    options: { overrides?: readonly WorkspaceClusterOverride[]; refresh?: boolean; freshPlans?: boolean } = {}
+  ): Promise<ScanPreviewResult> {
     const nowMs = this.now().getTime();
     // A scan answers only for the machines paired, with the name and the state each had. A read after a
     // pairing, a change in Connections or a list that arrived never joins or reuses one from before.
@@ -212,7 +216,7 @@ export class OnboardingScanner {
       // was paired, and would answer with the sample.
       if (options.refresh || this.inFlight?.machines !== machines) {
         const seq = ++this.started;
-        const running = this.scan().then((result) => {
+        const running = this.scan(options.freshPlans === true).then((result) => {
           // Only the newest live scan is kept. The sample and a scan taken while a paired machine was
           // sending its list never are, and the older answer either replaces goes too, so no read reuses them.
           if (seq === this.started) {
@@ -241,13 +245,10 @@ export class OnboardingScanner {
     };
   }
 
-  private async scan(): Promise<BaseScan> {
+  private async scan(freshPlans: boolean): Promise<BaseScan> {
     const scannedAt = this.now().toISOString();
-    const [threads, { notes: maintenanceNotes, ...maintenance }] = await Promise.all([
-      this.scanThreads(),
-      this.scanMaintenance(),
-    ]);
-    return { scannedAt, ...threads, maintenance, notes: [...threads.notes, ...maintenanceNotes] };
+    const [threads, maintenance] = await Promise.all([this.scanThreads(), this.scanPlans(freshPlans)]);
+    return { scannedAt, ...threads, maintenance };
   }
 
   private async scanThreads(): Promise<ThreadScan> {
@@ -537,23 +538,19 @@ export class OnboardingScanner {
         excluded: { ...excluded, total: excluded.subagents + excluded.settled + excluded.archived },
       },
       clusters,
-      notes: ['T3 is not connected on this host, so this preview shows a sample.'],
+      notes: [],
     };
   }
 
-  private async scanMaintenance(): Promise<ScanPreviewResult['maintenance'] & { notes: string[] }> {
-    // Read before the plans: if the folder is replaced meanwhile, the consent names the old profile
-    // and finishing setup records nothing, never the other way round.
-    const profile = t3ProfileOnDisk(this.deps.config);
-    const { candidates, notes } = await this.planner.candidates();
-    let current: { provider: string; model: string; effort: string | null } | null = null;
-    try {
-      current = this.deps.currentMaintenance?.() ?? null;
-    } catch {
-      current = null;
-    }
-    const { smartDefault, reason } = chooseSmartDefault(candidates, current);
-    // Listed in the order tidying would try them.
-    return { candidates: rankPlans(candidates), smartDefault, reason, profile, notes };
+  /**
+   * The plans for the tidying step. A T3 paired a moment ago gets time to connect first, as it does
+   * for its threads, so the plans come with their room.
+   */
+  private async scanPlans(fresh: boolean): Promise<TidyingPlans> {
+    await this.deps.machinesSettled?.();
+    return listTidyingPlans(this.planner, {
+      profile: () => t3ProfileOnDisk(this.deps.config),
+      inUse: () => this.deps.tidyingPlanInUse?.() ?? null,
+    }, { fresh });
   }
 }

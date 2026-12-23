@@ -1,4 +1,4 @@
-import { BRAND, machineClusterId, T3_SETUP_GUIDANCE } from '@dusk/shared';
+import { BRAND, machineClusterId, T3_SETUP_GUIDANCE, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
@@ -7,8 +7,9 @@ import type { Tools, ToolsApi } from '../../connectors/useTools';
 import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
 import { ConnectorsStep, PREVIEW_TEXT, whatsappPlace } from '../ConnectorsStep';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
+import { flowReducer, initialFlowState, type FlowState } from '../flow-state';
 import { ImportPreviewStep } from '../ImportPreviewStep';
-import { idleScan, candidateChoice, type ScanState } from '../import-plan';
+import { idleScan, type ScanState } from '../import-plan';
 import { MobilePairDialog, MobilePairPill } from '../MobilePairPill';
 import { MobilePairQr } from '../MobilePairQr';
 import {
@@ -20,7 +21,9 @@ import {
 } from '../onboarding-types';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { T3SetupMap } from '../T3SetupMap';
-import { candidates, pairSession, scanResult } from './fixtures';
+import { TidyingStep } from '../TidyingStep';
+import { PlanCards } from '../../tidying/PlanCards';
+import { claudePick, codexPick, pairSession, scanResult } from './fixtures';
 import {
   byAttr,
   byType,
@@ -36,6 +39,7 @@ import {
   stubWindow,
   type,
   unmountAll,
+  type Mounted,
 } from './harness';
 
 const http = vi.fn<typeof fetch>();
@@ -72,65 +76,45 @@ function withPrefs(initial: OnboardingPreferences) {
 
 describe('screen 3: import preview', () => {
   const ready: ScanState = { status: 'ready', result: scanResult(), error: null };
-  const smart = scanResult().maintenance.smartDefault;
   const onRescan = vi.fn();
   const onContinue = vi.fn();
 
-  function mountImport(scan: ScanState = ready, maintenanceModel: OnboardingPreferences['maintenanceModel'] = smart) {
-    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel });
+  function mountImport(scan: ScanState = ready) {
+    const { box, usePrefs } = withPrefs(defaultOnboardingPreferences());
     return mount(() => {
       const { prefs, onPrefsChange } = usePrefs();
       return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
     }).then((screen) => ({ screen, box }));
   }
 
-  it('shows what the read-only scan found and the smart default', async () => {
+  it('shows what the read-only scan found, and says what to do on this screen', async () => {
     const { screen } = await mountImport();
     const html = screen.markup();
     expect(html).toContain('4 asks were buried under later agent turns.');
-    expect(html).toContain('Then pick the T3 subscription');
-    expect(html).not.toContain('keep things tidy');
+    expect(html).toContain('Rename or merge them if you like, then press Import.');
     expect(html).toContain('38 agent threads left out');
     expect(html).not.toContain('subagents');
-    expect(html).not.toContain('Read-only until you send');
     expect(html).toContain('Rename or merge below');
-    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', '82% left', '12% left', 'Recommended', 'Background tidying', 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.']) {
-      expect(html).toContain(label);
+    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', 'Nothing in T3 is changed.']) expect(html).toContain(label);
+  });
+
+  it('says nothing about tidying or plans, which have a screen of their own', async () => {
+    const states: ScanState[] = [ready, idleScan, { status: 'error', result: null, error: 'down' }, { status: 'ready', result: scanResult({ clusters: [] }), error: null }];
+    for (const scan of states) {
+      const html = (await mountImport(scan)).screen.markup();
+      expect(html).not.toMatch(/tidy|subscription|\bplans?\b|Codex|Claude|% left/i);
     }
-    expect(html).toContain('closes reviews of pull requests that merged or closed');
-    expect(html).toContain('Picked Codex: it has the most room left (82%).');
-    expect(html).toContain('data-onb-model="codex-main" aria-checked="true"');
-    // Real provider logos in place of the letter circles.
-    expect(html).toContain('data-provider-logo="codex"');
-    expect(html).toContain('data-provider-logo="claudeAgent"');
-    expect(html).not.toContain('data-onb-rules-only');
   });
 
-  it('keeps the chosen plan and what tidying sends in the fixed foot by Import, said once', async () => {
-    const { screen } = await mountImport();
-    const html = screen.markup();
-    const sentence = 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.';
-    expect(html.split(sentence)).toHaveLength(2);
-    const foot = html.slice(html.indexOf('onb-float-foot'));
-    expect(foot).toContain(sentence);
-    expect(foot).toContain('Codex · Model Mini');
-    expect(foot.indexOf(sentence)).toBeLessThan(foot.indexOf('data-onb-continue'));
-    expect(byAttr(screen.view(), 'data-onb-foot-plan', true)).toBeTruthy();
-  });
-
-  it('names the effort in the foot, and no plan whose model or effort the scan no longer offers', async () => {
-    const html = (await mountImport()).screen.markup();
-    const foot = html.slice(html.indexOf('data-onb-foot-plan'));
-    expect(foot.slice(0, foot.indexOf('data-onb-tidy-sends'))).toContain('Low');
-    const gone = await mountImport(ready, { providerInstanceId: 'codex-main', model: 'retired-model', effort: 'low' });
-    expect(hasAttr(gone.screen.view(), 'data-onb-foot-plan')).toBe(false);
-    const oddEffort = await mountImport(ready, { providerInstanceId: 'codex-main', model: 'model-mini', effort: 'extreme' });
-    expect(hasAttr(oddEffort.screen.view(), 'data-onb-foot-plan')).toBe(false);
-  });
-
-  it('names no plan in the foot while the scan is still reading', async () => {
-    const { screen } = await mountImport({ status: 'loading', result: null, error: null });
-    expect(hasAttr(screen.view(), 'data-onb-foot-plan')).toBe(false);
+  it('asks for a rename or a merge only where there is something to rename or merge', async () => {
+    const copy = async (count: number) => {
+      const scan: ScanState = { status: 'ready', result: scanResult({ clusters: scanResult().clusters.slice(0, count) }), error: null };
+      return (await mountImport(scan)).screen.markup();
+    };
+    expect(await copy(1)).toContain('Your threads are in one workspace. Rename it if you like, then press Import.');
+    const none = await copy(0);
+    expect(none).toContain('Press Import to go on.');
+    expect(none).not.toContain('Rename');
   });
 
   it('renames a workspace inline, and Escape cancels without leaving setup', async () => {
@@ -169,7 +153,7 @@ describe('screen 3: import preview', () => {
       ({ id, label, suggestedLabel: label, threadCount, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
     // Saved at f656823 by a scan without the history reader, under the machines' plain IDs.
     const saved = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
-    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel: smart, workspaceOverrides: saved });
+    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), workspaceOverrides: saved });
     const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [row(lab, 'Lab', 2), row(build, 'Build', 1)] }), error: null };
     const screen = await mount(() => {
       const { prefs, onPrefsChange } = usePrefs();
@@ -191,7 +175,7 @@ describe('screen 3: import preview', () => {
   ])('saves nothing for old machine choices while %s', async (_label, part) => {
     const lab = machineClusterId('ws:lab');
     const saved = [{ clusterId: 'ws:lab', label: 'Old' }];
-    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel: smart, workspaceOverrides: saved });
+    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), workspaceOverrides: saved });
     const cluster = { id: lab, label: 'Lab', suggestedLabel: 'Lab', threadCount: 2, buriedAskCount: 0, projectCount: 0, mergedFrom: [] };
     const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [cluster], ...part }), error: null };
     await mount(() => {
@@ -206,7 +190,7 @@ describe('screen 3: import preview', () => {
     const lab = machineClusterId('ws:lab');
     // The project named like the machine may be quiet this time: the plain ID could be its, so nothing is saved.
     const saved = [{ clusterId: 'ws:lab', label: 'Old' }];
-    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel: smart, workspaceOverrides: saved });
+    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), workspaceOverrides: saved });
     const row = (id: string, label: string) => ({ id, label, suggestedLabel: label, threadCount: 2, buriedAskCount: 0, projectCount: 1, mergedFrom: [] });
     const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [row('ws:alpha', 'Alpha'), row(lab, 'Lab')] }), error: null };
     const screen = await mount(() => {
@@ -229,26 +213,6 @@ describe('screen 3: import preview', () => {
     expect(findAll(screen.view(), (el) => el.props.role === 'menu')).toHaveLength(0);
   });
 
-  it('picks a maintenance model, its model and effort, with no rules-only switch', async () => {
-    const { screen, box } = await mountImport();
-    await type(byAttr(screen.view(), 'data-onb-effort-select', true), 'medium');
-    expect(box.prefs.maintenanceModel).toEqual({ ...smart, effort: 'medium' });
-    await type(byAttr(screen.view(), 'data-onb-model-select', true), 'model-large');
-    expect(box.prefs.maintenanceModel).toMatchObject({ model: 'model-large', effort: 'medium' });
-
-    await click(byAttr(screen.view(), 'data-onb-model', 'claude-side'));
-    expect(box.prefs.maintenanceModel).toEqual(candidateChoice(candidates[1]));
-    expect(screen.markup()).not.toContain('Picked Codex');
-    expect(hasAttr(screen.view(), 'data-onb-rules-only')).toBe(false);
-  });
-
-  it('moves between subscriptions with the arrow keys', async () => {
-    const { screen, box } = await mountImport();
-    const group = findAll(screen.view(), (el) => el.props.role === 'radiogroup')[0].props;
-    expect(await key(group, 'ArrowDown')).toMatchObject({ prevented: true });
-    expect(box.prefs.maintenanceModel).toMatchObject({ providerInstanceId: 'claude-side' });
-  });
-
   it('says there is nothing to import when it can only show the sample', async () => {
     const sample = scanResult({ source: 'synthetic', t3Connected: false });
     const { screen } = await mountImport({ status: 'ready', result: sample, error: null });
@@ -259,58 +223,197 @@ describe('screen 3: import preview', () => {
     expect(html).not.toMatch(/data-onb-continue[^>]*>Import/);
   });
 
-  it('says plainly when no subscription can run tidying', async () => {
-    const reason = 'No T3 subscription on this machine can tidy yet. The fixed rules still run.';
-    const none = scanResult({ maintenance: { candidates: [], smartDefault: null, reason, profile: 'env-A' } });
-    const { screen } = await mountImport({ status: 'ready', result: none, error: null }, null);
-    expect(screen.markup()).toContain(reason);
-    expect(findAll(screen.view(), (el) => el.props.role === 'radiogroup')).toHaveLength(0);
-  });
-
-  it('lists every subscription with no fold, in the order the server ranked them', async () => {
-    const extra = (id: string, headroomPct: number | null, driver: string) => ({
-      ...candidates[1],
-      providerInstanceId: id,
-      displayName: id,
-      driver,
-      quota: { ...candidates[1].quota, headroomPct },
-    });
-    const many = scanResult({
-      maintenance: {
-        ...scanResult().maintenance,
-        candidates: [...candidates, extra('spare-b', 64, 'codex'), extra('spare-a', 30, 'claudeAgent'), extra('spare-c', null, 'mystery')],
-      },
-    });
-    const { screen, box } = await mountImport({ status: 'ready', result: many, error: null });
-    const order = () => findAll(screen.view(), (el) => typeof el.props['data-onb-model'] === 'string').map((el) => el.props['data-onb-model']);
-    expect(order()).toEqual(['codex-main', 'claude-side', 'spare-b', 'spare-a', 'spare-c']);
-    expect(hasAttr(screen.view(), 'data-onb-more-models')).toBe(false);
-    // A driver with no known mark keeps its letter circle.
-    expect(screen.markup()).not.toContain('data-provider-logo="mystery"');
-    await click(byAttr(screen.view(), 'data-onb-model', 'spare-c'));
-    expect(box.prefs.maintenanceModel).toMatchObject({ providerInstanceId: 'spare-c' });
-  });
-
   it('shows loading, a failed scan with retry, and a sample', async () => {
-    const loading = await mountImport({ ...idleScan, status: 'loading' }, null);
+    const loading = await mountImport({ ...idleScan, status: 'loading' });
     expect(loading.screen.markup()).toContain('onb-skeleton');
     expect(loading.screen.markup()).toContain('Reading your T3 threads. Nothing is changed.');
 
-    const failed = await mountImport({ status: 'error', result: null, error: 'T3 did not answer' }, null);
+    const failed = await mountImport({ status: 'error', result: null, error: 'T3 did not answer' });
     expect(failed.screen.markup()).toContain('T3 did not answer');
     await click(byAttr(failed.screen.view(), 'data-onb-retry', true));
     expect(onRescan).toHaveBeenCalled();
     await click(byAttr(failed.screen.view(), 'data-onb-continue', true));
     expect(onContinue).toHaveBeenCalled();
 
-    const sample = scanResult({ source: 'synthetic', notes: ['T3 is not connected on this host, so this preview shows a sample.'] });
-    const synthetic = await mountImport({ status: 'ready', result: sample, error: null });
+    const synthetic = await mountImport({ status: 'ready', result: scanResult({ source: 'synthetic' }), error: null });
     expect(synthetic.screen.markup()).toContain('data-onb-sample');
-    expect(synthetic.screen.markup()).toContain('this preview shows a sample');
+    expect(synthetic.screen.markup()).toContain('Below is a sample of what it would find.');
   });
 });
 
-describe('screen 4: connectors', () => {
+describe('screen 4: the plan for tidying', () => {
+  const onCheckAgain = vi.fn();
+  const onContinue = vi.fn();
+  const scanned = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
+  const plans = (patch: Partial<ReturnType<typeof scanResult>['maintenance']> = {}) => scanned({ maintenance: { ...scanResult().maintenance, ...patch } });
+
+  /** The step with the flow's own state behind it. */
+  async function mountTidying(patch: Partial<FlowState> = {}, touch = false) {
+    const box: { flow: FlowState } = { flow: { ...initialFlowState(defaultOnboardingPreferences(), 4), scan: scanned(), ...patch } };
+    const screen = await mount(() => {
+      const [flow, setFlow] = useState(box.flow);
+      box.flow = flow;
+      return TidyingStep({
+        flow, touch, onCheckAgain, onContinue, onBack: vi.fn(),
+        onPick: (pick) => setFlow((current) => flowReducer(current, { type: 'pick', pick })),
+      });
+    });
+    return { screen, box };
+  }
+  const button = (screen: Mounted) => byAttr(screen.view(), 'data-onb-continue', true);
+  const foot = (screen: Mounted) => byAttr(screen.view(), 'data-onb-tidy-foot')['data-onb-tidy-foot'];
+
+  beforeEach(() => {
+    onCheckAgain.mockReset();
+    onContinue.mockReset();
+  });
+
+  it('asks in one short sentence, with nothing picked and the button off', async () => {
+    const { screen, box } = await mountTidying();
+    const html = screen.markup();
+    expect(html).toContain(TIDYING_ASK);
+    expect(html).toContain('Pick a plan first');
+    expect(button(screen).disabled).toBe(true);
+    expect(html).not.toContain('aria-checked="true"');
+    expect(box.flow.pick).toBeNull();
+    expect(foot(screen)).toBe('off');
+    // The cards answer to the sentence that asks.
+    expect(byAttr(screen.view(), 'data-onb-tidy-ask').id).toBe(byType(screen.view(), PlanCards).labelledBy);
+    // There is no way to choose the fixed rules alone, nor to put it off while a plan is there.
+    expect(html).not.toMatch(/rules only|Pick a plan later/i);
+  });
+
+  it('names the picked plan on the button, with what tidying sends said once beside it', async () => {
+    const { screen, box } = await mountTidying();
+    await call(byType(screen.view(), PlanCards).onPick, claudePick);
+    expect(box.flow.pick).toEqual(claudePick);
+    expect(button(screen).disabled).toBe(false);
+    expect(foot(screen)).toBe('agree');
+    const html = screen.markup();
+    expect(html).toContain('Tidy with Claude');
+    const said = html.split(TIDYING_DISCLOSURE.replace(/'/g, '&#x27;'));
+    expect(said).toHaveLength(2);
+    expect(said[0]).toContain('onb-float-foot');
+    expect(said[1]).toContain('data-onb-continue');
+    // Picking a card agrees to nothing: only the button does.
+    expect(box.flow.prefs).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
+    await click(button(screen));
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks the plan in use without picking it', async () => {
+    const { screen } = await mountTidying({ scan: plans({ inUse: codexPick }) });
+    expect(screen.markup()).toContain('In use now');
+    expect(button(screen).disabled).toBe(true);
+  });
+
+  it('keeps the button off while the plans are read, and reads them again when asked', async () => {
+    const { screen } = await mountTidying({ scan: { ...idleScan, status: 'loading' }, pick: codexPick });
+    expect(screen.markup()).toContain('Reading your plans');
+    expect(button(screen).disabled).toBe(true);
+    await click(byAttr(screen.view(), 'data-onb-check-again', true));
+    expect(onCheckAgain).not.toHaveBeenCalled();
+    const listed = await mountTidying();
+    await click(byAttr(listed.screen.view(), 'data-onb-check-again', true));
+    expect(onCheckAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('is no dead end without a plan: it says what to do, and the person can go on', async () => {
+    const { screen } = await mountTidying({ scan: plans({ candidates: [] }) });
+    const html = screen.markup();
+    expect(byAttr(screen.view(), 'data-onb-no-plan')['data-onb-no-plan']).toBe('none');
+    expect(html).toContain('No plan to pick yet');
+    expect(html).toContain('Add one or turn one on there, then press Check again.');
+    expect(html).toContain('asks you in Needs You as soon as there is a plan.');
+    expect(html).toContain('Pick a plan later');
+    expect(html).not.toContain(TIDYING_DISCLOSURE.slice(0, 20));
+    expect(html).not.toContain('role="radiogroup"');
+    await click(byAttr(screen.view(), 'data-onb-check-again', true));
+    expect(onCheckAgain).toHaveBeenCalledTimes(1);
+    await click(button(screen));
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why the plans could not be read, in the server\'s words when it gave some', async () => {
+    const { screen } = await mountTidying({ scan: { status: 'error', result: null, error: 'down' } });
+    expect(screen.markup()).toContain('Your plans could not be read');
+    expect(screen.markup()).toContain('The list did not arrive. Press Check again in a moment.');
+    expect(screen.markup()).toContain('Pick a plan later');
+    // Nothing was read, so nothing is known about a plan tidying may run on already.
+    expect(byAttr(screen.view(), 'data-onb-tidy-foot').children).toBe(`You can go on. If tidying has no plan yet, ${BRAND.name} asks you in Needs You.`);
+    const told = await mountTidying({ scan: plans({ candidates: [], notes: ['T3 did not send its list of plans.'] }) });
+    expect(told.screen.markup()).toContain('T3 did not send its list of plans.');
+    expect(byAttr(told.screen.view(), 'data-onb-no-plan')['data-onb-no-plan']).toBe('unread');
+  });
+
+  it('keeps a plan agreed to before while the list cannot be read', async () => {
+    const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } };
+    const { screen } = await mountTidying({ prefs, pick: codexPick, scan: { status: 'error', result: null, error: 'down' } });
+    expect(foot(screen)).toBe('keep');
+    expect(screen.markup()).toContain('The plan you picked before stays.');
+    expect(screen.markup()).toMatch(/data-onb-continue[^>]*><span class="onb-btn-label">Continue</);
+  });
+
+  it('says when another window picked a plan, and what the button does about it', async () => {
+    const same = await mountTidying({ pick: claudePick, elsewhere: { plan: 'claude-side' } });
+    expect(same.screen.markup()).toContain('You picked Claude in another window. Keep it with the button below, or pick another plan.');
+    const other = await mountTidying({ pick: codexPick, elsewhere: { plan: 'claude-side' } });
+    expect(other.screen.markup()).toContain('You picked Claude in another window. Press the button below to use Codex instead.');
+    const without = await mountTidying({ pick: codexPick, elsewhere: { plan: null } });
+    expect(without.screen.markup()).toContain('You went on without a plan in another window. Press the button below to use Codex.');
+    expect((await mountTidying({ elsewhere: { plan: null } })).screen.markup()).toContain('You went on without a plan in another window. Pick one here to use it.');
+    // Picked with a model this list no longer has: the button is off, so it is not said to keep the plan.
+    const retired = await mountTidying({ pick: { ...claudePick, model: 'retired-model' }, elsewhere: { plan: 'claude-side' } });
+    expect(retired.screen.markup()).toContain('You picked Claude in another window. Pick a plan here to go on.');
+  });
+
+  it('says so too when the plan another window picked is not on this window\'s list, or there is no list', async () => {
+    const theirs = { providerInstanceId: 'new-plan', model: 'small', effort: null };
+    const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: theirs, maintenanceConsent: { plan: theirs, profile: 'env-A' } };
+    const flow = { prefs, pick: theirs, elsewhere: { plan: 'new-plan' } };
+    const unknown = await mountTidying(flow);
+    expect(unknown.screen.markup()).toContain('You picked another plan in another window. Press Check again to see it here.');
+    expect(button(unknown.screen).disabled).toBe(true);
+    const unread = await mountTidying({ ...flow, scan: { status: 'error', result: null, error: 'down' } });
+    expect(unread.screen.markup()).toContain('You picked another plan in another window. Continue keeps it.');
+    expect(foot(unread.screen)).toBe('keep');
+    const loading = await mountTidying({ ...flow, scan: { ...idleScan, status: 'loading' } });
+    expect(byAttr(loading.screen.view(), 'data-onb-picked-elsewhere').children).toBe('You picked another plan in another window.');
+  });
+
+  it('says above the cards when T3 did not send the list just now, and keeps an agreed plan it lacks', async () => {
+    const note = 'T3 did not answer, so this list may be out of date. Press Check again in a moment.';
+    const scan = plans({ candidates: scanResult().maintenance.candidates.slice(1), notes: [note] });
+    const { screen } = await mountTidying({ scan });
+    expect(byAttr(screen.view(), 'data-onb-list-note').children).toBe(note);
+    expect(screen.markup()).toContain('role="radiogroup"');
+    expect(button(screen).disabled).toBe(true);
+    const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } };
+    const agreed = await mountTidying({ scan, prefs, pick: codexPick });
+    expect(agreed.screen.markup()).toMatch(/data-onb-continue[^>]*><span class="onb-btn-label">Continue</);
+    expect(agreed.screen.markup()).toContain('The plan you picked before stays.');
+    // A card picked here is agreed to with what tidying sends beside the button, as always.
+    await call(byType(agreed.screen.view(), PlanCards).onPick, claudePick);
+    expect(foot(agreed.screen)).toBe('agree');
+    expect(agreed.screen.markup()).toContain('Tidy with Claude');
+    expect(hasAttr((await mountTidying()).screen.view(), 'data-onb-list-note')).toBe(false);
+  });
+
+  it('says that tidying stays on the plan it uses now, where it has one, rather than that it will ask', async () => {
+    const { screen } = await mountTidying({ scan: plans({ candidates: [], inUse: codexPick, notes: ['T3 did not send its list of plans.'] }) });
+    expect(foot(screen)).toBe('later');
+    expect(screen.markup()).toContain('You can go on. Tidying stays on the plan it uses now.');
+    expect(screen.markup()).not.toContain('asks you in Needs You');
+  });
+
+  it('shows no key cap on a touch screen or while the button is off', async () => {
+    expect((await mountTidying({ pick: codexPick })).screen.markup()).toContain('onb-cap');
+    expect((await mountTidying()).screen.markup()).not.toContain('onb-cap');
+    expect((await mountTidying({ pick: codexPick }, true)).screen.markup()).not.toContain('onb-cap');
+  });
+});
+
+describe('screen 5: connectors', () => {
   const service = (patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
     id: 'linear', name: 'Linear', blurb: 'Issues assigned to you and due', sendPolicy: 'read_only',
     status: 'disconnected', authMode: null, accountLabel: null, methods: ['api_key'],
@@ -397,7 +500,7 @@ describe('screen 4: connectors', () => {
   });
 });
 
-describe('screen 5: alerts, quiet hours and mobile', () => {
+describe('screen 6: alerts, quiet hours and mobile', () => {
   function mountAlerts(extra: Partial<Parameters<typeof QuietHoursMobileStep>[0]> = {}) {
     const { box, usePrefs } = withPrefs(defaultOnboardingPreferences());
     const onFinish = vi.fn();

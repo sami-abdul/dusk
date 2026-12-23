@@ -1,14 +1,21 @@
+import { BRAND } from '../brand.js';
+
 /**
- * The five-screen first run. Phase 3 owns this file.
+ * The six-screen first run. Phase 3 owns this file.
  *
  * Progress is stored on the server, so a phone and a desktop see the same state. No record here has
  * a field for a credential, and the pairing code's secret never leaves the server.
  */
 
 /** The screens, in the order they are shown. Step numbers in the API are 1-based. */
-export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'import', 'connectors', 'alerts'] as const;
+export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'import', 'tidying', 'connectors', 'alerts'] as const;
 export type OnboardingStepId = (typeof ONBOARDING_STEP_IDS)[number];
 export const ONBOARDING_STEP_COUNT = ONBOARDING_STEP_IDS.length;
+
+/** A screen's 1-based number, as the API and the header count them. */
+export function onboardingStepNumber(id: OnboardingStepId): number {
+  return ONBOARDING_STEP_IDS.indexOf(id) + 1;
+}
 
 export const ONBOARDING_STATUSES = ['not_started', 'in_progress', 'completed', 'skipped'] as const;
 export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
@@ -51,8 +58,8 @@ export interface WorkspaceClusterOverride {
 }
 
 /**
- * What the person agreed to on the import step: the plan whose name and the sentence on what tidying
- * sends were on screen when they pressed Import, and the T3 profile the scan read that plan under.
+ * What the person agreed to on the tidying step: the plan named on the button they pressed, with the
+ * sentence on what tidying sends beside it, and the T3 profile the scan read that plan under.
  */
 export interface MaintenanceConsent {
   plan: MaintenanceModelConfig;
@@ -62,10 +69,10 @@ export interface MaintenanceConsent {
 export interface OnboardingPreferences {
   maintenanceModel: MaintenanceModelConfig | null;
   /**
-   * Set only when the person left the import step by pressing its button while this plan's name and
-   * the sentence on what tidying sends were on screen. A preselected plan alone is not agreed to.
-   * Finishing setup records the pick only while the consent names the saved plan and the T3 profile
-   * on disk still matches. It never names another plan: any change of plan clears it.
+   * Set only when the person pressed the tidying step's button while this plan's name and the sentence
+   * on what tidying sends were on screen. Picking a plan's card alone agrees to nothing. Finishing
+   * setup records the pick only while the consent names the saved plan and the T3 profile on disk
+   * still matches. It never names another plan: any change of plan clears it.
    */
   maintenanceConsent: MaintenanceConsent | null;
   quietHours: QuietHoursConfig;
@@ -106,6 +113,8 @@ export interface ScanPreviewRequest {
   workspaceOverrides?: WorkspaceClusterOverride[];
   /** Skip the short-lived scan cache. */
   refresh?: boolean;
+  /** Ask T3 for the plans again too, rather than reuse its answer of up to a minute ago. */
+  freshPlans?: boolean;
 }
 
 export interface WorkspaceCluster {
@@ -119,6 +128,15 @@ export interface WorkspaceCluster {
   projectCount: number;
   /** Clusters folded into this one by merges. */
   mergedFrom: string[];
+}
+
+/** A model a plan offers, with the thinking levels that model takes. */
+export interface TidyingModel {
+  id: string;
+  label: string;
+  efforts: { value: string; label: string }[];
+  /** The lightest level, or null when the model takes none. */
+  recommendedEffort: string | null;
 }
 
 export interface MaintenanceModelCandidate {
@@ -140,12 +158,28 @@ export interface MaintenanceModelCandidate {
     source: 't3' | 'kit' | null;
     /** A short plain reason when there are no numbers or the plan cannot serve, such as T3 needing usage access. */
     note: string | null;
+    /** When a plan that is out of room has room again, as far as T3 or the kit says. */
+    resetsAt?: string | null;
   };
-  models: { id: string; label: string }[];
+  models: TidyingModel[];
+  /** The lightest model, and its lightest thinking level. */
   recommendedModel: string;
+  recommendedEffort: string | null;
+  /** The thinking levels of `recommendedModel`. A page an earlier build left open still reads them here. */
   effortOptionId: string | null;
   effortChoices: { value: string; label: string }[];
-  recommendedEffort: string | null;
+}
+
+/** The plans tidying can run on, as setup and Settings list them. */
+export interface TidyingPlans {
+  /** Best first: the order tidying tries them in. */
+  candidates: MaintenanceModelCandidate[];
+  /** The plan the person picked before, which tidying runs on now. Null while none is picked. */
+  inUse: MaintenanceModelConfig | null;
+  /** The T3 profile these plans were read under, or `local` when T3's folder names none. */
+  profile: string;
+  /** Why there are none, or why they may be out of date, in plain words. Empty when T3 named them just now. */
+  notes: string[];
 }
 
 export const SCAN_MACHINE_STATES = ['read', 'sending', 'offline', 'signed_out', 'off'] as const;
@@ -183,14 +217,7 @@ export interface ScanPreviewResult {
     excluded: { subagents: number; settled: number; archived: number; filtered: number; total: number };
   };
   clusters: WorkspaceCluster[];
-  maintenance: {
-    candidates: MaintenanceModelCandidate[];
-    /** The plan with the most room. Null only when no subscription can run tidying at all. */
-    smartDefault: MaintenanceModelConfig | null;
-    reason: string;
-    /** The T3 profile these plans were read under, or `local` when T3's folder names none. */
-    profile: string;
-  };
+  maintenance: TidyingPlans;
   notes: string[];
   /**
    * True while no thread is here yet and a paired machine is still to send its own: the result is not
@@ -265,6 +292,9 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 /** The Settings tab that holds the tidying plan picker, as the tab shows it and as cards name it. */
 export const SETTINGS_AUTOMATION_TAB = 'Automation & Rules';
 
+/** What tidying does and what to pick, in the same words in setup and in Settings. */
+export const TIDYING_ASK = `${BRAND.name} clears asks that no longer need you. Pick the plan that runs this.`;
+
 /** What tidying sends, in the same words wherever a plan is picked or offered. */
 export const TIDYING_DISCLOSURE =
   "Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run.";
@@ -280,7 +310,8 @@ export function defaultOnboardingPreferences(): OnboardingPreferences {
   };
 }
 
-const samePlan = (a: MaintenanceModelConfig | null | undefined, b: MaintenanceModelConfig | null | undefined) =>
+/** Whether two picks are the same plan, model and thinking level. No pick is never the same as another. */
+export const samePlan = (a: MaintenanceModelConfig | null | undefined, b: MaintenanceModelConfig | null | undefined): boolean =>
   Boolean(a && b && a.providerInstanceId === b.providerInstanceId && a.model === b.model && (a.effort ?? null) === (b.effort ?? null));
 
 /** The consent, only while it names this very plan. */
