@@ -1151,7 +1151,7 @@ export class SyncEngine {
     const pass = (async (): Promise<T3FastWatchResult> => {
       const mark = await this.readT3Mark();
       if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
-      if (!fresh && this.t3Kept.holds(mark)) {
+      if (!fresh && this.t3Kept.holds(mark, currentSig)) {
         // T3 wrote only what asks do not depend on, such as a step of a running thread. An open
         // thread view still hears that T3 changed, so its timeline refreshes.
         if (currentSig !== null) this.lastT3DbSignature = currentSig;
@@ -1160,7 +1160,7 @@ export class SyncEngine {
         }
         return { ran: false, changed: dbChanged, dbChanged, changedThreadIds: [] };
       }
-      this.t3Kept.start(mark);
+      this.t3Kept.start(mark, currentSig);
       try {
         return await withT3KeptReads(this.t3Kept, () =>
           this.runFastT3Pass(currentSig, dbChanged, alertWhenDone, pushAfter)
@@ -1660,10 +1660,13 @@ export class SyncEngine {
     }
     if (this.closing) return;
     // The fingerprint is read before anything else, so a change made during the reads shows next time.
-    const mark = await this.readT3Mark();
+    // While T3 wrote nothing it is the one from last time, and no reader starts.
+    const files = getT3DbChangeSignature(this.config);
+    const sameReader = readerProfileKey(this.config) === this.lastReaderKey;
+    const mark = (cached && sameReader ? this.t3Kept.markWhile(files) : null) ?? await this.readT3Mark();
     if (this.closing) return;
-    const reusing = cached && this.t3Kept.holds(mark);
-    if (!reusing) this.t3Kept.start(mark);
+    const reusing = cached && this.t3Kept.holds(mark, files);
+    if (!reusing) this.t3Kept.start(mark, files);
     try {
       await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, accountReads, reusing));
     } catch (err) {

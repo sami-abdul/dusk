@@ -536,6 +536,11 @@ export class EnvironmentAggregator {
     this.onShown?.(ask.environmentId);
   }
 
+  /** Whether an ask is held back until a check of the history reader answers. */
+  get isWaitingForReader(): boolean {
+    return this.waiting.size > 0;
+  }
+
   /** The reader was just checked: an ask that waited for a reader that does not read shows now. */
   readerChecked() {
     for (const id of [...this.waiting.keys()]) this.release(id);

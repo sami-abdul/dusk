@@ -237,9 +237,23 @@ const HISTORY_SCHEMA = `
   CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, parent_node_id TEXT NOT NULL,
     provider TEXT NOT NULL, origin TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL, child_thread_id TEXT);
   CREATE INDEX subagents_thread ON orchestration_v2_projection_subagents(thread_id, status);
+  CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+    aggregate_kind TEXT NOT NULL, stream_id TEXT NOT NULL, stream_version INTEGER NOT NULL, event_type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL, actor_kind TEXT NOT NULL, payload_json TEXT NOT NULL, metadata_json TEXT NOT NULL,
+    application_event_version INTEGER NOT NULL DEFAULT 1);
+  CREATE UNIQUE INDEX idx_orch_events_stream_version ON orchestration_events(aggregate_kind, stream_id, stream_version);
+  CREATE INDEX idx_orch_events_stream_sequence ON orchestration_events(aggregate_kind, stream_id, sequence);
   CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, scripts_json TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, default_model_selection_json TEXT, archived_at TEXT);
 `;
+
+/** Notes a change of a thread in T3's log of events, as T3 does for everything it writes. */
+function eventLog(db) {
+  const note = db.prepare(`INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+    actor_kind, payload_json, metadata_json, application_event_version) VALUES (?, 'thread', ?, 1 + COALESCE((SELECT MAX(stream_version)
+    FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ?), 0), ?, ?, 'provider', '{}', '{}', 2)`);
+  return (threadId, type, at) => note.run(randomUUID(), threadId, threadId, type, at);
+}
 
 /**
  * Writes T3's history database. `template` names an empty database made by a real T3, to measure on
@@ -267,6 +281,7 @@ export function writeHistoryDatabase(file, inbox, now, size = LARGE, template = 
   const subagent = db.prepare(`INSERT INTO orchestration_v2_projection_subagents (subagent_id, thread_id, parent_node_id, provider, origin,
     status, updated_at, payload_json, child_thread_id) VALUES (?, ?, 'node', ?, 'app_owned', ?, ?, ?, ?)`);
   const output = prose(random(7), size.stepBytes);
+  const event = eventLog(db);
   db.exec('BEGIN');
   for (const p of inbox.projects) {
     project.run(p.id, p.title, `/work/${hex(p.id).slice(0, 8)}`, iso(now - 90 * DAY), iso(now), JSON.stringify({ instanceId: 'claude-slot-a', model: 'claude-opus-5-5' }));
@@ -274,6 +289,7 @@ export function writeHistoryDatabase(file, inbox, now, size = LARGE, template = 
   for (const t of inbox.threads) {
     thread.run(t.id, t.project.id, t.title, providerOf(t), iso(t.createdAt), iso(t.updatedAt), JSON.stringify(threadPayload(t)), providerOf(t));
     if (t.parent) subagent.run(idOf('subagent', t.id), t.parent, providerOf(t), 'completed', iso(t.updatedAt), JSON.stringify({ title: t.title }), t.id);
+    event(t.id, 'thread.created', iso(t.createdAt));
     const messages = threadMessages(t);
     let ordinal = 0;
     const steps = Math.max(1, Math.round(size.steps / (messages.length / 2)));
@@ -294,6 +310,7 @@ export function writeHistoryDatabase(file, inbox, now, size = LARGE, template = 
       item.run(idOf('item', m.id), t.id, m.runId, ordinal + (i % 2 === 0 ? 1 : 2 + steps), m.role === 'user' ? 'user_message' : 'assistant_message',
         streaming ? 'running' : 'completed', m.updatedAt,
         JSON.stringify({ messageId: m.id, runId: m.runId, text: m.text, inputIntent: 'turn_start', startedAt: m.createdAt, completedAt: m.updatedAt }));
+      event(t.id, 'message.updated', m.updatedAt);
       if (i % 2 === 1) ordinal += steps + 3;
     });
   }
@@ -315,6 +332,7 @@ export function historyWriter(file, inbox) {
   const text = db.prepare('UPDATE orchestration_v2_projection_messages SET payload_json = ?, updated_at = ? WHERE rowid = ?');
   const say = db.prepare(`INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at,
     updated_at, payload_json) VALUES (?, ?, ?, 'assistant', 0, ?, ?, ?)`);
+  const event = eventLog(db);
   let ordinal = 1_000_000;
   let said = 0;
   return {
@@ -329,6 +347,8 @@ export function historyWriter(file, inbox) {
         text.run(JSON.stringify(payload), at, row.row);
         item.run(randomUUID(), t.id, row.run_id, ordinal++, at, JSON.stringify({ command: 'pnpm test', output: 'ok' }));
         touch.run(at, t.id);
+        event(t.id, 'message.updated', at);
+        event(t.id, 'turn-item.updated', at);
       }
       db.exec('COMMIT');
     },
@@ -340,6 +360,7 @@ export function historyWriter(file, inbox) {
       say.run(idOf('message', `finish/${said}/${at}`), t.id, null, at, at,
         JSON.stringify({ text: prose(random(said), 400) + closing(random(said), kind), createdBy: 'agent', streaming: false }));
       touch.run(at, t.id);
+      event(t.id, 'message.updated', at);
       return t;
     },
     close: () => db.close(),

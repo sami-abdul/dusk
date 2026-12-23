@@ -141,6 +141,7 @@ function sends(): string[][] {
 /** From here on, the fingerprint keeps the answer it gives on its next read. */
 async function freezeFingerprint() {
   fs.writeFileSync(file('freeze-mark'), '');
+  bumpDbMtime();
   await server!.sync.syncNow(true, { cached: true });
   fs.rmSync(file('freeze-mark'));
   expect(fs.existsSync(file('frozen-mark.json'))).toBe(true);
@@ -446,12 +447,35 @@ describe('reads of T3 history while threads run', () => {
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
   });
 
-  it('reads everything again on the 30-second sync after five minutes, even with no change at all', async () => {
+  it('reads everything again on the 30-second sync after five minutes, once T3 wrote anything', async () => {
     seedOpenAsks();
     await startServer();
     moveClocks(5 * 60_000 + 1_000, 5 * 60_000 + 1_000);
+    busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncNow(true, { cached: true }));
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+  });
+
+  // The same files give the same answers, so a laptop where no agent works starts no reader. An hour
+  // is the limit, for what a file's time and size could miss.
+  it('starts no reader on the 30-second sync while T3 writes nothing, for up to an hour', async () => {
+    seedOpenAsks();
+    await startServer();
+    const sync = () => server!.sync.syncNow(true, { cached: true });
+    expect(await readsDuring(sync)).toEqual([]);
+    expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-approve', 'th-question']));
+    moveClocks(0, 61 * 60_000);
+    const reads = await readsDuring(sync);
+    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+  });
+
+  it('reads on the next 30-second sync after T3 wrote something an ask depends on', async () => {
+    seedOpenAsks();
+    await startServer();
+    setStatus('turn_items', 'req-approve', 'completed');
+    bumpDbMtime();
+    await server!.sync.syncNow(true, { cached: true });
+    expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-question']));
   });
 
   it('reads everything on the first pass of a new server', async () => {
