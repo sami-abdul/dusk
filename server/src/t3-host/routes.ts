@@ -652,6 +652,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   return {
     /** Paired machines' live thread lists, for setup's import preview. */
     threadLists: () => aggregate.threadLists(),
+    /** Their threads with a title that passes, for the panel about a person in Comms. */
+    threadsTitled: (passes: (title: string) => boolean) => aggregate.threadsTitled(passes),
     /** Waits up to `ms` while an enabled machine is still connecting, such as one paired a moment ago. */
     async settled(ms: number) {
       const until = Date.now() + ms;

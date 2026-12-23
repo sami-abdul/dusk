@@ -10,7 +10,11 @@ import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
-import type { CommsAbout, CommsItem, CommsMessage, TrackerItem, WorkspaceDefinition, Workstream } from '../types.js';
+import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { EnvironmentAggregator } from '../t3-host/aggregator.js';
+import { EnvironmentAskStore } from '../t3-host/asks.js';
+import type { ShellThread } from '../t3-host/types.js';
+import type { CommsAbout, CommsItem, CommsMessage, RuntimeConfig, TrackerItem, WorkspaceDefinition, Workstream } from '../types.js';
 
 const workspace = (id: string): WorkspaceDefinition => ({
   id, label: id, description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], teamMemberNames: id === 'studio' ? ['Lee Park'] : [],
@@ -163,6 +167,11 @@ describe('where things stand with a person', () => {
       status: { line: 'They asked: “Hey, how are you, can you send me the invoice? Thanks a lot.” You have not answered.' },
       waitingOnYou: [{ text: 'Hey, how are you, can you send me the invoice? Thanks a lot.' }],
     });
+    for (const [lines, open] of [
+      [['Hola, ¿qué tal? ¿Has podido mirar el contrato?'], '¿Has podido mirar el contrato?'],
+      [['Привет, как дела? Когда будет готов логотип?'], 'Когда будет готов логотип?'],
+      [['Did you see my mail about the poster?', '??'], 'Did you see my mail about the poster?'],
+    ] as const) expect(texts(about(chat(`Person${++made} Family`, [...lines])).waitingOnYou), open).toEqual([open]);
     // You answered by email. The chat does not know that.
     chat('Dana Reyes', ['> The invoice is attached.'], { channel: 'Email' });
     expect(about(item).status.line).toBe('They asked: “Hey, how are you, can you send me the invoice? Thanks a lot.” You wrote since, but this is still open.');
@@ -214,6 +223,8 @@ describe('what you asked that they did not answer', () => {
     expect(unanswered('> هل يمكنك إرسال الشعار؟')).toEqual(['هل يمكنك إرسال الشعار؟']);
     expect(unanswered('> Can you send me the logo?', 'How much is the poster?')).toEqual(['Can you send me the logo?']);
     expect(unanswered('> Can you send me the logo?', 'Sure, tomorrow.')).toEqual(['Can you send me the logo?']);
+    expect(unanswered('> Can you send me the logo?', 'Guten Morgen!')).toEqual(['Can you send me the logo?']);
+    expect(unanswered('> Can we meet on Friday?', 'Hey, yes, Friday')).toEqual([]);
     expect(unanswered('> Can you send me the logo?', 'Just sent it.')).toEqual([]);
     expect(unanswered('> Kannst du mir das Logo schicken?', 'Ist gerade raus.')).toEqual([]);
   });
@@ -222,6 +233,20 @@ describe('what you asked that they did not answer', () => {
     expect(unanswered('> Can you send me the logo? Could you share the numbers for March?', 'Here are the numbers.')).toEqual(['Can you send me the logo?']);
     // Nobody can tell which of the two this answers.
     expect(unanswered('> ¿Me mandas el logo? ¿Y cuándo quieres empezar?', 'El lunes.')).toEqual([]);
+    // One message can answer and ask.
+    for (const [ask, answer] of [
+      ['Bis wann brauchst du es?', 'Bis Freitag. Und kommt das Plakat auch?'], ['When do you need it?', 'By Friday, and is the poster ready?'],
+      ['いつまでに必要ですか？', '金曜日までに。ポスターもありますか？'],
+    ]) expect(unanswered(`> ${ask}`, answer), ask).toEqual([]);
+    for (const back of ['By the way, did you pay the invoice?', 'Operator, which logo?', 'Sorry, who is this?']) expect(unanswered('> Can you send me the logo?', back), back).toEqual(['Can you send me the logo?']);
+    // What comes right after a question can answer it, whatever it names. Something to be done is not done with that.
+    for (const [ask, answer] of [
+      ['When is the poster printed?', 'The printers have it on Monday.'], ['How did the meeting go?', 'The client was happy.'], ['Is the poster ready?', 'Not yet.'],
+      ['Could you tell me who picks it up?', 'Max has a car.'], ['¿A qué hora empezamos?', 'A las once.'],
+    ]) expect(unanswered(`> ${ask}`, answer), ask).toEqual([]);
+    expect(unanswered('> Can we meet on Friday?', 'Which Friday?', '> The 18th.', '👍')).toEqual([]);
+    expect(unanswered('> Can you send me the logo?', 'The poster is printed.')).toEqual(['Can you send me the logo?']);
+    expect(unanswered('> Can you send me the logo? And when is the poster printed?', 'The logo is attached.')).toEqual(['And when is the poster printed?']);
     expect(unanswered('> Can you send me the logo?', '[Photo]')).toEqual([]);
     expect(unanswered('> Can you send me the logo?', '[Sticker]')).toEqual(['Can you send me the logo?']);
   });
@@ -317,10 +342,11 @@ describe('drafts', () => {
     });
     // The agent's new version is another draft.
     store.updateCommsState(item.id, 'archived');
-    draft('Dana Reyes', 'Hallo Dana, der Termin am Freitag steht.', 20);
+    draft('Dana Reyes', '```text\nHallo Dana,\nder Termin am Freitag steht.\n```', 20);
     chat('Dana Reyes', [[30, 'Steht der Termin?']]);
     expect(about(item)).toMatchObject({
-      status: { line: 'They asked: “Steht der Termin?” You have not answered. A draft is ready.' }, draft: { state: 'Ready to check', madeAt: at(20) },
+      status: { line: 'They asked: “Steht der Termin?” You have not answered. A draft is ready.' },
+      draft: { state: 'Ready to check', madeAt: at(20), line: 'Hallo Dana, der Termin am Freitag steht.' },
     });
   });
 
@@ -421,6 +447,40 @@ describe('facts, calls and work', () => {
     expect(work[0]).toMatchObject({ threadId: 't6', link: 't3-thread://v2/env/t6', at: at(9) });
     // Two people called Dana: a first name links nothing.
     expect(about(people.list().find((person) => person.name === 'Dana')!.id).work).toEqual([]);
+  });
+
+  it('lists the threads of paired machines, and does not claim to know those of one that is away', () => {
+    const live = new EnvironmentAggregator({ t3EnvironmentId: 'laptop', workspaces: [
+      { ...config.workspaces[1], threadTitlePatterns: ['Northwind'] }, { ...config.workspaces[0], threadTitlePatterns: ['Dana'] },
+    ] } as unknown as RuntimeConfig, new EnvironmentAskStore(store.db));
+    const row = (id: string, title: string, minute: number, patch: Partial<ShellThread> = {}) => ({
+      id, title, status: 'completed', providerInstanceId: 'agent', modelSelection: { model: 'm' }, updatedAt: at(minute), createdBy: 'user', ...patch,
+    }) as ShellThread;
+    const machine = (id: string, name: string, threads: ShellThread[]) => {
+      const adapter = { host: { id, name, kind: 'desktop', activeRoute: 'lan', linkOut: null, enabled: true, addedAt: at(0) }, status: 'online' };
+      live.attach(adapter as unknown as T3HostAdapter);
+      live.update(id, { type: 'snapshot', threads });
+      return adapter;
+    };
+    const studio = machine('studio-1', 'Studio', [
+      row('s1', 'Offer for Dana Reyes', 30, { status: 'running', activeRunId: 'run-1' }), row('s2', 'Poster for Dana', 31), row('s3', 'Northwind: Dana Reyes', 32),
+    ]);
+    machine('laptop', 'Laptop', [row('l1', 'Dana Reyes: invoice', 20), row('l2', 'Call Dana Reyes', 10)]);
+    store.replaceWorkstreams([thread('l1', 'Dana Reyes: invoice', { status: 'running', lastActivityAt: at(20) })]);
+    linkedWork = new LinkedWork(store, (passes) => live.threadsTitled(passes));
+
+    const item = chat('Dana Reyes', ['Hello?']);
+    const listed = () => about(item).work.map(({ title, state, threadId, link }) => [title, state, threadId, link]);
+    // The thread that the store has too is listed once.
+    expect(listed()).toEqual([
+      ['Offer for Dana Reyes', 'Running', '@studio-1/s1', 't3-thread://v2/studio-1/s1'],
+      ['Dana Reyes: invoice', 'Running', 'l1', 't3-thread://v2/env/l1'],
+      ['Call Dana Reyes', 'Quiet', '@laptop/l2', 't3-thread://v2/laptop/l2'],
+    ]);
+    studio.status = 'offline';
+    expect(listed()[0].slice(0, 2)).toEqual(['Offer for Dana Reyes', 'Studio is offline']);
+    studio.host.enabled = false;
+    expect(listed().map(([title]) => title)).toEqual(['Dana Reyes: invoice', 'Call Dana Reyes']);
   });
 
   it('sees work that came or changed since the last look, also when another program wrote it', () => {

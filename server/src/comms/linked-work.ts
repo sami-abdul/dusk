@@ -1,5 +1,6 @@
 import { commsFullName, spelledForNames } from '@dusk/shared/comms-people';
 import type { Store } from '../db.js';
+import type { LiveThread } from '../t3-host/aggregator.js';
 import type { CommsLinkedWork, OpenPullRequest, Workstream } from '../types.js';
 import type { StoredRow } from './people.js';
 
@@ -10,6 +11,9 @@ const KEPT_TEXTS = 50_000;
 const THREAD_STATES: Record<Workstream['status'], string> = {
   needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
 };
+
+/** The live threads of the machines Dusk is paired with, held in memory. */
+export type ThreadsTitled = (passes: (title: string) => boolean) => LiveThread[];
 
 /** How to recognise one person where somebody else wrote their name. */
 export interface PersonNames {
@@ -50,7 +54,7 @@ export class LinkedWork {
   private readonly spell = kept(spelledForNames);
   private readonly fullName = kept((name) => commsFullName(name) ?? '');
 
-  constructor(private readonly store: Store) {}
+  constructor(private readonly store: Store, private readonly threadsTitled: ThreadsTitled = () => []) {}
 
   private titlesOf(workspace: string): { threads: Titled[]; issues: Titled[] } {
     const mark = this.store.writeMark();
@@ -106,6 +110,13 @@ export class LinkedWork {
           link: pull.url, at: pull.updatedAt ?? row.last_activity_at,
         });
       }
+    }
+
+    // The database holds this device's threads, when something reads its history. Every other one is live only.
+    for (const live of this.threadsTitled((title) => names.isIn(this.spell(title)))) {
+      if (live.workspace !== workspace || (live.isThisDevice && titles.threads.some(([, threadId]) => threadId === live.nativeThreadId))) continue;
+      const state = live.offline ? `${live.offline} is offline` : THREAD_STATES[live.status];
+      threads.push({ kind: 'thread', title: live.title, state, link: live.threadLink, at: live.lastActivityAt, threadId: live.threadId });
     }
 
     const issues: CommsLinkedWork[] = [];

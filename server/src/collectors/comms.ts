@@ -2448,9 +2448,12 @@ const GET_IN_TOUCH_RE = /\b(?:(?:please|just|do|and) )*(?:let (?:me|us) know|(?:
 /** A way to say that a file is attached, or that something is so. */
 const POLITE_STATEMENT_RE = /\bplease (?:(?:find|see)\b[^?]*\b(?:attached|attachment|enclosed|below|above)|note)\b/gi;
 
-const GREETING_RE = new RegExp(`^\\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|hallo|moin|servus|guten (?:morgen|tag|abend)|hola|` +
+const GREETING = `^\\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|hallo|moin|servus|guten (?:morgen|tag|abend)|hola|` +
   `buen[oa]s(?: d[ií]as| tardes| noches)?|salut|bonjour|bonsoir|coucou|ciao|buongiorno|buonasera|ol[áa]|oi|bom dia|boa tarde|merhaba|selam|cześć|hej|` +
-  `привет|здравствуйте|مرحبا|السلام عليكم|नमस्ते|こんにちは|お疲れ様です|你好|안녕하세요)(?:[\\s,]+\\p{L}+){0,2}[^\\p{L}\\p{N}]*$`, 'iu');
+  `привет|здравствуйте|مرحبا|السلام عليكم|नमस्ते|こんにちは|お疲れ様です|你好|안녕하세요)`;
+const GREETING_RE = new RegExp(`${GREETING}(?:[\\s,]+\\p{L}+){0,2}[^\\p{L}\\p{N}]*$`, 'iu');
+/** Without the words after it, which can be a name and can be "yes, Friday". */
+const ONLY_GREETING_RE = new RegExp(`${GREETING}[^\\p{L}\\p{N}]*$`, 'iu');
 
 const countWords = (text: string) =>
   text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{M}\p{N}]+/gu)?.length ?? 0;
@@ -2482,12 +2485,26 @@ const WORDS_OF_ASKING = new Set((`could would should please send sent share shar
   pode podes poderia podia enviar envia preciso precisa você isso também obrigado
   kunt kunnen willen alsjeblieft alstublieft sturen stuur geven nodig heeft hebben voor niet deze maar naar jullie`).split(/\s+/));
 
-/**
- * Whether a message on another channel says something about what was asked, as "Here is the contract, can
- * you check it?" does. "Which contract do you mean?" only asks back.
- */
-export const speaksAbout = (ask: string, text: string): boolean =>
-  sharesTopicWithAsk(ask, text.split(/(?<=[.!?？؟;,])\s+/).filter((part) => askingParts(part).length === 0).join(' '), WORDS_OF_ASKING);
+const CLAUSE_BREAK_RE = /(?<=[.!?？؟;,،؛])\s+|(?<=[。！？，、])/;
+/** "By the way, did you pay?" says nothing before it asks. */
+const LEAD_IN_RE = new RegExp(`(?<!\\p{L})(?:sorry|also|well|so|oh|and|but|by the way|btw|(?:a |one )?quick question|(?:one more|another) thing|actually|anyway|` +
+  `übrigens|apropos|noch (?:was|etwas)|sag mal|entschuldigung|und|por cierto|oye|perdón|perdona|disculpa|y|au fait|dis|pardon|désolée?|et|` +
+  `a proposito|scusa|senti|a propósito|desculpa|trouwens)(?!\\p{L})`, 'giu');
+
+/** What a message says besides asking. "By Friday, and is the poster ready?" says "By Friday,". */
+const statementsIn = (text: string, names: string[] = []): string =>
+  text.split(CLAUSE_BREAK_RE).filter((part) => {
+    if (askingParts(part).length > 0 || !besidesSmallTalk(part)) return false;
+    const words = names.reduce((rest, name) => rest.replaceAll(name, ' '), part).replace(LEAD_IN_RE, ' ');
+    return countWords(words) > 0;
+  }).join(' ');
+
+/** Asks for something to be done. "Can you send the logo?" does, "Can you tell me when it starts?" asks to know. */
+const ASKS_TO_DO_RE = new RegExp(`\\b(?:please|(?:can|could|would|will) you|(?:i|we) (?:still )?need)\\b` +
+  `(?!\\W+(?:(?:please|just|maybe|also|kindly|to)\\W+)*(?:tell|say|know|explain|confirm|advise|remember|let (?:me|us) know|be|come|join|make it|like|want|prefer|think)\\b)`, 'i');
+
+/** Whether a message on another channel says something about what was asked. "Which contract do you mean?" only asks back. */
+export const speaksAbout = (ask: string, text: string): boolean => sharesTopicWithAsk(ask, statementsIn(text), WORDS_OF_ASKING);
 
 /**
  * What the operator asked and nobody on the other side answered: the same rules, seen from the other
@@ -2498,27 +2515,46 @@ export function openQuestions(
   item: Pick<CommsItem, 'conversationKey' | 'messages'>, names: string[] = [], teamMemberNames: string[] = []
 ): { message: CommsMessage; asks: string[] }[] {
   const isSomeoneElse = teamOrMachine(teamMemberNames);
-  const said = messagesForAttention(item.conversationKey, item.messages ?? [])
-    .filter((message) => message.external !== false && (message.isOperator || !isSomeoneElse(message.sender)));
-  if (!said.some((message) => message.isOperator && askingParts(message.text).length > 0)) return [];
+  const said = messagesForAttention(item.conversationKey, item.messages ?? []).filter((message) => message.external !== false &&
+    (message.isOperator || (!isSomeoneElse(message.sender) && !ONLY_GREETING_RE.test(message.text))));
+  const asked = said.map(({ isOperator, text }) => (isOperator ? askingParts(text) : []));
+  if (asked.every((parts) => parts.length === 0)) return [];
   const turned = said.map((message) => ({ ...message, isOperator: !message.isOperator }));
+  // What each of their messages says, read once for all questions. "Thanks" says nothing about any of them.
+  const heard = new Map<number, { yes: boolean; told: string }>();
+  const hear = (index: number) => {
+    const known = heard.get(index);
+    if (known) return known;
+    const closing = closingOf(turned[index].text, names, true);
+    const found = { yes: closing === 'yes', told: closing ? '' : statementsIn(turned[index].text, names) };
+    heard.set(index, found);
+    return found;
+  };
+  // Whether what they said at `index` is about something else that was asked before.
+  const isAboutAnother = (told: string, ask: string, index: number) => !sharesTopicWithAsk(ask, told, WORDS_OF_ASKING) &&
+    asked.slice(0, index).flat().some((other) => !other.includes(ask) && sharesTopicWithAsk(other, told, WORDS_OF_ASKING));
   // One of two questions answered in Spanish, or with a photo, leaves the rules both.
   const mayBeAnswered = ({ messageIndex, text }: PendingAsk) => {
     let isNext = true;
-    let theyWrote = false;
-    for (const reply of turned.slice(messageIndex + 1)) {
+    let theySaid = false;
+    for (let index = messageIndex + 1; index < turned.length; index++) {
+      const reply = turned[index];
       if (!reply.isOperator) {
-        isNext &&= !theyWrote;
+        isNext &&= !theySaid;
         continue;
       }
-      theyWrote = true;
       if (isBridgeStubText(reply.text)) {
         if (!/sticker/i.test(reply.text)) return true;
         continue;
       }
-      // "👍" and "Perfect" say yes to what was asked just before. "Thanks" says nothing about it.
-      const closing = closingOf(reply.text, names, true);
-      if (closing ? closing === 'yes' && isNext : answersAsk(text, reply.text, 'direct')) return true;
+      const { yes, told } = hear(index);
+      // "👍" and "Perfect" say yes to what was asked just before.
+      if (yes && isNext) return true;
+      if (!told) continue;
+      theySaid = true;
+      // Right after a question, "The printers have it on Monday" is the answer, whatever it names.
+      if (isNext && !ASKS_TO_DO_RE.test(text) && !isAboutAnother(told, text, index)) return true;
+      if (answersAsk(text, told, 'direct')) return true;
     }
     return false;
   };

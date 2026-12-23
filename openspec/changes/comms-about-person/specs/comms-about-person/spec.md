@@ -60,6 +60,19 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 - **WHEN** the operator asked for something, and a later message or photo of theirs could be the answer
 - **THEN** the panel does not list it as unanswered
 
+#### Scenario: What comes right after a question
+- **WHEN** the operator asks "When is the poster printed?" and the next message is "The printers have it on Monday"
+- **THEN** the panel does not list the question as unanswered
+- **AND** "The poster is printed" after "Can you send me the logo?" leaves that request listed
+
+#### Scenario: One message answers and asks
+- **WHEN** the operator asks "When do you need it?" and the next message is "By Friday, and is the poster ready?"
+- **THEN** the panel does not list the operator's question as unanswered, and lists theirs
+
+#### Scenario: Small talk beside a question
+- **WHEN** a message says "Hi, how are you? Could you share the numbers for March?"
+- **THEN** the open point is the question about the numbers
+
 #### Scenario: An answer sent from Dusk
 - **WHEN** the operator answers a message of a linked account in Dusk
 - **THEN** the next move is the person's, and that answer is the last line, until they write again
@@ -84,6 +97,11 @@ Dusk SHALL answer for each person with a status line, facts, open points on both
 #### Scenario: A longer name
 - **WHEN** a thread title names "Dana Reyes Lopez", and both Dana Reyes and Dana Reyes Lopez are in the workspace
 - **THEN** the thread is linked to Dana Reyes Lopez only
+
+#### Scenario: A thread on another machine
+- **WHEN** a thread on a paired machine names the person in its title
+- **THEN** the panel links to it with its state there
+- **AND** while that machine is not connected, the panel says that the machine is offline instead of the last state it had
 
 #### Scenario: No calls
 - **WHEN** no call record names the person

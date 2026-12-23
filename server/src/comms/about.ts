@@ -61,8 +61,9 @@ function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage
     }
     lead = [];
   };
-  const real = said.filter(({ message, asks }) => asks.length > 0 || withoutSmallTalk(message.text));
-  for (const { message, asks } of real.length > 0 ? real : said.slice(-1)) {
+  const real = said.filter(({ message }) => withoutSmallTalk(message.text));
+  for (const { message, asks: all } of real.length > 0 ? real : said.slice(-1)) {
+    const asks = all.filter(withoutSmallTalk);
     const previous = lead.at(-1);
     if (previous && (previous.sender !== message.sender || Math.abs(ms(message.sentAt) - ms(previous.sentAt)) > ONE_THING_MS)) close();
     if (asks.length > 1 || (asks.length === 1 && asks[0] !== message.text && askingParts(message.text).some((part) => part !== asks[0]))) {
@@ -169,7 +170,8 @@ export function aboutPerson(id: string, { store, people, linkedWork, config }: A
     itemId: draftItem.id,
     state: wasSentBack(store, draftItem.id) ? DRAFT_SENT_BACK : DRAFT_READY,
     madeAt: draftItem.updatedAt,
-    line: clipLine(draftItem.fullText || draftItem.preview, LINE_CHARS),
+    // An agent that puts a draft in a code block leaves the marks of the block in it.
+    line: clipLine((draftItem.fullText || draftItem.preview).replace(/^[ \t]*(?:```|~~~).*$/gm, ''), LINE_CHARS),
   } : null;
   // Also on another channel, or with a draft confirmed as sent that the chat does not show yet.
   const askedAt = onYou.length === 1 ? ms(onYou[0].at) : 0;
