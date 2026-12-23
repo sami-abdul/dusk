@@ -78,7 +78,7 @@ export default async function run(report, { repo, out, home, temp }) {
       `npm install -g --prefix ~/.local @openai/codex`,
       '~/.local/bin/claude mcp add --scope user --transport http linear https://mcp.linear.app/mcp',
       '~/.local/bin/claude mcp add --scope user github -- npx -y @modelcontextprotocol/server-github',
-      '~/.local/bin/codex mcp add notion -- npx -y @notionhq/notion-mcp-server',
+      '~/.local/bin/codex mcp add plane -- npx -y @makeplane/plane-mcp-server',
     ]) {
       const done = await window.run(command, { timeoutMs: 300_000 });
       check(done.status === 0, `$ ${command}\n${said(done)}`);
@@ -122,7 +122,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point(`What ${APP} finds as a service`, async () => {
     const { uses, text } = await found();
-    const added = [['Claude Code', 'linear'], ['Claude Code', 'github'], ['Codex', 'notion'], ['Cursor', 'linear'], ['Claude Desktop', 'slack']];
+    const added = [['Claude Code', 'linear'], ['Claude Code', 'github'], ['Codex', 'plane'], ['Cursor', 'linear'], ['Claude Desktop', 'slack']];
     const missed = added.filter(([app, tool]) => !uses(app, tool));
     check(missed.length === 0, `It does not find ${missed.map(([app, tool]) => `${tool} of ${app}`).join(', ')}.\n${text}`);
     return text;

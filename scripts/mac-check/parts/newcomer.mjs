@@ -52,6 +52,11 @@ export default async function run(report, { repo, out, home, temp }) {
     check(answer.status === 0, `$ ${command}\n${answer.output.split('\n').slice(-30).join('\n')}\nended with ${answer.status}`);
     return answer.output;
   };
+  /** Days later: a new window, which knows nothing of what was typed in the last one. */
+  const comeBack = async (name, folder) => {
+    await openWindow(name);
+    if (folder) await type(`cd ${JSON.stringify(folder)}`);
+  };
 
   // ---- What is there before the first line is typed ----
 
@@ -219,6 +224,7 @@ export default async function run(report, { repo, out, home, temp }) {
     // What Finder leaves in each folder a person looked into. It is no change of theirs.
     for (const at of ['', 'scripts', 'server/src']) fs.writeFileSync(path.join(folder, at, '.DS_Store'), 'made up');
     fs.copyFileSync(files.newer, archive);
+    await comeBack('update', folder);
     const silence = watchSilence();
     const answer = await agree(terminal, update());
     const away = await silence();
@@ -326,6 +332,7 @@ export default async function run(report, { repo, out, home, temp }) {
     },
     renew: async () => {
       git('push', '--quiet', origin, 'handed-out:refs/heads/main');
+      await comeBack('7-checkout-update', checkout);
       const command = lineIn(section, /`(git pull[^`]+)`/);
       return { command, answer: await agree(terminal, command) };
     },
@@ -338,7 +345,7 @@ export default async function run(report, { repo, out, home, temp }) {
     },
     renew: async () => {
       fs.copyFileSync(files.this, archive);
-      await openWindow('8-archive-update');
+      await comeBack('8-archive-update');
       const [unpack, command] = text.commandsOf(section)[0];
       await type(unpack);
       return { command: `${unpack}\n$ ${command}`, answer: await agree(terminal, command) };

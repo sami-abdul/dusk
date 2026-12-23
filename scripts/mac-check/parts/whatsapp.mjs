@@ -11,29 +11,13 @@ import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
 import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
-import { lookAtScreen } from '../lib/screen.mjs';
+import { clickOn, lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'WhatsApp on the Mac';
 
 const WHATSAPP = '/Applications/WhatsApp.app';
 const PERMISSIONS = '/Library/Application Support/com.apple.TCC/TCC.db';
-
-/** Presses a button of another program, wherever it is in the window. Says what came of it. */
-function press(program, button) {
-  const { status, stdout, stderr } = spawnSync('osascript', ['-e', `
-    tell application "System Events" to tell process "${program}"
-      set frontmost to true
-      repeat with one in (entire contents of window 1)
-        if class of one is button and (name of one is "${button}" or description of one is "${button}") then
-          click one
-          return "pressed"
-        end if
-      end repeat
-      return "no such button"
-    end tell`], { encoding: 'utf8', timeout: 30_000 });
-  return status === 0 ? stdout.trim() : `${stderr.trim() || 'no answer within 30 s'}`;
-}
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
@@ -125,19 +109,21 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('WhatsApp opens and shows a code to scan', async () => {
     openApp(WHATSAPP);
-    const seen = [];
-    let pressed;
-    for (let i = 0; i < 12; i++) {
+    const from = Date.now();
+    const files = () => `WhatsApp's folder: ${fs.existsSync(container) ? fs.readdirSync(container).sort().join(', ') : 'none'}`;
+    const pressed = [];
+    let now;
+    for (let i = 1; i <= 12; i++) {
       await sleep(5000);
-      const now = look(`4-whatsapp-${i + 1}`, { secret: true });
-      seen.push(now.text);
+      now = look(`4-whatsapp-${i}`, { secret: true });
       if (now.codes > 0) {
-        const files = fs.existsSync(container) ? fs.readdirSync(container).sort().join(', ') : 'no folder';
-        return `The code came after ${(i + 1) * 5} s. It is covered in the picture and was not read.\nWhatsApp's folder: ${files}`;
+        return `The code came after ${((Date.now() - from) / 1000).toFixed(0)} s. It is covered in the picture and was not read.\n${pressed.join('\n')}\n${files()}`;
       }
-      pressed = press('WhatsApp', 'Continue');
+      // Its first screens have one button to go on.
+      const next = now.words.find((one) => /^(agree (and|&) )?continue$/i.test(one.text.trim()));
+      if (next) pressed.push(clickOn(next, { temp, way: pressed.length % 2 ? 'System Events' : 'mouse' }));
     }
-    throw new Error(`No code came. Its button "Continue": ${pressed}. The screen at the end:\n${seen.at(-1)}\nWhatsApp's folder: ${fs.existsSync(container) ? fs.readdirSync(container).sort().join(', ') : 'none'}`);
+    throw new Error(`No code came. ${pressed.join(', ') || 'There was no button to go on'}. The screen at the end:\n${now.text}\n${files()}`);
   }, { needs: installed });
 
   await report.point(`${APP} before the permission`, async () => {

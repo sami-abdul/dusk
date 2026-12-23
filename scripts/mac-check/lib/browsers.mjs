@@ -57,6 +57,12 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
 
+/** Waits until a step has come to rest and shows what it reads, such as the list of tools. */
+async function stepIsThere(page) {
+  await page.waitForTimeout(1200);
+  await page.waitForFunction(() => !document.querySelector('[data-onb-step] [aria-busy="true"]'), null, { timeout: 30_000 });
+}
+
 /** The tidying step picks no plan for the person, so the walk takes the first that can run. */
 async function pickPlan(page) {
   if ((await page.locator('[data-onb-tidying]').count()) === 0) return;
@@ -74,7 +80,7 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
   const seen = [];
   await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
   for (let i = 0; i < steps; i++) {
-    await page.waitForTimeout(900);
+    await stepIsThere(page);
     const step = await page.locator('[data-onb-step]').getAttribute('data-onb-step');
     const title = (await page.locator(`#onb-title-${step}`).innerText()).trim();
     const words = async () => (await page.locator('[data-onboarding]').innerText()).replace(/\n{2,}/g, '\n').trim();
@@ -115,7 +121,7 @@ export async function goToStep(page, base, mark) {
   await page.goto(base, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
   for (let i = 0; i < 8; i++) {
-    await page.waitForTimeout(1200);
+    await stepIsThere(page);
     if ((await page.locator(mark).count()) > 0) return;
     await page.locator(MAIN_BUTTON).click({ timeout: 30_000 });
   }
