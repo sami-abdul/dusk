@@ -186,6 +186,8 @@ export interface ConnectorPublicItem {
   scopeDetails: ConnectorScopeDetail[];
   sendPolicy: ConnectorSendPolicy;
   oauthConfigured: boolean;
+  /** Whether it can be connected on this computer now, so the inbox suggests no tool that cannot be. */
+  connectable: boolean;
   /** The name of the setting that holds the OAuth client id, never its value. */
   clientIdEnvVar: string;
   status: ConnectorConnectionStatus;
@@ -207,6 +209,8 @@ export interface ConnectorsOverviewResponse {
   remoteMcps: RemoteMcpServer[];
   dismissedNudges: string[];
   healthAlerts: ConnectorRecoveryAlertCard[];
+  /** Where the messages of an account go while no workspace was chosen for it. */
+  defaultWorkspaceId: string | null;
 }
 
 export interface OAuthStartResult {

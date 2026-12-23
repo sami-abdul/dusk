@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import type { ApiKeyField, ApiKeyForm } from '@dusk/shared/types';
 import type { HealthProbeRequest } from './health-monitor.js';
 
@@ -249,6 +250,7 @@ export const SETUP_BLURBS: Readonly<Record<string, string>> = {
   slack: 'Messages that wait on your reply',
   missive: 'Conversations that wait on your reply',
   'outlook-zoho': 'Email that waits on your reply',
+  gmail: `${BRAND.name} does not read Gmail yet`,
 };
 
 /** Words in an MCP server's name, host or package that point at a service. */

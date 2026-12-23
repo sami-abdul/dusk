@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BRAND, OAUTH_COMPLETE_CHANNEL, toolState,
-  type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest, type ConnectResponse,
-  type OAuthStartResponse, type ToolState,
+  type ConnectorProbeResponse, type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest,
+  type ConnectResponse, type OAuthStartResponse, type ToolState,
 } from '@dusk/shared';
 import { connectorsApi } from '@/lib/connectors-api';
 import type { ConnectValues } from './ConnectPanel';
@@ -14,6 +14,8 @@ export interface ToolsApi {
   runMachineCheck: (yes: boolean) => Promise<ConnectorSetupResponse>;
   connect: (id: string, request: ConnectRequest) => Promise<ConnectResponse>;
   revoke: (id: string) => Promise<unknown>;
+  /** Asks the tool whether it still takes this account. */
+  probe: (id: string) => Promise<ConnectorProbeResponse>;
   startOAuth: (id: string) => Promise<OAuthStartResponse>;
 }
 
@@ -22,6 +24,7 @@ const DEFAULT_API: ToolsApi = {
   runMachineCheck: connectorsApi.runMachineCheck,
   connect: connectorsApi.connect,
   revoke: connectorsApi.revoke,
+  probe: connectorsApi.probe,
   // The company's page sends the browser back to the address this page is open on.
   startOAuth: (id) =>
     connectorsApi.startOAuth(id, { redirectUri: `${window.location.origin}/api/connectors/${encodeURIComponent(id)}/oauth/callback` }),
@@ -72,6 +75,8 @@ export interface Tools {
   connect: (service: ConnectorSetupService, request: ConnectRequest) => Promise<void>;
   signIn: (service: ConnectorSetupService) => Promise<void>;
   disconnect: (service: ConnectorSetupService) => Promise<void>;
+  /** Asks the tool again, after the last check of its account did not work. */
+  check: (service: ConnectorSetupService) => Promise<void>;
   /** Opens or closes the panel of a row. One panel is open at a time. */
   toggle: (id: string) => void;
   ask: (id: string | null) => void;
@@ -79,7 +84,7 @@ export interface Tools {
 }
 
 /** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
-function words(err: unknown): string {
+export function words(err: unknown): string {
   if (err instanceof TypeError) return `${BRAND.name} did not answer. Check that it is running.`;
   const message = err instanceof Error ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
@@ -329,6 +334,16 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     [api, change, refresh, work]
   );
 
+  const check = useCallback(
+    (service: ConnectorSetupService) =>
+      work(service.id, async () => {
+        const { probe } = await api.probe(service.id);
+        if (probe.status === 'error') throw new Error(`${service.name} did not answer the check. Try again in a few minutes.`);
+        if (alive.current) await refresh();
+      }),
+    [api, refresh, work]
+  );
+
   const toggle = useCallback(
     (id: string) => {
       if (preview) return fail(id, preview);
@@ -362,6 +377,6 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       signInUrl: signIns[id]?.url ?? null,
       landed: landed?.id === id ? landed.at : 0,
     }),
-    start, scan: () => look(true), connect, signIn, disconnect, toggle, ask, type,
+    start, scan: () => look(true), connect, signIn, disconnect, check, toggle, ask, type,
   };
 }

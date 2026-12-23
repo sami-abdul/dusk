@@ -10,7 +10,7 @@ import { nudgeRules, settledConnectorIds, type ConnectorNudges } from '../useCon
 
 const item = (id: string, name: string, regexSources: string[], patch: Partial<ConnectorPublicItem> = {}): ConnectorPublicItem => ({
   id, name, category: 'code_and_trackers', description: '', scopes: [], scopeDetails: [], sendPolicy: 'read_only',
-  oauthConfigured: false, clientIdEnvVar: 'X', status: 'disconnected', accountLabel: null, grantedScopes: [],
+  oauthConfigured: false, clientIdEnvVar: 'X', connectable: true, status: 'disconnected', accountLabel: null, grantedScopes: [],
   tokenExpiresAt: null, connectedAt: null, authMode: null,
   probe: { ok: null, checkedAt: null, latencyMs: null, error: null, label: '' },
   routing: { mode: 'all', workspaceIds: [], updatedAt: null },
@@ -37,13 +37,29 @@ describe('connector suggestions', () => {
     expect(detectConnectorNudge('Please review PR #42 before the release', [], [], rules)?.connectorId).toBe('github');
   });
 
+  it('name no tool that cannot be connected on this computer', () => {
+    const rules = nudgeRules([item('gmail', 'Gmail', ['\\bgmail\\b'], { connectable: false }), item('slack', 'Slack', ['\\bslack\\b'])]);
+    expect(detectConnectorNudge('Draft it in Gmail and tell them on Slack', [], [], rules)?.connectorId).toBe('slack');
+  });
+
+  it('know what people call a tool, and go on to the next one named when the first is settled', () => {
+    const named = (text: string, connected: string[] = [], dismissed: string[] = []) => detectConnectorNudge(text, connected, dismissed)?.connectorId ?? null;
+    expect(named('Please check LIN-428 before the afternoon release.')).toBe('linear');
+    expect(named('Synced LIN-428 with GitHub PR #19 for review.', ['linear'])).toBe('github');
+    expect(named('Synced LIN-428 with GitHub PR #19 for review.', ['linear'], ['github'])).toBeNull();
+    expect(named('Reply draft waiting in Missive thread')).toBe('missive');
+    // WhatsApp has no account to connect: on the Mac it is read from the desktop app.
+    expect(named('Dana pinged on WhatsApp')).toBeNull();
+    expect(named('Nothing relevant here at all')).toBeNull();
+  });
+
   it('never suggest a connector that is connected, reused from T3 or set up through its settings file', () => {
     const overview = {
       connectors: [item('github', 'GitHub', [], { status: 'expired' }), item('gmail', 'Gmail', [])],
       t3Bridge: { available: true, servers: [reuse('slack', true), reuse('jira', false)] },
     };
-    const settled = settledConnectorIds(overview, [{ id: 'connector:linear' }, { id: 'host:disk' }]);
-    expect([...settled].sort()).toEqual(['github', 'linear', 'slack']);
+    const settled = settledConnectorIds(overview, [{ id: 'connector:linear' }, { id: 'vault-connector:missive' }, { id: 'host:disk' }]);
+    expect([...settled].sort()).toEqual(['github', 'linear', 'missive', 'slack']);
     const rules = nudgeRules(catalog);
     expect(detectConnectorNudge('GitHub and Linear', settled, [], rules)).toBeNull();
     expect(detectConnectorNudge('Draft it in Gmail', settled, ['gmail'], rules)).toBeNull();
@@ -55,6 +71,8 @@ describe('connector suggestions', () => {
     const onDismiss = vi.fn();
     const match = detectConnectorNudge('see github.com', [], [], nudgeRules(catalog))!;
     const chip = ConnectorNudgeChip({ match, onConnect, onDismiss });
+    const html = renderToStaticMarkup(chip);
+    expect([html.includes('GitHub mentioned'), html.includes('Connect GitHub (read-only)')]).toEqual([true, true]);
     await click(byAttr(chip, 'data-connector-nudge-connect', 'github'));
     await click(byAttr(chip, 'data-connector-nudge-dismiss', 'github'));
     expect(onConnect).toHaveBeenCalledWith('github');

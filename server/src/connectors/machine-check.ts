@@ -11,7 +11,7 @@ import {
   apiKeyService, apiKeyVerdict, ApiKeyInputError, matchService, readApiKeyValues,
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
 } from './api-keys.js';
-import { getConnectorCatalogEntry } from './catalog.js';
+import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from './catalog.js';
 import type { HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
 import type { ConnectorStore } from './store.js';
@@ -64,6 +64,7 @@ export function accountName(label: string | null, authMode: ConnectorAuthMode | 
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;
 type SettingsFileService = (typeof SETTINGS_FILE_SERVICES)[number];
 const isSettingsFileService = (id: string): id is SettingsFileService => (SETTINGS_FILE_SERVICES as readonly string[]).includes(id);
+const isSetupService = (id: string) => (SETUP_SERVICE_ORDER as readonly string[]).includes(id);
 
 const CHECK_TIMEOUT_MS = 8_000;
 /** A page that lists tools asks for a new scan once the last one is older than this. */
@@ -177,9 +178,10 @@ export class ConnectorSetup {
     return this.settingsFileHasKey(id) && (this.deps.settingsFileUsable?.(id) ?? true);
   }
 
-  /** The ways a tool can be connected on this computer now, best first. */
+  /** The ways a tool can be connected on this computer now, best first. None for a tool Dusk does not read yet. */
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
+    if (!isSetupService(id)) return methods;
     if (id === 'github' && (this.last?.gh.login || this.last?.gh.unnamed)) methods.push('gh_cli');
     if (isSettingsFileService(id) && this.settingsFileReady(id)) methods.push('settings_file');
     if (apiKeyService(id)) methods.push('api_key');
@@ -255,7 +257,9 @@ export class ConnectorSetup {
   }
 
   overview(): ConnectorSetupResponse {
-    const services = SETUP_SERVICE_ORDER.filter((id) => getConnectorCatalogEntry(id) && this.offered(id)).map((id) => this.service(id));
+    // Setup's tools in their order. A stored account of any other tool is listed too, so it can be disconnected.
+    const ids = new Set<string>([...SETUP_SERVICE_ORDER, ...CONNECTOR_CATALOG.map(({ id }) => id)]);
+    const services = [...ids].filter((id) => getConnectorCatalogEntry(id) && this.offered(id)).map((id) => this.service(id));
     const rank = { connected: 0, sign_in_again: 0, found: 1, not_connected: 2 };
     services.sort((a, b) => rank[toolState(a)] - rank[toolState(b)]);
     const { last } = this;
@@ -271,7 +275,7 @@ export class ConnectorSetup {
 
   async connect(id: string, request: ConnectRequest): Promise<ConnectorSetupService> {
     const entry = getConnectorCatalogEntry(id);
-    if (!entry || !(SETUP_SERVICE_ORDER as readonly string[]).includes(id)) throw new ConnectorSetupError(404, 'Unknown service.');
+    if (!entry || !isSetupService(id)) throw new ConnectorSetupError(404, 'Unknown service.');
     // Taken before anything is awaited. A Disconnect or another account connected while the check
     // runs moves it on, and then this check's account is not saved over the one there now.
     const generation = this.deps.connectorStore.getGeneration(id);

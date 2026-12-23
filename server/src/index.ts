@@ -74,7 +74,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { applyStartingWorkspaces, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
+import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, normalizeCommsChannel, Store } from './db.js';
@@ -4451,6 +4451,7 @@ export async function createApp(opts?: {
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
+    defaultWorkspaceId: () => fallbackWorkspaceId(config),
     // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       if (connectorId !== 'linear' && connectorId !== 'plane') return;

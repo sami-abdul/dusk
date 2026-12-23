@@ -52,6 +52,8 @@ export interface CreateConnectorRuntimeOptions {
   onDisconnected?: (connectorId: string) => void;
   /** Called after the person connects an account, so what waits there is read at once. */
   onConnected?: (connectorId: string) => void;
+  /** The workspace that takes what no other one claims, for the page that says where messages go. */
+  defaultWorkspaceId?: () => string;
   db: DatabaseSync;
   /** Directory inside Dusk's own user data dir for encrypted vault & key (`null` for in-memory). */
   vaultDir: string | null;
@@ -176,6 +178,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     healthMonitor,
     sendGuard,
     onConnected: opts.onConnected,
+    defaultWorkspaceId: opts.defaultWorkspaceId,
     defaultOrigin: opts.defaultOrigin,
   };
 }

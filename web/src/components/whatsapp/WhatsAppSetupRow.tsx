@@ -17,8 +17,8 @@ export interface WhatsAppSetupRowProps {
 }
 
 /**
- * WhatsApp in setup's tools list. It has no sign-in: Connect opens the same panel as Settings,
- * which asks for the Mac's permission and then for the chats to read.
+ * WhatsApp in the list of tools. It has no sign-in: Connect opens a panel that asks for the Mac's
+ * permission and then for the chats to read. Once connected, Change opens it again.
  */
 export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = false, initialOnMac = null, onConnectedChange }: WhatsAppSetupRowProps) {
   const [open, setOpen] = useState(initiallyOpen);
@@ -61,20 +61,18 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
       status={saved ? 'connected' : 'disconnected'}
       pill={saved ? { tone: 'ok', text: 'Connected' } : null}
       action={
-        (!saved || open) && (
-          <button
-            type="button"
-            className="onb-btn"
-            data-size="xs"
-            data-onb-connect="whatsapp"
-            aria-label={open ? 'Close WhatsApp' : 'Connect: WhatsApp'}
-            aria-expanded={open}
-            aria-controls={panelId}
-            onClick={() => setOpen(!open)}
-          >
-            {open ? 'Close' : 'Connect'}
-          </button>
-        )
+        <button
+          type="button"
+          className={saved && !open ? 'onb-link' : 'onb-btn'}
+          data-size="xs"
+          data-onb-connect="whatsapp"
+          aria-label={open ? 'Close WhatsApp' : `${saved ? 'Change' : 'Connect'}: WhatsApp`}
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? 'Close' : saved ? 'Change' : 'Connect'}
+        </button>
       }
       below={
         open &&

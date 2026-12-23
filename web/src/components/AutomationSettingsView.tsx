@@ -61,7 +61,7 @@ export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links'
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   general: 'Automation & cleanup, push notifications, local voice, and inbox priority rules.',
   connections: 'Manage the machines that feed your inbox.',
-  connectors: 'Bring trackers, mail and chat into the inbox, each only after you agree to its access.',
+  connectors: 'What needs you in these tools shows up in your inbox.',
 };
 
 /** The section a `?tab=` link in the address names, when the view is shown on its own. */
@@ -472,13 +472,15 @@ export interface AutomationSettingsViewProps {
   initialSection?: SettingsSectionId;
   /** Scroll the tidying plan picker into view once Settings has loaded, as the pick card asks. */
   focusTidyingPlan?: boolean;
+  /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
+  openTool?: string | null;
 }
 
 /**
  * Unified Settings view:
  * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
  *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
- * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
+ * - Connectors: the tools, the same list as in setup
  * - Push & Local Voice notifications and faster-whisper status
  * - Priority & Noise Rules management
  */
@@ -492,6 +494,7 @@ export function AutomationSettingsView({
   intro,
   initialSection,
   focusTidyingPlan = false,
+  openTool,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -733,7 +736,7 @@ export function AutomationSettingsView({
             <ConnectorsView
               workspaces={snapshot.workspaces}
               hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
-              onOpenHealth={onOpenHealth}
+              openTool={openTool}
             />
           </Suspense>
         </TabsPanel>

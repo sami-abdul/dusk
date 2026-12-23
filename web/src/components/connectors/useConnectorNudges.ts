@@ -7,10 +7,12 @@ import { detectConnectorNudge, type ConnectorNudgeDefinition, type ConnectorNudg
 
 /**
  * The server's catalog rules for in-card suggestions, so the browser offers the same connectors
- * with the same words. A pattern that does not compile is skipped rather than breaking the card.
+ * with the same words. A tool that cannot be connected on Dusk's computer is not suggested. A
+ * pattern that does not compile is skipped rather than breaking the card.
  */
 export function nudgeRules(connectors: readonly ConnectorPublicItem[]): ConnectorNudgeDefinition[] {
   return connectors.flatMap((item) => {
+    if (!item.connectable) return [];
     const patterns = item.nudge.regexSources.flatMap((source) => {
       try {
         return [new RegExp(source, 'i')];

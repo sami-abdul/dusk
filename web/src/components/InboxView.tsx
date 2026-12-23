@@ -43,7 +43,7 @@ interface InboxViewProps {
   /** In-card suggestions to connect a tool a card mentions. */
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
-  onOpenConnectors?: () => void;
+  onOpenConnectors?: (toolId: string) => void;
 }
 
 const BATCH_CHUNK = 200;

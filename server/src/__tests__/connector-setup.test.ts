@@ -57,6 +57,7 @@ function setup(opts: {
     env: opts.env ?? {},
     probeTransport: { probe },
     oauthTransport: opts.oauth && { postForm: opts.oauth },
+    defaultWorkspaceId: () => 'studio',
     setup: {
       ghSignIn,
       ghAccount: opts.ghAccount,
@@ -266,6 +267,31 @@ describe('the list of tools and the scan', () => {
     expect(toolState(tool(await without.list(), 'outlook-zoho'))).toBe('sign_in_again');
     const configured = setup({ files, env: { DUSK_OAUTH_OUTLOOK_ZOHO_CLIENT_ID: 'client' } });
     expect(tool(await configured.scan(), 'outlook-zoho')).toMatchObject({ methods: ['oauth'], usedBy: ['Claude Code'] });
+  });
+
+  it('lists a stored account of a tool Dusk does not read yet, so that it can be disconnected', async () => {
+    const { app, runtime, list, connect } = setup();
+    expect(ids(await list())).not.toContain('gmail');
+    const account = { authMode: 'oauth_pkce', accountLabel: 'dana@northwind.example' } as const;
+    runtime.tokenStore.setToken({
+      connectorId: 'gmail', accessToken: 'fake', refreshToken: 'fake', tokenType: 'Bearer', scope: '', scopes: [], expiresAt: null,
+      obtainedAt: '2026-12-01T09:00:00.000Z', ...account,
+    });
+    runtime.connectorStore.upsertConnector({ id: 'gmail', tier: 'tier_b', status: 'connected', ...account });
+    expect(tool(await list(), 'gmail')).toMatchObject({ status: 'connected', methods: [], blurb: 'Dusk does not read Gmail yet' });
+    expect((await connect('gmail', { method: 'api_key', values: { apiKey: 'k' } })).statusCode).toBe(404);
+    await app.inject({ method: 'POST', url: '/api/connectors/gmail/revoke', payload: {} });
+    expect(ids(await list())).not.toContain('gmail');
+  });
+
+  it('says which tools can be connected here, and where the messages of an account go', async () => {
+    const overview = async (env: NodeJS.ProcessEnv): Promise<ConnectorsOverviewResponse> =>
+      (await setup({ env }).app.inject({ method: 'GET', url: '/api/connectors' })).json();
+    const closed = async (env: NodeJS.ProcessEnv) => (await overview(env)).connectors.filter((c) => !c.connectable).map((c) => c.id).sort();
+    expect(await closed({})).toEqual(['gmail', 'outlook-zoho']);
+    // A client id does not help a tool that nothing reads.
+    expect(await closed({ DUSK_OAUTH_OUTLOOK_ZOHO_CLIENT_ID: 'client', DUSK_OAUTH_GMAIL_CLIENT_ID: 'client' })).toEqual(['gmail']);
+    expect((await overview({})).defaultWorkspaceId).toBe('studio');
   });
 
   it('shares one scan between pages that ask together, and is due again after five minutes', async () => {

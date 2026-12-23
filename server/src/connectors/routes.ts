@@ -56,6 +56,8 @@ export interface ConnectorRouteDeps {
   sendGuard: OutboundSendGuard;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
   onConnected?: (connectorId: string) => void;
+  /** The workspace that takes what no other one claims. */
+  defaultWorkspaceId?: () => string;
   defaultOrigin: string;
 }
 
@@ -248,6 +250,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       scopeDetails: entry.scopeDetails.map((s) => ({ ...s })),
       sendPolicy: entry.sendPolicy,
       oauthConfigured: deps.oauthManager.isOAuthConfigured(entry.id),
+      connectable: deps.setup.methods(entry.id).length > 0,
       clientIdEnvVar: entry.oauth.clientIdEnvVar,
       status,
       accountLabel: accountName(tokenMeta.accountLabel ?? state?.accountLabel ?? null, authMode),
@@ -287,6 +290,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       remoteMcps: deps.connectorStore.listRemoteMcpServers(),
       dismissedNudges: deps.connectorStore.listDismissedNudges(),
       healthAlerts: deps.healthMonitor.listRecoveryAlertCards(),
+      defaultWorkspaceId: deps.defaultWorkspaceId?.() ?? null,
     };
     return overview;
   });
