@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildThreads, threadToOpen } from '@/lib/comms-people';
-import { momentWords, onChannel, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
+import { aboutLine, factWords, fullMoment, momentWords, onChannel, plainLine, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, DAY, directoryOf, draft, HOUR, NOW } from './comms-builders';
 
@@ -84,6 +84,46 @@ describe('moments', () => {
     expect(sinceWords(ago(DAY), NOW)).toBe('since yesterday');
     expect([ago(0), ago(12), ago(3 * HOUR), ago(2 * DAY), ago(30 * DAY)].map((at) => shortAge(at, NOW))).toEqual(['now', '12m', '3h', '2d', '16 Nov']);
     expect([whenWords(null, NOW), sinceWords('x', NOW), shortAge('', NOW)]).toEqual(['', '', '']);
+  });
+});
+
+describe('a day without a time, as a call record gives it', () => {
+  const days = ['2026-12-16', '2026-12-15', '2026-12-13', '2026-11-16', '2026-12-17'];
+
+  it('is said without a clock, and is the same day in every time zone', () => {
+    expect(days.map((day) => whenWords(day, NOW))).toEqual(['today', 'yesterday', 'on Sunday', 'on 16 Nov', 'tomorrow']);
+    expect(days.map((day) => fullMoment(day))).toEqual(['Wed 16 Dec', 'Tue 15 Dec', 'Sun 13 Dec', 'Mon 16 Nov', 'Thu 17 Dec']);
+    expect([plannedWords('2026-12-17', NOW), sinceWords('2026-12-16', NOW), sinceWords('2026-12-15', NOW)]).toEqual(['tomorrow', 'since today', 'since yesterday']);
+  });
+});
+
+describe('a fact about someone', () => {
+  it('carries the time that belongs to it, and only a day after "since"', () => {
+    const say = (label: string, value: string, at?: string) => factWords({ label, value, at }, NOW);
+    expect(say('Email', 'dana@northwind.example')).toBe('dana@northwind.example');
+    expect(say('They last wrote', 'WhatsApp', ago(3 * HOUR))).toBe('WhatsApp, 3 hours ago');
+    expect(say('They last wrote', '', ago(3 * HOUR))).toBe('3 hours ago');
+    expect(say('In the list since', '', ago(3 * HOUR))).toBe('today');
+    expect(say('In the list since', '', ago(30 * DAY))).toBe('16 Nov');
+  });
+
+  it('stands under the name only when it says who they are', () => {
+    const line = (facts: { label: string; value: string; at?: string }[]) => aboutLine({ facts } as unknown as Parameters<typeof aboutLine>[0]);
+    expect(line([
+      { label: 'Channels', value: 'WhatsApp, Email' }, { label: 'Email', value: 'dana@northwind.example' }, { label: 'Phone', value: '+15550100' },
+      { label: 'You answer from', value: 'studio@team.example' }, { label: 'They last wrote', value: 'Email', at: ago(5) },
+    ])).toBe('dana@northwind.example · +15550100');
+    expect(line([{ label: 'Who writes here', value: 'Lina Berg, Theo Marchetti' }])).toBe('Lina Berg, Theo Marchetti');
+    expect([line([{ label: 'Channel', value: 'WhatsApp' }]), line([]), aboutLine(null)]).toEqual([null, null, null]);
+  });
+});
+
+describe('a message in one line', () => {
+  it('says what a photo or a file is, also behind the name of who sent it', () => {
+    expect(['[Photo] The back door', '[Voice note]', 'Lina Berg: [Document] The plan', 'Lina Berg: [Photo]'].map(plainLine))
+      .toEqual(['Photo: The back door', 'Voice note', 'Lina Berg: Document: The plan', 'Lina Berg: Photo']);
+    expect(['Two things: [first] this', 'See [Photo] below', 'Who has the keys?'].map(plainLine))
+      .toEqual(['Two things: [first] this', 'See [Photo] below', 'Who has the keys?']);
   });
 });
 

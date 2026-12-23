@@ -104,6 +104,7 @@ export function commsPeople(nowMs) {
       id: 'comm_dana_email',
       workspace: 'ws-alpha',
       channel: 'Email',
+      conversationKey: 'email:studio@team.example:Launch timeline:dana@northwind.example',
       contact: 'Dana Reyes',
       subject: 'Launch timeline',
       rows: [
@@ -315,40 +316,4 @@ export function longConversation(nowMs, count) {
     waiting: true,
     rows,
   });
-}
-
-/** What the panel's endpoint answers for a person, in the contract's shape. Keyed by name. */
-export function aboutAnswers(nowMs) {
-  const ago = (ms) => new Date(nowMs - ms).toISOString();
-  const ahead = (ms) => new Date(nowMs + ms).toISOString();
-  const none = { facts: [], waitingOnYou: [], waitingOnThem: [], draft: null, calls: { next: null, last: null }, work: [], summary: null };
-  return {
-    'Dana Reyes': {
-      ...none,
-      status: { line: 'Dana asked for a new launch date and has no answer yet.', since: ago(3 * HOUR + 12 * MINUTE), tone: 'attention' },
-      facts: [
-        { label: 'Works at', value: 'Northwind' },
-        { label: 'Email', value: 'dana@northwind.example', href: 'mailto:dana@northwind.example' },
-        { label: 'First contact', value: '12 Nov' },
-        { label: 'Usual answer time', value: 'About 4 hours', tone: 'attention' },
-      ],
-      waitingOnYou: [
-        { id: 'p1', text: 'The export button is missing on the invoices page.', at: ago(3 * HOUR + 12 * MINUTE), itemId: 'comm_dana_whatsapp', messageId: 'comm_dana_whatsapp-m8' },
-        { id: 'p2', text: 'Can the launch move to Thursday?', at: ago(3 * HOUR + 11 * MINUTE), itemId: 'comm_dana_whatsapp', messageId: 'comm_dana_whatsapp-m9' },
-      ],
-      waitingOnThem: [
-        { id: 'p3', text: 'The final logo files.', at: ago(5 * DAY + 20 * HOUR), itemId: 'comm_dana_email', messageId: 'comm_dana_email-m2' },
-      ],
-      draft: { itemId: 'draft_dana', state: 'Not sent', madeAt: ago(2 * HOUR + 20 * MINUTE), line: 'Moves the launch to Thursday at 10:00.' },
-      calls: {
-        next: { itemId: null, title: 'Weekly call with Northwind', at: ahead(16 * HOUR), line: null },
-        last: { itemId: 'comm_dana_call', title: 'Weekly call with Northwind', at: ago(8 * DAY), line: 'Agreed on the invoice page and the order of the launch.' },
-      },
-      work: [
-        { kind: 'thread', title: 'Launch plan for Northwind', state: 'Waiting on you', link: link('thread-e2e-1'), at: ago(2 * HOUR + 20 * MINUTE) },
-        { kind: 'issue', title: 'PAY-42 Export button on invoices', state: 'In review', link: 'https://linear.example.test/issue/PAY-42', at: ago(50 * MINUTE) },
-        { kind: 'pull_request', title: '#87 Bring back the export button', state: 'Open', link: 'https://github.com/studio/core/pull/87', at: ago(40 * MINUTE) },
-      ],
-    },
-  };
 }

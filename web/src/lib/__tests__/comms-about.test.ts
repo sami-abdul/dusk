@@ -20,8 +20,8 @@ describe('what the page itself knows about a person', () => {
       status: { line: 'They wait on your answer.', since: ago(HOUR), tone: 'attention' },
       facts: [{ label: 'Channel', value: 'WhatsApp' }],
       waitingOnYou: [
-        { text: 'Can we move it? Thursday?', itemId: 'dana', messageId: 'dana-m3' },
         { text: 'Photo: The old page', itemId: 'dana', messageId: 'dana-m2' },
+        { text: 'Can we move it? Thursday?', itemId: 'dana', messageId: 'dana-m3' },
       ],
       waitingOnThem: [],
     });
@@ -36,6 +36,14 @@ describe('what the page itself knows about a person', () => {
       lines: [[HOUR, 'them', 'Where is my order?', { external: true }], [30, 'Lina Berg', 'I look into it', { external: false }]],
     });
     expect(about(missive).waitingOnYou.map(({ text }) => text)).toEqual(['Where is my order?']);
+  });
+
+  it('says who asked in a group', () => {
+    const crew = chat({
+      id: 'move', contact: 'Office move',
+      lines: [[HOUR, 'me', 'The van is booked.'], [30, 'Lina Berg', '[Photo] The back door'], [20, 'Theo Marchetti', 'Who has the keys?']],
+    });
+    expect(about(crew).waitingOnYou.map(({ text }) => text)).toEqual(['Lina Berg: Photo: The back door', 'Theo Marchetti: Who has the keys?']);
   });
 
   it('shows a draft that waits, and the thread it came from', () => {

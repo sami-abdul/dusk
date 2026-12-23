@@ -39,7 +39,7 @@ import {
   type PersonHit,
 } from '@/lib/comms-people';
 import { pruneStaleUncertainCommsRevisions } from '@/lib/comms-revision';
-import { shortName } from '@/lib/comms-words';
+import { aboutLine, shortName } from '@/lib/comms-words';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -354,7 +354,7 @@ export function CommsView({
 
   // ---- The panel ----
   const about = useShownAbout(lost ? null : view, stamp);
-  const facts = layout === 'wide' ? null : about.about?.facts.slice(0, 2).map(({ value }) => value).join(' · ') || null;
+  const facts = layout === 'wide' ? null : aboutLine(about.about);
   const labelOf = (id: string) => snapshot.workspaces.find((workspace) => workspace.id === id)?.label ?? null;
   const manyWorkspaces = snapshot.workspaces.length > 1;
   const panel = view && !lost && about.about && (

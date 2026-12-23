@@ -1,4 +1,4 @@
-import { BRAND, type CommsPerson } from '@dusk/shared';
+import { BRAND, type CommsAbout, type CommsPerson } from '@dusk/shared';
 import { localClock, localDayKey } from '@/components/chat/grouping';
 import { timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
 import type { CommsItem } from './types';
@@ -10,8 +10,14 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
+/** A day without a time, as a call record gives it: `2026-12-16`. */
+const DAY_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const isDayOnly = (iso: string | null | undefined) => DAY_ONLY.test(iso ?? '');
+
 const timeOf = (iso: string | null | undefined) => {
-  const ms = Date.parse(iso ?? '');
+  const day = DAY_ONLY.exec(iso ?? '');
+  // Noon on the reader's clock. As midnight in UTC it would be the day before west of it
+  const ms = day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 12).getTime() : Date.parse(iso ?? '');
   return Number.isFinite(ms) ? ms : null;
 };
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -31,6 +37,14 @@ const dateOf = (ms: number, nowMs: number) => {
   return at.getFullYear() === new Date(nowMs).getFullYear() ? label : `${label} ${at.getFullYear()}`;
 };
 
+/** A day inside a sentence: "today", "yesterday", "on Monday", "on 12 Dec". */
+function dayWords(ms: number, nowMs: number): string {
+  const days = daysAgo(ms, nowMs);
+  if (days === 0) return 'today';
+  if (Math.abs(days) === 1) return days > 0 ? 'yesterday' : 'tomorrow';
+  return `on ${Math.abs(days) < 7 ? WEEKDAYS[new Date(ms).getDay()] : dateOf(ms, nowMs)}`;
+}
+
 /** The page's clock moves twice a minute, so what just came in can lie a moment ahead of it. */
 const CLOCK_LAG_MS = 2 * MINUTE;
 
@@ -38,6 +52,7 @@ const CLOCK_LAG_MS = 2 * MINUTE;
 export function whenWords(iso: string | null | undefined, nowMs: number): string {
   const ms = timeOf(iso);
   if (ms === null) return '';
+  if (isDayOnly(iso)) return dayWords(ms, nowMs);
   const ago = nowMs - ms;
   if (ago < -CLOCK_LAG_MS) return aheadWords(ms, nowMs);
   if (ago < MINUTE) return 'just now';
@@ -64,7 +79,16 @@ export const momentWords = (iso: string | null | undefined, nowMs: number) => wh
 /** When something planned takes place: "today at 15:00", "tomorrow at 09:30". */
 export function plannedWords(iso: string | null | undefined, nowMs: number): string {
   const ms = timeOf(iso);
-  return ms === null ? '' : aheadWords(ms, nowMs).replace(/^on /, '');
+  return ms === null ? '' : (isDayOnly(iso) ? dayWords : aheadWords)(ms, nowMs).replace(/^on /, '');
+}
+
+/** What the panel says for a fact, with the time that belongs to it: "WhatsApp, 3 hours ago". */
+export function factWords({ label, value, at }: { label: string; value: string; at?: string }, nowMs: number): string {
+  const ms = timeOf(at);
+  if (ms === null) return value;
+  // After "since" stands a day
+  const when = /\bsince$/i.test(label) ? dayWords(ms, nowMs).replace(/^on /, '') : momentWords(at, nowMs);
+  return [value, when].filter(Boolean).join(', ');
 }
 
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -78,18 +102,26 @@ export function mediaIn(text: string): { label: string; caption: string } | null
   return match && { label: match[1], caption: text.slice(match[0].length).trim() };
 }
 
-/** A message where only one line shows: "Photo: The room before the move". */
+/** A message where only one line shows: "Photo: The room before the move". In a group its sender stands before it. */
 export function plainLine(text: string): string {
-  const media = mediaIn(text);
-  return !media ? text : media.caption ? `${media.label}: ${media.caption}` : media.label;
+  const [, sender = '', said = text] = /^([^:[\]\n]{1,60}: )(\[[\s\S]*)$/.exec(text) ?? [];
+  const media = mediaIn(said);
+  return !media ? text : `${sender}${media.label}${media.caption && `: ${media.caption}`}`;
 }
+
+/** The facts that say who someone is. The others, such as your own address, mean nothing without their label. */
+const WHO = new Set(['Email', 'Phone', 'Who writes here']);
+
+/** Who someone is in one short line, where the panel is folded away. */
+export const aboutLine = (about: CommsAbout | null) =>
+  about?.facts.filter(({ label }) => WHO.has(label)).slice(0, 2).map(({ value }) => value).join(' · ') || null;
 
 /** The start of a stretch of time: "since 09:12", "since yesterday", "since Monday", "since 12 Dec". */
 export function sinceWords(iso: string | null | undefined, nowMs: number): string {
   const ms = timeOf(iso);
   if (ms === null) return '';
   const days = daysAgo(ms, nowMs);
-  if (days <= 0) return `since ${localClock(iso!)}`;
+  if (days <= 0) return `since ${isDayOnly(iso) ? 'today' : localClock(iso!)}`;
   if (days === 1) return 'since yesterday';
   if (days < 7) return `since ${WEEKDAYS[new Date(ms).getDay()]}`;
   return `since ${dateOf(ms, nowMs)}`;
@@ -112,7 +144,8 @@ export function fullMoment(iso: string | null | undefined): string {
   const ms = timeOf(iso);
   if (ms === null) return '';
   const at = new Date(ms);
-  return `${WEEKDAYS[at.getDay()].slice(0, 3)} ${at.getDate()} ${MONTHS[at.getMonth()]}, ${localClock(iso!)}`;
+  const day = `${WEEKDAYS[at.getDay()].slice(0, 3)} ${at.getDate()} ${MONTHS[at.getMonth()]}`;
+  return isDayOnly(iso) ? day : `${day}, ${localClock(iso!)}`;
 }
 
 export const isToday = (iso: string | null | undefined, nowMs: number) =>

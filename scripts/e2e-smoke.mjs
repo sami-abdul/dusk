@@ -333,6 +333,19 @@ async function main() {
       await cdp.press('k');
       await until(`${openRow} === 0`, 'K goes back');
 
+      // A narrower window folds the panel into a button. The keyboard goes in, and back to where it was.
+      await cdp.setViewport({ width: 1100, height: 760, scale: 1 });
+      await until(`!document.querySelector('[data-about-column]') && Boolean(document.querySelector('[data-open-about]'))`, 'the panel folds into a button');
+      check(await focusOn('[data-open-about]'), 'the button takes the focus');
+      await cdp.press('Enter');
+      await until(`Boolean(document.activeElement.closest('[data-about-layer]'))`, 'Enter opens the panel and moves the focus into it');
+      await cdp.press('Escape');
+      await until(`!document.querySelector('[data-about-layer]')`, 'Escape closes it');
+      check(await js(`document.activeElement.hasAttribute('data-open-about')`), 'and the focus is back on its button');
+      await blurActive();
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await until(`Boolean(document.querySelector('[data-about-column]'))`, 'on a wide window the panel is a column again');
+
       // A WhatsApp chat of this Mac: the reply is written here, and WhatsApp sends it.
       const showChat = async (state) => {
         const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
@@ -925,6 +938,23 @@ async function main() {
       await noOverflow('phone draft card');
       await cdp.click('[aria-label="Back to Needs you"]', 'back');
       await until(QUEUE_ON_SCREEN, 'queue back after the draft');
+
+      // Comms shows one column at a time. The back gesture closes them one by one and never leaves the app.
+      await goTo('comms');
+      const goBack = () => js(`(history.back(), true)`);
+      await js(`(document.querySelector('[data-comms-row]').click(), true)`);
+      await until(`Boolean(document.querySelector('[data-comms-detail] [data-comms-back]'))`, 'a person opens over the list');
+      await noOverflow('phone conversation');
+      await cdp.click('[data-open-about]', 'the name at the top');
+      await until(`Boolean(document.querySelector('[data-about-layer="sheet"] [data-about]'))`, 'the name opens the panel from below');
+      await noOverflow('phone panel');
+      await goBack();
+      await until(`!document.querySelector('[data-about-layer]')`, 'back closes the panel');
+      check(await js(`Boolean(document.querySelector('[data-comms-detail]'))`), 'and the conversation is still open');
+      await goBack();
+      await until(`!document.querySelector('[data-comms-detail]') && Boolean(document.querySelector('[data-comms-row]'))`, 'back again shows the list');
+      await goBack();
+      await until(QUEUE_ON_SCREEN, 'and from the list it leads to Needs you, inside the app');
     });
 
     // ── 13. One tap accepts a safe default, from the phone ──

@@ -1,4 +1,4 @@
-import type { CommsAbout, CommsOpenPoint } from '@dusk/shared';
+import { commsDisplayName, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
 import { buildCommsChat, CHANNEL_ORDER, timeOf, type CommsPerson, type CommsThread } from './comms-people';
 import { plainLine } from './comms-words';
 import type { CommsMessage } from './types';
@@ -30,8 +30,10 @@ function openEnd(messages: readonly CommsMessage[], fromOperator: boolean): Comm
 }
 
 export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread[]): CommsAbout {
+  // In a group a point says who wrote it
+  const sender = (message: CommsMessage) => (person.kind === 'group' && !message.isOperator ? `${commsDisplayName(message.sender)}: ` : '');
   const point = (itemId: string, message: CommsMessage): CommsOpenPoint =>
-    ({ id: `${itemId}:${message.id}`, text: line(message.text), at: message.sentAt, itemId, messageId: message.id });
+    ({ id: `${itemId}:${message.id}`, text: sender(message) + line(message.text), at: message.sentAt, itemId, messageId: message.id });
   const waitingOnYou: CommsOpenPoint[] = [];
   const waitingOnThem: CommsOpenPoint[] = [];
   for (const thread of threads) {
@@ -64,8 +66,9 @@ export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread
       tone: person.next === 'you' || person.next === 'draft' ? 'attention' : 'calm',
     },
     facts: channels.length > 0 ? [{ label: channels.length > 1 ? 'Channels' : 'Channel', value: channels.join(', ') }] : [],
-    waitingOnYou: waitingOnYou.sort(newestFirst).slice(0, 5),
-    waitingOnThem: waitingOnThem.sort(newestFirst).slice(0, 3),
+    // The newest that are open, in the order they were written
+    waitingOnYou: waitingOnYou.sort(newestFirst).slice(0, 5).reverse(),
+    waitingOnThem: waitingOnThem.sort(newestFirst).slice(0, 3).reverse(),
     draft: drafts[0] ? { itemId: drafts[0].id, state: 'Not sent', madeAt: drafts[0].updatedAt, line: line(drafts[0].fullText) } : null,
     calls: {
       next: null,

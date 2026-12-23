@@ -115,6 +115,10 @@ From 1280 pixels the three columns SHALL stand side by side. Below that the pane
 - **WHEN** the panel is open on a phone and the operator goes back
 - **THEN** the panel closes and the conversation is still open
 
+#### Scenario: The panel by keyboard
+- **WHEN** someone opens the folded panel with the keyboard and closes it with Escape
+- **THEN** the focus is back on the button that opened it
+
 ### Requirement: Every State Has Words
 Comms SHALL say what is true and what to do next while it loads, when no account is connected, when nobody waits, when a read failed and when the page is offline.
 

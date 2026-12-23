@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
 import type { CommsPerson } from '@/lib/comms-people';
-import { capital, fullMoment, momentWords, plainLine, plannedWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
+import { capital, factWords, fullMoment, momentWords, plainLine, plannedWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 
 const WORK_ICON: Record<CommsAbout['work'][number]['kind'], LucideIcon> = {
@@ -141,16 +141,17 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
 
       {about.facts.length > 0 && (
         <dl className="flex flex-col gap-1 px-2 pt-3">
-          {about.facts.map((fact) => {
+          {about.facts.map((fact: CommsAbout['facts'][number] & { at?: string }) => {
             const href = safeAboutLink(fact.href);
+            const text = factWords(fact, nowMs);
             // An address or a link is one word: it stays on one line, cut with dots. Copying it gives all of it.
-            const oneWord = !/\s/.test(fact.value);
+            const oneWord = !/\s/.test(text);
             return (
               <div key={`${fact.label}:${fact.value}`} className="flex items-baseline justify-between gap-4">
                 <dt className="shrink-0 text-[12.5px] leading-[19px] text-[var(--ink-tertiary)]">{fact.label}</dt>
                 <dd
                   data-tone={fact.tone}
-                  title={oneWord ? fact.value : undefined}
+                  title={fact.at ? fullMoment(fact.at) : oneWord ? text : undefined}
                   className={cn(
                     'min-w-0 text-right text-[12.5px] leading-[19px]',
                     oneWord ? 'truncate' : 'break-words',
@@ -158,8 +159,8 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
                   )}
                 >
                   {href ? (
-                    <a href={href} target={/^https?:/.test(href) ? '_blank' : undefined} rel="noopener noreferrer" className="rounded underline decoration-[var(--hairline-strong)] underline-offset-2 outline-none hover:decoration-current focus-visible:outline-2 focus-visible:outline-[var(--brand)]">{fact.value}</a>
-                  ) : fact.value}
+                    <a href={href} target={/^https?:/.test(href) ? '_blank' : undefined} rel="noopener noreferrer" className="rounded underline decoration-[var(--hairline-strong)] underline-offset-2 outline-none hover:decoration-current focus-visible:outline-2 focus-visible:outline-[var(--brand)]">{text}</a>
+                  ) : text}
                 </dd>
               </div>
             );
@@ -197,7 +198,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
             />
           </Section>
         )}
-        <Section title="Calls" empty={calls.next || calls.last ? null : 'No call planned and none on record.'}>
+        <Section title="Calls" empty={calls.next || calls.last ? null : 'No call on record.'}>
           {calls.next && call(calls.next, 'next')}
           {calls.last && call(calls.last, 'last')}
         </Section>
