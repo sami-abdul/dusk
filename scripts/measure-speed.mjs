@@ -238,8 +238,8 @@ async function run(dir, cleanups) {
       await server.ask('profile', { on: false, file: path.join(path.resolve(options.profile), `${name.replace(/[^a-z0-9]+/gi, '-')}.cpuprofile`) });
     }
     const own = ((after.own - before.own) / elapsed) * 100;
-    const started_ = ((after.started - before.started) / elapsed) * 100;
-    note(name, { 'core %': round(own + started_, 2), 'server %': round(own, 2), 'programs %': round(started_, 2), 'memory MB': mb(residentBytes(server.pid).now), ...extra });
+    const programs = ((after.started - before.started) / elapsed) * 100;
+    note(name, { 'core %': round(own + programs, 2), 'server %': round(own, 2), 'programs %': round(programs, 2), 'memory MB': mb(residentBytes(server.pid).now), ...extra });
   };
   /** Agents at work for a while: words ten times a second, steps, and a finished turn every ten seconds. */
   const work = async (seconds) => {
@@ -330,9 +330,9 @@ async function measurePage(baseUrl, work, server) {
   try {
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_PROBE });
     let transferred = 0;
+    let streamed = 0;
     cdp.on('Network.loadingFinished', (e) => { transferred += e.encodedDataLength; });
     cdp.on('Network.dataReceived', (e) => { streamed += e.dataLength; });
-    let streamed = 0;
     await cdp.setViewport({ width: 1440, height: 900 });
 
     const open = async (label, before = async () => {}) => {

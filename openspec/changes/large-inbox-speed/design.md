@@ -1,0 +1,51 @@
+# Large inbox speed: design
+
+## How it is measured
+
+`node scripts/measure-speed.mjs` builds a made-up Dusk and measures it: 5,000 threads in one stand-in T3 whose list is 13.5 MB, a history database of 741 MB, 1,500 vault files, and Dusk's own database after a month of use, with 100 open cards. The server runs in its own process with its own settings, and the page runs in a real Chrome. Nothing reads a real T3.
+
+- Processor time comes from the system's own count for the server and for the programs it starts, as a share of one core. It does not depend on what else the computer does. Times on the page do, so they were taken when the computer was calm and are the middle of several presses.
+- "Agents at work" means three threads that write ten times a second, a tool call each second, and a finished turn every ten seconds.
+- `--profile` finds causes. It makes the server itself slower, so its runs are not in the table.
+
+## Numbers
+
+| | Target | Before | Quiet server |
+|---|---|---|---|
+| **Nobody looks, T3 quiet**, share of one core | under 1% | 5.9% | 4.2% |
+| of that the server, and the programs it starts | | 4.5% and 1.4% | 2.5% and 1.8% |
+| Nobody looks, agents at work | | 29.7% | 32.0% |
+| **One page open, T3 quiet** | | 9.2% | 13.2% |
+| One page open, agents at work | | 131% | 94% |
+| of that the server | | 52% | 16% |
+| Sent to that page each second | | 17,260 KB | 2,894 KB |
+| Full states built in that time | | 6 a second | 1 a second |
+| Building the full state | | 46 ms | 25 ms |
+| One pass of the timer | | 1,191 ms | 647 ms |
+| **Memory** after a day of updates with a page asleep | under 300 MB | 4,002 MB | RUNNING |
+| Memory, nobody looks | under 300 MB | 399 MB | 388 MB |
+| **First screen**, laptop | under 1 s | 0.94 s | |
+| First screen, phone over a slow link | | 8.1 s | |
+| Loaded for the first screen | | 4,804 KB | |
+| **Open a card**, middle and slowest | under 100 ms | 18 and 136 ms | |
+| Next card | under 100 ms | 109 and 147 ms | |
+| Switch screens | under 100 ms | 123 and 205 ms | |
+| A letter in the reply box | under 100 ms | 41 and 102 ms | |
+| Answer a card: box empty, card closed | under 100 ms | 72 and 1,548 ms | |
+| The same with agents at work | under 100 ms | 1,243 and 2,247 ms | |
+| Dusk's database after a month | | 19.8 MB | |
+
+## What the numbers say
+
+**The 3.5 GB peak is a page that stopped reading.** Each change sent the full state, 2.9 MB, to every page. A sleeping phone or a closed laptop lid keeps its connection open and reads nothing, so the server kept every one of those texts for it. In a day of updates that reached 4 GB. After that page left, the server used 46 MB of memory again. Nothing else grew.
+
+**The history reader is the largest cost.** T3's own database may only be read through T3's history program, which starts anew for each question: about 80 ms of processor time to start, and more to check each text it prints for secrets. One full read takes 32 starts and about 11 s of processor time. Eight of them read the messages of all listed threads and take 6 s.
+
+**The state was built for nobody.** Each pass built it, and read and parsed every card and chat for it, also with no page open.
+
+## Decisions
+
+1. **One place sends to pages.** `LivePages` holds one state as text for all pages, builds it only when a page is there, at most once a second, and hands a slow page the next state only when it took the last one. A page that takes nothing for a minute is let go. It connects again by itself when it wakes, and gets the state of that moment.
+2. **Rows are kept while they do not change.** Cards and chats are parsed once and handed out frozen until a trigger or another process says the row changed. A trigger sees every write, so a new function that writes cannot forget to say so.
+3. **A pass writes only what differs.** Threads, chats and settings that are as they were are not written again.
+4. **The guard counts work.** `large-inbox.test.ts` counts history reads, queries, rows, letters parsed and files read for a pass and for the full state, on a made-up inbox. Time depends on what else the computer does. Counts do not.

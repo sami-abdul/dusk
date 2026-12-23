@@ -128,6 +128,7 @@ import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
+import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
 
@@ -1020,6 +1021,7 @@ export async function createApp(opts?: {
     }
     return payload;
   });
+  compressAnswers(app);
 
   // Set once the connectors runtime exists. Until then no OAuth callback can pass the token gate.
   let oauthCallbackCorrelated: (connectorId: string, state: string | undefined, cookie: string | undefined) => boolean =
@@ -4475,8 +4477,10 @@ export async function createApp(opts?: {
       root: webDist,
       prefix: '/',
       cacheControl: false,
+      // The build writes compressed copies beside its files, see web/vite/compressed-copies.ts.
+      preCompressed: true,
       setHeaders: (res, filePath) => {
-        const resolved = path.resolve(filePath);
+        const resolved = path.resolve(filePath).replace(/\.(?:br|gz)$/, '');
         if (resolved.endsWith('.html')) {
           res.setHeader('Cache-Control', HTML_NO_STORE);
           res.setHeader('Pragma', 'no-cache');

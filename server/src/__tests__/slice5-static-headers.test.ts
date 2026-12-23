@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../index.js';
 
@@ -75,6 +76,73 @@ describe('Slice 5 static HTML cache-control headers', () => {
       });
       expect(missingAssetRes.statusCode).toBe(404);
       expect(String(missingAssetRes.headers['cache-control'] ?? '')).toContain('no-store');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('sends the compressed copy a browser can read, with the type and caching of the file itself', async () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-slice5-dist-'));
+    tempDirs.push(dist);
+    fs.mkdirSync(path.join(dist, 'assets'));
+    const page = `<!doctype html><div id="root"></div><!-- ${'long '.repeat(400)} -->`;
+    const script = 'export const text = "long";\n'.repeat(200);
+    for (const [file, body] of [['index.html', page], ['assets/index-abc12345.js', script]]) {
+      fs.writeFileSync(path.join(dist, file), body);
+      fs.writeFileSync(path.join(dist, `${file}.br`), zlib.brotliCompressSync(body));
+      fs.writeFileSync(path.join(dist, `${file}.gz`), zlib.gzipSync(body));
+    }
+    fs.writeFileSync(path.join(dist, 'assets', 'small-abc12345.js'), 'export {};\n');
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, webDistDir: dist });
+    const get = (url: string, encodings: string) => app.inject({ url, headers: { 'accept-encoding': encodings } });
+    try {
+      const packed = await get('/assets/index-abc12345.js', 'gzip, deflate, br');
+      expect(packed.headers['content-encoding']).toBe('br');
+      expect(packed.headers.vary).toContain('Accept-Encoding');
+      expect(packed.headers['content-type']).toContain('javascript');
+      expect(packed.headers['cache-control']).toContain('immutable');
+      expect(zlib.brotliDecompressSync(packed.rawPayload).toString()).toBe(script);
+
+      for (const url of ['/', '/index.html', '/workstreams']) {
+        const html = await get(url, 'gzip');
+        expect(html.headers, url).toMatchObject({ 'content-encoding': 'gzip' });
+        expect(html.headers['content-type'], url).toContain('text/html');
+        expect(html.headers['cache-control'], url).toContain('no-store');
+        expect(html.headers['content-security-policy'], url).toBe("frame-src 'none'");
+        expect(zlib.gunzipSync(html.rawPayload).toString(), url).toBe(page);
+      }
+
+      const plain = await get('/assets/index-abc12345.js', 'identity');
+      expect(plain.headers['content-encoding']).toBeUndefined();
+      expect(plain.body).toBe(script);
+      const small = await get('/assets/small-abc12345.js', 'gzip, br');
+      expect(small.statusCode).toBe(200);
+      expect(small.headers['content-encoding']).toBeUndefined();
+      expect((await get('/assets/gone-abc12345.js', 'gzip, br')).statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('compresses a long answer for another device, and not for this computer', async () => {
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true });
+    const get = (headers: Record<string, string>, remoteAddress = '127.0.0.1') =>
+      app.inject({ url: '/api/snapshot', headers, remoteAddress });
+    try {
+      const plain = await get({ 'accept-encoding': 'gzip' });
+      expect(plain.headers['content-encoding']).toBeUndefined();
+      // A phone that comes in through a proxy on this computer, and one on the same network.
+      for (const answer of [
+        await get({ 'accept-encoding': 'gzip, deflate, br', 'x-forwarded-for': '100.64.0.7' }),
+        await get({ 'accept-encoding': 'gzip' }, '192.168.1.20'),
+      ]) {
+        expect(answer.headers['content-encoding']).toBe('gzip');
+        expect(answer.headers['content-type']).toContain('application/json');
+        expect(answer.headers['cache-control']).toBe(plain.headers['cache-control']);
+        expect(answer.rawPayload.length).toBeLessThan(plain.rawPayload.length / 2);
+        expect(Object.keys(JSON.parse(zlib.gunzipSync(answer.rawPayload).toString()))).toEqual(Object.keys(plain.json()));
+      }
+      expect((await get({ 'x-forwarded-for': '100.64.0.7' })).headers['content-encoding']).toBeUndefined();
     } finally {
       await app.close();
     }
