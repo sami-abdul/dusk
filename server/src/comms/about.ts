@@ -1,0 +1,266 @@
+import { BRAND } from '@dusk/shared/brand';
+import { clipLine, commsDisplayName, isRelayAddress } from '@dusk/shared/comms-people';
+import {
+  askingParts, openQuestions, sharesTopicWithAsk, teamOrMachine, withoutSmallTalk,
+} from '../collectors/comms.js';
+import type { Store } from '../db.js';
+import type { CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, RuntimeConfig } from '../types.js';
+import type { LinkedWork } from './linked-work.js';
+import type { CommsPeople, StoredRow } from './people.js';
+
+/** Of someone with a long history, what is open and the newest conversations are read. */
+const READ_OPEN = 50;
+const READ_RECENT = 20;
+const POINT_CHARS = 200;
+const QUOTE_CHARS = 120;
+const LINE_CHARS = 160;
+const LISTED_ADDRESSES = 3;
+const LISTED_WRITERS = 6;
+/** Messages this close together say one thing: "The login is broken", "Can you look at it?". */
+const ONE_THING_MS = 10 * 60_000;
+
+type Said = { message: CommsMessage; asks: string[] };
+/** An open point with the sender's name apart, so the status line can quote it. */
+type Point = CommsOpenPoint & { sender: string | null };
+
+const ms = (at: string | null | undefined) => Date.parse(at ?? '') || 0;
+const oldestFirst = (a: { at: string | null }, b: { at: string | null }) => ms(a.at) - ms(b.at);
+const newestOf = (rows: readonly StoredRow[], side: 'theirsAt' | 'yoursAt') =>
+  rows.reduce<StoredRow | null>((best, row) => (row[side] && ms(row[side]) > ms(best?.[side]) ? row : best), null);
+
+/** Joins short messages into one line that reads as sentences. */
+const inOneLine = (texts: string[]) =>
+  texts.map((text, index) => (index < texts.length - 1 && !/[\p{P}\p{Extended_Pictographic}]$/u.test(text.trim()) ? `${text.trim()}.` : text.trim())).join(' ');
+
+/** What one conversation leaves open, one point for each thing. */
+function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage) => string | null): Point[] {
+  const points: Point[] = [];
+  const add = (from: CommsMessage, text: string, part = 0) => points.push({
+    id: [itemId, from.id, part].join('/'), text: clipLine(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null, sender: senderOf(from),
+  });
+  let lead: CommsMessage[] = [];
+  const close = () => {
+    if (lead.length > 0) add(lead[0], inOneLine(lead.map(({ text }) => text)));
+    lead = [];
+  };
+  const real = said.filter(({ message, asks }) => asks.length > 0 || withoutSmallTalk(message.text));
+  for (const { message, asks } of real.length > 0 ? real : said.slice(-1)) {
+    const previous = lead.at(-1);
+    if (previous && (previous.sender !== message.sender || Math.abs(ms(message.sentAt) - ms(previous.sentAt)) > ONE_THING_MS)) close();
+    const asked = askingParts(message.text);
+    if (asks.length > 1 || (asks.length === 1 && asks[0] !== message.text && asked.some((part) => part !== asks[0]))) {
+      // Two questions are two points, and one that was answered already is none.
+      close();
+      asks.forEach((ask, part) => add(message, ask, part));
+      continue;
+    }
+    // "Can you look at it?" says little without the rest. Of a long mail only the question fits.
+    const plain = withoutSmallTalk(message.text) || message.text;
+    lead.push({ ...message, text: Array.from(plain).length > POINT_CHARS ? asked.join(' ') || plain : plain });
+    if (asks.length > 0) close();
+  }
+  close();
+  return points;
+}
+
+const quoted = (text: string) => `“${clipLine(text, QUOTE_CHARS)}”`;
+
+function statusOf(
+  person: CommsPerson, onYou: Point[], onThem: Point[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
+): CommsAbout['status'] {
+  const isGroup = person.kind === 'group';
+  if (person.next === 'you') {
+    const [first] = onYou;
+    const drafted = draft ? ' A draft is ready.' : '';
+    const answered = wroteSince ? 'You wrote since, but this is still open.' : 'You have not answered.';
+    const line = !first ? `They wrote. ${answered}`
+      : onYou.length === 1 ? `${first.sender ?? 'They'} ${/[?？؟]/.test(first.text) ? 'asked' : 'wrote'}: ${quoted(first.text)} ${answered}`
+      : `${onYou.length > 9 ? 'Many' : onYou.length} things ${isGroup ? 'in this chat' : 'from them'} wait for your answer.`;
+    return { line: line + drafted, since: person.waitingSince, tone: 'attention' };
+  }
+  if (person.next === 'draft') {
+    const what = draft?.state === DRAFT_SENT_BACK ? 'You asked for changes to the draft.' : `A draft for ${isGroup ? 'this chat' : 'them'} is ready to check.`;
+    return { line: `${what} Nothing has been sent.`, since: draft?.madeAt ?? null, tone: 'attention' };
+  }
+  if (person.next === 'them') {
+    // Only what the last message asked. An older question is in the list below, with its own time.
+    const asked = onThem.filter((point) => point.at && ms(point.at) === ms(person.waitingSince)).at(-1);
+    const nobody = isGroup ? 'Nobody has answered.' : 'They have not answered.';
+    return { line: `${asked ? `You asked: ${quoted(asked.text)}` : 'You wrote last.'} ${nobody}`, since: person.waitingSince, tone: 'calm' };
+  }
+  return { line: restingLine(newest), since: null, tone: 'calm' };
+}
+
+/** Why nobody has the next move. */
+function restingLine(item: CommsItem | undefined): string {
+  if (!item) return 'Nobody waits for an answer.';
+  if (item.state === 'archived') return 'This is closed. Nobody waits for an answer.';
+  switch (item.waitReason) {
+    case 'acknowledged': return 'Their last message needs no answer.';
+    case 'handled_by_team': return 'Your team answered. Nobody waits for you.';
+    case 'automated': return 'The last message came from a machine. It needs no answer.';
+    case 'call': return 'You had a call. There are no messages.';
+    case 'archive_backfill': return 'These are old messages. Nobody waits for an answer.';
+    case 'bridge_stub': return `${BRAND.name} cannot show the last message, such as a photo or a voice note. Open the app to see it.`;
+    case 'unparsed': return `${BRAND.name} cannot tell who wrote last.`;
+    case 'resolved_by_reconciler': return 'This was answered already. Nobody waits for you.';
+    default: return 'Nobody waits for an answer.';
+  }
+}
+
+const DRAFT_READY = 'Ready to check';
+const DRAFT_SENT_BACK = 'You asked for changes';
+
+export interface AboutDeps {
+  store: Store;
+  people: CommsPeople;
+  linkedWork: LinkedWork;
+  config: Pick<RuntimeConfig, 'operatorNames'>;
+}
+
+/**
+ * What Dusk knows about one person, from its own database and without a model. Takes a person's or a
+ * conversation's ID. What it does not know is left out.
+ */
+export function aboutPerson(id: string, { store, people, linkedWork, config }: AboutDeps): CommsAbout | null {
+  const found = people.detailsOf(id);
+  if (!found) return null;
+  const { person, own } = found;
+  const team = people.teamOf(person.workspace);
+  const isGroup = person.kind === 'group';
+
+  const chats = person.conversations.filter(({ kind }) => kind === 'chat');
+  const drafts = person.conversations.filter(({ kind }) => kind === 'draft');
+  const waiting = chats.filter(({ next }) => next === 'you').slice(0, READ_OPEN);
+  const talk = person.conversations.find(({ kind, next }) => kind !== 'call' && next !== 'draft') ?? person.conversations[0];
+  const ids = [...waiting, ...chats.slice(0, READ_RECENT), ...drafts, talk].map(({ itemId }) => itemId);
+  const items = new Map<string, CommsItem>();
+  for (const { item } of store.readCommsInOrder(new Set(ids))) items.set(item.id, item);
+
+  const isSomeoneElse = teamOrMachine(team);
+  const isTheirs = (message: CommsMessage) => !message.isOperator && message.external !== false && !isSomeoneElse(message.sender);
+  // In a group, and for a teammate's question, a point says who wrote it.
+  const senderOf = (message: CommsMessage) => (isGroup || !isTheirs(message) ? commsDisplayName(message.sender) || null : null);
+  const openIn = new Map(own.map(({ row, open }) => [row.itemId, open]));
+  const onYou = waiting.flatMap(({ itemId }) => toPoints(itemId, openIn.get(itemId) ?? [], senderOf)).sort(oldestFirst);
+  const onThem = askedOfThem(person, own, items, isTheirs, [person.name, ...config.operatorNames], team);
+
+  const pending = drafts.find(({ next }) => next === 'draft');
+  const draftItem = pending && items.get(pending.itemId);
+  const draft = draftItem ? {
+    itemId: draftItem.id,
+    state: wasSentBack(store, draftItem.id) ? DRAFT_SENT_BACK : DRAFT_READY,
+    madeAt: draftItem.updatedAt,
+    line: clipLine(draftItem.fullText || draftItem.preview, LINE_CHARS),
+  } : null;
+  const wroteSince = onYou.length === 1 && Boolean(items.get(onYou[0].itemId)?.messages?.some((message) =>
+    message.isOperator && message.external !== false && ms(message.sentAt) > ms(onYou[0].at)));
+
+  const names = linkedWork.namesOf(own, found.fullNames);
+  // Filed under their name, or with a title that names them.
+  const calls = [...own.filter(({ row }) => row.kind === 'call'), ...found.calls.filter(({ row }) => linkedWork.isNamedIn(row.name, names))];
+  const shown = ({ sender, ...point }: Point): CommsOpenPoint => ({ ...point, text: sender ? `${sender}: ${point.text}` : point.text });
+  return {
+    personId: person.id,
+    status: statusOf(person, onYou, onThem, draft, items.get(talk.itemId), wroteSince),
+    facts: factsOf(person, own, isGroup ? [...items.values()] : [], isTheirs),
+    waitingOnYou: onYou.map(shown),
+    waitingOnThem: onThem.map(shown),
+    draft,
+    calls: { next: null, last: lastCall(store, calls) },
+    work: linkedWork.of(person.workspace, own, names),
+    summary: null,
+  };
+}
+
+/** Whether the operator asked the agent to change this draft. A new version of it is another draft. */
+function wasSentBack(store: Store, draftId: string): boolean {
+  return store.db.prepare("SELECT 1 FROM audit_log WHERE action = 'draft_revision' AND target_id = ? LIMIT 1").get(draftId) !== undefined;
+}
+
+/** What the operator asked and they did not answer, over all channels. */
+function askedOfThem(
+  person: CommsPerson, own: readonly StoredRow[], items: ReadonlyMap<string, CommsItem>, isTheirs: (message: CommsMessage) => boolean,
+  names: string[], team: string[]
+): Point[] {
+  // A linked account files one conversation per message, and what was sent from here is with the message it answers.
+  type Placed = CommsMessage & { itemId: string };
+  const threads = new Map<string, { messages: Placed[]; key: string | null; open: boolean }>();
+  for (const { itemId, next, channelGroup, kind } of person.conversations) {
+    const item = kind === 'chat' ? items.get(itemId) : undefined;
+    if (!item) continue;
+    const key = `${channelGroup}:${item.conversationKey ?? itemId}`;
+    // Newest first, so the first one says whether the thread is over. "Thanks" and a sticker answer nothing.
+    const open = next === 'you' || next === 'them' || item.waitReason === 'acknowledged' || item.waitReason === 'bridge_stub';
+    const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, open };
+    threads.set(key, thread);
+    const answer = item.linkedReply?.answer;
+    thread.messages.push(...(item.messages ?? []).map((message) => ({ ...message, itemId })));
+    if (answer) thread.messages.push({ id: '', sender: '', isOperator: true, sentAt: answer.at, text: answer.text, itemId });
+  }
+  const all = [...threads.values()];
+  for (const { messages } of all) messages.sort((a, b) => ms(a.sentAt) - ms(b.sentAt));
+
+  const points = all.filter(({ open }) => open).flatMap((thread) => {
+    const asked = openQuestions({ conversationKey: thread.key, messages: thread.messages }, names, team)
+      .flatMap(({ message, asks }) => toPoints((message as Placed).itemId, [{ message, asks }], () => null));
+    // An answer on another channel closes the question too, when it is about the same thing.
+    const elsewhere = asked.length === 0 ? [] : all.filter((other) => other !== thread).flatMap(({ messages }) => messages).filter(isTheirs);
+    return asked.filter((point) => !elsewhere.some((later) => ms(later.sentAt) > ms(point.at) && sharesTopicWithAsk(point.text, later.text)));
+  });
+
+  // A draft confirmed as sent is a message too, until the channel is read again and shows it.
+  for (const { itemId, next, channelGroup, kind } of person.conversations) {
+    const item = kind === 'draft' && next === 'them' ? items.get(itemId) : undefined;
+    if (!item || own.some(({ row, theirsAt }) => row.channelGroup === channelGroup && ms(theirsAt) > ms(item.createdAt))) continue;
+    const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: item.fullText };
+    const said = all.flatMap(({ messages }) => messages).filter(({ isOperator }) => isOperator).map(({ text }) => clipLine(text, Infinity));
+    for (const { asks } of openQuestions({ messages: [message] }, names, team)) {
+      const news = asks.filter((ask) => !said.some((text) => text.includes(clipLine(ask, Infinity))));
+      if (news.length > 0) points.push(...toPoints(itemId, [{ message, asks: news }], () => null));
+    }
+  }
+  return points.sort(oldestFirst);
+}
+
+function factsOf(
+  person: CommsPerson, own: readonly StoredRow[], groupItems: readonly CommsItem[], isTheirs: (message: CommsMessage) => boolean
+): CommsFact[] {
+  const facts: CommsFact[] = [];
+  const channels = [...new Set(person.conversations.filter(({ kind }) => kind === 'chat').map(({ channelGroup }) => channelGroup))];
+  if (channels.length > 1) facts.push({ label: 'Channels', value: channels.join(', ') });
+
+  const addresses = new Map<string, CommsFact>();
+  for (const { row } of [...own].reverse()) {
+    for (const address of row.addresses) {
+      if (address.includes('@')) {
+        if (!isRelayAddress(address)) addresses.set(address, { label: 'Email', value: address, href: `mailto:${address}` });
+      } else if (row.channelGroup === 'WhatsApp') {
+        // WhatsApp knows every number with its country. Elsewhere it can be a local one.
+        addresses.set(address, { label: 'Phone', value: `+${address}`, href: `tel:+${address}` });
+      } else if (!addresses.has(address)) addresses.set(address, { label: 'Phone', value: address });
+    }
+  }
+  facts.push(...[...addresses.values()].slice(0, LISTED_ADDRESSES));
+
+  const writers = [...new Set(groupItems.flatMap((item) => item.messages ?? []).filter(isTheirs).map(({ sender }) => commsDisplayName(sender)))];
+  if (writers.length > 0) {
+    const more = writers.length - LISTED_WRITERS;
+    facts.push({ label: 'Who writes here', value: writers.slice(0, LISTED_WRITERS).join(', ') + (more > 0 ? ` and ${more} more` : '') });
+  }
+  for (const account of new Set(person.conversations.flatMap((entry) => entry.account ?? []))) facts.push({ label: 'You answer from', value: account });
+
+  for (const [side, label] of [['theirsAt', person.kind === 'group' ? 'Last message' : 'They last wrote'], ['yoursAt', 'You last wrote']] as const) {
+    const last = newestOf(own, side);
+    if (last) facts.push({ label, value: last.row.channelGroup === 'Other' ? '' : last.row.channelGroup, at: last[side]! });
+  }
+  const first = own.flatMap(({ firstAt }) => firstAt ?? []).sort((a, b) => ms(a) - ms(b))[0];
+  if (first) facts.push({ label: `In ${BRAND.name} since`, value: '', at: first });
+  return facts;
+}
+
+function lastCall(store: Store, calls: readonly StoredRow[]): CommsCall | null {
+  const [call] = calls.toSorted((a, b) => b.row.time - a.row.time);
+  const item = call && store.getCommsById(call.row.itemId);
+  return item ? { itemId: item.id, title: call.row.name, at: call.firstAt, line: clipLine(item.preview, LINE_CHARS) || null } : null;
+}

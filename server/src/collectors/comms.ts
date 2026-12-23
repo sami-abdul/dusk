@@ -158,6 +158,19 @@ export function isAutomatedSender(sender: string): boolean {
   return AUTOMATED_DISPLAY_NAME_RE.test(display) || NOTIFICATION_SERVICE_RE.test(display);
 }
 
+/**
+ * Tells a teammate or a machine from the person a conversation is with. It keeps its answers, because a
+ * conversation asks the same about every message.
+ */
+export function teamOrMachine(team: string[]): (sender: string) => boolean {
+  const known = new Map<string, boolean>();
+  return (sender) => {
+    const is = known.get(sender) ?? (isOperatorSender(sender, team) || isAutomatedSender(sender));
+    known.set(sender, is);
+    return is;
+  };
+}
+
 // A person can reuse an absence subject to ask for coverage. Require an
 // absence notice in the current message and keep requests and decisions visible.
 const AUTO_REPLY_SUBJECT_RE = /^(?:(?:automatic reply|auto[- ]?reply|ooo)\s*:|out of (?:the )?office\b)/i;
@@ -392,15 +405,36 @@ const ACK_FILLERS = new Set([
   'yaar',
 ]);
 
+/** Thanks, wishes and goodbyes in other languages, spelled as the text is compared: without apostrophes. */
+const CLOSERS_ELSEWHERE = new Set(`danke|danke schön|dankeschön|vielen dank|besten dank|herzlichen dank|lieben dank|gern geschehen
+  |bis dann|bis morgen|bis bald|schönen tag noch|schönen abend noch|schönes wochenende
+  |gracias|muchas gracias|mil gracias|muchísimas gracias|de nada|hasta luego|hasta mañana|hasta pronto|buen fin de semana
+  |merci|merci beaucoup|merci bien|un grand merci|de rien|à bientôt|à demain|bonne journée|bonne soirée|bon week end|bon weekend
+  |grazie|grazie mille|molte grazie|a presto|a domani|buona giornata|buona serata
+  |obrigado|obrigada|muito obrigado|muito obrigada|valeu|até logo|até amanhã|bom fim de semana
+  |dank je|dankjewel|dank je wel|dank u|dank u wel|bedankt|hartelijk dank|graag gedaan|tot morgen|fijne dag|fijn weekend
+  |teşekkürler|teşekkür ederim|çok teşekkürler|sağ ol|sağol|rica ederim|iyi günler|iyi akşamlar
+  |dzięki|dziękuję|dziękuję bardzo|wielkie dzięki|miłego dnia|спасибо|большое спасибо|спасибо большое|до свидания|дякую
+  |شكرا|شكرا لك|شكرا جزيلا|مع السلامة|धन्यवाद|शुक्रिया|ありがとう|ありがとうございます|ありがとうございました
+  |谢谢|多谢|감사합니다|고맙습니다|고마워요`.split('|').map((phrase) => phrase.trim()));
+
+/**
+ * What stands beside such thanks. "Perfecto" and "alles klar" close nothing alone: they can be the
+ * answer to a question.
+ */
+const FILLERS_ELSEWHERE = new Set((`und sehr dir ihnen euch dann alles klar perfekt super prima passt y muy vale perfecto genial ` +
+  `et très super parfait daccord e molto va bene perfetto ottimo muito perfeito en heel çok tamam bardzo i и очень جدا बहुत`).split(' '));
+
 const ACK_MAX_RAW_CHARS = 80;
 const ACK_MAX_WORD_CHARS = 60;
 
 /**
  * True when `text` is a short closing acknowledgment such as "ok thanks 👍" or
  * "Sounds good, will do": no question, no request, only acknowledgment words.
- * `extraFillers` are names that may trail the acknowledgment ("Thanks, <name>").
+ * `extraFillers` are names that may trail the acknowledgment ("Thanks, <name>"). `inAnyLanguage`
+ * is for what the other side wrote. The operator's own "Vale, gracias" can be the answer they gave.
  */
-export function isClosingAcknowledgment(text: string, extraFillers: string[] = []): boolean {
+export function isClosingAcknowledgment(text: string, extraFillers: string[] = [], inAnyLanguage = false): boolean {
   const raw = text.trim();
   if (!raw || raw.length > ACK_MAX_RAW_CHARS) return false;
   if (/[?？؟]/.test(raw)) return false;
@@ -414,9 +448,12 @@ export function isClosingAcknowledgment(text: string, extraFillers: string[] = [
   if (/\p{Extended_Pictographic}/u.test(withoutAckEmoji)) return false;
 
   const normalized = withoutAckEmoji
+    .normalize('NFC')
     .toLowerCase()
     .replace(/['’]/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    // Arabic is often written without its vowel signs. In Hindi they are part of the word.
+    .replace(/[\u064b-\u0652]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!normalized) return hadAckEmoji;
@@ -434,7 +471,7 @@ export function isClosingAcknowledgment(text: string, extraFillers: string[] = [
     let advanced = false;
     for (let len = Math.min(5, words.length - i); len >= 1; len--) {
       const phrase = words.slice(i, i + len).join(' ');
-      if (!ACK_PHRASES.has(phrase)) continue;
+      if (!ACK_PHRASES.has(phrase) && !(inAnyLanguage && CLOSERS_ELSEWHERE.has(phrase))) continue;
       i += len;
       matchedAck = true;
       advanced = true;
@@ -445,7 +482,7 @@ export function isClosingAcknowledgment(text: string, extraFillers: string[] = [
       break;
     }
     if (advanced) continue;
-    if (ACK_FILLERS.has(words[i]) || fillers.has(words[i])) {
+    if (ACK_FILLERS.has(words[i]) || fillers.has(words[i]) || (inAnyLanguage && FILLERS_ELSEWHERE.has(words[i]))) {
       i++;
       continue;
     }
@@ -572,7 +609,7 @@ const LEXICAL_STOP_WORDS = new Set([
   'into', 'your', 'ours', 'here', 'very', 'more', 'most', 'only', 'over', 'such', 'ready',
 ]);
 
-function sharesTopicWithAsk(askText: string, replyText: string): boolean {
+export function sharesTopicWithAsk(askText: string, replyText: string): boolean {
   const words = (s: string) =>
     new Set(
       (s.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((w) => !LEXICAL_STOP_WORDS.has(w))
@@ -1080,7 +1117,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     const scope = meetingAck ? 'one' : !externalSender && answerablePending.length ? affirmativeScope(answerText) : null;
     const withdrawal = !isOperator && !scope ? withdrawalScope(text) : null;
     const owned = withdrawal ? pending.filter((ask) => senderIdentity(ask.sender) === senderIdentity(sender)) : [];
-    if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames)) {
+    if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames, !isOperator)) {
       if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
     }
     // A teammate follow-up statement after the conversation is already resolved (with no new ask
@@ -1380,7 +1417,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
           )
         )
       : run.map((m) => stripForwardedAndQuoted(m.text));
-  if (!unanswered && runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers))) {
+  if (!unanswered && runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers, true))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
   }
 
@@ -2362,6 +2399,52 @@ export function openMessages(
   const open = new Map<number, string[]>(statements.map((index) => [index, []]));
   for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
   return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => ({ message: messages[index], asks }));
+}
+
+const REQUEST_RE = /[?？؟]|\b(?:please|let me know|(?:can|could|would|will) you|(?:i|we) (?:still )?need)\b/i;
+// "How are you?" waits for nothing. "How are you getting on with the logo?" does.
+const SMALL_TALK_RE = new RegExp(`(?<!\\p{L})(?:how (?:are|have) (?:you|things)(?: been| doing| going)?|how(?:['’]?s| is) (?:it going|everything|life)|` +
+  `what['’]?s up|wie geht(?:['’]?s| es)(?: dir| euch| ihnen)?|alles (?:gut|klar)(?: bei (?:dir|euch|ihnen))?|qu[eé] tal(?: todo| est[aá]s)?|` +
+  `c[oó]mo (?:est[aá][sn]?|vas?|andas|te va|vai)|(?:comment )?[çc]a va(?: bien)?|comment (?:vas|allez)[- ](?:tu|vous)|(?:tu vas|vous allez) bien|` +
+  `come (?:stai|sta|va)|tutto bene|tudo (?:bem|bom)|hoe gaat het(?: met (?:je|jou|u))?|alles goed|nas[ıi]ls[ıi]n(?:[ıi]z)?|как дела)` +
+  `(?:\\s+\\p{L}+)?\\s*(?:[?？؟!.,]|$)|كيف حالك|कैसे (?:हो|हैं)|お元気|你好吗|잘 지내|` +
+  // An offer, or a way to say that a file is attached.
+  `let me know if (?:you (?:have|need|want)|there|anything|(?:i|we) can)|(?:if|do) you (?:have|need) any|feel free|hesitate|please (?:find|see|note)\\b`, 'iu');
+
+const GREETING_RE = new RegExp(`^\\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|hallo|moin|servus|guten (?:morgen|tag|abend)|hola|` +
+  `buen[oa]s(?: d[ií]as| tardes| noches)?|salut|bonjour|bonsoir|coucou|ciao|buongiorno|buonasera|ol[áa]|oi|bom dia|boa tarde|merhaba|selam|cześć|hej|` +
+  `привет|здравствуйте|مرحبا|السلام عليكم|नमस्ते|こんにちは|お疲れ様です|你好|안녕하세요)(?:[\\s,]+\\p{L}+){0,2}[^\\p{L}\\p{N}]*$`, 'iu');
+
+/** A text without greetings, small talk and offers. Empty when it holds nothing else. */
+export const withoutSmallTalk = (text: string): string =>
+  text.split(SENTENCE_BREAK_RE).filter((part) => !GREETING_RE.test(part) && !SMALL_TALK_RE.test(part)).join(' ');
+
+/** The sentences of a text that ask for something. */
+export const askingParts = (text: string): string[] =>
+  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(part) && !SMALL_TALK_RE.test(part));
+
+/**
+ * What the operator asked and nobody on the other side answered: the same rules, seen from the other
+ * side. It claims less than they do. Only a clear question or request counts, and only while no later
+ * message of theirs could be the answer.
+ */
+export function openQuestions(
+  item: Pick<CommsItem, 'conversationKey' | 'messages'>, names: string[] = [], teamMemberNames: string[] = []
+): { message: CommsMessage; asks: string[] }[] {
+  const isSomeoneElse = teamOrMachine(teamMemberNames);
+  const said = messagesForAttention(item.conversationKey, item.messages ?? [])
+    .filter((message) => message.external !== false && (message.isOperator || !isSomeoneElse(message.sender)));
+  if (!said.some((message) => message.isOperator && askingParts(message.text).length > 0)) return [];
+  const turned = said.map((message) => ({ ...message, isOperator: !message.isOperator }));
+  // One of two questions answered in Spanish, or with a photo, leaves the rules both.
+  const mayBeAnswered = ({ messageIndex, text }: PendingAsk) => turned.slice(messageIndex + 1).some((reply) => reply.isOperator && (
+    isBridgeStubText(reply.text) ? !/sticker/i.test(reply.text) : !isClosingAcknowledgment(reply.text, names) && answersAsk(text, reply.text, 'direct')));
+  const open = new Map<number, string[]>();
+  for (const ask of conversationReplies(turned, [], names).pending) {
+    const asks = askingParts(ask.text);
+    if (asks.length > 0 && !mayBeAnswered(ask)) open.set(ask.messageIndex, [...(open.get(ask.messageIndex) ?? []), ...asks]);
+  }
+  return [...open].map(([index, asks]) => ({ message: said[index], asks }));
 }
 
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {

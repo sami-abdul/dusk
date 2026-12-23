@@ -196,6 +196,8 @@ export interface CommsItem {
     recipient: string;
     subject: string;
     from?: string;
+    /** What the operator answered from here, and when it went out. */
+    answer?: { text: string; at: string };
   };
   id: string;
   workspace: string;

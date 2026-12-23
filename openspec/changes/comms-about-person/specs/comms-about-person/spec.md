@@ -50,11 +50,27 @@ Each person SHALL say who has the next move: the operator when one of their conv
 - **THEN** its people are not listed
 
 ### Requirement: What Dusk Knows About A Person
-Dusk SHALL answer for each person with a status line, facts, open points on both sides, the draft, calls and linked work, from its own database and without a model or the network. Each open point SHALL carry the message it came from. What Dusk does not know SHALL be left out, and an old state SHALL NOT be shown as the current one.
+Dusk SHALL answer for each person with a status line, facts, open points on both sides, the draft, calls and linked work, from its own database and without a model or the network. Each open point SHALL carry the message it came from. What Dusk does not know SHALL be left out, and an old state SHALL NOT be shown as the current one. Opening a person SHALL read that person's conversations and no one else's.
 
 #### Scenario: Question without an answer
 - **WHEN** a person asked two questions and the operator answered one
 - **THEN** the panel lists the other one with its message and its time
+
+#### Scenario: A question they may have answered
+- **WHEN** the operator asked for something, and a later message or photo of theirs could be the answer
+- **THEN** the panel does not list it as unanswered
+
+#### Scenario: An answer sent from Dusk
+- **WHEN** the operator answers a message of a linked account in Dusk
+- **THEN** the next move is the person's, and that answer is the last line, until they write again
+
+#### Scenario: Thanks in another language
+- **WHEN** the person closes with "Danke dir!" or "¡Muchas gracias!"
+- **THEN** nobody has the next move
+
+#### Scenario: A longer name
+- **WHEN** a thread title names "Dana Reyes Lopez", and both Dana Reyes and Dana Reyes Lopez are in the workspace
+- **THEN** the thread is linked to Dana Reyes Lopez only
 
 #### Scenario: No calls
 - **WHEN** no call record names the person
