@@ -664,7 +664,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },
-    /** This device's T3 providers with their health and quota, or null when it is not paired over RPC. */
+    /** Whether this device's T3 is paired, turned on and lets this server in, so it answers once it can be reached. */
+    localConnected: () => ['online', 'connecting', 'degraded'].includes(hosts.get(config.t3EnvironmentId)?.status ?? ''),
+    /** This device's T3 providers with their health and quota, or null when it is not connected over RPC. */
     async localProviderLimits() {
       try {
         return (await hosts.get(config.t3EnvironmentId)?.providerLimits()) ?? null;

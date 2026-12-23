@@ -2,7 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import {
   applyClusterOverrides, CONNECTOR_SEND_POLICIES, machineClusterId, resolveClusterOverrides, defaultOnboardingPreferences, findMergeCycle, HOST_CAPABILITY_NAMES,
-  LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, ROUTE_KINDS, ROUTE_LABELS,
+  LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
@@ -145,9 +145,10 @@ const onboardingState = (patch: Partial<OnboardingStateDto> = {}): OnboardingSta
 });
 
 describe('onboarding', () => {
-  it('has five screens in order', () => {
-    expect(ONBOARDING_STEP_IDS).toEqual(['sample', 'connect', 'import', 'connectors', 'alerts']);
-    expect(ONBOARDING_STEP_COUNT).toBe(5);
+  it('has six screens in order, with the tidying plan right after the import', () => {
+    expect(ONBOARDING_STEP_IDS).toEqual(['sample', 'connect', 'import', 'tidying', 'connectors', 'alerts']);
+    expect(ONBOARDING_STEP_COUNT).toBe(6);
+    expect(onboardingStepNumber('tidying')).toBe(4);
   });
 
   it('drops a secret that was attached by mistake', () => {
