@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { answerCard, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { BASE, buildDusk, INSTALL, UNINSTALL, waitFor } from '../lib/dusk.mjs';
+import { cardOf, cards, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
 import { rigFolder } from '../lib/t3-server.mjs';
@@ -16,26 +17,6 @@ export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const START = 'node server/dist/start.js';
   const picture = (name) => spawnSync('screencapture', ['-x', path.join(out, `${name}.png`)]);
-  const api = async (route, body) => {
-    const response = await fetch(`${BASE}${route}`, body === undefined ? {} : {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    });
-    const text = await response.text();
-    check(response.ok, `Dusk answered ${response.status} to ${route}: ${text.slice(0, 400)}`);
-    return JSON.parse(text);
-  };
-  const machine = async () => (await api('/api/environments')).environments.find((one) => one.thisDevice) ?? null;
-  /** Waits until Dusk shows this Mac's T3 with that state. Returns the seconds, or throws with what it shows. */
-  const machineIs = async (wanted, seconds = 60) => {
-    const from = Date.now();
-    let now;
-    while (Date.now() - from < seconds * 1000) {
-      now = await machine().catch(() => null);
-      if (now?.status === wanted) return (Date.now() - from) / 1000;
-      await sleep(250);
-    }
-    throw new Error(`After ${seconds} s Dusk shows this Mac as ${JSON.stringify(now && { status: now.status, routes: now.routes })}, not ${wanted}.`);
-  };
   const tidy = (text) => text.replaceAll(home, '~');
 
   let terminal;
@@ -143,7 +124,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: open });
 
   await report.point('Dusk finds T3 and pairs by itself', async () => {
-    if (!(await machine())) {
+    if (!(await machine(thisMac))) {
       const again = page.locator('[data-onb-local-retry]').first();
       if ((await again.count()) > 0) await again.click();
       else {
@@ -154,14 +135,14 @@ export default async function run(report, { repo, out, home, temp }) {
     const from = Date.now();
     let seconds;
     try {
-      seconds = await machineIs('online', 45);
+      seconds = await machineIs(thisMac, 'online', 45);
     } catch (err) {
       await shot('5-not-paired');
       throw new Error(`${err.message}\nOn the screen:\n${await words()}`);
     }
     await page.waitForTimeout(1500);
     await shot('5-paired');
-    const now = await machine();
+    const now = await machine(thisMac);
     return `online after ${(seconds ?? (Date.now() - from) / 1000).toFixed(1)} s, as "${now.name}", over ${now.routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}\n${await words()}`;
   }, { needs: [open, 'The folders T3 made, against what the README names'] });
   const paired = 'Dusk finds T3 and pairs by itself';
@@ -181,16 +162,6 @@ export default async function run(report, { repo, out, home, temp }) {
     return seen.map((step) => `${step.step}. ${step.title}: "${step.button}"`).join('\n');
   }, { needs: paired });
 
-  const cards = async () => (await api('/api/snapshot')).cards ?? [];
-  const cardOf = async (threadId, seconds = 30) => {
-    const until = Date.now() + seconds * 1000;
-    while (Date.now() < until) {
-      const card = (await cards()).find((one) => JSON.stringify(one).includes(threadId));
-      if (card) return card;
-      await sleep(300);
-    }
-    return null;
-  };
   await report.point('The threads are in the inbox', async () => {
     const lines = [];
     for (const key of ['one-ask', 'approval', 'failed-run']) {
@@ -230,7 +201,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const left = await t3.stop();
     const from = Date.now();
     let said;
-    for (let i = 0; i < 120 && (said = (await machine())?.status) === 'online'; i++) await sleep(250);
+    for (let i = 0; i < 120 && (said = (await machine(thisMac))?.status) === 'online'; i++) await sleep(250);
     const noticed = (Date.now() - from) / 1000;
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(1500);
@@ -238,14 +209,14 @@ export default async function run(report, { repo, out, home, temp }) {
     check(said !== 'online', 'Dusk still shows this Mac as online 30 s after T3 quit.');
     const opened = await t3.start();
     check(opened !== null, 'T3 did not open again.');
-    const back = await machineIs('online', 120);
+    const back = await machineIs(thisMac, 'online', 120);
     return `Dusk showed "${said}" after ${noticed.toFixed(1)} s${left ? `, ${left} processes of T3 had to be ended` : ''}. T3 answered again after ${opened.toFixed(1)} s on port ${t3.runtime().port} (before: ${port}), Dusk was back ${back.toFixed(1)} s later. ${await newAsk('Shorten the welcome mail')}`;
   }, { needs: 'The threads are in the inbox' });
   await report.point('Dusk restarts while T3 runs', async () => {
     await terminal.interrupt();
     const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
     check(ready, output);
-    const back = await machineIs('online', 60);
+    const back = await machineIs(thisMac, 'online', 60);
     return `online ${back.toFixed(1)} s after Dusk's start. ${await newAsk('Test the search box')}`;
   }, { needs: 'The threads are in the inbox' });
   await report.point('Both stop. Dusk starts first, then T3', async () => {
@@ -254,10 +225,10 @@ export default async function run(report, { repo, out, home, temp }) {
     const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
     check(ready, output);
     await sleep(5000);
-    const alone = (await machine())?.status;
+    const alone = (await machine(thisMac))?.status;
     const opened = await t3.start();
     check(opened !== null, 'T3 did not open again.');
-    const back = await machineIs('online', 180);
+    const back = await machineIs(thisMac, 'online', 180);
     return `Without T3 Dusk shows "${alone}". T3 answered after ${opened.toFixed(1)} s, Dusk was online ${back.toFixed(1)} s later. ${await newAsk('Fix the date on the receipt')}`;
   }, { needs: 'The threads are in the inbox' });
   await report.point('Both stop. T3 starts first, then Dusk', async () => {
@@ -267,7 +238,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(opened !== null, 'T3 did not open again.');
     const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
     check(ready, output);
-    const back = await machineIs('online', 60);
+    const back = await machineIs(thisMac, 'online', 60);
     return `T3 answered after ${opened.toFixed(1)} s, Dusk was online ${back.toFixed(1)} s after its start. ${await newAsk('Compare two map services')}`;
   }, { needs: 'The threads are in the inbox' });
 
@@ -280,7 +251,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const installed = await terminal.run(INSTALL, { timeoutMs: 90_000 });
     check(installed.status === 0, installed.output);
     try {
-      const back = await machineIs('online', 90);
+      const back = await machineIs(thisMac, 'online', 90);
       return `online ${back.toFixed(1)} s after the script ended. ${await newAsk('Write the release notes')}`;
     } finally {
       await terminal.run(UNINSTALL, { timeoutMs: 90_000 });

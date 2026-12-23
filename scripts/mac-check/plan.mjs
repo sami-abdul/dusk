@@ -17,7 +17,7 @@ const MACHINES = [
   { name: 'readme', parts: ['readme'] },
   { name: 'service', parts: ['keep-running'] },
   { name: 'suite', parts: ['tests', 'sign-ins'] },
-  { name: 't3', parts: ['t3'] },
+  { name: 't3', parts: ['t3', 'linked'] },
   { name: 'apps', parts: ['tools', 'whatsapp'] },
 ];
 
