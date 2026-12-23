@@ -1275,8 +1275,9 @@ export async function createApp(opts?: {
   > {
     const { kind, cardId, clientRequestId, messageId } = attempt;
     const sent = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId) : null;
-    // The ID names the words too. Other words under the same request are another message.
-    if (sent && sent.replyId !== messageId) return null;
+    // The ID names the words too. Other words under the same request are another message. A record from
+    // before replies had an ID names none.
+    if (sent?.replyId && sent.replyId !== messageId) return null;
     if (wentOut(clientRequestKey(clientRequestId, kind, cardId))) return { state: 'recorded', sent };
     if (!sent) return null;
     unclearTries.add(req);
@@ -2349,7 +2350,7 @@ export async function createApp(opts?: {
             }
           }
           const messageName = named ? ids.messageId : null;
-          if (retry) store.repeatDispatchedReply(retry.id, messageName);
+          if (retry) store.repeatDispatchedReply(retry.id, ids.messageId, messageName);
           dispatchId = retry?.id ?? store.recordDispatchedReply(
             card.threadId,
             card.id,
@@ -2647,7 +2648,7 @@ export async function createApp(opts?: {
         let dispatchId: string;
         try {
           const messageName = named ? ids.messageId : null;
-          if (retry) store.repeatDispatchedReply(retry.id, messageName);
+          if (retry) store.repeatDispatchedReply(retry.id, ids.messageId, messageName);
           dispatchId = retry?.id ?? store.recordDispatchedReply(
             card.threadId,
             card.id,

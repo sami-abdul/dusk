@@ -806,8 +806,8 @@ export class Store {
   }
 
   /** Another try of a reply is about to go out. `messageId` says which way, as it does on the first. */
-  repeatDispatchedReply(id: string, messageId: string | null): void {
-    this.db.prepare('UPDATE dispatched_replies SET message_id = ? WHERE id = ?').run(messageId, id);
+  repeatDispatchedReply(id: string, replyId: string, messageId: string | null): void {
+    this.db.prepare('UPDATE dispatched_replies SET reply_id = ?, message_id = ? WHERE id = ?').run(replyId, messageId, id);
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */
