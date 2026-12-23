@@ -79,6 +79,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     runs: new Map<string, string>(),
     /** Turned off: nothing answers at its address. */
     away: false,
+    /** The person ended Dusk's session in T3. */
+    signedOut: false,
     /** The answers T3 was given, in order. */
     answers: [] as string[],
   };
@@ -91,7 +93,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     if (req.url === '/.well-known/t3/environment') {
       return respond({ environmentId: id, label: name, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
-    if (req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
+    if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
     if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
     respond({}, 404);

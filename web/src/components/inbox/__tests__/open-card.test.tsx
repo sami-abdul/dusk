@@ -7,6 +7,7 @@ import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { listPlaces } from '@/components/inbox/queue-place';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in contexts.test.tsx: the suite runs under Node, so React owns state and effects on a root
@@ -117,9 +118,13 @@ beforeEach(() => {
       setItem: (key: string, value: string) => void entries.set(key, value),
       removeItem: (key: string) => void entries.delete(key),
     },
-    matchMedia: () => ({ matches: large, addEventListener() {}, removeEventListener() {} }),
+    // A window is either wide or a phone, never both.
+    matchMedia: (query: string) => ({ matches: query === PHONE_QUERY ? !large : large, addEventListener() {}, removeEventListener() {} }),
     addEventListener() {}, removeEventListener() {}, setInterval, clearInterval,
   });
+  // On a phone the open card takes the focus from the row that was pressed
+  vi.stubGlobal('HTMLElement', class {});
+  vi.stubGlobal('document', { activeElement: null });
 });
 
 afterEach(async () => {
@@ -289,10 +294,10 @@ describe('a reload', () => {
     await tab('later');
     await reload(list);
     expect(queue().statusTab).toBe('later');
-    expect(queue().hiddenOnMobile).toBe(false);
+    expect(queue().covered).toBe(false);
     await press('y');
     await reload(list);
-    expect(queue().hiddenOnMobile).toBe(true);
+    expect(queue().covered).toBe(true);
     expect(openCard()).toBe('y');
   });
 
@@ -302,7 +307,7 @@ describe('a reload', () => {
     await mount(both);
     await press('b');
     await reload(both, WS.studio);
-    expect([queue().hiddenOnMobile, queue().activeCardId]).toEqual([false, 'a']);
+    expect([queue().covered, queue().activeCardId]).toEqual([false, 'a']);
   });
 
   it('stays in Open when the card was closed elsewhere, and follows a card that came back to Open', async () => {
@@ -310,11 +315,11 @@ describe('a reload', () => {
     await mount(list);
     await press('b');
     await reload(change(list, 'done', 'b'));
-    expect([queue().statusTab, queue().hiddenOnMobile]).toEqual(['open', false]);
+    expect([queue().statusTab, queue().covered]).toEqual(['open', false]);
     await tab('later');
     await press('y');
     await reload(change(list, 'open', 'y'));
-    expect([queue().statusTab, openCard(), queue().hiddenOnMobile]).toEqual(['open', 'y', true]);
+    expect([queue().statusTab, openCard(), queue().covered]).toEqual(['open', 'y', true]);
   });
 });
 

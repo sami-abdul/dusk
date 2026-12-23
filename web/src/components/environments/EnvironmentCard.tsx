@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, EyeOff, RotateCcw, Send, SlidersHorizontal } from 'lucide-react';
+import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { api, ApiError, formatLocalTime, tomorrowMorningIso } from '@/lib/api';
+import { api, ApiError, formatLocalTime } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
 import { askKey, environmentsApi, openThread, type Source } from '@/lib/environments-api';
@@ -26,12 +27,6 @@ export function MachineBadge({ item }: { item: object }) {
     {environmentName}{stale && <strong className="text-[var(--u-high-ink)]"> · Out of date</strong>}
   </span> : null;
 }
-
-const HOUR = 3_600_000;
-const inHours = (hours: number) => new Date(Date.now() + hours * HOUR).toISOString();
-const PRIORITIES: { value: Priority; label: string }[] = [
-  { value: 'urgent', label: 'Urgent' }, { value: 'high', label: 'High' }, { value: 'normal', label: 'Normal' }, { value: 'low', label: 'Low' },
-];
 
 type LinkedCard = Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadTitle' | 'threadLink' | 'body' | 'metadata' | 'status' | 'priority' | 'updatedAt'
   | 'askMessageId' | 'snoozedUntil' | 'resolutionNote'>;
@@ -59,9 +54,9 @@ function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(
           api.setCardStatus(card.id, 'open', undo).then((back) => onSnapshot(back.snapshot), failed('Could not undo')) } }),
       });
     }, { onError: failed('That did not work') });
-  const rank = (priority: Priority, label: string) => actions.runAction('card', 'priority', async () => {
+  const rank = (priority: Priority) => actions.runAction('card', 'priority', async () => {
     onSnapshot((await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card))).snapshot);
-    cardToast.success('Priority set to ' + label.toLowerCase(), { ...link, description: 'Remembered for this thread.' });
+    cardToast.success('Priority set to ' + PRIORITY_LABELS[priority].toLowerCase(), { ...link, description: 'Remembered for this thread.' });
   }, { onError: failed('The priority was not changed') });
 
   if (card.status !== 'open') {
@@ -76,8 +71,6 @@ function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(
         onClick={() => void move('open', 'Card reopened')}>Reopen</Button>
     </div>;
   }
-  const until = [['In 1 hour', () => inHours(1)], ['In 4 hours', () => inHours(4)], ['Tomorrow 09:00', () => tomorrowMorningIso()],
-    ['In 24 hours', () => inHours(24)]] as const;
   return <div data-card-actions className="flex flex-wrap items-center gap-1.5">
     <Button type="button" size="compact" variant="secondary" data-action="done" leadingIcon={CheckCheck} disabled={busy}
       onClick={() => void move('done', 'Marked done', { note: 'marked_done_in_inbox' })}>Done</Button>
@@ -85,16 +78,16 @@ function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="snooze" leadingIcon={Clock} disabled={busy}>Snooze</Button>} />
       <DropdownContent align="start">
         <DropdownLabel>Snooze until</DropdownLabel>
-        {until.map(([label, at], index) => <MenuItem key={label} index={index} label={label}
-          onSelect={() => void move('snoozed', 'Card snoozed', { snoozedUntil: at() })} />)}
+        {SNOOZE_CHOICES.map(({ label, until }, index) => <MenuItem key={label} index={index} label={label}
+          onSelect={() => void move('snoozed', 'Card snoozed', { snoozedUntil: until() })} />)}
       </DropdownContent>
     </DropdownMenu>
     <DropdownMenu size="compact">
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="priority" leadingIcon={SlidersHorizontal} disabled={busy}>Priority</Button>} />
-      <DropdownContent align="start" checkedIndex={PRIORITIES.findIndex((p) => p.value === card.priority)}>
+      <DropdownContent align="start" checkedIndex={PRIORITIES.indexOf(card.priority)}>
         <DropdownLabel>Priority, remembered for this thread</DropdownLabel>
-        {PRIORITIES.map(({ value, label }, index) => <MenuItem key={value} index={index} label={label} checked={card.priority === value}
-          onSelect={() => void rank(value, label)} />)}
+        {PRIORITIES.map((priority, index) => <MenuItem key={priority} index={index} label={PRIORITY_LABELS[priority]}
+          checked={card.priority === priority} onSelect={() => void rank(priority)} />)}
       </DropdownContent>
     </DropdownMenu>
     <Button type="button" size="compact" variant="tertiary" data-action="hide" leadingIcon={EyeOff} disabled={busy}
@@ -126,7 +119,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   };
   return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
     <header className="flex flex-wrap items-center gap-3">
-      <button className="lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
+      <button className="-my-3 -ml-3 grid size-11 shrink-0 place-items-center lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
       <MachineBadge item={source} />
       {card.threadLink && <a className="ml-auto inline-flex items-center gap-1 text-brand-ink"
         href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}

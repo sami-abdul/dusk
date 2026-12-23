@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import type { GhApi } from '../linked-accounts/types.js';
+import { commandPath } from './files.js';
 
 const READ_TIMEOUT_MS = 20_000;
 
@@ -14,7 +15,7 @@ export const runGhApi: GhApi = (path, signal) =>
       ['api', '--include', path],
       {
         timeout: READ_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
-        env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+        env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
       },
       (error, stdout, stderr) => {
         signal?.removeEventListener('abort', stop);

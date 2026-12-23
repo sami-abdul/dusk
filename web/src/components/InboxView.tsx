@@ -15,6 +15,8 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
 import {
   peekChunkReloadCardId,
@@ -30,6 +32,7 @@ import {
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { groupOpenCards, sortOpenCards } from '@/lib/urgency';
+import { cn } from '@/lib/utils';
 
 interface InboxViewProps {
   snapshot: DashboardSnapshot;
@@ -52,6 +55,8 @@ interface InboxViewProps {
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
   onOpenConnectors?: () => void;
+  /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
+  onCover?: (covered: boolean) => void;
 }
 
 const BATCH_CHUNK = 200;
@@ -444,6 +449,7 @@ export function InboxView({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onCover,
 }: InboxViewProps) {
   // After a reload the card that was on the screen opens again, in its tab. Not when the workspace was
   // changed in another view since: a phone would then show a card nobody opened.
@@ -478,6 +484,27 @@ export function InboxView({
       : true
   );
   const rootRef = useRef<HTMLDivElement>(null);
+  const phone = usePhoneLayout();
+  const covering = phone && mobileDetailOpen;
+  const area = useVisualViewport(covering);
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => onCover?.(covering), [covering, onCover]);
+  useEffect(() => () => onCover?.(false), [onCover]);
+  useEffect(() => {
+    if (!covering) return;
+    // Turning the device can make the card cover the screen, or stop covering it, in the middle of a
+    // sentence. A field that has the focus keeps it as long as the card stays on the screen.
+    const inOpenCard = () => {
+      const card = cardRef.current;
+      return Boolean(card?.contains(document.activeElement) && card.getClientRects().length > 0);
+    };
+    if (inOpenCard()) return;
+    const row = document.activeElement;
+    cardRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (!inOpenCard() && row instanceof HTMLElement && row.isConnected) row.focus({ preventScroll: true });
+    };
+  }, [covering]);
   const [detailBusy, setDetailBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -816,13 +843,14 @@ export function InboxView({
   return (
     <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
       {snapshot.t3Coverage?.incomplete && (
-        <div className="shrink-0 border-b border-[var(--hairline)] px-3 py-2 sm:px-4">
+        <div inert={covering || undefined} className="shrink-0 border-b border-[var(--hairline)] px-3 py-2 sm:px-4">
           <T3CoverageBanner coverage={snapshot.t3Coverage} />
         </div>
       )}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <InboxQueue
-        hiddenOnMobile={mobileDetailOpen && !isLargeViewport}
+        hiddenOnMobile={mobileDetailOpen && !phone && !isLargeViewport}
+        covered={covering}
         placeKey={placeKey}
         statusTab={statusTab}
         onStatusTab={(tab) => {
@@ -858,8 +886,16 @@ export function InboxView({
       />
 
       <section
+        ref={cardRef}
         aria-label="Card"
-        className={`${mobileDetailOpen ? 'flex' : 'hidden lg:flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
+        tabIndex={covering ? -1 : undefined}
+        data-covers-phone={covering || undefined}
+        style={covering && area ? { top: area.top, height: area.height } : undefined}
+        className={cn(
+          mobileDetailOpen ? 'flex' : 'hidden lg:flex',
+          'min-h-0 min-w-0 flex-col overflow-hidden',
+          covering ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] outline-none' : 'relative flex-1'
+        )}
       >
         {missingJumpCardId ? (
           <div data-missing-card className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
@@ -929,7 +965,7 @@ export function InboxView({
               <button
                 type="button"
                 onClick={() => setMobileDetailOpen(false)}
-                className="mb-6 text-[12.5px] text-[var(--brand-ink)] underline-offset-2 hover:underline lg:hidden"
+                className="mb-6 min-h-11 px-3 text-[12.5px] text-[var(--brand-ink)] underline-offset-2 hover:underline lg:hidden"
               >
                 Back to Needs you
               </button>

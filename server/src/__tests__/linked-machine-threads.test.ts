@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
+import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
 import { shownAsk } from '../t3-host/linked-cards.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import type { StreamEvent } from '../t3-host/types.js';
+import type { RuntimeConfig } from '../types.js';
 import {
   anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, project, said, type Listed,
 } from './fixtures/linked-machine.js';
@@ -529,4 +532,45 @@ describe('Reads of idle threads', () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(t3.state.reads).toHaveLength(3);
   }, 20_000);
+});
+
+describe('The scan in setup', () => {
+  it('names each machine, how many threads came from it and how far it is', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('u1', 'user', 'Pick one', 0)]);
+    t3.hold(listed('totals', 'Order totals'), [said('u2', 'user', 'Check them', 0)]);
+    // Connected, and its list has not come yet.
+    t3.state.firstMessage = { kind: 'synchronized' };
+    t3.state.detailsAfterList = false;
+    const inbox = await dusk(t3);
+    vi.spyOn(inbox.environments, 'settled').mockResolvedValue(undefined);
+    const says = (threads: number, state: string) => vi.waitFor(async () => {
+      const { preview } = (await inbox.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: {} })).json();
+      expect(preview.machines).toEqual([{ id: 'studio', name: 'Studio', thisDevice: false, threads, state }]);
+      expect(preview.totals.userThreads).toBe(threads);
+    }, { timeout: 8000 });
+    await vi.waitFor(() => expect(t3.state.acks).toBeGreaterThan(0));
+    await says(0, 'sending');
+    t3.state.firstMessage = null;
+    t3.drop();
+    await says(2, 'read');
+    t3.state.away = true;
+    t3.drop();
+    await says(2, 'offline');
+    t3.state.away = false;
+    await says(2, 'read');
+    t3.state.signedOut = true;
+    t3.drop();
+    await says(2, 'signed_out');
+    await inbox.app.inject({ method: 'PATCH', url: '/api/environments/studio', payload: { enabled: false } });
+    await says(0, 'off');
+  }, 30_000);
+
+  it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
+    'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, {} as Store);
+      const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
+      machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
+      expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [] }]);
+    });
 });
