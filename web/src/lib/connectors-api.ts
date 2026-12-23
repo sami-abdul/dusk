@@ -65,11 +65,11 @@ export const connectorsApi = {
   getOverview: () => connectorFetch<ConnectorsOverviewResponse>('/api/connectors'),
   /** The list of tools, each in its state, with the last scan of the computer Dusk runs on. */
   getSetup: () => connectorFetch<ConnectorSetupResponse>('/api/connectors/setup'),
-  /** Scans the computer Dusk runs on for tools. Only a page that lists tools calls it. */
-  runMachineCheck: () =>
+  /** Scans the computer Dusk runs on for tools. `yes` is the person's press on the button that starts it. */
+  runMachineCheck: (yes: boolean) =>
     connectorFetch<ConnectorSetupResponse>('/api/connectors/machine-check', {
       method: 'POST',
-      body: JSON.stringify({ consent: true }),
+      body: JSON.stringify(yes ? { consent: true } : {}),
     }),
   connect: (connectorId: string, request: ConnectRequest) =>
     connectorFetch<ConnectResponse>(`/api/connectors/${encodeURIComponent(connectorId)}/connect`, {

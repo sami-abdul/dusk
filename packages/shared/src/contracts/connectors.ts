@@ -406,7 +406,9 @@ export interface ConnectorSetupResponse {
   services: ConnectorSetupService[];
   /** The last scan for tools, or null when Dusk has not looked since it started. */
   lastCheck: MachineCheckResult | null;
-  /** Whether the last scan is missing or old, so a page that lists tools asks for a new one. */
+  /** Whether the person said yes to the scan. Until then Dusk looks at no other app, and the page asks. */
+  scanAllowed: boolean;
+  /** Whether the last scan is missing or old, so a page that lists tools asks for a new one. Never before the yes. */
   scanDue: boolean;
   computer: DuskComputer;
 }

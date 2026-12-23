@@ -68,7 +68,7 @@ export interface CreateConnectorRuntimeOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   /** For the list of tools: the settings files, the GitHub CLI, the agent apps' files and what came in. */
-  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'readAgentFiles' | 'read' | 'computer'>;
+  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'read' | 'computer'>;
   /** Stand-ins for the companies a person signs in at, for tests. */
   signIn?: SignInStandIns;
 }
@@ -90,7 +90,8 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     tokenStore,
     probeTransport,
     now: opts.now,
-    ghSignIn: opts.setup?.ghSignIn,
+    // Through the list of tools, so its rows follow every answer.
+    ghSignIn: () => setup.ghSignIn(),
     settingsFileHasKey: opts.setup?.settingsFileHasKey,
     checkSignIn: (connectorId, generation) => signIn.check(connectorId, generation),
   });

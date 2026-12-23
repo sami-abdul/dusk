@@ -9,13 +9,15 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for environments, onboarding, connectors, contexts, tracker workstreams and the people in Comms |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
-| `@dusk/shared/sorting` | Queue order, deadlines, urgency and badge counts |
+| `@dusk/shared/sorting` | Queue order, deadlines and urgency |
+| `@dusk/shared/badges` | The counts in the sidebar |
 | `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
 | `@dusk/shared/decision-policy` | Which asks need a person |
 | `@dusk/shared/reply-context` | The context added to a reply |
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |
+| `@dusk/shared/about` | What the server says about the version that runs |
 
 ## Rules
 
