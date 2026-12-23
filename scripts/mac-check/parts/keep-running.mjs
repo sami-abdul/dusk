@@ -2,9 +2,9 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { answers, buildDusk, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/dusk.mjs';
+import { answers, api, buildDusk, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite, NVM_VERSION } from '../lib/node.mjs';
-import { check } from '../lib/report.mjs';
+import { check, Skip } from '../lib/report.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'Keep Dusk running';
@@ -112,6 +112,30 @@ export default async function run(report, { repo, out, home, temp }) {
       return lines.join('\n');
     }, { needs: about('Install') });
 
+    if (source.name === 'nvm') {
+      await report.point('nvm brought a newer Node.js and the old one is gone', async () => {
+        const old = path.dirname(path.dirname(job().program));
+        const next = path.join(path.dirname(old), 'v99.0.0');
+        fs.renameSync(old, next);
+        process.kill(listener(), 'SIGTERM');
+        await sleep(12_000);
+        const status = await terminal.run('scripts/keep-running.sh status');
+        const now = job();
+        const window = await openWindow('newer-node');
+        const again = await window.run(`nvm use 99 >/dev/null; ${INSTALL}`, { timeoutMs: 90_000 });
+        const seconds = await waitFor(true, { seconds: 60 });
+        await window.run(UNINSTALL, { timeoutMs: 90_000 });
+        await window.close();
+        fs.renameSync(next, old);
+        await terminal.run(INSTALL, { timeoutMs: 90_000 });
+        await waitFor(true, { seconds: 60 });
+        const story = `Dusk is gone. launchd: ${JSON.stringify(now)}\nThe script's status says:\n${said(status)}\nInstall again: ${said(again)}\nDusk answers after ${seconds === null ? 'never' : `${seconds.toFixed(1)} s`}.`;
+        check(seconds !== null, story);
+        check(/install/i.test(status.output), story);
+        return story;
+      }, { needs: about('Kill Dusk, and it comes back') });
+    }
+
     await report.point(about('Uninstall'), async () => {
       const removed = await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
       check(removed.status === 0, said(removed));
@@ -143,6 +167,27 @@ export default async function run(report, { repo, out, home, temp }) {
     return lines.join('\n');
   }, { needs: 'A built copy of Dusk' });
 
+  const restarts = async () => {
+    const before = await api('/api/restart').catch(() => null);
+    if (!before) throw new Skip('This copy of Dusk has no restart of its own yet.');
+    const pid = listener();
+    await api('/api/restart', { method: 'POST', body: {} });
+    const from = Date.now();
+    let after = null;
+    while (Date.now() - from < 45_000 && (after === null || after.bootId === before.bootId)) {
+      await sleep(200);
+      after = await api('/api/restart').catch(() => null);
+    }
+    const story = `${JSON.stringify(before)}\nthen ${JSON.stringify(after)} after ${((Date.now() - from) / 1000).toFixed(1)} s, process ${pid} is now ${listener()}`;
+    check(before.canRestart && after && after.bootId !== before.bootId, story);
+    return story;
+  };
+  await report.point('Restart from its own page, as a service', async () => {
+    const story = await restarts();
+    check(job()?.pid === listener(), `launchd lost it: ${JSON.stringify(job())}\n${story}`);
+    return story;
+  }, { needs: 'Remove and install right away, ten times' });
+
   await report.point('What macOS shows about the new background item', async () => {
     spawnSync('screencapture', ['-x', path.join(out, 'desktop-after-install.png')]);
     const { stdout } = spawnSync('sudo', ['sfltool', 'dumpbtm'], { encoding: 'utf8', timeout: 30_000 });
@@ -166,9 +211,15 @@ export default async function run(report, { repo, out, home, temp }) {
     const started = await terminal.start('pnpm start', /http:\/\/127\.0\.0\.1:8470/);
     if (!started.ready) await terminal.start('node server/dist/start.js', /http:\/\/127\.0\.0\.1:8470/);
     const window = await capabilities();
-    await terminal.interrupt();
+    let restarted = '';
+    try {
+      restarted = `\nRestart from its own page, in Terminal: ${await restarts()}`;
+    } catch (err) {
+      if (!(err instanceof Skip)) throw err;
+    }
+    check((await terminal.interrupt()) !== null && !(await answers()), 'Ctrl+C no longer ends it after a restart from its page.');
     check(service === window, `in the background: ${service}\nin Terminal: ${window}`);
-    return service;
+    return `${service}${restarted}`;
   }, { needs: 'Remove and install right away, ten times' });
 
   await report.point('A folder with a space in its name', async () => {

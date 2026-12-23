@@ -6,12 +6,19 @@
  */
 import fs from 'node:fs';
 
-/** One machine per entry. Its parts run in this order, and a later one may find what an earlier one left. */
+/**
+ * GitHub has few Apple silicon Macs to spare: a job for one often gets none. Intel Macs come sooner, and
+ * nothing here differs between the two but Homebrew's folder and T3's download.
+ */
+const MAC = 'macos-26-intel';
+
+/** One machine per entry. Its parts run in this order, and a later one finds what an earlier one left. */
 const MACHINES = [
-  { name: 'setup', mac: 'macos-26', parts: ['readme', 'keep-running'] },
-  { name: 'suite', mac: 'macos-15', parts: ['tests', 'sign-ins'] },
-  { name: 't3', mac: 'macos-26', parts: ['t3'] },
-  { name: 'apps', mac: 'macos-26', parts: ['tools', 'whatsapp'] },
+  { name: 'readme', parts: ['readme'] },
+  { name: 'service', parts: ['keep-running'] },
+  { name: 'suite', parts: ['tests', 'sign-ins'] },
+  { name: 't3', parts: ['t3'] },
+  { name: 'apps', parts: ['tools', 'whatsapp'] },
 ];
 
 const [wanted = '', mac = ''] = process.argv.slice(2);
@@ -23,8 +30,8 @@ if (unknown.length > 0) {
   process.exit(2);
 }
 const machines = MACHINES.map((machine) => ({
-  ...machine,
-  mac: mac || machine.mac,
+  name: machine.name,
+  mac: mac || MAC,
   parts: machine.parts.filter((part) => names.length === 0 || names.includes(part)).join(','),
 })).filter((machine) => machine.parts);
 const answer = `machines=${JSON.stringify(machines)}\nparts=${machines.map((machine) => machine.parts).join(',')}\n`;

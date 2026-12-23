@@ -125,12 +125,17 @@ export default async function run(report, { repo, out, home, temp }) {
     const browser = await browsers.safari.launch();
     try {
       const { page, faults } = await openPage(browser, { width: 390, height: 844, phone: true });
-      await walkScreens(page, BASE, { shot: (name) => page.screenshot({ path: path.join(out, `phone-${name}.png`) }) });
+      const shot = (name) => page.screenshot({ path: path.join(out, `phone-${name}.png`) });
+      await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(2000);
+      // Setup was finished in the walk before this one, unless that walk got stuck.
+      if ((await page.locator('[data-onboarding]').count()) > 0) await walkSetup(page, { shot });
+      await walkScreens(page, BASE, { shot });
       check(faults.length === 0, [...new Set(faults)].join('\n'));
     } finally {
       await browser.close();
     }
-  }, { needs: "Setup from start to end in Safari's engine" });
+  }, { needs: ['Chrome and WebKit are there', 'A fresh data folder starts setup again'] });
   await report.point('Closing the Terminal window stops Dusk', async () => {
     await terminal.close();
     for (let i = 0; i < 50 && (await answers()); i++) await sleep(200);
