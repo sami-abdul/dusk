@@ -163,7 +163,7 @@ export function CommandPalette({
       const allBegin = (text: string) =>
         typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
       if (q && !typed.length) return;
-      if (allBegin(keys)) out.push(item);
+      if (allBegin(keys) || item.label.toLowerCase().startsWith(q)) out.push(item);
       else if (allBegin(`${item.label} ${keys}`)) mentioned.push(item);
     };
 
@@ -185,7 +185,7 @@ export function CommandPalette({
         id: 'nav_workstreams',
         group: 'Navigation',
         label: 'Workstreams',
-        sublabel: 'Browse Plane and Linear issues and pull request reviews',
+        sublabel: 'Browse issues from your trackers and pull request reviews',
         icon: Activity,
         onSelect: () => {
           onNavigate('workstreams');

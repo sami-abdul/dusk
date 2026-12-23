@@ -86,8 +86,9 @@ describe('the command palette', () => {
     ['thread', ['act_new_workstream', 'Repair the threads', 'act_sync']],
     ['thread n', ['act_new_workstream', 'act_sync']],
     ['connectors', ['Check the connectors', 'act_sync']],
+    ['open recent', ['act_history', 'Close or open recent tabs']],
   ])('puts a command that only mentions "%s" below what the words stand for', async (words, ids) => {
-    await open([site], ['Repair the threads', 'Check the connectors']);
+    await open([site], ['Repair the threads', 'Check the connectors', 'Close or open recent tabs']);
     await typeWords(words);
     expect(Object.keys(shown())).toEqual(ids);
   });
@@ -98,8 +99,10 @@ describe('the command palette', () => {
     expect(shown()).toEqual({});
   });
 
-  it('describes a sync without a tool that only some computers have', async () => {
+  it('describes a sync and Workstreams without a tool that only some computers have', async () => {
     await open([]);
     expect(shown().act_sync.sublabel).toBe('Read T3, your trackers and your messages again');
+    await typeWords('issues');
+    expect(shown().nav_workstreams.sublabel).toBe('Browse issues from your trackers and pull request reviews');
   });
 });
