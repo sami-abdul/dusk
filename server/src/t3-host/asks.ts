@@ -82,6 +82,8 @@ export interface StoredAsk {
   closure: Closure | null;
   /** The card that shows it, once one was filed. That card may be gone since. */
   cardId: string | null;
+  /** Until when the thread is snoozed in T3, as T3's list last said while the ask was open. */
+  snoozedUntil: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,6 +132,7 @@ function rowToAsk(row: Row): StoredAsk {
     resolutionNote: row.resolution_note == null ? null : String(row.resolution_note),
     closure: readClosure(row.closure_json),
     cardId: row.card_id == null ? null : String(row.card_id),
+    snoozedUntil: row.snoozed_until == null ? null : String(row.snoozed_until),
     createdAt: String(row.created_at), updatedAt: String(row.updated_at),
   };
 }
@@ -198,6 +201,7 @@ export class EnvironmentAskStore {
         resolved_at TEXT,
         resolution_note TEXT,
         closure_json TEXT,
+        snoozed_until TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -206,7 +210,9 @@ export class EnvironmentAskStore {
       CREATE INDEX IF NOT EXISTS idx_environment_asks_ask ON environment_asks(native_thread_id, ask_id);
     `);
     const columns = db.prepare('PRAGMA table_info(environment_asks)').all() as { name: string }[];
-    if (!columns.some((c) => c.name === 'closure_json')) db.exec('ALTER TABLE environment_asks ADD COLUMN closure_json TEXT');
+    for (const name of ['closure_json', 'snoozed_until']) {
+      if (!columns.some((c) => c.name === name)) db.exec(`ALTER TABLE environment_asks ADD COLUMN ${name} TEXT`);
+    }
     followWithCards(db, columns.some((c) => c.name === 'card_due'));
   }
 
@@ -281,6 +287,13 @@ export class EnvironmentAskStore {
       `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, closure_json = NULL, updated_at = ?
          WHERE id = ? AND status = 'done' AND resolution_note = ?`
     ).run(new Date().toISOString(), id, LEFT_LIST).changes) > 0;
+  }
+
+  /** Keeps with a thread's open asks when its snooze in T3 ends, so their cards stay hidden while the machine is away. */
+  snooze(environmentId: string, nativeThreadId: string, until: string | null): void {
+    this.db.prepare(`UPDATE environment_asks SET snoozed_until = ?
+      WHERE environment_id = ? AND native_thread_id = ? AND status = 'open' AND snoozed_until IS NOT ?`)
+      .run(until, environmentId, nativeThreadId, until);
   }
 
   /**
@@ -458,9 +471,9 @@ export class EnvironmentAskStore {
 }
 
 /**
- * Until when an ask is an old one, in milliseconds: when the version before this rule last synced,
- * noted once. That version lost asks whose threads T3 still listed, and never showed others. So an ask
- * from before then raises no alert when it opens again or is first seen. A new inbox has no old asks,
+ * Until when an ask is an old one, in milliseconds: the first start with this rule, noted once. The
+ * version before lost asks whose threads T3 still listed, and never showed others. So an ask written
+ * before that start raises no alert when it opens again or is first seen. A new inbox has no old asks,
  * so this runs before `EnvironmentAskStore` adds its table.
  */
 export function oldAsksUntil(store: Pick<Store, 'db' | 'getMeta' | 'setMeta'>): number {
@@ -468,7 +481,7 @@ export function oldAsksUntil(store: Pick<Store, 'db' | 'getMeta' | 'setMeta'>): 
   let until = store.getMeta(key);
   if (until === null) {
     const held = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_asks'").get();
-    until = held ? store.getMeta('last_synced_at') ?? new Date().toISOString() : '';
+    until = held ? new Date().toISOString() : '';
     store.setMeta(key, until);
   }
   return time(until);
@@ -876,14 +889,21 @@ export function runMovedOn(runs: readonly RunMark[], run: RunRef): boolean {
 /**
  * Checks, against messages read from T3 just now, that an ask is still the one the thread waits on.
  * A reply goes out only when this holds. Every message T3 sent counts, however many followed the ask,
- * and `runs`, the run list of the same read, says when the ask's run started.
+ * and `runs`, the run list of the same read, says when the ask's run started. T3 sends only a thread's
+ * latest messages, so a closing block the agent worked on long after is no longer among them. Then all
+ * of them must be newer than the ask, and `humanAt`, when a person last wrote as T3's list says, must
+ * show that nobody answered in between.
  */
-export function stillOpenIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf },
+export function stillOpenIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf; humanAt?: string | null },
   messages: readonly Message[], runs: Iterable<RunStart> = []): boolean {
   // A runtime request is answered in T3, never through a reply.
   if (ask.kind === 'request') return false;
   const evidence = emptyEvidence();
   noteWindow(evidence, messages, Infinity);
-  if (ask.kind === 'closing' && !evidence.marks.some((m) => m.id === ask.askId)) return false;
+  if (ask.kind === 'closing' && !evidence.marks.some((m) => m.id === ask.askId)) {
+    const askAt = time(ask.askAt);
+    const wrote = time(ask.humanAt);
+    if (evidence.windowStart === null || evidence.windowStart <= askAt || wrote === -Infinity || wrote > askAt) return false;
+  }
   return closureOf({ ...ask, kind: ask.kind }, evidence, true, runs) === null;
 }

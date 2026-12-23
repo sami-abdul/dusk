@@ -10,7 +10,7 @@ import {
   type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
-import { LinkedCards, scoped } from './linked-cards.js';
+import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource } from './linked-source.js';
 import type { Provider, ShellThread, StreamEvent } from './types.js';
 
@@ -125,6 +125,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       state.requests = new Map([...state.requests].filter(([id, r]) => !listed.has(id) && time(r.createdAt) > end));
       state.requestsKnown = true;
       state.queue = new Set(projection.runs.filter((r) => r.status === 'queued').map((r) => r.id));
+      // The run the row calls active has ended, which T3 may have said in a row that could not be read.
+      const ended = projection.runs.find((r) => r.id === row.activeRunId && r.status !== 'queued' && !active.has(r.status));
+      if (ended) {
+        row.activeRunId = null;
+        row.status = ended.status;
+      }
     }
     for (const request of projection.runtimeRequests) {
       if (request.status !== 'pending') {
@@ -258,7 +264,9 @@ function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
   };
 }
 
-const snoozed = (state?: Thread) => Boolean(state?.row.snoozedUntil && Date.parse(state.row.snoozedUntil) > Date.now());
+/** Whether a thread is snoozed in T3: as T3's list says, or as last stored with its ask while that list is not here. */
+const snoozed = (state: Thread | undefined, ask: () => Pick<StoredAsk, 'snoozedUntil'> | null) =>
+  time(state ? state.row.snoozedUntil : ask()?.snoozedUntil) > Date.now();
 /** How many removed threads keep their workspace on record, so news of their removal can be filtered. */
 const REMOVED_LIMIT = 1000;
 
@@ -330,7 +338,7 @@ export class EnvironmentAggregator {
     const source = linkedSource(card);
     if (!source) return true;
     const host = this.hosts.get(source.environmentId);
-    return Boolean(host?.adapter.host.enabled) && !snoozed(host!.threads.get(source.threadId));
+    return Boolean(host?.adapter.host.enabled) && !snoozed(host!.threads.get(source.threadId), () => this.asks.get(shownAsk(source)));
   }
 
   /** The open cards the links keep, those off the list too. */
@@ -346,7 +354,10 @@ export class EnvironmentAggregator {
     while (this.removed.size > REMOVED_LIMIT) this.removed.delete(this.removed.keys().next().value!);
   }
 
-  lookup(id: string, threadId: string) { return this.hosts.get(id)?.threads.get(threadId); }
+  /** The threads this inbox holds of a machine, by T3's ID. */
+  threads(id: string): ReadonlyMap<string, Thread> { return this.hosts.get(id)?.threads ?? new Map(); }
+
+  lookup(id: string, threadId: string) { return this.threads(id).get(threadId); }
 
   /**
    * Records the asks each changed thread waits on, and closes stored ones that T3 shows were dealt
@@ -497,6 +508,7 @@ export class EnvironmentAggregator {
           }
         }
       }
+      if (live.length || stored.length) this.asks.snooze(environmentId, threadId, state.row.snoozedUntil ?? null);
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {
@@ -521,7 +533,7 @@ export class EnvironmentAggregator {
     if (!host?.adapter.host.enabled || !ask || ask.status !== 'open' || ask.kind === 'request') return null;
     if (ask.environmentId !== environmentId || ask.nativeThreadId !== threadId) return null;
     const state = host.threads.get(threadId);
-    if (!state || snoozed(state) || !this.cards.cardOf(ask)) return null;
+    if (!state || snoozed(state, () => ask) || !this.cards.cardOf(ask)) return null;
     return ask;
   }
 

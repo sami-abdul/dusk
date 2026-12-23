@@ -118,7 +118,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   function attach(host: Environment) {
     hosts.get(host.id)?.stop();
-    const adapter = new T3HostAdapter(host, config, sessions, (event) => publish(host.id, event));
+    const adapter = new T3HostAdapter(host, config, sessions, (event) => publish(host.id, event), () => aggregate.threads(host.id));
     hosts.set(host.id, adapter);
     aggregate.attach(adapter);
     return adapter;
@@ -638,7 +638,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       sending.add(key);
       try {
         // The stored ask names its run in its content alone, never through its own ID.
-        const result = await adapter.dispatch(data, ask);
+        const result = await adapter.dispatch(data, { ...ask, humanAt: state.row.latestUserAuthoredMessageAt });
         deps.store.finishClientRequest(reservation, 'confirmed');
         aggregate.answered(ask.id);
         publish(adapter.host.id);

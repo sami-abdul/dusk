@@ -5,9 +5,11 @@ T3 sends two messages of the kind `snapshot` on its thread list stream. The firs
 ## What Changes
 
 - A message with repository details changes nothing: no thread, no card, no live update.
-- Every other kind of message T3 can send on this stream is handled or ignored on purpose. A thread row Dusk cannot read leaves that thread and its cards as they were.
+- Every other kind of message T3 can send on this stream is handled or ignored on purpose. A thread row Dusk cannot read closes nothing, and Dusk keeps up with that thread through what the thread itself sends.
 - A card that closed only because its thread was missing from T3's list opens again when T3 lists the thread and the thread still waits on the person. When T3 shows that the person answered meanwhile, that the run recovered or that a later message replaced the ask, the card closes for that reason instead.
 - Cards that come back after the update, and cards for asks the fault kept out of the inbox, raise no alert.
+- The cards of a thread snoozed in T3 stay hidden after a restart too, while its machine cannot be reached.
+- A card can be answered even when the agent went on so long that T3 no longer sends the message with the ask.
 - A read of an idle thread that fails is tried again, so one slow answer does not keep a card away until the next reconnect.
 
 ## Capabilities
@@ -19,5 +21,5 @@ T3 sends two messages of the kind `snapshot` on its thread list stream. The firs
 
 ## Impact
 
-- `server/src/t3-host/rpc-client.ts`, `aggregator.ts`, `asks.ts`, `types.ts`, `routes.ts`, `server/src/services/push.ts`, and tests.
-- The inbox database gets one new `kv_meta` row, which says how old an ask must be to come back without an alert. No table changes.
+- `server/src/t3-host/rpc-client.ts`, `aggregator.ts`, `asks.ts`, `adapter.ts`, `types.ts`, `routes.ts`, `server/src/services/push.ts`, and tests.
+- The inbox database gets one new `kv_meta` row, which says how old an ask must be to come back without an alert, and one new column in `environment_asks`, the end of a thread's snooze.

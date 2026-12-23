@@ -1,0 +1,57 @@
+## ADDED Requirements
+
+### Requirement: Every Push Is Tested On GitHub
+While the repository is public, each push to a branch SHALL run the type check, every test and the build on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
+
+#### Scenario: Everything passes
+- **WHEN** a push passes the type check, every test and the build
+- **THEN** its commit has a green `dusk/tests` status within four minutes of a machine being free
+
+#### Scenario: A test fails
+- **WHEN** a test fails twice, the second time with its file running alone
+- **THEN** the commit has a red `dusk/tests` status, and the names of the failing tests are in a file a script can read
+
+#### Scenario: A test passes on the second try
+- **WHEN** a test file fails and then passes when it runs alone
+- **THEN** the status is green and the answer names the tests that needed a second try
+
+#### Scenario: A part never answers
+- **WHEN** a machine is lost, a time limit is reached or a part writes no result
+- **THEN** the status is red and says which part did not finish
+
+#### Scenario: A newer push
+- **WHEN** a branch gets another push while its tests run
+- **THEN** the older run is cancelled and publishes no pass
+
+### Requirement: No Mail While Work Is Under Way
+A run SHALL end as successful when a test, the type check or the build fails, so GitHub sends the owner no mail about a failed run, until the repository variable `FAILED_TESTS_FAIL_THE_RUN` is `true`.
+
+#### Scenario: A broken test, setting off
+- **WHEN** a test fails and `FAILED_TESTS_FAIL_THE_RUN` is not `true`
+- **THEN** the commit status is red and the run ends as successful
+
+#### Scenario: A broken test, setting on
+- **WHEN** a test fails and `FAILED_TESTS_FAIL_THE_RUN` is `true`
+- **THEN** the commit status is red and the run ends as failed
+
+### Requirement: Nothing To Gain For Others
+The workflows SHALL use no secrets and no event that runs a fork's code with this repository's rights. Jobs that run the repository's code SHALL have a read-only token. Actions SHALL be GitHub's own, pinned to a full commit hash, and every job SHALL have a time limit.
+
+#### Scenario: A pull request from a fork
+- **WHEN** someone opens a pull request from a fork
+- **THEN** no workflow of this repository starts for it
+
+#### Scenario: The repository is private
+- **WHEN** the repository is private
+- **THEN** no job starts
+
+#### Scenario: Public logs
+- **WHEN** anyone reads a run's log
+- **THEN** it holds test names, counts and short error messages, and no environment variables and no output of the program under test
+
+### Requirement: The Versions The README Names Are Checked Every Day
+Once a day and on demand, GitHub's machines SHALL install, build, test and start the program with the oldest and the newest Node the README allows and with pnpm 10, 11 and 12, and SHALL do the same from a `git archive` unpacked into a folder with a space in its name.
+
+#### Scenario: A version breaks
+- **WHEN** one of these fails
+- **THEN** the status `dusk/versions` on the newest commit of `main` is red and names the version and the step

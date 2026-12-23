@@ -16,7 +16,16 @@
 - [x] 3.3 No alert for a card that comes back, or for an ask from before the update that is seen for the first time
 - [x] 3.4 A failed read of an idle thread is tried again
 
-## 4. Check
+## 4. From the review
 
-- [x] 4.1 The same steps against a real T3, on main and on this branch
-- [x] 4.2 Typecheck, tests and build
+- [x] 4.1 The first start of the new version decides which asks are old
+- [x] 4.2 The end of a snooze is stored, so a restart with the machine offline keeps those cards hidden
+- [x] 4.3 A thread whose row cannot be read keeps its updates, and a row without a readable ID closes nothing
+- [x] 4.4 The tries of a read also end when the inbox cannot take the read
+- [x] 4.5 An ask that T3 no longer sends can be answered
+
+## 5. Check
+
+- [x] 5.1 The same steps against a real T3, on main and on this branch
+- [ ] 5.2 A snooze with the machine offline, and an answer to an ask outside T3's window, against a real T3
+- [ ] 5.3 Typecheck, tests and build

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Only a Full List Changes What a Machine Holds
-The server SHALL replace a paired machine's thread list only with a `snapshot` of T3's thread list stream that carries no `resolvedRepositoryIdentityRoots`. A `snapshot` that carries that field holds repository details. It SHALL NOT change the thread list, close a card or stop a thread's live updates. The kinds `synchronized`, `snapshot-required`, `cursor`, `project.updated`, `project.removed` and `thread.patched`, and any kind the server does not know, SHALL change nothing in the inbox. A thread row or a message the server cannot read SHALL leave every thread, card and the connection as they were.
+The server SHALL replace a paired machine's thread list only with a `snapshot` of T3's thread list stream that carries no `resolvedRepositoryIdentityRoots`. A `snapshot` that carries that field holds repository details. It SHALL NOT change the thread list, close a card or stop a thread's live updates. The kinds `synchronized`, `snapshot-required`, `cursor`, `project.updated`, `project.removed` and `thread.patched`, and any kind the server does not know, SHALL change nothing in the inbox. A thread row the server cannot read SHALL remove no thread and close no card, unless it says that its thread was archived, settled or deleted, and the server SHALL go on with what that thread itself sends. A message the server cannot read SHALL leave every thread, card and the connection as they were.
 
 #### Scenario: Details after the full list
 - **WHEN** T3 sends its full thread list and then a message with repository details and no threads
@@ -21,10 +21,18 @@ The server SHALL replace a paired machine's thread list only with a `snapshot` o
 
 #### Scenario: Thread row that cannot be read
 - **WHEN** the full list or an update holds a row for a known thread that the server cannot read
-- **THEN** that thread and its cards stay as they were, and the other rows apply
+- **THEN** that thread and its cards stay, and the other rows apply
+
+#### Scenario: Thread row that cannot be read after a reconnect
+- **WHEN** the connection comes back and the new list holds a row for a known thread that the server cannot read
+- **THEN** what was written in that thread meanwhile and afterwards still opens and closes its cards
+
+#### Scenario: Row that does not say which thread it is
+- **WHEN** the full list holds a row whose thread ID the server cannot read, and does not name a known thread
+- **THEN** that thread and its cards stay, and a thread whose row says it was settled still leaves
 
 ### Requirement: A Card Returns With Its Thread
-A machine's card that closed only because its thread was missing from T3's list SHALL open again when T3 lists the thread and what T3 shows says that the thread still waits on the person. When a full read shows that the person answered, that the run recovered or that a later message replaced the ask, the card SHALL close for that reason instead. A card the person answered SHALL stay closed, and one on a thread snoozed in T3 SHALL stay hidden until the snooze ends. An ask from before the update that comes back, or that is seen for the first time after it, SHALL raise no alert.
+A machine's card that closed only because its thread was missing from T3's list SHALL open again when T3 lists the thread and what T3 shows says that the thread still waits on the person. When a full read shows that the person answered, that the run recovered or that a later message replaced the ask, the card SHALL close for that reason instead. A card the person answered SHALL stay closed, and one on a thread snoozed in T3 SHALL stay hidden until the snooze ends, after a restart of the server and while the machine is offline too. An ask written before the first start of the updated server that comes back, or that is seen for the first time after it, SHALL raise no alert.
 
 #### Scenario: Update after the fault closed cards
 - **WHEN** the server starts with cards that closed because their threads were missing, and T3 lists those threads
@@ -42,6 +50,14 @@ A machine's card that closed only because its thread was missing from T3's list 
 - **WHEN** a full read shows an ask from before the update that the inbox never held
 - **THEN** its card is filed without an alert
 
+#### Scenario: Ask written just before the update
+- **WHEN** an ask was written after the earlier version last synced and before the updated server first started
+- **THEN** its card is shown without an alert
+
+#### Scenario: Snoozed thread and a machine that is away
+- **WHEN** the server restarts while the machine of a thread snoozed in T3 is offline
+- **THEN** the thread's card stays hidden, and shows when the snooze ends
+
 #### Scenario: New ask after the update
 - **WHEN** a thread asks for something after the update
 - **THEN** its card is filed and alerts once
@@ -49,3 +65,22 @@ A machine's card that closed only because its thread was missing from T3's list 
 #### Scenario: Read that fails once
 - **WHEN** the full read of an idle thread fails and T3 answers the next one
 - **THEN** the thread's card is shown without a reconnect
+
+#### Scenario: Read that keeps failing
+- **WHEN** three reads of an idle thread fail in a row, in T3 or while the inbox takes them in
+- **THEN** the server reads it again only after news of the thread or a new connection
+
+### Requirement: An Ask Outside T3's Window Can Be Answered
+Before a confirmed reply goes to a paired machine, the server SHALL read the thread from T3 and SHALL send the reply only while the ask still waits. T3 sends only a thread's latest messages. When the message with the ask is not among them, the reply SHALL go out only if every message of the read is newer than the ask, none of them answers or replaces it, and T3's thread list says that no person wrote in the thread since the ask. Otherwise it SHALL be refused.
+
+#### Scenario: The agent went on for long
+- **WHEN** the person answers a card, T3 sends only later progress of the agent, and its list says that no person wrote since the ask
+- **THEN** the reply goes out once and the card closes
+
+#### Scenario: Answered in T3 meanwhile
+- **WHEN** the read shows a person's message or a later closing block after the ask
+- **THEN** the reply is refused
+
+#### Scenario: The message with the ask was taken away
+- **WHEN** the read reaches back before the ask and does not hold its message
+- **THEN** the reply is refused
