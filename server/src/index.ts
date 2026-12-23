@@ -1390,9 +1390,10 @@ export async function createApp(opts?: {
   /**
    * What the confirmation of a draft, or a default, is for: the ask the person saw, named by its message.
    * Two windows that give it send one message, and the same question asked again takes one of its own.
+   * A card with items sums up the defaults that are left, so its own default is gone once it is answered.
    */
-  const askOf = (card: InboxCard, seen = card.askMessageId) => JSON.stringify([seen ?? card.askCreatedAt, card.recommendedDefault,
-    cardDraft(card).body ?? null, card.items.map((item) => hashDecisionItem(item))]);
+  const askOf = (card: InboxCard, seen = card.askMessageId) => JSON.stringify([seen ?? card.askCreatedAt,
+    card.items.length ? card.items.map((item) => hashDecisionItem(item)) : card.recommendedDefault, cardDraft(card).body]);
 
   /** Whether a card still shows an ask, as it was before its answer went out. The link may close it for that very answer. */
   function stillShows(fresh: InboxCard | null, asked: InboxCard): fresh is InboxCard {

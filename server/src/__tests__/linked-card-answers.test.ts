@@ -194,6 +194,20 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(t3.answers()).toHaveLength(2);
   });
 
+  it.each([['T3 tells of it a moment later', false], ['T3 tells of it at once', true]])(
+    'takes a second press of a default for the first one when %s', async (_when, tellsAtOnce) => {
+      const { t3, inbox } = await studio({}, THREE);
+      t3.state.tellsAtOnce = tellsAtOnce;
+      const card = cardOf(t3, inbox);
+      const take = () => send(inbox, card, 'take-default', {});
+      expect(await take()).toMatchObject({ status: 200, ok: true });
+      expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: expect.stringMatching(/^default: /) });
+      expect(await take()).toMatchObject({ status: 200, ok: true });
+      await later();
+      expect(await take()).toMatchObject({ status: 200, ok: true });
+      expect(t3.answers()).toHaveLength(1);
+    });
+
   it('has one message for a draft that is confirmed in two windows', async () => {
     const { t3, inbox } = await studio();
     const card = cardOf(t3, inbox);
