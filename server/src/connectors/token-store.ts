@@ -2,13 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspect } from 'node:util';
-import type { StoredOAuthToken, TokenMetadataSummary } from './types.js';
+import type { StoredAppRegistration, StoredOAuthToken, TokenMetadataSummary } from './types.js';
 
 const VAULT_VERSION = 1;
 const VAULT_ALG = 'aes-256-gcm';
 const VAULT_AAD = Buffer.from('dusk-connectors-vault:v1', 'utf8');
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
+/** Registrations are kept in the same vault as sign-ins, under keys no connector has. */
+const REGISTRATION_PREFIX = 'registration:';
 
 interface EncryptedVaultEnvelope {
   v: 1;
@@ -486,7 +488,24 @@ export class EncryptedTokenStore {
   }
 
   listConnectorIds(): string[] {
-    return Object.keys(this.loadAll());
+    return Object.keys(this.loadAll()).filter((key) => !key.startsWith(REGISTRATION_PREFIX));
+  }
+
+  /** This install's registration with a service. It outlives a Disconnect, so it is made only once. */
+  getRegistration(name: string): StoredAppRegistration | null {
+    const record = this.loadAll()[REGISTRATION_PREFIX + name] as unknown as StoredAppRegistration | undefined;
+    return record ? { ...record } : null;
+  }
+
+  /** Stores a registration, or forgets it when given null. */
+  setRegistration(name: string, registration: StoredAppRegistration | null): void {
+    this.withVaultLock(() => {
+      this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
+      const all = this.loadAll();
+      if (registration) all[REGISTRATION_PREFIX + name] = { ...registration } as unknown as StoredOAuthToken;
+      else delete all[REGISTRATION_PREFIX + name];
+      this.saveAll(all);
+    });
   }
 
   /**

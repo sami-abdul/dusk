@@ -1,7 +1,7 @@
 ## 1. The answer per service
 
-- [ ] 1.1 Read each company's pages and public metadata, and write in the design what each can deliver
-- [ ] 1.2 Run Plane's published server against a made-up Plane: registration, `read` alone, renewal and the shape of its rows
+- [x] 1.1 Read each company's pages and public metadata, and write in the design what each can deliver
+- [x] 1.2 Run Plane's published server against a made-up Plane: registration, `read` alone, renewal and the shape of its rows
 
 ## 2. A company server to test against
 

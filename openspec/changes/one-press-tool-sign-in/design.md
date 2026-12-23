@@ -22,6 +22,8 @@ Pages:
 - Plane: `developers.plane.so/dev-tools/mcp-server`, the published package `plane-mcp-server` 0.3.7, `mcp.plane.so/.well-known/oauth-protected-resource/http/mcp`.
 - GitLab: `docs.gitlab.com/user/model_context_protocol/mcp_server/` and `/mcp_server_tools/`, `gitlab.com/.well-known/oauth-protected-resource/api/v4/mcp`.
 
+Plane publishes its server, so that one was also run in a closed container against a made-up Plane. An app registered with `read` alone signs in, lists the person's open items with title, state, due date and priority, and renews. An `https` return address is refused. A renewal ends the old renewal token at once. An app the server no longer knows gets a bare error page in the browser, so a second press registers again.
+
 Slack offers no registration address, so it keeps its key.
 
 ## Goals / Non-Goals
