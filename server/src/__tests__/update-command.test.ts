@@ -357,6 +357,27 @@ describe('What a person changed', () => {
   });
 });
 
+describe('The version before', () => {
+  it('stays when the same folder with changes is brought in twice, and is not used without its inbox', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    const fresh = product.unpack();
+    fs.writeFileSync(path.join(fresh, 'README.md'), 'My own words.\n');
+    expect((await product.run(fresh, 'update', '--folder', folder, '--yes')).code).toBe(0);
+    const both = versions(folder);
+    expect(both).toHaveLength(2);
+    expect(await product.run(fresh, 'update', '--folder', folder, '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('is already at that version') });
+    expect(versions(folder)).toEqual(both);
+
+    fs.rmSync(path.join(folder, 'backups'), { recursive: true });
+    const current = fs.readlinkSync(path.join(folder, '.versions/current'));
+    expect(await product.run(folder, 'update', '--back', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('that copy is no longer in backups/') });
+    expect(fs.readlinkSync(path.join(folder, '.versions/current'))).toBe(current);
+  });
+});
+
 describe('Trying a version', () => {
   it('copies an inbox that a server writes to all the time', async ({ onTestFinished }) => {
     const { copyInbox } = await import(path.resolve(import.meta.dirname, '../../../scripts/lib/trial.mjs'));
@@ -421,6 +442,30 @@ describe('An update that is cut off', () => {
     expect(ended.out).not.toContain('this went wrong');
     expect(JSON.parse(read(file))).toEqual({ previous, pending: null });
     expect(versions(folder)).toHaveLength(2);
+
+    // What one leaves after that, when the version before is in place and was not seen to answer yet.
+    expect((await product.run(folder, 'update', '--back', '--yes')).code).toBe(0);
+    fs.writeFileSync(file, JSON.stringify({ previous, pending: { from: previous.version, to, copy: previous.copy, runner: null, reason: 'before-going-back' } }));
+    expect(await product.run(folder, 'update', '--back', '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('is already back in place') });
+    expect(versions(folder)).toEqual([previous.version]);
+    expect(fs.readlinkSync(path.join(folder, '.versions/current'))).toBe(previous.version);
+  });
+
+  it('keeps a file that a person changed after the update was cut off between its files', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    const to = fs.readlinkSync(path.join(folder, '.versions/current'));
+    fs.writeFileSync(file, JSON.stringify({ previous, pending: { onlyFiles: true, from: previous.version, to, copy: previous.copy, gone: [], looked: Date.now() - 1000 } }));
+    fs.writeFileSync(path.join(folder, 'README.md'), 'My own words.\n');
+    expect((await product.run(folder, 'update', '--yes')).code).toBe(0);
+    expect(read(folder, 'README.md')).toBe('Version 2.\n');
+    const kept = copies(folder).find((name) => name.endsWith('-your-files'))!;
+    expect(read(folder, 'backups', kept, 'README.md')).toBe('My own words.\n');
   });
 
   it('deletes half a version when a person stops it with Ctrl+C', async (t) => {

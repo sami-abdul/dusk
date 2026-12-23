@@ -126,14 +126,18 @@ async function goBack(p, pending, seconds) {
 }
 
 /** What is left once the new version runs: the files a person sees, and what nothing needs any more. */
-async function tidyUp(p, { from, to, copy, gone, dropped }) {
-  writeState(p, { previous: { version: from, copy }, pending: { onlyFiles: true, from, to, copy, gone } });
+async function tidyUp(p, { from, to, copy, gone, dropped, looked }) {
+  writeState(p, { previous: { version: from, copy }, pending: { onlyFiles: true, from, to, copy, gone, looked } });
   const next = folderOf(p, to);
   try {
     if (isCheckout(p.root)) await moveOn(p.root, (await versionOf(next)).commit, dropped);
     else {
+      const files = sourceFiles(next).filter((name) => differs(path.join(next, name), path.join(p.root, name)));
+      // A person can have changed some after they were looked at: during the build, or since this was cut off.
+      const since = [...files, ...gone].filter((name) => fs.statSync(path.join(p.root, name), { throwIfNoEntry: false })?.mtimeMs > looked);
+      if (since.length) say(`The files you changed meanwhile are copied to ${setAside(p, since)}`);
       fs.writeFileSync(p.replacing, '');
-      copyFiles(next, p.root, sourceFiles(next).filter((name) => differs(path.join(next, name), path.join(p.root, name))));
+      copyFiles(next, p.root, files);
       for (const name of gone) fs.rmSync(path.join(p.root, name), { force: true });
       fs.rmSync(p.replacing);
     }
@@ -181,8 +185,11 @@ async function update(p, given) {
   if (!(here ? buildOf(ran) : hasOwnBuild(p))) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: sh scripts/install.sh`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
+  const looked = Date.now();
   const next = await step('Looking for the newest version', () => findNext(p, given, here && ran));
   if (now && !build?.changed && now.commit === next.version.commit) return say(`${APP} is already the newest version, ${describe(now)}. Nothing was changed.`);
+  // One with changes of its own that is brought in twice cannot take over from itself.
+  if (here === next.name) return say(`${APP} is already at that version, ${next.words}. Nothing was changed.`);
   if (now && next.version.time < now.time) {
     throw new Stop(`That version, ${next.words}, is older than the one in use, ${describe(now)}. Nothing was changed. ` +
       'To return to the version before the last update, run: sh scripts/update.sh --back');
@@ -216,7 +223,7 @@ async function update(p, given) {
   const kept = own.length ? setAside(p, own) : null;
   const copy = nameCopy('before-update');
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
-  const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped }, seconds));
+  const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
   say('', at ? `${APP} ${next.words} runs at ${at.url}` : `${APP} is now ${next.words}. Start it with: sh scripts/start.sh`,
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
@@ -230,7 +237,15 @@ async function update(p, given) {
 async function returnToPrevious(p, given) {
   const { previous } = readState(p);
   const to = currentVersion(p);
+  // A return that was cut off after the switch has just been ended. Doing it again would delete the version in use.
+  if (previous && previous.version === to) {
+    writeState(p, { previous: null });
+    return say('The version before the last update is already back in place.');
+  }
   if (!previous || !buildOf(folderOf(p, previous.version))) throw new Stop(`There is no version to go back to. ${APP} keeps the one before the last update.`);
+  if (!fs.existsSync(path.join(p.backups, previous.copy))) {
+    throw new Stop('The version before needs your inbox from before the last update, and that copy is no longer in backups/. Nothing was changed.');
+  }
   const runner = await howItRuns(p);
   const version = await versionOf(folderOf(p, previous.version));
   say(`This takes ${APP} back to ${version ? describe(version) : 'the version before the last update'}, with your inbox as it was right before that update.`,
