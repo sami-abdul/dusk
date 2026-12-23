@@ -54,7 +54,7 @@ export interface ToolRowState {
   values: ConnectValues;
   /** The address of the sign-in page that was opened for this tool, while the row waits for it. */
   signInUrl: string | null;
-  /** Moves on when this row was connected or disconnected here, so it takes the keyboard back. */
+  /** Moves on when this row was connected, disconnected or checked here, so it takes the keyboard back. */
   landed: number;
 }
 
@@ -75,7 +75,7 @@ export interface Tools {
   connect: (service: ConnectorSetupService, request: ConnectRequest) => Promise<void>;
   signIn: (service: ConnectorSetupService) => Promise<void>;
   disconnect: (service: ConnectorSetupService) => Promise<void>;
-  /** Asks the tool again, after the last check of its account did not work. */
+  /** Asks the tool again, after its account could not be checked or read. */
   check: (service: ConnectorSetupService) => Promise<void>;
   /** Opens or closes the panel of a row. One panel is open at a time. */
   toggle: (id: string) => void;
@@ -124,7 +124,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const [landed, setLanded] = useState<{ id: string; at: number } | null>(null);
 
   const alive = useRef(true);
-  /** Moves on with every connect and disconnect here. An answer asked for before one is older than the row. */
+  /** Moves on with every connect, disconnect and check here. An answer asked for before one is older than the row. */
   const changes = useRef(0);
   const working = useRef(new Set<string>());
   const scanRunning = useRef(false);
@@ -339,7 +339,9 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       work(service.id, async () => {
         const { probe } = await api.probe(service.id);
         if (probe.status === 'error') throw new Error(`${service.name} did not answer the check. Try again in a few minutes.`);
-        if (alive.current) await refresh();
+        changes.current += 1;
+        await refresh();
+        if (alive.current) setLanded({ id: service.id, at: changes.current });
       }),
     [api, refresh, work]
   );

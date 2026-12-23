@@ -943,33 +943,6 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
         dismissedNudges: ['jira'],
       });
 
-      // Local demo OAuth completion when client ID isn't configured warns clearly and encrypts token
-      const demoStart = await app.inject({
-        method: 'POST',
-        url: '/api/connectors/slack/oauth/start',
-        payload: {},
-      });
-      expect(demoStart.statusCode).toBe(200);
-      const demoPayload = demoStart.json() as {
-        demoMode: boolean;
-        warning: string;
-        authorizationUrl: string;
-      };
-      expect(demoPayload.demoMode).toBe(true);
-      expect(demoPayload.warning).toContain('DUSK_OAUTH_SLACK_CLIENT_ID');
-
-      const demoCbUrl = new URL(demoPayload.authorizationUrl);
-      const demoCb = await app.inject({
-        method: 'GET',
-        url: `${demoCbUrl.pathname}${demoCbUrl.search}&format=json`,
-      });
-      expect(demoCb.statusCode).toBe(200);
-      expect(demoCb.json()).toMatchObject({
-        ok: true,
-        connectorId: 'slack',
-        status: 'connected',
-        authMode: 'local_demo',
-      });
     } finally {
       await app.close();
     }
@@ -1025,20 +998,27 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
   });
 
   it('handles browser OAuth navigate callback HTML safely while still blocking cross-site CORS fetches', async () => {
-    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true });
+    const { app } = await createApp({
+      dbPath: ':memory:',
+      disableTimer: true,
+      connectors: {
+        env: { DUSK_OAUTH_JIRA_CLIENT_ID: 'jira-client' },
+        oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'jira_made_up_token' }) }) },
+      },
+    });
     try {
       const startRes = await app.inject({
         method: 'POST',
         url: '/api/connectors/jira/oauth/start',
         payload: {},
       });
-      const started = startRes.json() as { authorizationUrl: string };
-      const cbUrl = new URL(started.authorizationUrl);
+      const { state } = startRes.json() as { state: string };
+      const callback = `/api/connectors/jira/oauth/callback?code=c&state=${encodeURIComponent(state)}`;
 
       // Cross-site CORS fetch to callback is rejected by CSRF guard
       const corsCrossSite = await app.inject({
         method: 'GET',
-        url: `${cbUrl.pathname}${cbUrl.search}`,
+        url: callback,
         headers: {
           'sec-fetch-site': 'cross-site',
           'sec-fetch-mode': 'cors',
@@ -1049,7 +1029,7 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
       // Browser top-level redirect (sec-fetch-mode: navigate) succeeds with safe HTML
       const browserNav = await app.inject({
         method: 'GET',
-        url: `${cbUrl.pathname}${cbUrl.search}`,
+        url: callback,
         headers: {
           accept: 'text/html',
           'sec-fetch-site': 'cross-site',
@@ -1059,7 +1039,7 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
       expect(browserNav.statusCode).toBe(200);
       expect(browserNav.headers['content-type']).toContain('text/html');
       expect(browserNav.body).toContain('Jira connected');
-      expect(browserNav.body).not.toContain('dusk_demo_tok_');
+      expect(browserNav.body).not.toContain('jira_made_up_token');
 
       // Revoking clears session and returns disconnected
       const revokeRes = await app.inject({

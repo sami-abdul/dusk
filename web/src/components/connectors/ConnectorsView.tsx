@@ -26,38 +26,55 @@ export interface ConnectorsViewProps {
 
 /** Linear and Plane issues go to the workspace that claims their team or project, so there is nothing to choose. */
 const BY_THEIR_PROJECT: ReadonlySet<string> = new Set(['linear', 'plane']);
+const ASK_AGAIN_MS = 10_000;
 
 /** Where the items of each account show up, and the servers added on an older version of this page. */
-function useAccounts(api: AccountsApi, answers: unknown) {
+function useAccounts(api: AccountsApi) {
   const [overview, setOverview] = useState<ConnectorsOverviewResponse | null>(null);
   /** Choices that are not saved yet. The row shows them, and goes back when one cannot be saved. */
   const [picked, setPicked] = useState<Record<string, WorkspaceRoute>>({});
-  /** The last choice for each account. An older one that is answered later changes nothing on screen. */
+  /** The last choice for each account while one is being saved. */
   const last = useRef<Record<string, WorkspaceRoute>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // The list has no place for a failure here, so the accounts are asked for again with its next answer.
-  const due = useRef(true);
+  // The list has no place for a failure here, so the accounts are asked for until they come.
   useEffect(() => {
-    if (!due.current) return;
-    due.current = false;
-    api.getOverview().then(setOverview, () => (due.current = true));
-  }, [answers, api]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let off = false;
+    const ask = () =>
+      void api.getOverview().then(
+        (next) => off || setOverview(next),
+        () => off || (timer = setTimeout(ask, ASK_AGAIN_MS))
+      );
+    ask();
+    return () => {
+      off = true;
+      clearTimeout(timer);
+    };
+  }, [api]);
 
   const say = (id: string, text: string) => setErrors((prev) => ({ ...prev, [id]: text }));
 
   const choose = async (id: string, workspaceId: string) => {
     const route: WorkspaceRoute = { mode: workspaceId ? 'selected' : 'all', workspaceIds: workspaceId ? [workspaceId] : [], updatedAt: null };
+    const saving = id in last.current;
     last.current[id] = route;
     setPicked((prev) => ({ ...prev, [id]: route }));
-    let problem = '';
-    try {
-      const { routing } = await api.updateRouting(id, { mode: route.mode, workspaceIds: route.workspaceIds });
-      setOverview((prev) => prev && { ...prev, connectors: prev.connectors.map((c) => (c.id === id ? { ...c, routing } : c)) });
-    } catch (err) {
-      problem = `Could not save that. ${whyFailed(err)}`;
-    }
-    if (last.current[id] !== route) return;
+    // One choice of an account is saved at a time, so the last one is also the last to arrive.
+    if (saving) return;
+    let problem: string;
+    let sent: WorkspaceRoute;
+    do {
+      sent = last.current[id];
+      problem = '';
+      try {
+        const { routing } = await api.updateRouting(id, { mode: sent.mode, workspaceIds: sent.workspaceIds });
+        setOverview((prev) => prev && { ...prev, connectors: prev.connectors.map((c) => (c.id === id ? { ...c, routing } : c)) });
+      } catch (err) {
+        problem = `Could not save that. ${whyFailed(err)}`;
+      }
+    } while (last.current[id] !== sent);
+    delete last.current[id];
     say(id, problem);
     setPicked((prev) => without(prev, id));
   };
@@ -134,7 +151,7 @@ const Problem = ({ text }: { text?: string }) =>
  */
 export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool = null, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
   const tools = useTools({ api: toolsApi });
-  const { overview, picked, errors, choose, removeServer } = useAccounts(accountsApi, tools.setup);
+  const { overview, picked, errors, choose, removeServer } = useAccounts(accountsApi);
   const whatsapp = useWhatsAppSlot(tools.places);
   const place = tools.setup ? computerWords(tools.setup.computer, onDuskComputer()) : 'this computer';
   const services = tools.services ?? [];
@@ -176,13 +193,16 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
             slot={whatsapp.slot}
             more={({ id, name, intake }) => {
               const account = overview?.connectors.find((c) => c.id === id);
-              if (!account || !intake || !choice || BY_THEIR_PROJECT.has(id)) return null;
+              if (!account || !intake || BY_THEIR_PROJECT.has(id)) return null;
+              const route = picked[id] ?? account.routing;
+              // With one workspace there is a choice only for an account that was given one, which may be gone since.
+              if (!choice && route.mode !== 'selected') return null;
               return (
                 <>
                   <ShowsIn
                     id={id}
                     name={name}
-                    route={picked[id] ?? account.routing}
+                    route={route}
                     messages={account.category === 'client_and_team_comms'}
                     usual={overview!.defaultWorkspaceId}
                     workspaces={workspaces}

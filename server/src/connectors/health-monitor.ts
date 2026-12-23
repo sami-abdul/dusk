@@ -247,6 +247,17 @@ export class ConnectorHealthMonitor {
     return true;
   }
 
+  /** The account answered a read, which is as good as a check: one that failed before is over. */
+  clearFailedCheck(connectorId: string, generation: number): void {
+    if (this.connectorStore.getConnector(connectorId)?.status !== 'error') return;
+    if (this.connectorStore.getGeneration(connectorId) !== generation) return;
+    const nowIso = new Date(this.now()).toISOString();
+    this.connectorStore.upsertConnector({
+      id: connectorId, tier: 'tier_b', status: 'connected',
+      lastProbeAt: nowIso, lastProbeOk: true, lastProbeLatencyMs: null, lastProbeError: null, updatedAt: nowIso,
+    });
+  }
+
   /**
    * Automatically clears any active recovery alert card once a connector re-authenticates
    * or is explicitly disconnected by the user.

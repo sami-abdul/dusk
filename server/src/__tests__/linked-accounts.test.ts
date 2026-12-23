@@ -365,11 +365,10 @@ describe('linked-account feed', () => {
 });
 
 describe('credentials from the connector store', () => {
-  it('lists real sign-ins and pasted keys, and skips demo, expired and turned-off accounts', () => {
+  it('lists sign-ins and pasted keys, and skips expired and turned-off accounts', () => {
     const connectorStore = new ConnectorStore(':memory:');
     const tokenStore = new EncryptedTokenStore({ vaultDir: null, masterKey: crypto.randomBytes(32) });
     tokenStore.setToken(token('github'));
-    tokenStore.setToken(token('gitlab', { authMode: 'local_demo' }));
     tokenStore.setToken(token('jira', { expiresAt: '2000-01-01T00:00:00Z' }));
     tokenStore.setToken(token('linear'));
     connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'disabled' });
@@ -524,19 +523,6 @@ describe('sync: linked accounts reach Needs You', () => {
     expect(fx.runtime.healthMonitor.listRecoveryAlertCards().map((a) => a.connectorId)).toEqual(['linear']);
     await fx.engine.syncNow(false);
     expect(fx.store.getCardById('auto-health:linked:linear')?.status).toBe('open');
-  });
-
-  it('a demo connection is never read', async () => {
-    const fx = fixture();
-    fx.runtime.tokenStore.setToken(token('github', { authMode: 'local_demo' }));
-    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'local_demo' });
-    let calls = 0;
-    fx.setAnswer(() => {
-      calls++;
-      return githubSearch([]);
-    });
-    await fx.engine.syncNow(false);
-    expect(calls).toBe(0);
   });
 });
 

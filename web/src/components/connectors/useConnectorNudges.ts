@@ -33,16 +33,14 @@ export function nudgeRules(connectors: readonly ConnectorPublicItem[]): Connecto
 
 /**
  * Connectors the operator has already dealt with, which are never suggested: any account that is
- * not plainly disconnected, a T3 server reused under the same name, and a tracker set up through
- * its settings file, which shows as a Health row.
+ * not plainly disconnected, and a tracker set up through its settings file, which shows as a Health row.
  */
 export function settledConnectorIds(
-  overview: Pick<ConnectorsOverviewResponse, 'connectors' | 't3Bridge'>,
+  overview: Pick<ConnectorsOverviewResponse, 'connectors'>,
   health: readonly Pick<HealthCheck, 'id'>[]
 ): Set<string> {
   const ids = new Set<string>();
   for (const item of overview.connectors) if (item.status !== 'disconnected') ids.add(item.id);
-  for (const server of overview.t3Bridge.servers) if (server.enabled) ids.add(server.name.toLowerCase());
   // Health rows for a connector come as `connector:<id>`, or as `vault-connector:<id>` when the
   // connector is set up through the vault's settings.
   for (const check of health) {

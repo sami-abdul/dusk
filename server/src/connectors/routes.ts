@@ -56,6 +56,10 @@ export interface ConnectorRouteDeps {
   sendGuard: OutboundSendGuard;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
   onConnected?: (connectorId: string) => void;
+  /** Called after the person chose which workspace an account's items go to. */
+  onRouted?: (connectorId: string) => void;
+  /** Called after the person had an account checked and its service answered. */
+  onChecked?: (connectorId: string) => void;
   /** The workspace that takes what no other one claims. */
   defaultWorkspaceId?: () => string;
   defaultOrigin: string;
@@ -443,6 +447,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       return reply.code(404).send({ error: `Unknown connector: ${id}`, code: 'UNKNOWN_CONNECTOR' });
     }
     const probe = await deps.healthMonitor.probeConnector(id);
+    if (probe.status !== 'error') deps.onChecked?.(id);
     return { ok: probe.ok, probe } satisfies ConnectorProbeResponse;
   });
 
@@ -479,8 +484,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       mode,
       body.workspaceIds ?? []
     );
-    // Read again now, so the cards it already brought move to their new place.
-    if (isKnownConnectorId(id)) deps.onConnected?.(id);
+    if (isKnownConnectorId(id)) deps.onRouted?.(id);
     return { ok: true, connectorId: id, connectorKey, routing };
   });
 

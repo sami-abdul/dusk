@@ -1,7 +1,7 @@
 import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
-import { classifyWorkspace } from '../config.js';
+import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import type { LinkedItem } from './types.js';
 
@@ -33,6 +33,14 @@ export function linkedItemWorkspace(
   const guess = classifyWorkspace(config, text);
   if (route.mode !== 'selected' || route.workspaceIds.length === 0) return guess;
   return route.workspaceIds.includes(guess) ? guess : route.workspaceIds[0];
+}
+
+/**
+ * Every message of an account goes to one workspace: the first one chosen for it, or else the one
+ * that takes what no other claims. What a sender wrote never decides it.
+ */
+export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string {
+  return (route.mode === 'selected' ? route.workspaceIds[0] : undefined) ?? fallbackWorkspaceId(config);
 }
 
 /** One Needs You card for one linked-account item. */

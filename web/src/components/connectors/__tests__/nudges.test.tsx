@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { ConnectorPublicItem, T3McpReuseEntry } from '@dusk/shared';
+import type { ConnectorPublicItem } from '@dusk/shared';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { byAttr, click } from '@/components/onboarding/__tests__/harness';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -22,11 +22,6 @@ const catalog = [
   item('linear', 'Linear', ['\\blinear\\.app\\b', '\\blinear\\b']),
   item('gmail', 'Gmail', ['\\bgmail\\b'], { sendPolicy: 'confirm_before_send', category: 'client_and_team_comms' }),
 ];
-
-const reuse = (name: string, enabled: boolean): T3McpReuseEntry => ({
-  name, transport: 'sse', endpointSummary: '', capabilities: [], status: 'available', source: 't3_api',
-  connectorKey: `t3:${name}`, enabled, routing: { mode: 'all', workspaceIds: [], updatedAt: null }, updatedAt: null,
-});
 
 describe('connector suggestions', () => {
   it('follow the server catalog, skipping a pattern that does not compile', () => {
@@ -53,13 +48,10 @@ describe('connector suggestions', () => {
     expect(named('Nothing relevant here at all')).toBeNull();
   });
 
-  it('never suggest a connector that is connected, reused from T3 or set up through its settings file', () => {
-    const overview = {
-      connectors: [item('github', 'GitHub', [], { status: 'expired' }), item('gmail', 'Gmail', [])],
-      t3Bridge: { available: true, servers: [reuse('slack', true), reuse('jira', false)] },
-    };
+  it('never suggest a connector that is connected or set up through its settings file', () => {
+    const overview = { connectors: [item('github', 'GitHub', [], { status: 'expired' }), item('gmail', 'Gmail', [])] };
     const settled = settledConnectorIds(overview, [{ id: 'connector:linear' }, { id: 'vault-connector:missive' }, { id: 'host:disk' }]);
-    expect([...settled].sort()).toEqual(['github', 'linear', 'missive', 'slack']);
+    expect([...settled].sort()).toEqual(['github', 'linear', 'missive']);
     const rules = nudgeRules(catalog);
     expect(detectConnectorNudge('GitHub and Linear', settled, [], rules)).toBeNull();
     expect(detectConnectorNudge('Draft it in Gmail', settled, ['gmail'], rules)).toBeNull();

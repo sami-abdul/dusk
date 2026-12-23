@@ -509,8 +509,8 @@ export function AutomationSettingsView({
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
-  // The plans are brought into view once: another tab and back mounts them again, and must not scroll.
-  const [leftPlans, setLeftPlans] = useState(false);
+  // What this page was opened for comes into view once: another tab and back mounts it again, and must not scroll.
+  const [movedOn, setMovedOn] = useState(false);
   const loading = !settings && !notice;
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
@@ -660,7 +660,7 @@ export function AutomationSettingsView({
           <Tabs
             selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)}
             onSelect={(index) => {
-              setLeftPlans(true);
+              setMovedOn(true);
               setActiveSection(SETTINGS_SECTIONS[index] ?? 'general');
             }}
             size="compact"
@@ -684,7 +684,7 @@ export function AutomationSettingsView({
             <ConnectorsView
               workspaces={snapshot.workspaces}
               hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
-              openTool={openTool}
+              openTool={movedOn ? null : openTool}
             />
           </Suspense>
         </TabsPanel>
@@ -802,7 +802,7 @@ export function AutomationSettingsView({
                 settings={settings}
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
-                focus={focusTidyingPlan && !leftPlans}
+                focus={focusTidyingPlan && !movedOn}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />

@@ -50,8 +50,12 @@ const BLOCKED_SEND_STATUSES: Partial<Record<ConnectorConnectionStatus, (name: st
 export interface CreateConnectorRuntimeOptions {
   /** Called after the person disconnects a connector, so what read through it can be refreshed. */
   onDisconnected?: (connectorId: string) => void;
-  /** Called after the person connects an account or gives it another workspace, so what waits there is read at once. */
+  /** Called after the person connects an account, so what waits there is read at once. */
   onConnected?: (connectorId: string) => void;
+  /** Called after the person chose which workspace an account's items go to. */
+  onRouted?: (connectorId: string) => void;
+  /** Called after the person had an account checked and its service answered. */
+  onChecked?: (connectorId: string) => void;
   /** The workspace that takes what no other one claims, for the page that says where messages go. */
   defaultWorkspaceId?: () => string;
   db: DatabaseSync;
@@ -180,6 +184,8 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     healthMonitor,
     sendGuard,
     onConnected: opts.onConnected,
+    onRouted: opts.onRouted,
+    onChecked: opts.onChecked,
     defaultWorkspaceId: opts.defaultWorkspaceId,
     defaultOrigin: opts.defaultOrigin,
   };

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BRAND } from '@dusk/shared/brand';
 import { toolState, type ConnectorSetupResponse, type ConnectorsOverviewResponse, type ToolIntake } from '@dusk/shared/types';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import {
   CONNECTOR_CATALOG,
   ConnectorStore,
   createConnectorRuntime,
+  EncryptedTokenStore,
   matchService,
   readApiKeyValues,
   registerConnectorRoutes,
@@ -18,8 +20,8 @@ import {
 } from '../connectors/index.js';
 import { linkedItemCard, signInAlertCard } from '../linked-accounts/cards.js';
 import { ruleMatchesCard } from '../services/preferences.js';
-import { accountsBench } from './fakes/bench.js';
-import { make } from './fakes/services.js';
+import { accountsBench, type AccountsBench } from './fakes/bench.js';
+import { make, slackTs } from './fakes/services.js';
 
 const SECRET = 'lin_api_SECRET_SHOULD_NEVER_LEAVE_1234567890';
 const tmpDirs: string[] = [];
@@ -432,25 +434,124 @@ describe('what came in from a connected tool', () => {
     expect(onConnected.mock.calls).toEqual([['linear'], ['github']]);
   });
 
-  it('moves to the workspace the person picks for that account, without waiting for the next timed read', async () => {
-    const bench = await accountsBench();
-    try {
-      bench.services.github.review = [make.githubPull(7)];
-      await bench.connect('github');
-      const places = () => bench.store.listCards('open').map((card) => card.workspace);
-      expect(await bench.until(() => places().length === 1)).toBe(true);
-      const other = bench.config.workspaces.map((ws) => ws.id).find((id) => id !== places()[0])!;
-      const res = await bench.app.inject({
-        method: 'PATCH', url: '/api/connectors/github/routing', payload: { mode: 'selected', workspaceIds: [other] },
-      });
-      expect(res.statusCode).toBe(200);
-      expect(await bench.until(() => places()[0] === other)).toBe(true);
-      expect(places()).toEqual([other]);
-    } finally {
-      await bench.close();
-      vi.unstubAllGlobals();
-      vi.unstubAllEnvs();
+});
+
+describe('an account in the running app', () => {
+  let bench: AccountsBench;
+  afterEach(async () => {
+    await bench.close();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  const row = async (id: string) => tool((await bench.app.inject({ method: 'GET', url: '/api/connectors/setup' })).json(), id);
+  const post = (url: string) => bench.app.inject({ method: 'POST', url, payload: {} });
+  const showIn = async (id: string, workspace: string) => {
+    const res = await bench.app.inject({
+      method: 'PATCH', url: `/api/connectors/${id}/routing`, payload: { mode: 'selected', workspaceIds: [workspace] },
+    });
+    expect(res.statusCode).toBe(200);
+  };
+  const places = () => bench.store.listCards('open').map((card) => card.workspace);
+  const elsewhere = () => bench.config.workspaces.map((ws) => ws.id).find((id) => id !== places()[0])!;
+  const direct = (id: string, text: string) => ({ id, is_im: true, messages: [{ ts: slackTs(5), user: 'U0DANA', text }] });
+
+  it('moves its items to the workspace the person picks, without waiting for the next timed read', async () => {
+    bench = await accountsBench();
+    bench.services.github.review = [make.githubPull(7)];
+    await bench.connect('github');
+    expect(await bench.until(() => places().length === 1)).toBe(true);
+    const other = elsewhere();
+    await showIn('github', other);
+    expect(await bench.until(() => places()[0] === other)).toBe(true);
+    expect(places()).toEqual([other]);
+  });
+
+  it('moves every stored message at once, also when no read brings it again, and keeps settled ones settled', async () => {
+    bench = await accountsBench();
+    bench.services.slack.channels = [direct('D1', 'Can you check the offer?'), direct('D2', 'Can you call me back?')];
+    await bench.connect('slack');
+    expect(await bench.until(() => bench.openCards().length === 2)).toBe(true);
+    const answered = bench.store.listComms().find((item) => item.preview.includes('call me'))!;
+    expect(bench.store.resolveCommsEvent(answered, 'resolved_by_reconciler')).toBe(true);
+    const other = elsewhere();
+    bench.services.services.slack.instead = () => ({ status: 503 });
+    await showIn('slack', other);
+    expect([places(), bench.store.listComms().map((item) => item.workspace)]).toEqual([[other], [other, other]]);
+    bench.services.services.slack.instead = undefined;
+    await bench.tick();
+    await bench.tick();
+    expect([places(), bench.store.getCommsById(answered.id)]).toMatchObject([[other], { state: 'waiting', workspace: other }]);
+  });
+
+  it('is read again after a check its service answered, and a good read ends a check that failed', async () => {
+    bench = await accountsBench();
+    const github = bench.services.services.github;
+    bench.services.github.review = [make.githubPull(7)];
+    github.instead = ({ url }) => (url.pathname === '/user' ? undefined : { status: 502 });
+    await bench.connect('github');
+    const intake = async () => (await row('github')).intake?.state;
+    await vi.waitFor(async () => expect(await intake()).toBe('failed'));
+    github.instead = undefined;
+    expect((await post('/api/connectors/github/probe')).json().probe.status).toBe('connected');
+    await vi.waitFor(async () => expect(await row('github')).toMatchObject({ intake: { state: 'read', line: '1 pull request waits on you' } }));
+
+    github.instead = () => ({ status: 502 });
+    expect((await post('/api/connectors/github/probe')).json().probe.status).toBe('error');
+    expect((await row('github')).status).toBe('error');
+    await bench.tick();
+    expect((await row('github')).status).toBe('error');
+    github.instead = undefined;
+    await bench.tick();
+    expect((await row('github')).status).toBe('connected');
+  });
+
+  it('stays, with its cards, when a sign-in is started that this computer has no client ID for', async () => {
+    bench = await accountsBench();
+    bench.services.slack.channels = [direct('D1', 'Can you check the offer?')];
+    await bench.connect('slack');
+    expect(await bench.until(() => bench.openCards().length === 1)).toBe(true);
+    for (const id of ['slack', 'linear']) {
+      const started = await post(`/api/connectors/${id}/oauth/start`);
+      expect([started.statusCode, started.json()]).toMatchObject([503, { code: 'OAUTH_NOT_CONFIGURED' }]);
+      expect(started.json().error).toMatch(new RegExp(`^${BRAND.name} cannot sign in to (Slack|Linear) on this computer, because DUSK_OAUTH_\\w+ is not set\\.$`));
     }
+    await bench.tick();
+    expect(await row('slack')).toMatchObject({ status: 'connected', authMode: 'api_key' });
+    expect(await row('linear')).toMatchObject({ status: 'disconnected', authMode: null });
+    expect(bench.openCards()).toHaveLength(1);
+  });
+
+  it('is removed at the start when an older version made it up, and nothing else is', async () => {
+    const linearEnvFile = path.join(tmp(), 'linear.env');
+    fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=key-linear\n');
+    bench = await accountsBench({ configOverride: { linearEnvFile } });
+    bench.services.fill();
+    await bench.connect('github');
+    await bench.tick();
+    const cards = bench.openCards().sort();
+    expect(cards).toHaveLength(2);
+    // What those versions stored for a tool they could not sign in to.
+    const vault = new EncryptedTokenStore({ vaultDir: path.join(bench.root, 'connectors') });
+    const accounts = new ConnectorStore(bench.store.db);
+    const madeUp = 'local_demo' as never;
+    for (const id of ['linear', 'slack']) {
+      vault.setToken({
+        connectorId: id, accessToken: 'dusk_demo_tok_1', refreshToken: 'dusk_demo_ref_1', tokenType: 'Bearer', scope: 'read', scopes: ['read'],
+        expiresAt: null, obtainedAt: '2026-12-01T09:00:00Z', accountLabel: 'Local demo', authMode: madeUp,
+      });
+      accounts.upsertConnector({ id, tier: 'tier_b', status: 'connected', accountLabel: 'Local demo', authMode: madeUp });
+    }
+    accounts.setWorkspaceRoute('slack', 'selected', ['work']);
+
+    await bench.restart();
+    expect(await row('slack')).toMatchObject({ status: 'disconnected', authMode: null, accountLabel: null, methods: ['api_key'] });
+    expect(await row('linear')).toMatchObject({ status: 'connected', authMode: 'settings_file', accountLabel: 'linear.env' });
+    expect(await row('github')).toMatchObject({ status: 'connected', authMode: 'api_key' });
+    expect(vault.listConnectorIds()).toEqual(['github']);
+    await bench.tick();
+    expect(bench.openCards().sort()).toEqual(cards);
+    expect(new ConnectorStore(bench.store.db).getWorkspaceRoute('slack')).toMatchObject({ mode: 'selected', workspaceIds: ['work'] });
   });
 });
 

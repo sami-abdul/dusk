@@ -77,8 +77,9 @@ export function ServiceRow({
   const keepRef = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
   useEffect(() => {
-    // The button that was pressed is gone from the row, so the row itself takes the keyboard.
-    if (row.landed) rowRef.current?.focus({ preventScroll: true });
+    const li = rowRef.current;
+    // The button that was pressed is gone, and the keyboard with it, so the row itself takes it.
+    if (row.landed && li && li.ownerDocument.activeElement === li.ownerDocument.body) li.focus({ preventScroll: true });
   }, [row.landed]);
   useEffect(() => {
     if (asking) keepRef.current?.focus();
@@ -110,7 +111,7 @@ export function ServiceRow({
   const workingText = row.asking ? 'Disconnecting…' : words.main?.press.kind === 'sign_in' ? 'Opening…' : 'Connecting…';
   const action = !asking && (
     <>
-      {service.status === 'error' && (
+      {connected && (service.status === 'error' || intake?.state === 'failed') && (
         <button type="button" className="onb-btn" data-size="xs" data-onb-check-tool={id} aria-label={`Check ${name} again`} aria-disabled={row.busy || undefined} onClick={() => void tools.check(service)}>
           {row.busy ? 'Checking…' : 'Check again'}
         </button>

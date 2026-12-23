@@ -86,9 +86,12 @@ describe('the words of a tool in each state', () => {
     expect(words({ status: 'connected', authMode: 'settings_file', accountLabel: 'linear.env' }).line).toBe('With the key in linear.env');
     // No account in the answer, and nothing counted: what the tool is for.
     expect(words({ status: 'connected', authMode: 'oauth_pkce' })).toMatchObject({ line: null, note: 'Issues assigned to you and due' });
-    expect(words({ status: 'error', authMode: 'api_key', accountLabel: 'dana@northwind.example' })).toMatchObject({
+    const unchecked = { status: 'error', authMode: 'api_key', accountLabel: 'dana@northwind.example' } as const;
+    expect(words(unchecked)).toMatchObject({
       state: 'connected', line: 'As dana@northwind.example', note: 'The last check of this account did not work.',
     });
+    // Its line already says that it could not be read.
+    expect(words({ ...unchecked, intake: { state: 'failed', line: 'Dusk could not read Linear just now.' } }).note).toBeNull();
   });
 
   it('connects what it found with one press, and names a second way', () => {
@@ -522,8 +525,9 @@ describe('disconnecting from a row', () => {
   });
 });
 
-describe('an account whose last check did not work', () => {
-  const slack = (status: ConnectorSetupService['status']) => service({ id: 'slack', name: 'Slack', status, authMode: 'api_key', accountLabel: 'Northwind' });
+describe('an account that could not be checked or read', () => {
+  const slack = (status: ConnectorSetupService['status'], intake: ToolIntake | null = null) =>
+    service({ id: 'slack', name: 'Slack', status, authMode: 'api_key', accountLabel: 'Northwind', intake });
   const probed = (status: ConnectorSetupService['status']) => ({ ok: true, probe: { status } }) as ConnectorProbeResponse;
 
   it('is asked again on a press, and the row says so when that works', async () => {
@@ -535,7 +539,29 @@ describe('an account whose last check did not work', () => {
     expect(probe).toHaveBeenCalledWith('slack');
     const html = await list.html('slack');
     expect(html).not.toContain('The last check of this account did not work.');
-    // Nothing to check when all is well.
+    // Nothing to check when all is well. The button is gone, so the row takes the keyboard.
+    expect(html).not.toContain('data-onb-check-tool');
+    expect(list.tools().row('slack').landed).toBeGreaterThan(0);
+  });
+
+  it('is checked and read again on a press when it could not be read', async () => {
+    let intake: ToolIntake = { state: 'failed', line: 'Dusk could not read Slack just now. It tries again by itself.' };
+    const older = held<ConnectorSetupResponse>();
+    const getSetup = vi.fn(async () => setupOf([slack('connected', intake)]));
+    const probe = vi.fn(async () => {
+      intake = { state: 'reading', line: 'Reading what waits on you…' };
+      return probed('connected');
+    });
+    const list = await open({ getSetup, probe });
+    // The list is asked for by itself before the press, and that answer comes last.
+    getSetup.mockImplementationOnce(() => older.promise);
+    await later(10_000);
+    await list.press('slack', 'data-onb-check-tool');
+    older.give(setupOf([slack('connected', { state: 'failed', line: 'Dusk could not read Slack just now. It tries again by itself.' })]));
+    await settle();
+    expect(probe).toHaveBeenCalledTimes(1);
+    const html = await list.html('slack');
+    expect(html).toContain('Reading what waits on you…');
     expect(html).not.toContain('data-onb-check-tool');
   });
 

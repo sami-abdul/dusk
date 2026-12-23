@@ -63,6 +63,7 @@ beforeEach(() => {
 afterEach(async () => {
   await unmountAll();
   resetAutomationSettingsCoordinatorForTest();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -124,7 +125,7 @@ describe('Connectors in Settings', () => {
     expect((await open({ openTool: 'github' })).tools().row('github').open).toBe(false);
   });
 
-  it('is what the Connectors tab of Settings shows', () => {
+  it('is what the Connectors tab of Settings shows, and opens at that tool once, not again after another tab', async () => {
     const snapshot = {
       syncedAt: '2026-12-24T10:00:00Z', hostName: 'local', tailscaleUrl: 'http://127.0.0.1:8470', workspaces: WORKSPACES,
       counts: { needsYou: 0, urgent: 0, buried: 0, brokenHealth: 0, healthIssues: 0, pendingDrafts: 0, dueTrackerMe: 0, waitingOnOthers: 0 },
@@ -139,6 +140,12 @@ describe('Connectors in Settings', () => {
     );
     expect(html).toContain('data-settings-tab="connectors"');
     expect(html).toContain('What needs you in these tools shows up in your inbox.');
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+    const settings = await mount(() => AutomationSettingsView({ snapshot, onSnapshot: () => {}, initialSection: 'connectors', openTool: 'jira' }));
+    expect(hasAttr(settings.view(), 'openTool', 'jira')).toBe(true);
+    for (const tab of [0, 2]) await call(byAttr(settings.view(), 'aria-label', 'Settings sections').onSelect, tab);
+    expect([hasAttr(settings.view(), 'openTool', 'jira'), hasAttr(settings.view(), 'openTool', null)]).toEqual([false, true]);
   });
 });
 
@@ -154,7 +161,11 @@ describe('which workspace shows the items of an account', () => {
   });
 
   it('offers no choice where there is none to make', async () => {
-    expect((await open({ workspaces: [WORKSPACES[0]] })).moreHtml('github')).toBe('');
+    const one = { workspaces: [WORKSPACES[0]] };
+    expect((await open(one)).moreHtml('github')).toBe('');
+    // Unless what comes in goes to a workspace that is gone since.
+    const gone = await open({ ...one, accounts: { getOverview: async () => overviewOf({ connectors: [account('github', chosen('removed-since'))] }) } });
+    expect(gone.offers('github')).toEqual(['the workspace that fits', 'Northwind', '[a workspace that is gone]']);
     // An account that brings nothing in yet.
     expect((await open({ services: [connected('github', 'GitHub', { intake: null })] })).moreHtml('github')).toBe('');
   });
@@ -174,22 +185,31 @@ describe('which workspace shows the items of an account', () => {
     expect(page.moreHtml('github')).not.toContain('Could not save that.');
   });
 
-  it('shows the last of two quick choices, also while the first one fails', async () => {
-    const calls: { fail: (error: Error) => void; save: () => void }[] = [];
+  it('shows the last of several quick choices, and saves them one after the other so that it counts', async () => {
+    const calls: { to: string; fail: () => Promise<void>; save: () => Promise<void> }[] = [];
     const updateRouting: AccountsApi['updateRouting'] = (id, route) =>
-      new Promise((resolve, fail) => calls.push({ fail, save: () => void saves(id, route).then(resolve) }));
+      new Promise((resolve, refuse) => calls.push({
+        to: [id, ...route.workspaceIds].join(' '),
+        fail: () => act(async () => refuse(new Error('HTTP 500'))),
+        save: () => act(async () => void saves(id, route).then(resolve)),
+      }));
     const page = await open({ accounts: { updateRouting } });
     const pick = (id: string, workspaceId: string) => act(async () => void (byAttr(page.more(id), 'onChoose').onChoose as (to: string) => void)(workspaceId));
-    await pick('github', 'northwind');
-    await pick('github', 'products');
-    // Another account's choice has nothing to do with these.
-    await pick('slack', 'northwind');
-    for (const answer of [() => calls[0].fail(new Error('HTTP 500')), () => calls[1].save()]) {
-      await act(async () => answer());
+    const showsTheLast = () => {
       expect(page.offers('github')).toEqual(['the workspace that fits', 'Northwind', '[Products]']);
       expect(page.moreHtml('github')).not.toContain('Could not save that.');
-    }
-    await act(async () => calls[2].fail(new Error('HTTP 500')));
+    };
+    for (const workspaceId of ['northwind', '', 'products']) await pick('github', workspaceId);
+    // Another account's choice does not wait for these.
+    await pick('slack', 'northwind');
+    expect(calls.map(({ to }) => to)).toEqual(['github northwind', 'slack northwind']);
+    showsTheLast();
+    await calls[0].fail();
+    expect(calls.slice(2).map(({ to }) => to)).toEqual(['github products']);
+    showsTheLast();
+    await calls[2].save();
+    showsTheLast();
+    await calls[1].fail();
     expect(page.offers('slack')).toEqual(['Northwind', '[Products]']);
     expect(page.moreHtml('slack')).toContain('Could not save that.');
   });
@@ -206,16 +226,20 @@ describe('which workspace shows the items of an account', () => {
     expect((await routed('slack', 'client_and_team_comms', 'removed-since')).offers('slack')).toEqual(['Northwind', 'Products', '[a workspace that is gone]']);
   });
 
-  it('shows the list without the choice when the accounts could not be read, and asks again with the next answer', async () => {
-    let up = false;
-    const getOverview = vi.fn(async () => (up ? overviewOf() : Promise.reject(new TypeError('Failed to fetch'))));
+  it('shows the list without the choice when the accounts could not be read, and asks for them until they come', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const down = async () => Promise.reject(new TypeError('Failed to fetch'));
+    const getOverview = vi.fn(async () => overviewOf()).mockImplementationOnce(down).mockImplementationOnce(down);
     const page = await open({ accounts: { getOverview } });
     expect(page.screen.markup()).toContain('3 things in GitHub wait on you');
-    expect(page.moreHtml('github')).toBe('');
-    up = true;
-    await call(page.tools().start);
-    await settle();
+    for (const asked of [1, 2]) {
+      expect(getOverview).toHaveBeenCalledTimes(asked);
+      expect(page.moreHtml('github')).toBe('');
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+    }
     expect(page.offers('github')).toHaveLength(3);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(getOverview).toHaveBeenCalledTimes(3);
   });
 });
 

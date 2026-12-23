@@ -193,6 +193,11 @@ export class SyncEngine {
     return this.accountReads.restart(connectorId);
   }
 
+  /** Moves an account's messages to the workspace the person chose for it, and shows them there. */
+  accountRouted(connectorId: string): void {
+    if (this.accountReads.reroute(connectorId)) this.announce();
+  }
+
   /** Shows a change a tracker accepted at once. The answer to the person never waits for the tracker's next read. */
   trackerItemChanged({ id, source }: Pick<TrackerItem, 'id' | 'source'>, change: { close?: boolean; dueDate?: string }): DashboardSnapshot {
     this.accountReads.itemChanged(source, { ...change, id });

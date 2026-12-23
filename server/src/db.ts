@@ -3290,6 +3290,28 @@ export class Store {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  /**
+   * Files everything stored of an account's conversations, and the cards that stand for them, under
+   * another workspace. Returns whether there was anything to move.
+   */
+  moveLinkedComms(connectorId: string, workspace: string): boolean {
+    const rows = this.db.prepare('SELECT * FROM comms_items WHERE id >= ? AND id < ? AND workspace <> ?')
+      .all(...linkedIdRange(connectorId), workspace) as Record<string, unknown>[];
+    const moveRow = this.db.prepare('UPDATE comms_items SET workspace = ? WHERE id = ?');
+    const moveCard = this.db.prepare('UPDATE cards SET workspace = ? WHERE fingerprint = ?');
+    this.runInTransaction(() => {
+      for (const row of rows) {
+        const item = this.rowToComms(row);
+        // A conversation settled there does not come up again here.
+        const settled = this.getMeta(suppressionKey(item));
+        if (settled !== null) this.setMeta(suppressionKey({ ...item, workspace }), settled);
+        moveRow.run(workspace, item.id);
+        moveCard.run(workspace, item.id);
+      }
+    });
+    return rows.length > 0;
+  }
+
   /** One linked account's conversations that wait on the operator. */
   listWaitingLinkedComms(connectorId: string): CommsItem[] {
     const rows = this.db

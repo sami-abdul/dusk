@@ -4664,6 +4664,8 @@ export async function createApp(opts?: {
   const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
     trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
   };
+  // What the person does with an account is followed by a read of it at once, not at the next timed one.
+  const readsAtOnce = opts?.connectors?.syncOnConnect ?? !opts?.disableTimer;
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
@@ -4692,12 +4694,21 @@ export async function createApp(opts?: {
       void sync.accountChanged(connectorId);
       if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
     },
-    // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
-      if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
+      if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
       if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
+    },
+    // Messages move by themselves. Its other items move with the read, which files each where it fits.
+    onRouted: (connectorId) => {
+      sync.accountRouted(connectorId);
+      if (readsAtOnce) void sync.accountChanged(connectorId);
+    },
+    onChecked: (connectorId) => {
+      if (!readsAtOnce) return;
+      toolReads.again(connectorId);
+      void sync.accountChanged(connectorId);
     },
     setup: {
       read: (id) => toolReads.of(id),
