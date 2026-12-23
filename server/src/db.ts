@@ -15,6 +15,7 @@ import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
+import type { LetInAs } from './own-devices.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -399,7 +400,9 @@ export class Store {
         p256dh TEXT NOT NULL,
         auth TEXT NOT NULL,
         user_agent TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        let_in_kind TEXT,
+        let_in_value TEXT
       );
 
       CREATE TABLE IF NOT EXISTS push_sent_log (
@@ -555,6 +558,10 @@ export class Store {
     // A stamp from before stamps were keyed held a plain hash of the key. It goes, and its item is
     // read again before a change.
     this.db.exec("UPDATE tracker_items SET read_account = NULL WHERE read_account IS NOT NULL AND read_account NOT LIKE 'v2:%'");
+    const pushCols = this.db.prepare('PRAGMA table_info(push_subscriptions)').all() as { name: string }[];
+    for (const column of ['let_in_kind', 'let_in_value']) {
+      if (!pushCols.some((c) => c.name === column)) this.db.exec(`ALTER TABLE push_subscriptions ADD COLUMN ${column} TEXT`);
+    }
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -3661,32 +3668,43 @@ export class Store {
 
   // ---- Push ----
 
+  /** Returns whether anything changed: a browser gives its subscription again each time it opens the page. */
   savePushSubscription(sub: {
     endpoint: string;
     p256dh: string;
     auth: string;
     userAgent?: string | null;
-  }): void {
-    this.db
+    /** Asked about again before each alert. */
+    letInAs: LetInAs | null;
+  }): boolean {
+    const res = this.db
       .prepare(
-        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent`
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE
+           SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent,
+             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value
+           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value)
+             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value)`
       )
-      .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString());
+      .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString(),
+        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null);
+    return Number(res.changes) > 0;
   }
 
   deletePushSubscription(endpoint: string): void {
     this.db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
   }
 
-  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string } }[] {
+  /** Every subscription. `letInAs` is null for one from before that was kept. */
+  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; letInAs: LetInAs | null }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions')
-      .all() as { endpoint: string; p256dh: string; auth: string }[];
+      .prepare('SELECT endpoint, p256dh, auth, let_in_kind, let_in_value FROM push_subscriptions')
+      .all() as { endpoint: string; p256dh: string; auth: string; let_in_kind: LetInAs['kind'] | null; let_in_value: string | null }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
       keys: { p256dh: r.p256dh, auth: r.auth },
+      letInAs: r.let_in_kind && { kind: r.let_in_kind, value: r.let_in_value ?? '' },
     }));
   }
 

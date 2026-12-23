@@ -125,9 +125,9 @@ describe('Slice 5 static HTML cache-control headers', () => {
   });
 
   it('compresses a long answer for another device, and not for this computer', async () => {
-    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true });
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: { apiToken: 'made-up' } });
     const get = (headers: Record<string, string>, remoteAddress = '127.0.0.1') =>
-      app.inject({ url: '/api/snapshot', headers, remoteAddress });
+      app.inject({ url: '/api/snapshot', headers: { authorization: 'Bearer made-up', ...headers }, remoteAddress });
     try {
       const plain = await get({ 'accept-encoding': 'gzip' });
       expect(plain.headers['content-encoding']).toBeUndefined();

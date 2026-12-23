@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { find, run, tail } from './shell.mjs';
-import { stopped, Stop } from './talk.mjs';
+import { inWords, stopped, Stop } from './talk.mjs';
 
 /**
  * Everything at the top of the repository. The folder a person unpacked it in may hold other things
@@ -13,6 +13,12 @@ import { stopped, Stop } from './talk.mjs';
 export const PARTS = [
   '.agents', '.claude', '.gitattributes', '.github', '.gitignore', 'CLAUDE.md', 'DESIGN.md', 'PRODUCT.md', 'README.md', 'openspec',
   'package.json', 'packages', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'scripts', 'server', 'voice', 'web',
+];
+
+/** What an install, a build by hand and dictation make next to those files. */
+export const MADE = [
+  'node_modules', ...['packages/shared', 'server', 'web'].flatMap((part) => [`${part}/node_modules`, `${part}/dist`]),
+  'web/tsconfig.tsbuildinfo', 'voice/.venv', 'voice/__pycache__',
 ];
 
 const VERSION_FILE = 'scripts/lib/version.txt';
@@ -155,6 +161,34 @@ export async function changedInArchive(folder, known) {
 export async function changedInCheckout(folder) {
   const out = await git(folder, 'status', '--porcelain=v1', '-z', '--untracked-files=no', '--no-renames');
   return out.split('\0').filter(Boolean).map((line) => line.slice(3));
+}
+
+/** The files that git follows in a checkout. */
+export const followedFiles = async (folder) => (await git(folder, 'ls-files', '-z')).split('\0').filter(Boolean);
+
+/** Why the code of a checkout has to stay, if it has to: what it holds that is nowhere else. */
+export async function onlyHere(folder) {
+  const store = path.join(folder, '.git');
+  if (!fs.statSync(store).isDirectory()) return 'it is a second work folder of another git checkout';
+  const many = (count, one, more) => (count ? [`${count} ${count === 1 ? one : more}`] : []);
+  try {
+    // A file that was only deleted is nothing to lose.
+    const files = (await git(folder, 'status', '--porcelain', '-z', '--no-renames')).split('\0').filter((line) => line && !/^( D|D )/.test(line)).length;
+    // People tell git to look away from a file to keep a change of their own in it.
+    const hidden = (await git(folder, 'ls-files', '-v', '-z')).split('\0').filter((line) => /^[a-zS]/.test(line) && fs.existsSync(path.join(folder, line.slice(2)))).length;
+    const commits = Number(await git(folder, 'rev-list', '--count', 'HEAD', '--branches', '--tags', '--not', '--remotes'));
+    const stashes = (await git(folder, 'stash', 'list')).split('\n').filter(Boolean).length;
+    const folders = fs.existsSync(path.join(store, 'worktrees')) ? fs.readdirSync(path.join(store, 'worktrees')).length : 0;
+    const found = [
+      ...many(files + hidden, 'file that is changed or new', 'files that are changed or new'),
+      ...many(commits, 'commit that is on no other computer', 'commits that are on no other computer'),
+      ...many(stashes, 'change that was put away with git stash', 'changes that were put away with git stash'),
+      ...many(folders, 'work folder that belongs to it', 'work folders that belong to it'),
+    ];
+    return found.length ? `it holds ${inWords(found)}` : null;
+  } catch {
+    return 'git cannot say whether anything in it is only here';
+  }
 }
 
 // ---- Getting a version ----
