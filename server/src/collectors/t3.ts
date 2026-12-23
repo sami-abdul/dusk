@@ -4343,15 +4343,25 @@ function setCachedDeepScan(key: string, signature: string, olderMessages: RawCol
   deepThreadScanCache.set(key, { signature, olderMessages });
 }
 
+/**
+ * Whether these messages hold a DONE that closes the whole thread, so nothing before them matters. One
+ * that answers a note about a draft does not, also when that note stands before these messages.
+ */
 function hasUnscopedDoneBoundary(
-  msgs: readonly RawCollectedMsgRow[],
-  mayHavePreWindowScopedReply = false
+  msgs: RawCollectedMsgRow[],
+  mayHavePreWindowScopedReply = false,
+  dispatched: DispatchedReplyRecord[] = []
 ): boolean {
+  const notes = dispatched.filter((r) => r.draftId);
+  const noted = matchDispatchedReplies(msgs, notes, true);
+  const firstMs = Date.parse(msgs[0]?.created_at ?? '');
+  let answersDraftNote = notes.some((r) => r.createdAtMs < firstMs);
   let scopedState: 'unknown' | 'scoped' | 'unscoped' = mayHavePreWindowScopedReply
     ? 'unknown'
     : 'unscoped';
-  for (const m of msgs) {
+  for (const [i, m] of msgs.entries()) {
     if (m.role === 'user') {
+      answersDraftNote = noted.has(i);
       scopedState = /^(?:(?:min|max)\s+lane\s+)?\[Re: [^\n]+\]\r?\n/i.test(m.text ?? '')
         ? 'scoped'
         : 'unscoped';
@@ -4361,9 +4371,11 @@ function hasUnscopedDoneBoundary(
     const parsed = parseClosingBlock(m.text, m.created_at);
     if (!parsed) continue;
     if (parsed.state === 'DONE') {
+      if (answersDraftNote) continue;
       if (scopedState === 'unscoped') return true;
       scopedState = 'unscoped';
     } else {
+      if (parsed.state !== 'RUNNING') answersDraftNote = false;
       scopedState = 'unscoped';
     }
   }
@@ -7192,7 +7204,7 @@ async function readT3History(
     const mayHavePreWindowScopedReply =
       th.has_scoped_reply === 1 ||
       Boolean(dispatchedRepliesByThread.get(th.thread_id)?.some((r) => Boolean(r.cardId)));
-    if (hasUnscopedDoneBoundary(existing, mayHavePreWindowScopedReply)) {
+    if (hasUnscopedDoneBoundary(existing, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
       return false;
     }

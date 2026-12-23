@@ -2158,6 +2158,8 @@ export class SyncEngine {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
         });
+        // Hiding a card with a rule archived its draft, so both come back when the rule goes.
+        if (card.status === 'hidden') this.store.moveDraftsWithCards([card.id]);
       }
     }
     this.store.reconcileWorkstreamsFromOpenCards();

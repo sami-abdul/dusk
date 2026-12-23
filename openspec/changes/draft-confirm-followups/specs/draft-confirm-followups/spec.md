@@ -94,6 +94,10 @@ A DONE from the agent that answers a note about a draft SHALL leave open every d
 - **WHEN** a sync began before that confirm and reads the DONE
 - **THEN** the other draft and its card still wait
 
+#### Scenario: A long way to the DONE
+- **WHEN** the operator confirms one of two drafts and the agent writes 70 messages before its DONE
+- **THEN** the other draft and its card still wait
+
 #### Scenario: Sent back, then confirmed
 - **WHEN** the operator sends a draft back, confirms its new version, and the agent answers DONE
 - **THEN** neither version waits in Comms or in the Inbox

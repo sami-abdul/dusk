@@ -995,6 +995,10 @@ export class Store {
     this.db.prepare(`DELETE FROM dispatched_replies WHERE id = ?`).run(id);
   }
 
+  /**
+   * The replies of the last days. While a draft still waits in a thread, also every note about its other
+   * drafts: what the DONE after such a note closes does not change with time.
+   */
   getRecentDispatchedReplies(
     days: number | null = 14, threadId?: string
   ): Map<string, (DispatchedReplyRecord & { id: string })[]> {
@@ -1002,7 +1006,9 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id
-         FROM dispatched_replies WHERE created_at >= ? ${threadId ? 'AND thread_id = ?' : ''}
+         FROM dispatched_replies WHERE (created_at >= ? OR (draft_id IS NOT NULL AND thread_id IN (
+           SELECT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL)))
+           ${threadId ? 'AND thread_id = ?' : ''}
          ORDER BY created_at ASC, id ASC`
       )
       .all(...(threadId ? [cutoff, threadId] : [cutoff])) as {
