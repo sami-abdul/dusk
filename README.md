@@ -211,6 +211,8 @@ Each push runs `pnpm typecheck`, `pnpm build` and every test on GitHub's machine
 
 A run with a failing test still ends as successful, because GitHub mails the owner about every failed run and work in progress fails often. For a normal failed run, set `gh variable set FAILED_TESTS_FAIL_THE_RUN --body true`.
 
+Once a day the newest commit of `main` is installed, built, tested and started with Node 24.0.0 and the newest Node, with pnpm 10, 11 and 12, and from an archive in a folder with a space in its name. The answer is the commit status `dusk/versions`. `gh workflow run versions.yml` does it now, in about a quarter of an hour.
+
 ## Settings
 
 Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each file is looked up on its own, in this order:

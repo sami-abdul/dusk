@@ -73,6 +73,11 @@ export function withSecondTry(files, run) {
   return { ...first, faults, secondTry: first.faults.filter((fault) => !failed.has(fault.file)) };
 }
 
+/** The parts that must be there when each of these machines runs all of them. Without machines, the parts. */
+export function onEach(machines, parts) {
+  return machines.length === 0 ? parts : machines.flatMap((machine) => parts.map((part) => `${machine} ${part}`));
+}
+
 /**
  * The answer for one commit, from the results of run-part.mjs. It is a pass only when every part in
  * `needs` is there, every part passed and every test file ran. Anything missing is a failure. A package

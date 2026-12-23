@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 /* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const { faults, share, shortText, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const { faults, onEach, share, shortText, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
 const decide = (results: object[]) => rules.decide(results, ['types', 'build', 'packages/shared', 'server', 'web']);
 
 const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
@@ -53,6 +53,14 @@ describe('the answer for a commit', () => {
     const half = { part: 'server:1/2', ok: true, tests: 1, files: { all: ['a', 'b', 'c'], ran: ['a'] } };
     const answer = decide([...everything().slice(0, 4), half]);
     expect(answer).toMatchObject({ ok: false, trouble: ['server: 2 of 3 test files did not run'] });
+  });
+
+  it('needs every part from every machine when several run the same parts', () => {
+    const needs = onEach(['oldest-node', 'archive'], ['build', 'server']);
+    const results = ['oldest-node build', 'oldest-node server', 'archive build'].map((part) => passed(part, ['a']));
+    expect(rules.decide([...results, passed('archive server', ['a'])], needs).ok).toBe(true);
+    expect(rules.decide(results, needs)).toMatchObject({ ok: false, trouble: ['archive server: did not finish'] });
+    expect(onEach([], ['build', 'server'])).toEqual(['build', 'server']);
   });
 
   it('names the first failing test in the status and all of them in the list', () => {
