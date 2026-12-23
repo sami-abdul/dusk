@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { safeLookup, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, dispatchPayload, message, projection, provider, run, runtimeRequest, shellThread,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, message, projection, provider, run, runtimeRequest, shellThread,
   threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
 } from './types.js';
 
@@ -216,13 +216,13 @@ export class RpcClient {
     }
   }
 
-  private call(tag: string, payload: object): Promise<unknown> {
+  private call(tag: string, payload: object, { interrupt = true } = {}): Promise<unknown> {
     if (!this.ready) return Promise.reject(offline());
     const id = String(++this.seq);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.requests.delete(id);
-        this.send({ _tag: 'Interrupt', requestId: id, interruptors: [] });
+        if (interrupt) this.send({ _tag: 'Interrupt', requestId: id, interruptors: [] });
         reject(offline());
       }, 8000).unref();
       this.requests.set(id, {
@@ -406,18 +406,25 @@ export class RpcClient {
     }));
   }
 
-  async dispatch(input: Dispatch, busy: boolean) {
+  /** Writes a message. An error without an answer from T3 is an `UnknownOutcome`. */
+  async dispatch(input: Dispatch, busy: boolean, messageId: string = randomUUID()) {
     const data = dispatchPayload.parse(input);
     if (data.environmentId !== this.options.environmentId || !this.options.session.scopes.includes('orchestration:operate')) {
       throw new HostError('This session cannot reply to that thread.', 403);
     }
-    // T3 deduplicates command IDs. Never replay a write on a replacement route.
-    const messageId = randomUUID();
-    const result = z.object({ sequence: z.number() }).parse(await this.call('orchestration.dispatchCommand', {
-      type: 'message.dispatch', commandId: data.requestId, messageId, threadId: data.threadId,
-      text: data.text, attachments: [], createdBy: 'user', creationSource: 'web',
-      dispatchMode: { type: busy ? 'queue_after_active' : 'start_immediately' },
-    }));
-    return { messageId, sequence: result.sequence };
+    if (!this.ready) throw offline();
+    try {
+      // T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command,
+      // so it is not interrupted, and the next try finds the message.
+      const result = z.object({ sequence: z.number() }).parse(await this.call('orchestration.dispatchCommand', {
+        type: 'message.dispatch', commandId: data.requestId, messageId, threadId: data.threadId,
+        text: data.text, attachments: [], createdBy: 'user', creationSource: 'web',
+        dispatchMode: { type: busy ? 'queue_after_active' : 'start_immediately' },
+      }, { interrupt: false }));
+      return { messageId, sequence: result.sequence };
+    } catch (error) {
+      if (error instanceof HostError && error.status === 502) throw error;
+      throw new UnknownOutcome('T3 did not answer. Check the thread before retrying.', 503);
+    }
   }
 }

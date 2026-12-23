@@ -19,8 +19,8 @@ import type { EnvironmentStore } from './store.js';
 import { describe, target, verifySession, type Target } from './transport.js';
 import type { EnvironmentView, LinkedEnvironment } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
-import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential,
-  type Descriptor, type Dispatch, type Environment, type HostStatus, type Message, type Patch, type Route,
+import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential,
+  type Descriptor, type Dispatch, type Environment, type HostStatus, type Message, type Patch, type Projection, type Route,
   type StreamEvent } from './types.js';
 
 /** A message from the local history reader, in the shape T3's stream uses. */
@@ -112,6 +112,10 @@ export function linkedEnvironment(link: PeerLink, allowInsecureLan = false): Lin
 export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): boolean {
   return isOperatorRootThread(config, { ...thread, createdBy: thread.createdBy === undefined ? 'user' : thread.createdBy });
 }
+
+/** A read of a thread holds its newest messages only, and names the message that started each run. */
+const holdsMessage = ({ messages, runs }: Projection, id: string) =>
+  messages.some((m) => m.id === id) || runs.some((r) => r.userMessageId === id);
 
 /** The ask a confirmed reply answers, as the reply checks it against a fresh read. */
 export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId' | 'runStartedAt'> };
@@ -322,13 +326,22 @@ export class T3HostAdapter {
     return (await this.client.timeline(id)).messages;
   }
 
+  /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */
+  async holds(id: string, messageId: string): Promise<boolean> {
+    if (!this.client?.ready || !this.connected) throw new HostError('The machine is offline.', 503);
+    return holdsMessage(await this.client.timeline(id), messageId);
+  }
+
   /**
    * Sends a confirmed reply. With `ask`, the thread is read from T3 first and the reply goes out only
    * while that ask is still the one the thread waits on: an agent's progress message since then is
    * fine, a person's answer, a newer closing block or a failed run that has moved on is not. A thread
    * the read shows an agent started, forked or delegated never takes a reply.
+   *
+   * With `messageId`, a reply that T3 already has from an earlier try is done, and nothing else counts:
+   * the agent may have answered it since.
    */
-  async dispatch(input: Dispatch, ask?: ReplyAsk) {
+  async dispatch(input: Dispatch, ask?: ReplyAsk, messageId?: string) {
     const data = dispatchPayload.parse(input);
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
     const changed = () => new HostError('The thread changed. Review the latest message in T3.', 409);
@@ -339,12 +352,16 @@ export class T3HostAdapter {
         if (!stillOpenIn(ask, (read?.messages ?? []).map(asMessage))) throw changed();
       }
       const sent = await dispatchToT3Thread(this.config, data.threadId, data.text);
-      if (!sent.ok) throw new HostError('Check T3 before retrying.', 502);
+      if (!sent.ok) {
+        throw sent.failedBeforeDelivery ? new HostError(sent.stderr, sent.repeat ? 503 : 502)
+          : new UnknownOutcome('Check T3 before retrying.', 502);
+      }
       return { messageId: null };
     }
     const client = this.client;
     if (!client?.ready || !this.connected) throw new HostError('The machine is offline.', 503);
     const live = await client.timeline(data.threadId);
+    if (messageId && holdsMessage(live, messageId)) return { messageId };
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
         || live.thread.archivedAt || live.thread.settledAt || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
     if (live.thread && !replyEligible(this.config, live.thread)) throw changed();
@@ -355,7 +372,7 @@ export class T3HostAdapter {
       throw new HostError('Answer the pending request in T3 first.', 409);
     }
     const busy = live.runs.some((r) => ['preparing', 'starting', 'running', 'waiting', 'queued'].includes(r.status));
-    return client.dispatch(data, busy);
+    return client.dispatch(data, busy, messageId);
   }
 
   stop() {

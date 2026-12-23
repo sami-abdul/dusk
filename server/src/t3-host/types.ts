@@ -86,7 +86,11 @@ export const provider = z.object({
 });
 export type Provider = z.infer<typeof provider>;
 export const runtimeRequest = pending.extend({ status: z.string() });
-export const run = z.object({ id: threadId, status: z.string(), startedAt: z.string().nullish() });
+export const run = z.object({
+  id: threadId, status: z.string(), startedAt: z.string().nullish(),
+  /** The message that started the run. T3 lists it after it stopped sending the message itself. */
+  userMessageId: z.string().nullish(),
+});
 export const projection = z.object({
   // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
   thread: shellThread.pick({
@@ -96,6 +100,7 @@ export const projection = z.object({
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
 });
+export type Projection = z.infer<typeof projection>;
 export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('snapshot'), threads: z.array(shellThread) }),
   z.object({ type: z.literal('thread.updated'), thread: shellThread }),
@@ -111,6 +116,8 @@ export type StreamEvent = z.infer<typeof streamEvent>;
 export class HostError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
+/** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
+export class UnknownOutcome extends HostError {}
 export class AuthError extends HostError {
   constructor() { super('T3 rejected the session. Pair this machine again.', 403); }
 }

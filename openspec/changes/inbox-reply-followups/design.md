@@ -23,7 +23,7 @@ Dusk makes a new command ID for every attempt, so a second attempt is a second m
 ## Decisions
 
 - **The browser holds the text until T3 has it, and repeats the same request.** The ID covers the whole way, so neither the connection to Dusk nor the one to T3 needs its own bookkeeping. Rejected: a queue on the server, because the browser would still need the same loop for the way to the server.
-- **IDs come from the card and the request.** The command ID and the message ID in T3 are made from the card's ID and the request's ID, so a restarted server finds the same ones. The message ID is stored before the send.
+- **IDs come from the card, the request and the words.** The command ID and the message ID in T3 are made from the card's ID, the request's ID and the text, so a restarted server finds the same ones and a changed text is another message. The message ID is stored before the send.
 - **A repeat looks before it sends.** The server reads the thread first. If the message is there, by ID, in the messages or the runs, the answer is success. Otherwise the ask is checked as on a first try.
 - **Every failure says two things:** whether the message may have arrived, and whether the browser should repeat by itself. It repeats while T3 or Dusk cannot be reached or gave no answer. It stops when the ask moved, the card closed or T3 refused.
 - **`localStorage`, one key per card's box and one per message.** Windows learn of changes from `storage` events. One window sends at a time, by a lock where the browser has one. Two senders are harmless, since the ID is the same. Rejected: `sessionStorage`, which loses text with the tab and lets two windows differ.

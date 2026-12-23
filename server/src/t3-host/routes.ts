@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { EnvironmentView } from '@dusk/shared/types';
-import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
+import type { EnvironmentView, ReplyFailure } from '@dusk/shared/types';
+import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { checkLocalHistory } from '../collectors/t3.js';
@@ -16,12 +16,13 @@ import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem }
 import { EnvironmentAggregator, scoped } from './aggregator.js';
 import { EnvironmentAskStore } from './asks.js';
 import { ConnectLogin } from './connect.js';
+import { replyIds, type ReplyIds } from './reply-ids.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { describe, directTarget, exchange, verifySession } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, dispatchPayload, environment, environmentId, pairRequest, patchRequest,
-  routeOrder, threadId, type AuthSession, type Environment, type PairRequest, type Route, type StreamEvent } from './types.js';
+import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, UnknownOutcome, dispatchPayload, environment, environmentId, pairRequest,
+  patchRequest, routeOrder, threadId, type AuthSession, type Environment, type PairRequest, type Route, type StreamEvent } from './types.js';
 
 type Dependencies = {
   config: RuntimeConfig;
@@ -167,6 +168,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   function localAdapter() {
     return hosts.get(config.t3EnvironmentId);
+  }
+
+  /**
+   * This device's machine while its connection is there or coming back. A reply to this device's T3
+   * goes that way then, and through the `t3` command otherwise.
+   */
+  function replyingAdapter() {
+    const adapter = localAdapter();
+    return adapter && !['compatibility', 'disabled', 'sign_in'].includes(adapter.status) ? adapter : undefined;
   }
 
   /**
@@ -523,7 +533,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   app.register(async (api) => {
     api.addHook('onRequest', async (_req, reply) => { reply.header('Cache-Control', 'private, no-store'); });
     api.setErrorHandler((error, _req, reply) => {
-      if (error instanceof HostError) return reply.code(error.status).send({ error: error.message });
+      if (error instanceof HostError) {
+        return reply.code(error.status).send({
+          error: error.message,
+          ...(error.status === 503 && { repeat: true }),
+          ...(error instanceof UnknownOutcome && { mayHaveArrived: true }),
+        } satisfies ReplyFailure);
+      }
       if (error instanceof z.ZodError || error instanceof TypeError || (error as { statusCode?: number }).statusCode === 400) {
         return reply.code(400).send({ error: 'Check the T3 address, pairing details and machine identity.' });
       }
@@ -620,27 +636,39 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const adapter = get(req.params);
       const { cardId, ...data } = dispatchPayload.extend({ cardId: z.string().max(1400) }).parse(req.body);
       const key = scoped(adapter.host.id, data.threadId);
-      const state = aggregate.lookup(adapter.host.id, data.threadId);
-      // The same stored, reconciled asks the inbox shows: a card this device already holds in any
-      // state, a closed ask or another thread's card cannot carry a reply.
-      const ask = data.environmentId === adapter.host.id ? aggregate.replyTarget(adapter.host.id, data.threadId, cardId) : null;
-      if (!ask || !state || state.requests.size) {
-        throw new HostError('The request changed. Refresh the thread.', 409);
-      }
-      const reservation = 'environment-reply:' + data.requestId;
-      if (sending.has(key) || !deps.store.reserveClientRequest(reservation)) {
-        throw new HostError('Check T3 for the previous reply.', 409);
-      }
+      const { commandId, messageId } = replyIds('reply', cardId, data.requestId, data.text);
+      const reservation = 'environment-reply:' + commandId;
+      const busy = () => new HostError('Another answer is on its way to this thread.', 503);
+      if (sending.has(key)) throw busy();
       sending.add(key);
+      let triedBefore = false;
       try {
+        if (deps.store.isClientRequestConfirmed(reservation)) return { ok: true, messageId };
+        const sent = (result: { messageId: string | null }) => {
+          deps.store.finishClientRequest(reservation, 'confirmed');
+          aggregate.answered(cardId);
+          publish(adapter.host.id);
+          return { ok: true, ...result };
+        };
+        // An earlier try comes before everything about the ask: the agent may have answered it since.
+        triedBefore = !deps.store.reserveClientRequest(reservation);
+        if (triedBefore) {
+          if (!deps.store.reserveClientRequest(reservation, 'uncertain')) throw busy();
+          if (await adapter.holds(data.threadId, messageId)) return sent({ messageId });
+        }
+        const state = aggregate.lookup(adapter.host.id, data.threadId);
+        // The same stored, reconciled asks the inbox shows: a card this device already holds in any
+        // state, a closed ask or another thread's card cannot carry a reply.
+        const ask = data.environmentId === adapter.host.id ? aggregate.replyTarget(adapter.host.id, data.threadId, cardId) : null;
+        if (!ask || !state || state.requests.size) {
+          throw new HostError('The request changed. Refresh the thread.', 409);
+        }
         // The stored ask names its run in its content alone, never through its own ID.
-        const result = await adapter.dispatch(data, ask);
-        deps.store.finishClientRequest(reservation, 'confirmed');
-        aggregate.answered(ask.id);
-        publish(adapter.host.id);
-        return { ok: true, ...result };
+        return sent(await adapter.dispatch({ ...data, requestId: commandId }, ask, messageId));
       } catch (error) {
-        deps.store.finishClientRequest(reservation, 'uncertain');
+        // Only a try that went out has to be looked for.
+        if (triedBefore || error instanceof UnknownOutcome) deps.store.finishClientRequest(reservation, 'uncertain');
+        else deps.store.releaseClientRequest(reservation);
         throw error;
       } finally {
         sending.delete(key);
@@ -687,21 +715,28 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
-    async localReply(id: string, text: string): ReturnType<typeof dispatchToT3Thread> {
+    /** Whether a reply to this device's T3 gets an ID of ours, so that it can be looked up and sent again. */
+    namesReplies: () => replyingAdapter() !== undefined,
+    /** Whether this device's T3 has the message with this ID. Throws when it cannot be read now. */
+    async holds(id: string, messageId: string): Promise<boolean> {
+      const adapter = replyingAdapter();
+      if (!adapter) throw new HostError('This device is not connected.', 503);
+      return adapter.holds(id, messageId);
+    },
+    async localReply(id: string, text: string, { ids }: { ids?: ReplyIds } = {}): Promise<T3Dispatch> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
-      const adapter = hosts.get(config.t3EnvironmentId);
-      if (!adapter || adapter.status === 'compatibility') return dispatchToT3Thread(config, id, text);
-      if (adapter.status !== 'online' || !aggregate.lookup(adapter.host.id, id)) {
-        return { ok: false, stdout: '', stderr: 'The local T3 thread is unavailable.', failedBeforeDelivery: true };
-      }
+      const adapter = replyingAdapter();
+      if (!adapter) return dispatchToT3Thread(config, id, text);
       try {
         const result = await adapter.dispatch({
-          threadId: id, text, environmentId: adapter.host.id, requestId: randomUUID(), confirmed: true,
-        });
+          threadId: id, text, environmentId: adapter.host.id, requestId: ids?.commandId ?? randomUUID(), confirmed: true,
+        }, undefined, ids?.messageId);
         return { ok: true, stdout: JSON.stringify(result), stderr: '' };
       } catch (error) {
-        return { ok: false, stdout: '', stderr: error instanceof HostError ? error.message : 'Check the thread before retrying.' };
+        const failedBeforeDelivery = !(error instanceof UnknownOutcome);
+        if (!(error instanceof HostError)) return { ok: false, stdout: '', stderr: 'Could not send to T3.', failedBeforeDelivery };
+        return { ok: false, stdout: '', stderr: error.message, failedBeforeDelivery, repeat: error.status === 503 };
       }
     },
   };

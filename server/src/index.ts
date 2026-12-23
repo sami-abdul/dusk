@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isReplyId, replyIds } from './t3-host/reply-ids.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
@@ -6,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
-import { consentFor } from '@dusk/shared/types';
+import { consentFor, type ReplyFailure } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
   batchCardStatusRequestSchema,
@@ -42,6 +43,7 @@ import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import {
+  DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
   t3DraftCheck,
@@ -426,7 +428,8 @@ async function attributeTimelinePage(
 ): Promise<ThreadMessageItem[]> {
   if (!receipts.length || page.length < limit) return markOperatorMessages(page, receipts);
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
-  const hashes = new Set(page.filter((m) => m.role === 'user' && !exactIds.has(m.id)).map((m) => hashReplyText(m.text)));
+  const hashes = new Set(page.filter((m) => m.role === 'user' && m.createdBy === 'agent' && !exactIds.has(m.id))
+    .map((m) => hashReplyText(m.text)));
   const firstMs = Date.parse(page[0].createdAt);
   const lastMs = Date.parse(page.at(-1)!.createdAt);
 
@@ -437,8 +440,8 @@ async function attributeTimelinePage(
   for (let i = receipts.length - 1; i >= 0; i--) {
     const r = receipts[i];
     if (r.messageId || !hashes.has(r.messageHash)) continue;
-    const from = r.createdAtMs - 15_000;
-    const to = r.createdAtMs + 10 * 60_000;
+    const from = r.createdAtMs;
+    const to = r.createdAtMs + DISPATCH_MATCH_MS;
     if (from <= lastMs && to >= Math.min(firstMs, floor)) floor = Math.min(floor, from);
   }
 
@@ -1190,6 +1193,15 @@ export async function createApp(opts?: {
     }
   }
 
+  /** Whether this very request went out before and its client was told so. */
+  function wentOut(key: string | null): boolean {
+    try {
+      return key !== null && (unpersistedSuccesses.has(key) || store.isClientRequestConfirmed(key));
+    } catch {
+      throw new ClientRequestStorageError();
+    }
+  }
+
   function releaseUndelivered(key: string | null): void {
     try {
       if (key) store.releaseClientRequest(key);
@@ -1213,6 +1225,68 @@ export async function createApp(opts?: {
   function recordFailedAttempt(key: string | null, preDelivery: boolean) {
     if (preDelivery) releaseUndelivered(key);
     else recordOutcome(key, 'uncertain');
+  }
+
+  /** Requests with an earlier try that may be in T3 and that nothing has looked up yet. */
+  const unclearTries = new WeakSet<FastifyRequest>();
+
+  /** Adds to a failed reply or decision what its sender can do with it. */
+  async function sayOutcome(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
+    if (reply.statusCode < 400 || !payload || typeof payload !== 'object') return payload;
+    const failure = payload as ReplyFailure & { dispatchFailedBeforeDelivery?: boolean };
+    return {
+      ...failure,
+      ...(reply.statusCode === 503 && { repeat: true }),
+      ...((failure.dispatchFailedBeforeDelivery === false || unclearTries.has(req)) && { mayHaveArrived: true }),
+    } satisfies ReplyFailure;
+  }
+
+  type SentReply = NonNullable<ReturnType<Store['getDispatchedReply']>>;
+  type Attempt = { kind: 'reply' | 'decide'; cardId: string; clientRequestId?: string; messageId: string };
+
+  /**
+   * Looks up an earlier try of this very reply or decision, which T3 knows by `messageId`. It comes
+   * before every check of the card, because the agent may have answered it since. 'recorded': its
+   * sender only missed the answer. 'arrived' and 'absent' are what T3 says now. Null: there was no
+   * earlier try, or one through the `t3` command, which only the person can look for.
+   */
+  async function earlierTry(req: FastifyRequest, reply: FastifyReply, attempt: Attempt): Promise<
+    { state: 'recorded'; sent: SentReply | null } | { state: 'arrived' | 'absent'; sent: SentReply } | null | 'answered'
+  > {
+    const { kind, cardId, clientRequestId, messageId } = attempt;
+    const sent = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId) : null;
+    // An ID of ours names the words too. Other words under the same request are another message.
+    if (sent?.messageId && sent.messageId !== messageId && isReplyId(sent.messageId)) return null;
+    if (wentOut(clientRequestKey(clientRequestId, kind, cardId))) return { state: 'recorded', sent };
+    if (!sent) return null;
+    unclearTries.add(req);
+    if (sent.messageId !== messageId || !environments.namesReplies()) return null;
+    try {
+      const state = await environments.holds(sent.threadId, messageId) ? 'arrived' : 'absent';
+      unclearTries.delete(req);
+      return { state, sent };
+    } catch {
+      reply.code(503).send({ error: 'T3 did not answer, so it is not known yet whether your message arrived.' });
+      return 'answered';
+    }
+  }
+
+  /** The answer for a reply or a decision that T3 has from an earlier try. */
+  function alreadySent({ kind, cardId, clientRequestId, messageId }: Attempt, sent: SentReply | null, message: string) {
+    const key = clientRequestKey(clientRequestId, kind, cardId);
+    if (!wentOut(key) && reserveRequest(key, { retryUncertain: true })) recordOutcome(key, 'confirmed');
+    if (sent) store.resolveDispatchedReply(sent.id);
+    const card = store.getCardById(cardId);
+    const keptOpen = card?.status === 'open';
+    return {
+      ok: true,
+      keptOpen,
+      allResolved: !keptOpen,
+      askSuperseded: Boolean(card && sent && (card.askMessageId ?? null) !== sent.askMessageId),
+      dispatchedMessage: message,
+      messageId: sent?.messageId ?? messageId,
+      snapshot: sync.emitSnapshot(),
+    };
   }
 
   type CardRetry = { id: string; message: string; messageId: string | null };
@@ -1878,18 +1952,26 @@ export async function createApp(opts?: {
 
   // ---- Card Actions ----
 
-  app.post('/api/cards/:id/reply', async (req, reply) => {
+  app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = cardReplyRequestSchema.parse(req.body);
 
     if (inFlightCardMutations.has(id)) {
-      return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card' });
+      return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
     const heldDraftConfirmKeys: string[] = [];
     const heldNativePromptLockKeys: string[] = [];
     const nativeLockState: { lock: NativePromptLock | null } = { lock: null };
     try {
+      const ids = replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
+        body.message.trim(), body.lane ?? '', ...body.attachments.map((att) => att.path));
+      const attempt = { kind: 'reply' as const, cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId };
+      // A confirmed draft has receipts and checks of its own.
+      const earlier = body.confirmSent ? null : await earlierTry(req, reply, attempt);
+      if (earlier === 'answered') return reply;
+      if (earlier && earlier.state !== 'absent') return alreadySent(attempt, earlier.sent, body.message);
+
       const card = store.getCardById(id);
       // A sync can replace a draft, proposal or prompt in place without changing
       // the ask message ID. Check the client's version again after each read.
@@ -2055,11 +2137,15 @@ export async function createApp(opts?: {
           });
         }
       }
-      const retry = body.confirmNotDelivered && (!body.confirmSent || confirmReceiptInfo?.status === 'uncertain')
-        ? await checkCardRetry(reply, card, body.clientRequestId, finalMessage, unquotedMessage)
-        : undefined;
+      const retry = earlier ? { id: earlier.sent.id, message: finalMessage, messageId: null }
+        : body.confirmNotDelivered && (!body.confirmSent || confirmReceiptInfo?.status === 'uncertain')
+          ? await checkCardRetry(reply, card, body.clientRequestId, finalMessage, unquotedMessage)
+          : undefined;
       if (retry === 'blocked') return reply;
-      if (retry) finalMessage = retry.message;
+      if (retry) {
+        finalMessage = retry.message;
+        unclearTries.delete(req);
+      }
       let hadPriorUncertainReceipt = false;
       if (confirmReceiptInfo?.status === 'uncertain') {
         // Generic draft text also needs the existing sibling and draft-version checks.
@@ -2145,7 +2231,7 @@ export async function createApp(opts?: {
         if (
           !messageId &&
           (await blockWaitingPrompt(reply, card.threadId, card, {
-            allowNativeRetry: Boolean(body.confirmNotDelivered && retry && !retry.messageId),
+            allowNativeRetry: Boolean(retry && !retry.messageId),
             onNativeLock: (lock) => {
               nativeLockState.lock = lock;
               heldNativePromptLockKeys.push(...lock.lockKeys);
@@ -2210,12 +2296,14 @@ export async function createApp(opts?: {
               });
             }
           }
+          const messageName = !body.confirmSent && environments.namesReplies() ? ids.messageId : null;
+          if (retry) store.finalizeDispatchedReply(retry.id, messageName);
           dispatchId = retry?.id ?? store.recordDispatchedReply(
             card.threadId,
             card.id,
             hashReplyText(finalMessage),
             dispatchedAt,
-            null,
+            messageName,
             expectedAskMsgId,
             body.clientRequestId
           );
@@ -2247,7 +2335,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        const res = await environments.localReply(card.threadId, finalMessage);
+        const res = await environments.localReply(card.threadId, finalMessage, body.confirmSent ? {} : { ids });
         messageId = extractDispatchedMessageId(res.stdout);
         const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
         try {
@@ -2257,14 +2345,16 @@ export async function createApp(opts?: {
           console.warn('[reply] finalizeDispatchedReply failed after T3 delivery:', err);
         }
         if (!res.ok) {
-          if (preDelivery) {
+          // The try before this one went out, so the next still looks for it.
+          const forget = preDelivery && !earlier;
+          if (forget) {
             try {
               store.deleteDispatchedReply(dispatchId);
             } catch {
               // ignore cleanup error
             }
           }
-          recordFailedAttempt(requestKey, preDelivery);
+          recordFailedAttempt(requestKey, forget);
           if (preDelivery && nativePromptLock && claimedPrompt) {
             try {
               store.clearT3ConfirmReceipts(nativePromptLock.uncertainKeys);
@@ -2283,7 +2373,7 @@ export async function createApp(opts?: {
             }
           }
           return reply
-            .code(res.timedOut ? 504 : 502)
+            .code(res.repeat ? 503 : res.timedOut ? 504 : 502)
             .send({
               error: res.stderr || 'Failed to dispatch to T3 thread',
               messageId,
@@ -2391,7 +2481,7 @@ export async function createApp(opts?: {
     }
   });
 
-  app.post('/api/cards/:id/decide', async (req, reply) => {
+  app.post('/api/cards/:id/decide', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = cardDecideRequestSchema.parse(req.body);
 
@@ -2401,23 +2491,35 @@ export async function createApp(opts?: {
       threadLink: current.threadId ? `t3-thread://v2/${config.t3EnvironmentId}/${current.threadId}` : current.threadLink,
       dispatchFailedBeforeDelivery: true,
     });
-    const card = store.getCardById(id);
-    if (!card) return reply.code(404).send({ error: 'Card not found' });
-    if (card.metadata.t3RuntimeRequest) return rejectNativeDecision(card);
+    const shown = store.getCardById(id);
+    if (!shown) return reply.code(404).send({ error: 'Card not found' });
+    if (shown.metadata.t3RuntimeRequest) return rejectNativeDecision(shown);
     if (inFlightCardMutations.has(id)) {
-      return reply.code(409).send({ error: 'Another decision is already in flight for this card' });
+      return reply.code(409).send({ error: 'Another decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
     try {
+      const ids = replyIds('decide', id, body.clientRequestId ?? crypto.randomUUID(),
+        JSON.stringify([body.decisions, body.note, body.lane, body.attachments]));
+      const attempt = { kind: 'decide' as const, cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId };
+      const earlier = await earlierTry(req, reply, attempt);
+      if (earlier === 'answered') return reply;
+      const card = store.getCardById(id);
+      if (!card) return reply.code(404).send({ error: 'Card not found' });
+      const expectedAskMsgId = card.askMessageId ?? null;
+      const arrived = earlier?.state === 'arrived';
+      const finished = () => alreadySent(attempt, earlier!.sent, body.note ?? '');
+      // An answer found in T3 is still marked on the card below, unless the card has moved on from its ask.
+      if (earlier?.state === 'recorded' ||
+          (arrived && (card.status !== 'open' || earlier.sent.askMessageId !== expectedAskMsgId))) return finished();
       if (card.status !== 'open') {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
-      const expectedAskMsgId = card.askMessageId ?? null;
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
       const composed = validateAndComposeDecisions(card, body, uploadsDir);
       if (!composed.ok) {
-        return reply.code(composed.status).send({ error: composed.error });
+        return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
 
       const validated = extractDecisionProgress(card);
@@ -2435,8 +2537,9 @@ export async function createApp(opts?: {
       };
 
       let messageId: string | null = null;
-      let retry: CardRetry | undefined;
-      if (card.threadId) {
+      let retry: CardRetry | undefined = earlier
+        ? { id: earlier.sent.id, message: composed.message, messageId: arrived ? ids.messageId : null } : undefined;
+      if (card.threadId && !arrived) {
         const decideExclusion = await checkThreadExclusionStatus(config, card.threadId);
         if (decideExclusion === 'unavailable') {
           return reply.code(503).send({
@@ -2450,11 +2553,14 @@ export async function createApp(opts?: {
         }
         const unquotedMessage = composed.message;
         composed.message = await contextualReply(card, unquotedMessage, body.decisions.map(({ index }) => index));
-        if (body.confirmNotDelivered) {
+        if (body.confirmNotDelivered && !earlier) {
           const checked = await checkCardRetry(reply, card, body.clientRequestId, composed.message, unquotedMessage);
           if (checked === 'blocked') return reply;
           retry = checked;
-          if (retry) composed.message = retry.message;
+          if (retry) {
+            composed.message = retry.message;
+            unclearTries.delete(req);
+          }
         }
         if (!retry?.messageId && await blockWaitingPrompt(reply, card.threadId, card)) return reply;
         if (
@@ -2489,12 +2595,14 @@ export async function createApp(opts?: {
         const dispatchedAt = new Date().toISOString();
         let dispatchId: string;
         try {
+          const messageName = environments.namesReplies() ? ids.messageId : null;
+          if (retry) store.finalizeDispatchedReply(retry.id, messageName);
           dispatchId = retry?.id ?? store.recordDispatchedReply(
             card.threadId,
             card.id,
             hashReplyText(composed.message),
             dispatchedAt,
-            null,
+            messageName,
             expectedAskMsgId,
             body.clientRequestId
           );
@@ -2507,7 +2615,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        const res = await dispatchToT3Thread(config, card.threadId, composed.message);
+        const res = await environments.localReply(card.threadId, composed.message, { ids });
         messageId = extractDispatchedMessageId(res.stdout);
         const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
         try {
@@ -2517,12 +2625,14 @@ export async function createApp(opts?: {
           console.warn('[decide] finalizeDispatchedReply failed after T3 delivery:', err);
         }
         if (!res.ok) {
-          if (preDelivery) {
+          // The try before this one went out, so the next still looks for it.
+          const forget = preDelivery && !earlier;
+          if (forget) {
             store.deleteDispatchedReply(dispatchId);
           }
-          recordFailedAttempt(decideRequestKey, preDelivery);
+          recordFailedAttempt(decideRequestKey, forget);
           return reply
-            .code(res.timedOut ? 504 : 502)
+            .code(res.repeat ? 503 : res.timedOut ? 504 : 502)
             .send({
               error: res.stderr || 'Failed to dispatch decisions to T3 thread',
               messageId,

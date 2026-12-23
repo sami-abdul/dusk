@@ -764,6 +764,12 @@ export class Store {
     ).run(status, key, process.pid);
   }
 
+  /** Whether the request with this key went out and the client was told so. */
+  isClientRequestConfirmed(key: string): boolean {
+    return this.db.prepare("SELECT 1 FROM client_request_reservations WHERE request_key = ? AND status = 'confirmed'")
+      .get(key) !== undefined;
+  }
+
   releaseClientRequest(key: string): void {
     this.db.prepare(
       "DELETE FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?"
@@ -806,9 +812,20 @@ export class Store {
     return [...new Set(rows.map((r) => r.message_id))];
   }
 
+  /** The newest try of the reply that a browser gave this ID. */
+  getDispatchedReply(cardId: string, clientRequestId: string): {
+    id: string; threadId: string; messageId: string | null; askMessageId: string | null;
+  } | null {
+    return (this.db.prepare(
+      `SELECT id, thread_id AS threadId, message_id AS messageId, ask_message_id AS askMessageId
+       FROM dispatched_replies WHERE card_id = ? AND client_request_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
+    ).get(cardId, clientRequestId) ?? null) as ReturnType<Store['getDispatchedReply']>;
+  }
+
   finalizeDispatchedReply(id: string, messageId: string | null, resolveOnEcho = false): void {
     if (!messageId && !resolveOnEcho) return;
-    this.db.prepare('UPDATE dispatched_replies SET message_id = ?, resolve_on_echo = ? WHERE id = ?')
+    // A reply that went out under an ID of our own keeps it, whatever became of the try.
+    this.db.prepare('UPDATE dispatched_replies SET message_id = COALESCE(?, message_id), resolve_on_echo = ? WHERE id = ?')
       .run(messageId, resolveOnEcho ? 1 : 0, id);
   }
 
