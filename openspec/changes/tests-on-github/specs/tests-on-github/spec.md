@@ -23,6 +23,10 @@ While the repository is public, each push to a branch SHALL run the type check, 
 - **WHEN** the look at the app comes to a button that is not there yet
 - **THEN** it waits for the button up to eight seconds, as a person would, before it counts as missing
 
+#### Scenario: Something loads late above a button
+- **WHEN** a part of the page that loads late moves a button while the look aims at it
+- **THEN** it presses the button where it stands still, and nothing else
+
 #### Scenario: A test passes on the second try
 - **WHEN** a test file fails and then passes when it runs alone
 - **THEN** the status is green and the answer names the tests that needed a second try
