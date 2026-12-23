@@ -23,12 +23,14 @@ Settings SHALL show and change when Dusk may alert the person: which kinds of ca
 
 #### Scenario: A kind turned off and on during the quiet hours
 - **WHEN** a question waits for the end of the quiet hours, and the person turns questions off and on again
-- **THEN** that question alerts when the quiet hours end, and one asked while questions were off does not
+- **THEN** that question alerts when the quiet hours end
+- **AND** one asked while questions were off does not, also when its card shows up only after they are on again
 
 #### Scenario: Dusk does not answer
 - **WHEN** a person changes both quiet hour times and turns off alerts for failed runs while Dusk does not answer
 - **THEN** both rows show what is saved, and say that the change was not saved
 - **AND** once Dusk is back, "Try again" in the row of the quiet hours saves both times
+- **AND** a time that the person set in another window meanwhile stays
 
 ### Requirement: Quiet Hours Follow The Clock Of Whoever Set Them
 Quiet hours SHALL be kept with the time zone, by name, of the browser they were changed in, and every change of them in Settings SHALL save it. They SHALL start and end at the minute the person saved, on the clock of that zone, also after that clock changes for summer time. Hours that no person has set SHALL follow the server's own zone. Hours in a settings file, and hours an earlier version saved without a zone, SHALL keep the Pakistan times they had. Equal start and end times SHALL mean no quiet hours, and Settings SHALL say so.

@@ -1980,7 +1980,7 @@ export async function createApp(opts?: {
     config,
     onCommit: async (preferences) => {
       applyPersonZone(preferences);
-      push.choicesChanged(sync.buildSnapshot().cards);
+      push.choicesChanged();
       // Finishing setup is the operator's consent to add this device. It runs in the background:
       // T3 may still be starting, and the next tries wait for it.
       const registering = environments.registerLocal();

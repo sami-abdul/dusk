@@ -1,6 +1,6 @@
 import type { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
-import { PushService, type AlertAccess } from '../services/push.js';
+import { askedAt, PushService, type AlertAccess } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import {
   defaultOnboardingPreferences,
@@ -51,11 +51,14 @@ export function alertSettingsInForce(
   };
 }
 
-/** Since when each kind of alert that is off has been off. */
-const OFF_SINCE_KEY = 'alerts_off_since';
+/** When each kind of alert was turned off, on, off and so on. */
+const SWITCHED_KEY = 'alerts_switched_at';
 
 /** Push delivery that honours what the person saved in setup or Settings: which cards alert, and when none do. */
 export class OnboardingAwarePushService extends PushService {
+  /** By kind, the oldest time first. An odd number of times means that it is off. */
+  private readonly switchedAt: Partial<Record<string, string[]>>;
+
   constructor(
     store: Store,
     private readonly runtimeConfig: RuntimeConfig,
@@ -64,23 +67,29 @@ export class OnboardingAwarePushService extends PushService {
     private readonly onboarding: Pick<OnboardingStore, 'committedPreferences'>
   ) {
     super(store, runtimeConfig, dataDir, access);
+    const kept = store.getMeta(SWITCHED_KEY);
+    this.switchedAt = kept ? JSON.parse(kept) : {};
     // Nobody knows since when a kind is off that was turned off before this was kept.
-    if (store.getMeta(OFF_SINCE_KEY) === null) this.choicesChanged([], new Date(0));
+    if (!kept) this.choicesChanged(new Date(0));
+  }
+
+  /** To call when the person's choices changed, to keep when each kind was turned off or on. */
+  choicesChanged(now = new Date()): void {
+    for (const [name, on] of Object.entries(this.alertSettings().alerts)) {
+      const times = (this.switchedAt[name] ??= []);
+      if (on === (times.length % 2 === 1)) times.push(now.toISOString());
+    }
+    this.store.setMeta(SWITCHED_KEY, JSON.stringify(this.switchedAt));
   }
 
   /**
-   * To call when the person's choices changed, with the cards in the inbox. What came while its kind
-   * was off never alerts. What was due before that still does, such as once the quiet hours end.
+   * What was asked while its kind was off never alerts, also when it shows up after the kind is on
+   * again. What was due before still does, such as once the quiet hours end.
    */
-  choicesChanged(cards: readonly InboxCard[], now = new Date()): void {
-    const { alerts } = this.alertSettings();
-    const offSince = JSON.parse(this.store.getMeta(OFF_SINCE_KEY) ?? '{}') as Record<string, string | undefined>;
-    this.skip(cards.filter(({ kind, askCreatedAt }) => {
-      const since = offSince[alertSwitch(kind)];
-      return since !== undefined && alertAllows(alerts, kind) && Date.parse(askCreatedAt) >= Date.parse(since);
-    }));
-    const off = Object.entries(alerts).filter(([, on]) => !on).map(([name]) => [name, offSince[name] ?? now.toISOString()]);
-    this.store.setMeta(OFF_SINCE_KEY, JSON.stringify(Object.fromEntries(off)));
+  private askedWhileOff(card: InboxCard): boolean {
+    const asked = askedAt(card);
+    const times = this.switchedAt[alertSwitch(card.kind)] ?? [];
+    return asked !== null && times.filter((time) => Date.parse(time) <= asked).length % 2 === 1;
   }
 
   override alertSettings(): AlertSettings {
@@ -93,7 +102,7 @@ export class OnboardingAwarePushService extends PushService {
 
   private allows(card: InboxCard): boolean {
     const committed = this.onboarding.committedPreferences();
-    return !committed || alertAllows(committed.alerts, card.kind);
+    return (!committed || alertAllows(committed.alerts, card.kind)) && !this.askedWhileOff(card);
   }
 
   override wouldNotify(card: InboxCard, nowDate = new Date()): boolean {

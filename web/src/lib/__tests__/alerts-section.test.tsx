@@ -1,7 +1,7 @@
 import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BRAND, mergeAlertSettings, type AlertRefusal, type AlertSettings } from '@dusk/shared';
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
 import { VoiceSection } from '@/components/settings/VoiceSection';
@@ -134,6 +134,8 @@ const text = () => markup().replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").rep
 const flip = (dataAttr: string, next: boolean) =>
   act(async () => (control('dataAttr', dataAttr)!.onChange as (next: boolean) => void)(next));
 const press = (label: string) => act(async () => { (control('children', label)!.onClick as () => void)(); });
+const setTime = (dataAttr: string, time: string) =>
+  act(async () => (control('dataAttr', dataAttr)!.onSave as (next: string) => void)(time));
 const isOn = (dataAttr: string) => control('dataAttr', dataAttr)?.checked;
 const sent = (url: string) => calls.filter(([, to]) => to === url).map(([, , body]) => body);
 
@@ -282,6 +284,11 @@ describe('alerts in this browser', () => {
     await press('Send a test');
     expect(text()).toContain('Test sent.');
     expect(text()).not.toContain('get through');
+    // The next real alert is refused again.
+    refusal = { ...REFUSED, at: '2026-01-01T01:00:00Z' };
+    await act(async () => receive(snapshot()));
+    expect(text()).toContain('The last alert did not get through.');
+    expect(text()).not.toContain('Test sent.');
   });
 });
 
@@ -296,13 +303,13 @@ describe('what alerts the person, and when', () => {
     expect(markup()).not.toContain('data-quiet-zone');
 
     await flip('alert-failures', false);
-    await act(async () => (control('dataAttr', 'start')!.onSave as (time: string) => void)('23:05'));
+    await setTime('start', '23:05');
     expect(sent('/api/alerts')).toEqual([{ alerts: { urgentFailures: false } }, { quietHours: { start: '23:05', timezone: here } }]);
     expect([isOn('alert-asks'), isOn('alert-failures')]).toEqual([true, false]);
     expect(control('dataAttr', 'start')).toMatchObject({ value: '23:05' });
     expect(text()).toContain('Saved');
 
-    await act(async () => (control('dataAttr', 'end')!.onSave as (time: string) => void)('23:05'));
+    await setTime('end', '23:05');
     expect(text()).toContain('Both times are the same, so there are no quiet hours.');
     await flip('quiet-hours', false);
     expect(text()).toContain('Off. Alerts can come at any hour.');
@@ -317,7 +324,7 @@ describe('what alerts the person, and when', () => {
     settings.quietHours = { enabled: true, start: '22:00', end: '08:00', timezone: 'UTC' };
     await mount();
     expect(text()).toContain(`UTC time Use ${city} time`);
-    await act(async () => (control('dataAttr', 'end')!.onSave as (time: string) => void)('07:00'));
+    await setTime('end', '07:00');
     expect(settings.quietHours).toEqual({ enabled: true, start: '22:00', end: '07:00', timezone: zone });
     expect(markup()).not.toContain('data-quiet-zone');
     settings.quietHours.timezone = 'UTC';
@@ -385,8 +392,6 @@ describe('what alerts the person, and when', () => {
     await mount();
     const real = answer.getMockImplementation()!;
     answer.mockRejectedValue(new TypeError('Failed to fetch'));
-    const setTime = (dataAttr: string, time: string) =>
-      act(async () => (control('dataAttr', dataAttr)!.onSave as (next: string) => void)(time));
     await setTime('start', '23:05');
     await setTime('end', '06:40');
     await flip('alert-failures', false);
@@ -402,9 +407,38 @@ describe('what alerts the person, and when', () => {
     // Everything in that row, and nothing of another one.
     expect(sent('/api/alerts')).toEqual([{ quietHours: { start: '23:05', end: '06:40', enabled: false, timezone: here } }]);
     expect(failures()).toEqual([undefined, message, undefined]);
+    expect(text()).toContain('Saved');
     await press('Try again');
     expect(sent('/api/alerts')[1]).toEqual({ alerts: { urgentFailures: false } });
     expect(markup()).not.toContain('data-alerts-error');
+  });
+
+  it('forgets what failed once the server holds something else there', async () => {
+    await mount();
+    const real = answer.getMockImplementation()!;
+    answer.mockRejectedValue(new TypeError('Failed to fetch'));
+    await setTime('end', '06:40');
+    await flip('alert-failures', false);
+    answer.mockImplementation(real);
+    await act(async () => receive(snapshot()));
+    expect(text().match(/Could not save/g)).toHaveLength(2);
+    // The person sets another end on their phone, and the switch was saved after all.
+    settings.quietHours.end = '08:00';
+    settings.alerts.urgentFailures = false;
+    await act(async () => receive(snapshot()));
+    expect(markup()).not.toContain('data-alerts-error');
+    calls.length = 0;
+    await setTime('start', '23:00');
+    expect(sent('/api/alerts')).toEqual([{ quietHours: { start: '23:00', timezone: here } }]);
+  });
+
+  it('names no zone that this browser does not know itself', async () => {
+    const unknown = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Etc/Unknown' } as Intl.ResolvedDateTimeFormatOptions);
+    onTestFinished(() => unknown.mockRestore());
+    await mount();
+    await flip('quiet-hours', false);
+    expect(sent('/api/alerts')).toEqual([{ quietHours: { enabled: false } }]);
   });
 
   it('leaves out what an older server does not send', async () => {

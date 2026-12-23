@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, RefreshCw, Send } from 'lucide-react';
 import { BRAND, combinePatches, mergeAlertSettings, type AlertSettings, type AlertSettingsPatch } from '@dusk/shared';
+import { browserTimeZone } from '@/components/onboarding/onboarding-types';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { ToneBadge } from '@/components/ToneBadge';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -45,15 +46,6 @@ const CITIES_NOW: Record<string, string> = {
 function zoneCity(zone: string): string {
   const city = zone.split('/').pop()!.replace(/_/g, ' ');
   return CITIES_NOW[city] ?? city;
-}
-
-/** The browser's own zone, or null when it names none. */
-function browserZone(): string | null {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-  } catch {
-    return null;
-  }
 }
 
 /** A button in a row, tall enough for a finger on a touch screen. */
@@ -131,7 +123,11 @@ export function TimeField({ label, value, onSave, dataAttr }: {
 }
 
 /** The rows whose choices the server holds. */
-type SavedRow = 'asks' | 'failures' | 'quiet';
+type SavedRow = 'humanBlockingAsks' | 'urgentFailures' | 'quietHours';
+
+/** What the server holds for a row, in a form to compare. */
+const heldIn = (settings: AlertSettings | undefined, row: SavedRow) =>
+  JSON.stringify(row === 'quietHours' ? settings?.quietHours : settings?.alerts[row]);
 
 /**
  * When Dusk may alert the person: in this browser or not, about what, and not at which hours. The
@@ -152,7 +148,8 @@ export function AlertsSection({
   const [pending, setPending] = useState<{ id: number; row: SavedRow; patch: AlertSettingsPatch }[]>([]);
   const [failures, setFailures] = useState<Partial<Record<SavedRow, string>>>({});
   /** What could not be saved in a row. It goes along with the next change there, so no choice gets lost. */
-  const unsaved = useRef<Partial<Record<SavedRow, AlertSettingsPatch>>>({});
+  const unsaved = useRef<Partial<Record<SavedRow, { patch: AlertSettingsPatch; held: string }>>>({});
+  const holds = useRef(pushStatus.settings);
   const lastId = useRef(0);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const mounted = useRef(false);
@@ -163,13 +160,25 @@ export function AlertsSection({
     };
   }, []);
 
+  useEffect(() => {
+    holds.current = pushStatus.settings;
+    // The row holds something else since: the change was saved after all, or the person made another
+    // one in a different window. What failed before is not to be tried again.
+    for (const [row, { held }] of Object.entries(unsaved.current) as [SavedRow, { held: string }][]) {
+      if (held === heldIn(pushStatus.settings, row)) continue;
+      delete unsaved.current[row];
+      setFailures((shown) => ({ ...shown, [row]: undefined }));
+    }
+  }, [pushStatus.settings]);
+
   const save = (row: SavedRow, change: AlertSettingsPatch = {}) => {
     const id = ++lastId.current;
-    const wanted = () => combinePatches(unsaved.current[row] ?? {}, change);
+    const wanted = () => combinePatches(unsaved.current[row]?.patch ?? {}, change);
     setPending((list) => [...list, { id, row, patch: wanted() }]);
     // One after the other, so an earlier choice never lands on top of a later one.
     queue.current = queue.current.then(async () => {
       const patch = wanted();
+      delete unsaved.current[row];
       let failure: string | undefined;
       try {
         onSnapshot((await alertsApi.update(patch)).snapshot);
@@ -178,9 +187,11 @@ export function AlertsSection({
         const refused = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
         const latest = refused ? null : await api.getSnapshot().catch(() => null);
         if (latest) onSnapshot(latest);
-        if (!holdsAlertPatch(latest?.pushStatus.settings, patch)) failure = `Could not save. ${failureText(err)}`;
+        if (!holdsAlertPatch(latest?.pushStatus.settings, patch)) {
+          failure = `Could not save. ${failureText(err)}`;
+          unsaved.current[row] = { patch, held: heldIn(latest ? latest.pushStatus.settings : holds.current, row) };
+        }
       }
-      unsaved.current[row] = failure ? patch : undefined;
       setPending((list) => list.filter((one) => one.id !== id));
       setFailures((shown) => ({ ...shown, [row]: failure }));
       if (!failure) setConfirmation('saved', 'Saved');
@@ -199,11 +210,12 @@ export function AlertsSection({
   const saved = getConfirmation('saved');
   const on = browser.state === 'on';
   const others = Math.max(0, pushStatus.subscriptionCount - (on ? 1 : 0));
-  // Nothing about the last alert while a change or a test is on its way.
-  const message = browser.busy
-    ? null
-    : browser.message ??
-      (browser.refusal ? { tone: 'high' as const, text: `The last alert did not get through. ${refusalText(browser.refusal)}` } : null);
+  const refused = browser.refusal && {
+    tone: 'high' as const,
+    text: `The last alert did not get through. ${refusalText(browser.refusal)}`,
+  };
+  // Nothing about the last alert while a change or a test is on its way, and no old good news after a refusal.
+  const message = browser.busy ? null : browser.message?.tone === 'high' ? browser.message : refused ?? browser.message;
 
   return (
     <section
@@ -221,7 +233,7 @@ export function AlertsSection({
           </p>
         </div>
         <span role="status" className="shrink-0">
-          {saved && !Object.values(failures).some(Boolean) && (
+          {saved && (
             <ToneBadge tone="ok" icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}>
               {saved.label}
             </ToneBadge>
@@ -291,10 +303,10 @@ export function AlertsSection({
                   checked={settings.alerts.humanBlockingAsks}
                   label="Alerts for questions, approvals and sign-ins"
                   dataAttr="alert-asks"
-                  onChange={(next) => save('asks', { alerts: { humanBlockingAsks: next } })}
+                  onChange={(next) => save('humanBlockingAsks', { alerts: { humanBlockingAsks: next } })}
                 />
               }
-              {...outcome('asks')}
+              {...outcome('humanBlockingAsks')}
             />
             <Row
               title="Failed runs and broken connections"
@@ -304,12 +316,12 @@ export function AlertsSection({
                   checked={settings.alerts.urgentFailures}
                   label="Alerts for failed runs and broken connections"
                   dataAttr="alert-failures"
-                  onChange={(next) => save('failures', { alerts: { urgentFailures: next } })}
+                  onChange={(next) => save('urgentFailures', { alerts: { urgentFailures: next } })}
                 />
               }
-              {...outcome('failures')}
+              {...outcome('urgentFailures')}
             />
-            <QuietHours settings={settings} onSave={(quietHours) => save('quiet', { quietHours })} {...outcome('quiet')} />
+            <QuietHours settings={settings} onSave={(quietHours) => save('quietHours', { quietHours })} {...outcome('quietHours')} />
           </>
         )}
       </div>
@@ -324,7 +336,7 @@ function QuietHours({ settings, onSave, failure, onRetry }: {
   onRetry: () => void;
 }) {
   const { enabled, start, end, timezone } = settings.quietHours;
-  const here = browserZone();
+  const here = browserTimeZone();
   /** Whoever sets these hours means the clock on their own wall, so its zone is saved with every change. */
   const save = (patch: NonNullable<AlertSettingsPatch['quietHours']>) => onSave(here ? { ...patch, timezone: here } : patch);
   const now = new Date();

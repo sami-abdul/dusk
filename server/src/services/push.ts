@@ -116,6 +116,12 @@ export function isTier1PushWorthy(
   return { shouldSend: true, reason: 'tier1_alert' };
 }
 
+/** When a card was asked for. Null for a machine's sign-in card, which names the day the machine was added. */
+export function askedAt(card: InboxCard): number | null {
+  const signIn = (card.metadata?.environment as Partial<EnvironmentSource> | undefined)?.signIn;
+  return signIn ? null : Date.parse(card.askCreatedAt);
+}
+
 /** The key of a card's own alert in the push log. A card whose ask changed is a new alert. */
 export const pushKey = (card: Pick<InboxCard, 'fingerprint' | 'askCreatedAt'>) => `${card.fingerprint}:${card.askCreatedAt}`;
 
@@ -269,17 +275,12 @@ export class PushService {
   /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
   private browsersFor(card: InboxCard) {
     const browsers = this.devices();
-    // A machine's sign-in card names the day the machine was added, not the day it was signed out.
-    if ((card.metadata?.environment as Partial<EnvironmentSource> | undefined)?.signIn) return browsers;
-    const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
+    const asked = askedAt(card);
+    if (asked === null) return browsers;
+    const cameBefore = (time: string) => asked < Date.parse(time);
     // What waits from before its kind alerted is an old card too, so an update does not ring for all of them.
     if (card.kind === 'pr_review' && cameBefore(this.reviewsAlertSince)) return [];
     return browsers.filter((sub) => !cameBefore(sub.createdAt));
-  }
-
-  /** Counts these cards as alerted without an alert, because the person has them in view already. */
-  skip(cards: readonly InboxCard[]): void {
-    for (const card of cards) this.store.claimPush(alertKeys(card, this.config.t3EnvironmentId), card.id);
   }
 
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */

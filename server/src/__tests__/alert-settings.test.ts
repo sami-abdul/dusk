@@ -68,13 +68,14 @@ const send = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) 
 const pushStatus = async () => (await send('GET', '/api/snapshot')).json().pushStatus;
 const signUp = (endpoint: string) => send('POST', '/api/push/subscribe', { endpoint, keys: { p256dh: 'key', auth: 'auth' } });
 const took = { statusCode: 201, body: '', headers: {} };
-/** A card that is asked for now, and the ones that alerted so far. */
-const add = (id: string, kind: CardKind) => server!.store.upsertCard({
-  ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt: new Date().toISOString() }),
+/** A card in the inbox of the running copy, asked for now unless it says when. */
+const add = (id: string, kind: CardKind, askCreatedAt = new Date().toISOString()) => server!.store.upsertCard({
+  ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt }),
   workspace: 'work', basePriority: 'normal', score: 50, body: id, recommendedDefault: null, defaultDeadlinePkt: null,
   reversibleDefault: false, items: [], threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null,
   buriedTurns: 0, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
 });
+/** The cards that alerted so far, once there are this many. */
 const alertedAfterSync = async (sent: { mock: { calls: unknown[][] } }, count: number) => {
   await server!.sync.syncNow();
   await vi.waitFor(() => expect(sent.mock.calls).toHaveLength(count));
@@ -297,6 +298,8 @@ describe('changing alerts in Settings', () => {
     expect((await turn(true)).statusCode).toBe(200);
     at('2026-01-15T18:30:00Z');
     add('later', 'decision');
+    // Its thread slept in T3, or its computer was away, so it shows up only now.
+    add('while-off-too', 'decision', '2026-01-15T18:15:00.000Z');
     // Seven in the morning.
     at('2026-01-16T02:00:00Z');
     expect(await alertedAfterSync(sent, 2)).toEqual(['later', 'waited']);
@@ -311,9 +314,12 @@ describe('changing alerts in Settings', () => {
     const push = new OnboardingAwarePushService(store, config, null, ANYBODY, { committedPreferences: () => chosen });
     const failed = card({ kind: 'failed_run', askCreatedAt: '2026-01-15T13:00:00.000Z' });
     const next = { ...failed, askMessageId: 'ask-2', askCreatedAt: '2026-01-15T14:00:00.000Z' };
+    // A computer added in that time may still ask to sign in: such a card names the day it was added.
+    const signIn = { ...failed, kind: 'connector_alert' as const, metadata: { environment: { signIn: true } } };
     chosen.alerts.urgentFailures = true;
-    push.choicesChanged([failed]);
-    expect([failed, next].map((one) => push.wouldNotify(one))).toEqual([false, true]);
+    vi.setSystemTime(new Date('2026-01-15T13:30:00Z'));
+    push.choicesChanged();
+    expect([failed, next, signIn].map((one) => push.wouldNotify(one))).toEqual([false, true, true]);
     store.close();
   });
 

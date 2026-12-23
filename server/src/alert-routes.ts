@@ -32,9 +32,8 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
   app.patch('/api/alerts', async (req) => {
     const patch = alertSettingsPatchSchema.parse(req.body);
     applyPersonZone(onboarding.saveAlerts(patch, alertSettingsInForce(config, onboarding.committedPreferences())));
-    const snapshot = sync.emitSnapshot();
-    push.choicesChanged(snapshot.cards);
-    return { ok: true, snapshot };
+    push.choicesChanged();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   /** Every open page asks this again whenever it is let in, so the answer holds no state. */
