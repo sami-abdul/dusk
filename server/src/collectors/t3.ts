@@ -9,6 +9,7 @@ import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
+import { closingCard, readClosingAsk } from './closing-card.js';
 import { READER_BOUNDS, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
@@ -4581,57 +4582,6 @@ export function findDispatchedMessageIndices(
   return new Set(matchDispatchedReplies(messages, dispatched, windowFull).keys());
 }
 
-const EVAL_KIND_SEVERITY: Record<CardKind, number> = {
-  auth_grant: 6,
-  outbound_draft: 5,
-  failed_run: 4,
-  connector_alert: 4,
-  pr_review: 3,
-  decision: 2,
-  tracker_triage: 1,
-  linked_item: 1,
-};
-
-const EVAL_PRIO_SEVERITY: Record<Priority, number> = {
-  urgent: 4,
-  high: 3,
-  normal: 2,
-  low: 1,
-};
-
-function classifyAskBlock(
-  threadId: string,
-  threadTitle: string,
-  msg: ThreadEvalMessage,
-  block: ParsedClosingBlock
-): { kind: CardKind; priority: Priority; askText: string; dedupKey: string } {
-  const rawItems = block.items;
-  const primaryAsk =
-    rawItems[0]?.ask ??
-    msg.text?.split(/\r?\n/).find((l) => l.trim().length > 12)?.trim().slice(0, 160) ??
-    `${threadTitle} needs your input`;
-  const hasDraft = extractDraftBlocks(msg.text ?? '').length > 0;
-  const base = inferCardKindAndPriority(block.state as 'NEEDS YOU' | 'FAILED', primaryAsk, hasDraft);
-  let kind: CardKind = base.kind;
-  let priority: Priority = base.priority;
-  for (const it of rawItems) {
-    const itemClass = inferCardKindAndPriority(
-      block.state as 'NEEDS YOU' | 'FAILED',
-      [it.ask, it.context, it.defaultAction].filter(Boolean).join('\n'),
-      false
-    );
-    if (EVAL_KIND_SEVERITY[itemClass.kind] > EVAL_KIND_SEVERITY[kind]) kind = itemClass.kind;
-    if (EVAL_PRIO_SEVERITY[itemClass.priority] > EVAL_PRIO_SEVERITY[priority]) priority = itemClass.priority;
-  }
-  const key = rawItems.length > 1 ? rawItems.map((item) => item.ask).join('\n') : primaryAsk;
-  const dedupKey = fingerprintAsk(
-    threadId,
-    kind,
-    key.length > 140 ? crypto.createHash('sha256').update(key).digest('hex') : key
-  );
-  return { kind, priority, askText: key, dedupKey };
-}
-
 /**
  * Shared pure per-ask resolution evaluator used by BOTH cold import (`collectFromT3`)
  * and warm sync (`SyncEngine.reconcileT3AnsweredAndDrafts` -> `Store.resolveAnsweredT3Cards`)
@@ -5211,7 +5161,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       parsed.state === 'FAILED' ||
       (parsed.state === 'NEEDS YOU' && !(parsed.hadExplicitAskLine && parsed.items.length === 0))
     ) {
-      const classified = classifyAskBlock(threadId, threadTitle, msg, parsed);
+      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed);
       const createdAtMs = Date.parse(msg.created_at);
       const ask: EvaluatedThreadAsk = {
         msgIdx: i,
@@ -5222,7 +5172,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         kind: classified.kind,
         priority: classified.priority,
         isAuthAsk: classified.kind === 'auth_grant',
-        dedupKey: classified.dedupKey,
+        dedupKey: classified.fingerprint,
         askText: classified.askText,
         bodyText: msg.text,
         block: parsed,
@@ -5230,9 +5180,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       };
       timelineAskByIdx.set(i, ask);
       if (msg.message_id) timelineMessageIds.add(msg.message_id);
-      const prevMs = timelineLatestMsByDedupKey.get(classified.dedupKey) ?? -Infinity;
+      const prevMs = timelineLatestMsByDedupKey.get(classified.fingerprint) ?? -Infinity;
       if (Number.isFinite(createdAtMs) && createdAtMs > prevMs) {
-        timelineLatestMsByDedupKey.set(classified.dedupKey, createdAtMs);
+        timelineLatestMsByDedupKey.set(classified.fingerprint, createdAtMs);
       }
     }
   }
@@ -7693,114 +7643,22 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const rawItems = entry.block.items;
-      const primaryAsk =
-        rawItems[0]?.ask ??
-        askMsg.text?.split(/\r?\n/).find((l) => l.trim().length > 12)?.trim().slice(0, 160) ??
-        `${th.title} needs your input`;
-      const extractedDrafts = extractDraftBlocks(askMsg.text ?? '');
-      const hasDraft = extractedDrafts.length > 0;
-      const primaryDraft = extractedDrafts[0] ?? null;
-
-      // Classify EVERY item (not just items[0]) so a sensitive secondary item (auth_grant / outbound_draft)
-      // can NEVER pass as reversible or be authorized by one-tap Take Default.
-      const KIND_SEVERITY: Record<CardKind, number> = {
-        auth_grant: 6,
-        outbound_draft: 5,
-        failed_run: 4,
-        connector_alert: 4,
-        pr_review: 3,
-        decision: 2,
-        tracker_triage: 1,
-        linked_item: 1,
-      };
-      const PRIO_SEVERITY: Record<Priority, number> = {
-        urgent: 4,
-        high: 3,
-        normal: 2,
-        low: 1,
-      };
-
-      const baseClassified = inferCardKindAndPriority(
-        entry.block.state as 'NEEDS YOU' | 'FAILED',
-        primaryAsk,
-        hasDraft
-      );
-      let kind: CardKind = baseClassified.kind;
-      let priority: Priority = baseClassified.priority;
-
-      const items: NeedsOperatorItem[] = rawItems.map((it, idx) => {
-        const itemClass = inferCardKindAndPriority(
-          entry.block.state as 'NEEDS YOU' | 'FAILED',
-          [it.ask, it.context, it.defaultAction].filter(Boolean).join('\n'),
-          false
-        );
-        if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) {
-          kind = itemClass.kind;
-        }
-        if (PRIO_SEVERITY[itemClass.priority] > PRIO_SEVERITY[priority]) {
-          priority = itemClass.priority;
-        }
-        const sensitiveItem =
-          itemClass.kind === 'auth_grant' || itemClass.kind === 'outbound_draft';
-        return {
-          ...it,
-          itemNumber: it.itemNumber ?? idx + 1,
-          reversible: sensitiveItem ? false : it.reversible,
-        };
-      });
-
-      const defaultEntries = items
-        .map((it, idx) => ({ num: it.itemNumber ?? idx + 1, it }))
-        .filter(({ it }) => it.hasDefault && it.defaultAction.trim().length > 0);
-      const primaryDefault =
-        items.length === 1
-          ? (defaultEntries[0]?.it.defaultAction ?? null)
-          : defaultEntries.length > 0
-            ? defaultEntries.map(({ num, it }) => `${num}. ${it.defaultAction}`).join(' | ')
-            : null;
-      // Outbound drafts & auth grants are never eligible for one-tap Take Default;
-      // multi-item cards are only one-tap reversible when EVERY item has a real reversible default.
-      const reversibleDefault =
-        kind !== 'outbound_draft' &&
-        kind !== 'auth_grant' &&
-        items.length > 0 &&
-        items.every((it) => Boolean(it.hasDefault) && Boolean(it.reversible) && it.defaultAction.trim().length > 0);
-
-      const key = items.length > 1 ? items.map((item) => item.ask).join('\n') : primaryAsk;
-      const fp = fingerprintAsk(th.thread_id, kind,
-        key.length > 140 ? crypto.createHash('sha256').update(key).digest('hex') : key);
-      if (seenFingerprints.has(fp)) continue;
-      seenFingerprints.add(fp);
+      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block);
+      const primaryDraft = ask.drafts[0] ?? null;
+      if (seenFingerprints.has(ask.fingerprint)) continue;
+      seenFingerprints.add(ask.fingerprint);
 
       candidates.push({
-        fingerprint: fp,
-        kind,
-        workspace,
-        priority,
-        basePriority: priority,
-        score: 50,
-        status: 'open',
-        title: `${th.title}: ${primaryAsk.slice(0, 90)}`,
-        summary: primaryAsk,
-        body: (askMsg.text ?? '').trim(),
-        recommendedDefault: primaryDefault,
-        ...cardDeadline(items),
-        askMessageId: askMsg.message_id,
-        reversibleDefault,
-        items,
-        threadId: th.thread_id,
-        threadTitle: th.title,
-        threadLink,
-        sourceRef: `t3:${th.thread_id}`,
-        sender: th.title,
-        channel: 'T3 Thread',
-        buriedTurns,
-        askCreatedAt: askMsg.created_at,
-        snoozedUntil: null,
-        resolvedAt: null,
-        resolutionNote: null,
-        appliedRuleIds: [],
+        ...closingCard(ask, {
+          threadId: th.thread_id,
+          threadTitle: th.title,
+          threadLink,
+          workspace,
+          text: askMsg.text ?? '',
+          messageId: askMsg.message_id,
+          createdAt: askMsg.created_at,
+          buriedTurns,
+        }),
         metadata: {
           activeProvider,
           activeModel,

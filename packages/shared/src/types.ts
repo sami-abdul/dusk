@@ -486,4 +486,6 @@ export interface HealthResponse {
   authRequired: boolean;
   /** Missing on servers older than the shared package. */
   capabilities?: HostCapabilities;
+  /** A random id, new for every build, so an update can tell that the new version answers. */
+  build?: string;
 }

@@ -9,12 +9,12 @@
   "scripts": {
     "dev": "pnpm build:shared && pnpm --parallel --filter @dusk/shared --filter command-inbox-server --filter command-inbox-web dev",
     "build:shared": "pnpm --filter @dusk/shared build",
-    "build": "pnpm build:shared && pnpm --filter command-inbox-web build && pnpm --filter command-inbox-server build",
+    "build": "node scripts/build-stamp.mjs begin && pnpm build:shared && pnpm --filter command-inbox-web build && pnpm --filter command-inbox-server build && node scripts/build-stamp.mjs done",
     "test": "pnpm build:shared && pnpm --filter @dusk/shared test && pnpm --filter command-inbox-server test && pnpm --filter command-inbox-web test",
     "test:ui": "node scripts/e2e-smoke.mjs",
     "test:import-enter": "node scripts/check-import-enter.mjs",
     "icons": "pnpm build:shared && node scripts/render-brand-icons.mjs",
     "typecheck": "pnpm build:shared && pnpm --filter @dusk/shared typecheck && pnpm --filter command-inbox-server typecheck && pnpm --filter command-inbox-web typecheck",
-    "start": "node server/dist/start.js"
+    "start": "node scripts/start.mjs"
   }
 }
