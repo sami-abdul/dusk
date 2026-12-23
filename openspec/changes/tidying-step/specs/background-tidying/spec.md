@@ -11,6 +11,25 @@ Settings, Automation & Rules SHALL ask for the tidying plan with the same senten
 - **WHEN** no plan is recorded and the person opens Settings from the Needs You card
 - **THEN** the cards are in view, none is picked, and the plan with the most room is marked Recommended
 
+### Requirement: Plans T3 Has By Itself
+T3 has a Codex and a Claude plan without any settings of the person's, and names them only in its own answer. Once the T3 on this computer is connected, Dusk SHALL list them like the plans the person named in T3, in a first setup too, with the name, models and state T3 reports. Tidying SHALL be able to run on them with the program and the sign-in folder T3 uses. A plan T3 has by itself whose program it cannot find SHALL NOT be listed. A plan the person named in T3 whose program it cannot find SHALL be listed with that reason. When T3's settings file is there and cannot be read, Dusk SHALL NOT assume such a plan, so tidying never runs on another account than T3 does.
+
+#### Scenario: A T3 nobody changed
+- **WHEN** a person who is signed in to Codex and changed nothing in T3 connects it and opens the tidying step
+- **THEN** a "Codex" card shows the model that would run and the room T3 reports, and tidying can run on it
+
+#### Scenario: Program not installed
+- **WHEN** T3 cannot find Claude's program and the person never set Claude up there
+- **THEN** no Claude card is shown
+
+#### Scenario: Settings file not readable
+- **WHEN** T3's settings file is there and holds no valid JSON
+- **THEN** no plan runs from T3's default folders
+
+#### Scenario: Levels the program takes
+- **WHEN** T3 lists "Ultrathink" for a Claude model, which it writes into the prompt and Claude Code does not take as a level
+- **THEN** "Change model" does not offer it for tidying
+
 ### Requirement: Setup Consent Names The Picked Plan
 The tidying step SHALL show the sentence on what tidying sends in its fixed foot, beside the button that names the picked plan, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing the button SHALL store consent as the plan on screen and the T3 profile the scan read it under. Picking a card alone SHALL store nothing. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes without a pick, Dusk SHALL raise the Needs You card at once when a plan can be named, and the card SHALL name the Settings tab that holds the picker by the name that tab shows.
 
@@ -45,6 +64,10 @@ The tidying step SHALL show the sentence on what tidying sends in its fixed foot
 #### Scenario: Enter just after the pick
 - **WHEN** the person picks a card on the tidying step and presses Enter 0, 20 or 60 ms later with focus on the page
 - **THEN** nothing is recorded and the step stays, and a press a second later agrees
+
+#### Scenario: Enter on the picked card
+- **WHEN** the person clicks a card and presses Enter a second later, with focus still on that card
+- **THEN** setup agrees to that plan as its button does, and a press within 600 ms of the pick records nothing
 
 #### Scenario: Plan changed before the button
 - **WHEN** the person picks another plan and presses Enter at once

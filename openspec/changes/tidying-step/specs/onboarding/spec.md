@@ -39,11 +39,15 @@ A plan that is out of room, signed out, turned off or failing SHALL be listed wi
 - **THEN** the card says that tidying uses another of their plans until they sign in to it
 
 ### Requirement: No Plan Is Not A Dead End
-When T3 has no plan that can run tidying, or the plans cannot be read, the step SHALL say so and what to do, and SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press.
+When T3 has no plan that can run tidying, the step SHALL say so and where to add one. When T3 is not connected or does not answer, the step SHALL say that instead, and never that there is no plan. In each case it SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press.
 
 #### Scenario: No plan in T3
 - **WHEN** T3 has no Claude or Codex provider and the person presses "Pick a plan later"
 - **THEN** setup moves on, records no plan, and Needs You asks once a plan appears in T3
+
+#### Scenario: T3 not connected
+- **WHEN** the T3 on this computer is not connected and its files name no plan
+- **THEN** the step says to connect T3 first, and "Pick a plan later" moves on
 
 #### Scenario: Plan agreed to, list not readable
 - **WHEN** the person agreed to a plan, comes back to the step, and T3 does not answer
@@ -65,11 +69,19 @@ A setup in progress that an earlier build saved past the import step SHALL resum
 - **THEN** the inbox opens, not setup
 
 ### Requirement: Two Windows Keep One Plan
-A plan and the agreement to it SHALL be saved and merged as one. When another window's plan was saved first and this window agreed to a different one, the saved plan SHALL stay, and this window SHALL open the tidying step with that plan picked and say that it was picked in another window.
+A plan and the agreement to it SHALL be saved and merged as one. When another window's plan was saved first and this window agreed to a different one, the saved plan SHALL stay, and this window SHALL open the tidying step with that plan picked and say that it was picked in another window. When the other window went on without a plan, this window SHALL open the tidying step with its own plan still picked and say so. While setup finishes, such a change SHALL stop it before anything is recorded.
 
 #### Scenario: Two windows, two plans
 - **WHEN** one window agreed to plan A and saved it, and a second window opened before that agrees to plan B
 - **THEN** plan A stays recorded, and the second window returns to the tidying step, shows plan A as picked in another window, and records plan B only when the person presses its button again
+
+#### Scenario: Another plan arrives while setup finishes
+- **WHEN** the person agreed to plan A here and finishes setup, and a save on its way meets plan B from another window
+- **THEN** setup is not finished, no plan of either window is put to use, and the tidying step opens and names plan B
+
+#### Scenario: The other window had no plan
+- **WHEN** this window agreed to plan A and another window pressed "Pick a plan later"
+- **THEN** this window returns to the tidying step with plan A picked, and one press records it again
 
 ### Requirement: Import Names Each Machine
 With more than one machine, the import step SHALL list each one with its name and how many threads came from it, or that it is still sending them, offline or turned off. With one machine it SHALL show no such list.

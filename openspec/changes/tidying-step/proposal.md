@@ -6,7 +6,8 @@ The plan that runs tidying is picked at the bottom of the import screen, under t
 
 - Setup has six steps. The new fourth step, right after import, only asks for the plan that runs tidying: one sentence, one large card per plan, and nothing picked in advance. The main button stays off and says what is missing until a plan is picked, then it names the plan.
 - A plan that cannot run now is listed with its reason. Its card does not react to a click or the arrow keys. Its own "Pick it anyway" button picks it.
-- When T3 has no plan to list, or the list cannot be read, the step says what to do and offers "Pick a plan later". Needs You asks once a plan appears.
+- When T3 has no plan to list, is not connected, or does not answer, the step says which it is and what to do, and offers "Pick a plan later". Needs You asks once a plan appears.
+- The Codex and Claude plans that T3 has by itself, without any settings, are listed and can run tidying. Before, Dusk knew only plans that T3's settings file names, and a T3 nobody changed has no such file.
 - A double-click on a setup button moves one screen. Before, the second click could skip the next one.
 - The import step says what to do on that screen and nothing about tidying. With more than one machine it lists each one, with how many threads came from it or why none did.
 - A setup that an earlier build left half done past the import step resumes at the new step, once. A finished or skipped setup stays as it is.
