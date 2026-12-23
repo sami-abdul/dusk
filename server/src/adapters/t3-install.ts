@@ -68,3 +68,10 @@ export function t3InstallState(
 export function t3NotAnsweringMessage(state: T3InstallState): string {
   return state === 'not_installed' ? T3_NOT_INSTALLED : state === 'not_opened' ? T3_NOT_OPENED : T3_NOT_RUNNING;
 }
+
+/** What the terminal says under the address when this computer's T3 is not ready. The server runs all the same. */
+export function t3StartLine(state: Exclude<T3InstallState, 'ready'>): string {
+  return state === 'not_installed'
+    ? 'T3 Code is not installed on this computer. Install it and open it once, or link T3 on another computer in setup.'
+    : 'T3 Code has not been opened on this computer yet. Open it once, or link T3 on another computer in setup.';
+}
