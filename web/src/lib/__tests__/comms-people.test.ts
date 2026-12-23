@@ -58,6 +58,22 @@ describe('who is listed', () => {
     ]);
   });
 
+  it('looks at one channel only when one is picked', () => {
+    const quiet = chat({ id: 'dana-quiet', contact: 'Dana Reyes', channel: 'Outlook', subject: 'Invoice 42', lines: [[3 * HOUR, 'me', 'Paid, thank you.']] });
+    const answer = draft({ id: 'dana-draft', contact: 'Dana Reyes', minutesAgo: 10 });
+    const directory = directoryOf([dana, quiet, answer]);
+    // She waits in WhatsApp, and the draft is for WhatsApp
+    for (const tab of ['waiting_on_you', 'drafts'] as const) {
+      expect(names(listPeople(directory, { ...ALL, tab, channel: 'WhatsApp' }))).toEqual(['Dana Reyes']);
+      expect(listPeople(directory, { ...ALL, tab, channel: 'Email' })).toEqual([]);
+      expect(countChannels(directory, tab).filter(({ count }) => count > 0)).toEqual([{ channel: 'WhatsApp', count: 1 }]);
+    }
+    const threads = buildThreads(only(directory.people), directory.items);
+    expect(threadToOpen(threads, 'all')!.channelGroup).toBe('WhatsApp');
+    expect(threadToOpen(threads, 'all', 'Email')!.channelGroup).toBe('Email');
+    expect(threadToOpen(threads, 'all', 'Slack')!.channelGroup).toBe('WhatsApp');
+  });
+
   it('keeps workspaces apart', () => {
     const elsewhere = chat({ id: 'dana-2', contact: 'Dana Reyes', workspace: 'northwind', lines: [[5, 'them', 'Hello']] });
     expect(countTabs(directoryOf([dana, elsewhere])).waiting_on_you).toBe(2);

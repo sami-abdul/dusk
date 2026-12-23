@@ -7,7 +7,7 @@ import { useOpenConversation } from '@/components/comms/useOpenConversation';
 import type { AskedAnswer } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
-import { listPeople, type PeopleTab } from '@/lib/comms-people';
+import { listPeople, type ChannelFilter, type PeopleTab } from '@/lib/comms-people';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
@@ -30,12 +30,14 @@ afterEach(() => {
 
 describe('the conversation that is open', () => {
   /** The hook over changing data, as the screen uses it. */
-  async function opened(comms: CommsItem[], { tab = 'waiting_on_you' as PeopleTab, selectedId = null as string | null, openFirst = true } = {}) {
+  async function opened(comms: CommsItem[], {
+    tab = 'waiting_on_you' as PeopleTab, channel = 'all' as ChannelFilter, selectedId = null as string | null, openFirst = true,
+  } = {}) {
     const onSelectId = vi.fn();
     const using = (items: CommsItem[], shown = tab) => () => {
       const directory = directoryOf(items);
-      const hits = listPeople(directory, { tab: shown, channel: 'all', query: '', sort: 'newest' });
-      return { hits, open: useOpenConversation({ directory, items: directory.items, hits, tab: shown, selectedId, onSelectId, openFirst }) };
+      const hits = listPeople(directory, { tab: shown, channel, query: '', sort: 'newest' });
+      return { hits, open: useOpenConversation({ directory, items: directory.items, hits, tab: shown, channel, selectedId, onSelectId, openFirst }) };
     };
     const hook = await mount(using(comms));
     const name = () => hook.now().open.view?.person.name ?? null;
@@ -49,6 +51,16 @@ describe('the conversation that is open', () => {
     await act(async () => view.now().open.pin());
     expect(view.onSelectId).toHaveBeenCalledWith('dana');
     expect((await opened([dana, mira], { openFirst: false })).name()).toBeNull();
+  });
+
+  it('is on the channel that is picked, and turns there when one is picked later', async () => {
+    const mail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice 42', lines: [[3 * HOUR, 'me', 'Paid.']] });
+    const channelOf = (view: Awaited<ReturnType<typeof opened>>) => view.now().open.view!.thread.channelGroup;
+    expect(channelOf(await opened([dana, mail, mira], { tab: 'all' }))).toBe('WhatsApp');
+    expect(channelOf(await opened([dana, mail, mira], { tab: 'all', channel: 'Email' }))).toBe('Email');
+    const view = await opened([dana, mail, mira], { tab: 'all' });
+    await act(async () => view.now().open.settleIn(view.now().hits, 'all', 'Email'));
+    expect([view.name(), channelOf(view)]).toEqual(['Dana Reyes', 'Email']);
   });
 
   it('stays when somebody else writes and takes the first place', async () => {
@@ -94,7 +106,7 @@ describe('the conversation that is open', () => {
     const view = await opened([dana, mail, mira]);
     expect(view.now().open.itemId).toBe('dana');
     await view.change([dana, mail, mira], 'drafts');
-    await act(async () => view.now().open.settleIn(view.now().hits, 'drafts'));
+    await act(async () => view.now().open.settleIn(view.now().hits, 'drafts', 'all'));
     expect([view.name(), view.now().open.itemId]).toEqual(['Dana Reyes', 'mail']);
   });
 
@@ -205,7 +217,7 @@ describe('Archive', () => {
     const directory = directoryOf(items);
     const hits = listPeople(directory, { tab: 'all', channel: 'all', query: '', sort: 'newest' });
     const hook = await mount(() => {
-      const { view } = useOpenConversation({ directory, items: directory.items, hits, tab: 'all', selectedId: null, onSelectId: () => {}, openFirst: true });
+      const { view } = useOpenConversation({ directory, items: directory.items, hits, tab: 'all', channel: 'all', selectedId: null, onSelectId: () => {}, openFirst: true });
       return useArchive({ view, onSnapshot, onArchived });
     });
     return { ...hook, onArchived };

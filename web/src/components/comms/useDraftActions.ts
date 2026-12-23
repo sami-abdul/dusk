@@ -21,6 +21,7 @@ import {
   typedForOlderDraft,
   writeDraftText,
 } from '@/lib/comms-typed';
+import { errorWords } from '@/lib/comms-words';
 import { clearScopedDraft, readScopedDraft, sha256Hex, simpleTextHash, writeScopedDraft } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { CopyHeld, copyAfter, copyDecision, useLaterCheck } from './useLaterCheck';
@@ -258,14 +259,21 @@ export function useDraftActions({ item, onSnapshot, onConfirmed, stamp }: {
     );
   }, [item, bodyHash, confirmKey, confirmDraftSent]);
   const showConfirmError = useCallback((err: unknown) => {
-    if (err instanceof ApiError && err.laterActivity) return;
-    toast.error('Not confirmed', { description: err instanceof Error && err.message ? err.message : 'Try again in a moment.' });
+    // The question that came up stands above the draft
+    if (err instanceof ApiError && (err.laterActivity || err.uncertainConfirmation)) return;
+    // The draft keeps its request ID, and the server confirms each draft once
+    toast.error(err instanceof TypeError ? 'Not sure that it was confirmed' : 'Not confirmed', {
+      description: errorWords(err, 'Try again, it counts only once.'),
+    });
   }, []);
   const retryConfirm = useCallback(
     () => confirmDraftSent({
       id: item.id, contact: item.contact, channel: item.channel, workspace: item.workspace, bodyHash,
       eventId: item.sourceMessageId ?? null, notDelivered: true,
-    }).catch(showConfirmError),
+    }).catch((err: unknown) => {
+      if (!(err instanceof ApiError && err.uncertainConfirmation)) return showConfirmError(err);
+      toast.warning('Still not sure that the agent heard about it', { description: 'Look into the thread.' });
+    }),
     [item, bodyHash, confirmDraftSent, showConfirmError]
   );
 

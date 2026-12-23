@@ -1,4 +1,4 @@
-import type { CommsPerson } from '@dusk/shared';
+import { BRAND, type CommsPerson } from '@dusk/shared';
 import { localClock, localDayKey } from '@/components/chat/grouping';
 import { timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
 import type { CommsItem } from './types';
@@ -228,4 +228,10 @@ export function readWords(iso: string | null | undefined, nowMs: number): string
 export function onChannel(channel: string): string {
   const name = channel.trim();
   return /^e?-?mail$/i.test(name) ? 'by email' : `in ${name || 'the channel'}`;
+}
+
+/** What a failed request says. When nothing answered, the browser's own words would help nobody. */
+export function errorWords(error: unknown, then = 'Try again in a moment.'): string {
+  if (error instanceof Error && error.message && !(error instanceof TypeError)) return error.message;
+  return `${BRAND.name} did not answer. ${then}`.trim();
 }

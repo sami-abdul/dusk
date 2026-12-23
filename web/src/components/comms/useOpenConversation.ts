@@ -7,6 +7,7 @@ import {
   threadItemIds,
   threadToOpen,
   threadWith,
+  type ChannelFilter,
   type CommsPerson,
   type CommsThread,
   type PeopleDirectory,
@@ -52,6 +53,7 @@ export interface OpenConversationOptions {
   items: ReadonlyMap<string, CommsItem>;
   hits: readonly PersonHit[];
   tab: PeopleTab;
+  channel: ChannelFilter;
   selectedId: string | null;
   onSelectId: (itemId: string | null) => void;
   /** With room for two columns the first person is open before anybody picked one. */
@@ -64,19 +66,19 @@ export interface OpenConversationOptions {
  * another. The first one of the list opens without a choice, and is held like any other.
  */
 export function useOpenConversation({
-  directory, items, hits, tab, selectedId, onSelectId, openFirst,
+  directory, items, hits, tab, channel, selectedId, onSelectId, openFirst,
 }: OpenConversationOptions) {
   const { everyone } = directory;
 
   const heldFromHit = useCallback(
-    (hit: PersonHit, from: PeopleTab = tab): Held | null => {
+    (hit: PersonHit, from: PeopleTab = tab, on: ChannelFilter = channel): Held | null => {
       const threads = buildThreads(hit.person, items);
       const found = hit.found ? threadWith(threads, hit.found.itemId) : null;
-      const thread = found ?? threadToOpen(threads, from);
+      const thread = found ?? threadToOpen(threads, from, on);
       if (!thread) return null;
       return heldOf(hit.person, thread, found && hit.found ? hit.found.itemId : threadItemId(thread, from));
     },
-    [items, tab]
+    [items, tab, channel]
   );
   const heldFromItem = useCallback(
     (itemId: string): Held | null => {
@@ -172,17 +174,19 @@ export function useOpenConversation({
    * and turns to the conversation that puts them there.
    */
   const settleIn = useCallback(
-    (list: readonly PersonHit[], from: PeopleTab) => {
+    (list: readonly PersonHit[], from: PeopleTab, on: ChannelFilter) => {
       const same = view && list.find(({ person }) => person.id === view.person.id);
       if (same) {
-        const fits = from === 'all' || (from === 'drafts' ? view.thread.drafts.length > 0 : view.thread.next === 'you');
-        const turned = fits ? null : heldFromHit(same, from);
+        const { channelGroup, drafts, next } = view.thread;
+        const fits = (on === 'all' || channelGroup === on) &&
+          (from === 'all' || (from === 'drafts' ? drafts.length > 0 : next === 'you'));
+        const turned = fits ? null : heldFromHit(same, from, on);
         if (!turned) return;
         setHeld(turned);
         if (reported.current) report(turned.itemId);
         return;
       }
-      setHeld(openFirst && list[0] ? heldFromHit(list[0], from) : null);
+      setHeld(openFirst && list[0] ? heldFromHit(list[0], from, on) : null);
       report(null);
     },
     [view, openFirst, heldFromHit, report]

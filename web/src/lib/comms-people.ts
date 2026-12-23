@@ -93,22 +93,22 @@ export function readDirectory(
   };
 }
 
-export const personWaits = (person: CommsPerson) => person.conversations.some(({ next }) => next === 'you');
+const onlyOn = <T extends { channelGroup: CommsChannelGroup }>(list: readonly T[], channel: ChannelFilter): readonly T[] =>
+  channel === 'all' ? list : list.filter(({ channelGroup }) => channelGroup === channel);
 
-export const personHasDraft = (person: CommsPerson, inNeedsYou: ReadonlySet<string>) =>
-  person.conversations.some(({ next, itemId }) => next === 'draft' && !inNeedsYou.has(itemId));
-
-export function inTab(person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlySet<string>): boolean {
-  if (tab === 'waiting_on_you') return personWaits(person);
-  if (tab === 'drafts') return personHasDraft(person, inNeedsYou);
-  return true;
+/** Whether a tab lists someone. With one channel picked, only what happened there counts. */
+export function inTab(person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlySet<string>, channel: ChannelFilter = 'all'): boolean {
+  const seen = onlyOn(person.conversations, channel);
+  if (tab === 'waiting_on_you') return seen.some(({ next }) => next === 'you');
+  if (tab === 'drafts') return seen.some(({ next, itemId }) => next === 'draft' && !inNeedsYou.has(itemId));
+  return seen.length > 0;
 }
 
 /** People per tab. Search and the channel filter never change these: the badge counts the same people. */
 export function countTabs({ people, inNeedsYou }: PeopleDirectory): Record<PeopleTab, number> {
   return {
     waiting_on_you: countCommsPeople(people).waiting,
-    drafts: people.filter((person) => personHasDraft(person, inNeedsYou)).length,
+    drafts: people.filter((person) => inTab(person, 'drafts', inNeedsYou)).length,
     all: people.length,
   };
 }
@@ -225,20 +225,15 @@ export interface ListQuery {
 
 /** The rows of the left column. */
 export function listPeople(directory: PeopleDirectory, { tab, channel, query, sort }: ListQuery): PersonHit[] {
-  const people = directory.people.filter(
-    (person) =>
-      inTab(person, tab, directory.inNeedsYou) &&
-      (channel === 'all' || person.conversations.some(({ channelGroup }) => channelGroup === channel))
-  );
+  const people = directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou, channel));
   return sortHits(searchPeople(people, query, directory.items), sort);
 }
 
-/** How many people of a tab use each channel, for the filter menu. */
+/** How many people of a tab each channel lists, for the filter menu. */
 export function countChannels(directory: PeopleDirectory, tab: PeopleTab): { channel: CommsChannelGroup; count: number }[] {
-  const people = directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou));
   return CHANNEL_ORDER.map((channel) => ({
     channel,
-    count: people.filter((person) => person.conversations.some(({ channelGroup }) => channelGroup === channel)).length,
+    count: directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou, channel)).length,
   }));
 }
 
@@ -366,8 +361,13 @@ export const threadItemIds = (thread: CommsThread) =>
 export const threadWith = (threads: readonly CommsThread[], itemId: string) =>
   threads.find((thread) => threadItemIds(thread).includes(itemId)) ?? null;
 
-/** The conversation a press on a person opens: the one that waits, then one with a draft, then the newest. */
-export function threadToOpen(threads: readonly CommsThread[], tab: PeopleTab): CommsThread | null {
+/**
+ * The conversation a press on a person opens: the one that waits, then one with a draft, then the
+ * newest. With one channel picked it is a conversation there.
+ */
+export function threadToOpen(everywhere: readonly CommsThread[], tab: PeopleTab, channel: ChannelFilter = 'all'): CommsThread | null {
+  const there = onlyOn(everywhere, channel);
+  const threads = there.length > 0 ? there : everywhere;
   const newestOf = (list: readonly CommsThread[]) => [...list].sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt))[0] ?? null;
   const waiting = newestOf(threads.filter((thread) => thread.next === 'you'));
   const drafted = newestOf(threads.filter((thread) => thread.drafts.length > 0));
@@ -573,7 +573,7 @@ export function nextToAnswer(
   const at = hits.findIndex(({ person }) => person.id === openPersonId);
   const start = at >= 0 ? at + 1 : Math.max(0, openIndex);
   const turn = [...hits.slice(start), ...hits.slice(0, start)].map(({ person }) => person).filter((person) => person.id !== openPersonId);
-  return turn.find((person) => person.next === 'you') ?? turn.find((person) => personHasDraft(person, inNeedsYou)) ?? null;
+  return turn.find((person) => person.next === 'you') ?? turn.find((person) => inTab(person, 'drafts', inNeedsYou)) ?? null;
 }
 
 /**

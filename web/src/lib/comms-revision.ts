@@ -2,6 +2,7 @@ import type { DraftLaterActivity } from '@dusk/shared';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ApiError, api } from '@/lib/api';
 import { isPendingDraft } from '@/lib/comms';
+import { errorWords } from '@/lib/comms-words';
 import { clearScopedDraft, scopedDraftKey, sha256Hex, writeScopedDraft } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 
@@ -222,8 +223,7 @@ export function classifyCommsRevisionError(err: unknown): {
 } {
   const isApiErr = err instanceof ApiError;
   const status = isApiErr ? err.status : 0;
-  const rawMessage =
-    err instanceof Error && err.message.trim() ? err.message.trim() : 'Request failed';
+  const rawMessage = errorWords(err, '');
   if (status === 409) {
     return {
       uncertain: true,
@@ -263,7 +263,7 @@ export interface CommsRevisionRetry {
 
 /**
  * What "Ask for the change anyway" sends: the text in the box now. Only a question that came from
- * Retry revision, where the box was never the source, falls back to the asked text; otherwise an
+ * "Send it again", where the box was never the source, falls back to the asked text; otherwise an
  * empty box sends nothing and the button is off. A retry keeps its retry flags and request ID while
  * the text is the same, so it is not blocked as uncertain again; edited text is a new request.
  */
@@ -284,7 +284,7 @@ export function laterRevisionRequest(
  * Executes a single Comms revision attempt with strict uncertain-outcome protection:
  * - Blocks blind Enter re-dispatch while an uncertain attempt for the same note is pending.
  * - Preserves the exact `clientRequestId` across retries for uncertain errors (Failed to fetch, 502, 504, 409).
- * - Emits a warning (never definite-failure copy) for uncertain outcomes.
+ * - Warns that the outcome is not known, and never says that it failed.
  * - Clears `clientRequestId` only on success or definite pre-dispatch failure (`dispatchFailedBeforeDelivery`).
  */
 export async function executeCommsRevisionRequest(args: {
@@ -314,9 +314,8 @@ export async function executeCommsRevisionRequest(args: {
     existingUncertain.note === text;
 
   if (hasPendingUncertain && !args.allowRetry) {
-    toast.warning('Revision request outcome is uncertain', {
-      description:
-        'This revision may already have reached T3. Check the thread before using Retry revision.',
+    toast.warning('The agent may have this note already', {
+      description: 'Look into the thread before you send it again.',
     });
     return {
       outcome: 'blocked_uncertain',
@@ -339,7 +338,7 @@ export async function executeCommsRevisionRequest(args: {
     clearCommsRequestId(storageKey);
     clearUncertainCommsRevision(args.item.workspace, args.item.id);
     clearScopedDraft(revKey);
-    toast.success('Revision request sent to thread');
+    toast.success('The agent has your note', { description: 'The new draft shows up here.' });
     return { outcome: 'sent', clientRequestId, snapshot: res.snapshot };
   } catch (err) {
     // A question, not a failure: nothing was sent, and the person decides.
@@ -351,7 +350,7 @@ export async function executeCommsRevisionRequest(args: {
     if (classified.definitePreDispatchFailure) {
       clearCommsRequestId(storageKey);
       clearUncertainCommsRevision(args.item.workspace, args.item.id);
-      toast.error('Revision request failed', { description: classified.message });
+      toast.error('Your note did not go out', { description: classified.message });
       return { outcome: 'failed', clientRequestId };
     }
     const uncertainRevision: UncertainCommsRevision = {
@@ -367,10 +366,8 @@ export async function executeCommsRevisionRequest(args: {
     };
     writeScopedDraft(revKey, text, bodyHash, '');
     writeUncertainCommsRevision(uncertainRevision);
-    toast.warning('Revision request outcome is uncertain', {
-      description: classified.duplicateConflict
-        ? `${classified.message} Check the thread before retrying.`
-        : 'The revision may already have reached T3. Check the thread before retrying.',
+    toast.warning('Not sure that the agent got your note', {
+      description: 'Look into the thread before you send it again.',
     });
     return { outcome: 'uncertain', clientRequestId, uncertainRevision };
   }

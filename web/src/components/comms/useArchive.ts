@@ -5,7 +5,7 @@ import { isPendingDraft } from '@/lib/comms';
 import { itemsToArchive } from '@/lib/comms-people';
 import { clearUncertainCommsRevision } from '@/lib/comms-revision';
 import { forgetTyped } from '@/lib/comms-typed';
-import { shortName } from '@/lib/comms-words';
+import { errorWords, shortName } from '@/lib/comms-words';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import type { ArchiveAction } from './ConversationHeader';
@@ -44,7 +44,7 @@ export function useArchive({ view, onSnapshot, onArchived }: {
       else toast('Archived', { description: `${name} comes back with the next message.` });
       onArchived();
     } catch (error) {
-      toast.error('Not archived', { description: (error as Error).message });
+      toast.error('Not archived', { description: errorWords(error) });
     } finally {
       setBusy(false);
     }

@@ -141,7 +141,7 @@ export function CommsView({
   );
 
   // ---- Who is open ----
-  const open = useOpenConversation({ directory, items: stored.items, hits, tab, selectedId, onSelectId, openFirst: twoColumns });
+  const open = useOpenConversation({ directory, items: stored.items, hits, tab, channel, selectedId, onSelectId, openFirst: twoColumns });
   const { view, openHit, openItem, openPerson, openThread, settleIn } = open;
   /** One column at a time: whether the conversation is in front of the list. */
   const [detailOpen, setDetailOpen] = useState(Boolean(jumpRequest));
@@ -186,8 +186,8 @@ export function CommsView({
   useEffect(() => {
     if (lastWorkspace.current === workspaceFilter) return;
     lastWorkspace.current = workspaceFilter;
-    if (!jumpRequest) settleIn(hits, tab);
-  }, [workspaceFilter, jumpRequest, hits, tab, settleIn]);
+    if (!jumpRequest) settleIn(hits, tab, channel);
+  }, [workspaceFilter, jumpRequest, hits, tab, channel, settleIn]);
 
   /** Another conversation is about to show: nothing that was asked for before counts any more. */
   const forgetAsked = useCallback(() => {
@@ -223,7 +223,7 @@ export function CommsView({
     clearLost();
     setTab(nextTab);
     setChannel(nextChannel);
-    settleIn(listPeople(directory, { tab: nextTab, channel: nextChannel, query, sort }), nextTab);
+    settleIn(listPeople(directory, { tab: nextTab, channel: nextChannel, query, sort }), nextTab, nextChannel);
   };
 
   // ---- What of the open conversation is read ----

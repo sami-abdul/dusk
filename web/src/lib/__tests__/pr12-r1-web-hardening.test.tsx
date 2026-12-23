@@ -57,7 +57,7 @@ import {
 } from '@/components/composer/useMessageQueue';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { ChatThread } from '@/components/chat/ChatThread';
-import { withReplyContext } from '@dusk/shared';
+import { BRAND, withReplyContext } from '@dusk/shared';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
@@ -689,10 +689,8 @@ describe('PR #12 Round 1 — Fix 4: Comms revision uncertain failure handling', 
     expect(first.uncertainRevision?.clientRequestId).toBe(first.clientRequestId);
     expect(errorSpy).not.toHaveBeenCalled();
     expect(warningSpy).toHaveBeenCalledWith(
-      'Revision request outcome is uncertain',
-      expect.objectContaining({
-        description: expect.stringMatching(/may already have reached T3.*check the thread/i),
-      })
+      'Not sure that the agent got your note',
+      { description: 'Look into the thread before you send it again.' }
     );
 
     // 2. Pressing Enter again without editing must NOT blindly re-dispatch or mint a new clientRequestId
@@ -747,7 +745,7 @@ describe('PR #12 Round 1 — Fix 4: Comms revision uncertain failure handling', 
     });
     expect(edited.outcome).toBe('sent');
     expect(edited.clientRequestId).not.toBe(first.clientRequestId);
-    expect(successSpy).toHaveBeenCalledWith('Revision request sent to thread');
+    expect(successSpy).toHaveBeenCalledWith('The agent has your note', { description: 'The new draft shows up here.' });
 
     // Verify exact ID sequence from actual call arguments: first, retry504, retry409 all identical; edited is fresh
     const calledIds = confirmMock.mock.calls.map((call) => call[3]?.clientRequestId);
@@ -770,7 +768,7 @@ describe('PR #12 Round 1 — Fix 4: Comms revision uncertain failure handling', 
       confirmComms: confirmMock as unknown as typeof import('@/lib/api').api.confirmComms,
     });
     expect(definite.outcome).toBe('failed');
-    expect(errorSpy).toHaveBeenCalledWith('Revision request failed', {
+    expect(errorSpy).toHaveBeenCalledWith('Your note did not go out', {
       description: 'T3 unavailable before dispatch',
     });
     const freshAfterDefinite = readOrCreateCommsRequestId(definiteKey, 'rev');
@@ -1843,7 +1841,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     const rawStored = JSON.parse(entries.get(persistedKeyA)!) as Record<string, unknown>;
     expect(rawStored).toMatchObject({
       clientRequestId: failed.clientRequestId,
-      detail: 'Failed to fetch',
+      detail: `${BRAND.name} did not answer.`,
       duplicateConflict: false,
       text: 'Shorten paragraph two and keep Friday',
     });
@@ -1866,7 +1864,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     const remountedHtml = renderCommsDrafts(draftA.id);
     expect(remountedHtml).toContain('data-uncertain-revision');
     expect(remountedHtml).toContain('data-retry-revision');
-    expect(remountedHtml).toContain('Failed to fetch');
+    expect(remountedHtml).toContain(`${BRAND.name} did not answer.`);
     expect(remountedHtml).toContain('Shorten paragraph two and keep Friday');
 
     // Switching to another item/workspace does NOT leak or erase draftA's persisted uncertain banner

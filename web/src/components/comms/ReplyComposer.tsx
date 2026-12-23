@@ -9,7 +9,7 @@ import { api, ApiError } from '@/lib/api';
 import { lockReply, readReplyLock, subscribeReplyLocks, unlockReply } from '@/lib/comms-reply-lock';
 import type { SentReply } from '@/lib/comms-people';
 import { readReply, writeReply } from '@/lib/comms-typed';
-import { whenWords } from '@/lib/comms-words';
+import { errorWords, whenWords } from '@/lib/comms-words';
 import { connectorsApi } from '@/lib/connectors-api';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
@@ -92,7 +92,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
       goTo.current = 'slider';
       setToken(confirmationToken);
     } catch (error) {
-      toast.error('Could not prepare the reply', { description: (error as Error).message });
+      toast.error('Could not prepare the reply', { description: errorWords(error) });
     } finally {
       setBusy(false);
     }
@@ -117,7 +117,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         lockReply(item.id);
         toast.warning('Not sure it arrived', { description: `Look in ${item.channel} before you send it again.` });
       } else {
-        toast.error('Nothing was sent', { description: (error as Error).message });
+        toast.error('Nothing was sent', { description: errorWords(error) });
       }
       throw error;
     } finally {
@@ -147,7 +147,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
       unlockReply(item.id);
       if (!savesDraft) onSent({ itemId: item.id, text: body, at: lock ?? new Date().toISOString() });
     } catch (error) {
-      toast.error('Could not close the conversation', { description: (error as Error).message });
+      toast.error('Could not close the conversation', { description: errorWords(error) });
     } finally {
       setResolving(false);
     }
