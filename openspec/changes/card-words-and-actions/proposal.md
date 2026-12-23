@@ -1,0 +1,34 @@
+## Why
+
+One day of use found 29 faults in what a card says and offers. A time inside a question became its deadline. A card for a signed-out plan offered "Approve" and "Completed" and then said "Answer sent", though nothing was sent. A tracker item closed for good on one press. A rule hid cards without saying so, and hid them again after "Reopen". Raw lines such as "NEEDS YOU, Default: none" and times such as `2026-12-23T15:38:04.018Z` stood on the screen.
+
+The cause is the same each time. Every kind of card went through the parts made for one kind, an agent's question with a default, and each part guessed on its own what fits.
+
+## What Changes
+
+- One table, in `design.md`, says for every kind of card what its first line is, what it offers, what each action does and what the person sees afterwards. One file in the web app holds that table, and every part of a card asks it.
+- A deadline comes from the agent's default or from a stated deadline, never from a time inside the question. A time without a zone is read in the person's own zone.
+- An alert says since when and what it means, has the one button that helps, and closes when its cause is gone, and only then. It has no answer rows and no reply box.
+- Close and Tomorrow on a tracker item wait a few seconds with Undo before they reach the tracker. Rows keep their place while the card is open.
+- Hide hides this one card. Making a rule is a second step that says in words what it hides. A hidden card names its rule and can remove it. Reopen wins over the rule.
+- A question put off with "Not now" stays open when the agent goes on and finishes.
+- An edited draft is reported to the agent with the words that were really sent.
+- A closed card keeps its question and shows the answer.
+- The one who asks has a name and a logo. A link is named after the place it opens.
+
+## Capabilities
+
+### New Capabilities
+- `card-words-and-actions`: what each kind of card says, offers and does.
+
+### Modified Capabilities
+- `command-inbox`: a row without a default says that the agent waits, and why.
+
+## Impact
+
+- `server/src/collectors/t3.ts`, `server/src/person-time.ts`: deadlines, zones, the agent's reason to wait, questions put off.
+- `server/src/services/automation.ts`, `server/src/collectors/health.ts`, `packages/shared/src/sorting.ts`: the words of alerts and of the red bar.
+- `server/src/services/preferences.ts`, `server/src/index.ts`, `server/src/db.ts`, `server/src/services/decisions.ts`: rules, Reopen, closed cards, edited drafts.
+- `web/src/components/inbox/`, `web/src/components/decision/`, `web/src/components/chat/`, `web/src/components/rich/`, `web/src/components/composer/ModelEffortPicker.tsx`, `web/src/lib/card-kinds.ts`.
+- Two optional fields on stored cards, so an older page and an older database keep working.
+- Out of scope: the list, notices and keys (`inbox-list-and-notices`), the reply box and its queue (`inbox-reply-followups`), and questions and approvals from T3 and cards of other machines (`one-kind-of-card`), which use the same table.

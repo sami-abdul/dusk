@@ -10,14 +10,12 @@ const selectionSchema = z.object({
 
 export interface WhatsAppRouteDeps {
   whatsapp: WhatsAppIntake;
-  sync: Pick<SyncEngine, 'syncNow' | 'emitSnapshot'>;
+  sync: Pick<SyncEngine, 'syncInBackground' | 'announce'>;
 }
 
 /** WhatsApp on the Mac. Every route sits behind the server's sign-in hook, like the rest of `/api`. */
 export function registerWhatsAppRoutes(app: FastifyInstance, { whatsapp, sync }: WhatsAppRouteDeps): void {
-  const refresh = () => {
-    void sync.syncNow(false).catch((err) => console.warn('[whatsapp-mac] sync after a change failed:', err));
-  };
+  const refresh = () => sync.syncInBackground('after a WhatsApp change');
 
   app.get('/api/whatsapp', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
@@ -33,14 +31,14 @@ export function registerWhatsAppRoutes(app: FastifyInstance, { whatsapp, sync }:
 
   app.put('/api/whatsapp/selection', async (req) => {
     const status = whatsapp.setSelection(selectionSchema.parse(req.body));
-    sync.emitSnapshot();
+    sync.announce();
     refresh();
     return status;
   });
 
   app.post('/api/whatsapp/disconnect', async () => {
     const status = whatsapp.disconnect();
-    sync.emitSnapshot();
+    sync.announce();
     return status;
   });
 }
