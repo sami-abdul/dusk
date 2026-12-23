@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { BRAND } from '@dusk/shared/brand';
 import { onboardingStateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance } from 'fastify';
 import { getT3DbChangeSignature } from '../collectors/t3.js';
@@ -182,7 +183,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
         applied = false;
         applyError = err instanceof OnboardingApplyError
           ? err.message
-          : 'Your choices are saved, but the inbox could not apply all of them yet. They apply on the next restart.';
+          : `Your choices are saved, but not all in use yet. After a restart ${BRAND.name} uses them, or asks again in Needs You.`;
         app.log.warn('Onboarding preferences were saved but not fully applied');
       }
     }

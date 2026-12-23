@@ -1,0 +1,364 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BRAND, OAUTH_COMPLETE_CHANNEL, toolState,
+  type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest, type ConnectResponse,
+  type OAuthStartResponse, type ToolState,
+} from '@dusk/shared';
+import { connectorsApi } from '@/lib/connectors-api';
+import type { ConnectValues } from './ConnectPanel';
+
+/** The calls the list of tools makes. Tests pass their own. */
+export interface ToolsApi {
+  getSetup: () => Promise<ConnectorSetupResponse>;
+  runMachineCheck: () => Promise<ConnectorSetupResponse>;
+  connect: (id: string, request: ConnectRequest) => Promise<ConnectResponse>;
+  revoke: (id: string) => Promise<unknown>;
+  startOAuth: (id: string) => Promise<OAuthStartResponse>;
+}
+
+const DEFAULT_API: ToolsApi = {
+  getSetup: connectorsApi.getSetup,
+  runMachineCheck: connectorsApi.runMachineCheck,
+  connect: connectorsApi.connect,
+  revoke: connectorsApi.revoke,
+  // The company's page sends the browser back to the address this page is open on.
+  startOAuth: (id) =>
+    connectorsApi.startOAuth(id, { redirectUri: `${window.location.origin}/api/connectors/${encodeURIComponent(id)}/oauth/callback` }),
+};
+
+/** The list waits this long for the first scan. After that it shows, and the scan fills it in. */
+export const FIRST_SCAN_WAIT_MS = 1_200;
+/** The pointer or the keyboard is in the list, so no row may move under it. */
+const listInUse = () => typeof document !== 'undefined' && document.querySelector('.onb-svc-list:is(:hover, :focus-within)') !== null;
+const POLL_SOON_MS = 1_500;
+const POLL_LATER_MS = 5_000;
+const POLL_FAILED_MS = 10_000;
+const SOON_FOR_MS = 30_000;
+/** A sign-in page that was opened is waited for this long. The server forgets it by then too. */
+const SIGN_IN_WAIT_MS = 10 * 60_000;
+/** Dusk did not answer this many times in a row, so the page says so. */
+const MISSES_SHOWN = 3;
+
+export type ToolPlace = { id: string; state: ToolState };
+
+export interface ToolRowState {
+  open: boolean;
+  /** Disconnect was pressed once, and the row asks. */
+  asking: boolean;
+  busy: boolean;
+  error: string | null;
+  values: ConnectValues;
+  /** The address of the sign-in page that was opened for this tool, while the row waits for it. */
+  signInUrl: string | null;
+  /** Moves on when this row was connected or disconnected here, so it takes the keyboard back. */
+  landed: number;
+}
+
+export interface Tools {
+  /** The answer of the server, or null until the first one. */
+  setup: ConnectorSetupResponse | null;
+  /** The tools in the order of `places`. Null while the page waits for the first scan. */
+  services: ConnectorSetupService[] | null;
+  /** Where each tool stood when the order was set. */
+  places: ToolPlace[];
+  scanning: boolean;
+  loadError: string | null;
+  scanError: string | null;
+  row: (id: string) => ToolRowState;
+  start: () => Promise<void>;
+  scan: () => Promise<void>;
+  connect: (service: ConnectorSetupService, request: ConnectRequest) => Promise<void>;
+  signIn: (service: ConnectorSetupService) => Promise<void>;
+  disconnect: (service: ConnectorSetupService) => Promise<void>;
+  /** Opens or closes the panel of a row. One panel is open at a time. */
+  toggle: (id: string) => void;
+  ask: (id: string | null) => void;
+  type: (id: string, values: ConnectValues) => void;
+}
+
+/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+function words(err: unknown): string {
+  if (err instanceof TypeError) return `${BRAND.name} did not answer. Check that it is running.`;
+  const message = err instanceof Error ? err.message : '';
+  if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
+  return message || 'Something went wrong. Try again.';
+}
+const placesOf = (setup: ConnectorSetupResponse): ToolPlace[] => setup.services.map((s) => ({ id: s.id, state: toolState(s) }));
+
+function without<T>(record: Record<string, T>, id: string): Record<string, T> {
+  if (!(id in record)) return record;
+  const { [id]: _gone, ...rest } = record;
+  return rest;
+}
+
+/**
+ * The list of tools with its scan, for setup and for Settings. The page asks for the list, and for
+ * a scan when the last one is missing or old. The order is set when the first scan ends and on
+ * Scan again. In between, and while the person is at the list, every row keeps its place. While a
+ * connected tool is being read, or a sign-in page is open, the list is asked for again every
+ * moment, so a row changes by itself.
+ *
+ * With `preview`, as in a replay of setup, nothing is connected or disconnected: the row shows
+ * that text instead.
+ */
+export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi; preview?: string | null } = {}): Tools {
+  const [setup, setSetup] = useState<ConnectorSetupResponse | null>(null);
+  const [places, setPlaces] = useState<ToolPlace[] | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Record<string, true>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<Record<string, ConnectValues>>({});
+  const [signIns, setSignIns] = useState<Record<string, { url: string; since: number }>>({});
+  const [landed, setLanded] = useState<{ id: string; at: number } | null>(null);
+
+  const alive = useRef(true);
+  /** Moves on with every connect and disconnect here. An answer asked for before one is older than the row. */
+  const changes = useRef(0);
+  const working = useRef(new Set<string>());
+  const scanRunning = useRef(false);
+  const misses = useRef(0);
+
+  const take = useCallback((next: ConnectorSetupResponse) => {
+    misses.current = 0;
+    setLoadError(null);
+    setSetup(next);
+    // A tool that is connected now needs no panel, no typed key and no sign-in page any more.
+    for (const { id } of next.services.filter((s) => toolState(s) === 'connected')) {
+      setSignIns((prev) => without(prev, id));
+      setValues((prev) => without(prev, id));
+      setOpen((prev) => (prev === id ? null : prev));
+    }
+  }, []);
+
+  /** Asks for the list again. An answer from before a change made here is dropped. */
+  const refresh = useCallback(async () => {
+    const at = changes.current;
+    try {
+      const next = await api.getSetup();
+      if (alive.current && at === changes.current) take(next);
+    } catch {
+      misses.current += 1;
+      if (alive.current && misses.current >= MISSES_SHOWN) setLoadError(`${BRAND.name} does not answer right now. This page tries again by itself.`);
+    }
+  }, [api, take]);
+
+  /** An answer that is not older than a change made here while it was asked for. */
+  const latest = useCallback(
+    async (ask: () => Promise<ConnectorSetupResponse>) => {
+      let at = changes.current;
+      let next = await ask();
+      while (at !== changes.current) {
+        at = changes.current;
+        next = await api.getSetup();
+      }
+      return next;
+    },
+    [api]
+  );
+
+  const look = useCallback(
+    async (again: boolean) => {
+      if (scanRunning.current) return;
+      scanRunning.current = true;
+      setScanning(true);
+      setScanError(null);
+      try {
+        const next = await latest(api.runMachineCheck);
+        if (!alive.current) return;
+        take(next);
+        setPlaces((prev) => (again || !prev || !listInUse() ? placesOf(next) : prev));
+      } catch (err) {
+        if (alive.current) setScanError(`Could not look for tools. ${words(err)}`);
+      } finally {
+        scanRunning.current = false;
+        if (alive.current) setScanning(false);
+      }
+    },
+    [api, latest, take]
+  );
+
+  const start = useCallback(async () => {
+    setLoadError(null);
+    let first: ConnectorSetupResponse;
+    try {
+      first = await latest(api.getSetup);
+    } catch (err) {
+      if (alive.current) setLoadError(`Could not load your tools. ${words(err)}`);
+      return;
+    }
+    if (!alive.current) return;
+    take(first);
+    const show = () => alive.current && setPlaces((prev) => prev ?? placesOf(first));
+    if (!first.scanDue) return void show();
+    const wait = setTimeout(show, FIRST_SCAN_WAIT_MS);
+    await look(false);
+    clearTimeout(wait);
+    show();
+  }, [api, latest, look, take]);
+
+  useEffect(() => {
+    alive.current = true;
+    void start();
+    return () => {
+      alive.current = false;
+    };
+  }, [start]);
+
+  // A sign-in finished in its own window.
+  useEffect(() => {
+    if (typeof BroadcastChannel !== 'function') return;
+    const channel = new BroadcastChannel(OAUTH_COMPLETE_CHANNEL);
+    channel.onmessage = () => void refresh();
+    return () => channel.close();
+  }, [refresh]);
+
+  const services = useMemo(() => {
+    if (!setup || !places) return null;
+    const byId = new Map(setup.services.map((s) => [s.id, s]));
+    const held = places.flatMap(({ id }) => byId.get(id) ?? []);
+    return [...held, ...setup.services.filter((s) => !places.some((p) => p.id === s.id))];
+  }, [setup, places]);
+
+  const shown = services ?? [];
+  const soon = shown.some((s) => s.intake?.state === 'reading') || Object.keys(signIns).length > 0;
+  // The list says that Dusk does not answer until an answer comes, so it goes on asking.
+  const pace = !setup ? null : soon ? 'soon' : loadError || shown.some((s) => s.intake?.state === 'failed') ? 'later' : null;
+  useEffect(() => {
+    if (!pace) return;
+    const began = Date.now();
+    let off = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hidden = () => typeof document !== 'undefined' && document.hidden;
+    const wait = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void poll(), pace === 'later' ? POLL_FAILED_MS : Date.now() - began < SOON_FOR_MS ? POLL_SOON_MS : POLL_LATER_MS);
+    };
+    const poll = async () => {
+      const late = Date.now() - SIGN_IN_WAIT_MS;
+      setSignIns((prev) => Object.keys(prev).reduce((kept, id) => (prev[id].since < late ? without(kept, id) : kept), prev));
+      if (!hidden()) await refresh();
+      if (!off) wait();
+    };
+    wait();
+    // Coming back from the sign-in page asks at once.
+    const onVisible = () => {
+      if (hidden()) return;
+      clearTimeout(timer);
+      void poll();
+    };
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', onVisible);
+    return () => {
+      off = true;
+      clearTimeout(timer);
+      if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', onVisible);
+    };
+  }, [pace, refresh]);
+
+  const fail = useCallback((id: string, text: string) => setErrors((prev) => ({ ...prev, [id]: text })), []);
+
+  /** One piece of work at a time in a row. Its last error goes away when new work starts. */
+  const work = useCallback(
+    async (id: string, run: () => Promise<void>) => {
+      if (preview) return fail(id, preview);
+      if (working.current.has(id)) return;
+      working.current.add(id);
+      setBusy((prev) => ({ ...prev, [id]: true }));
+      setErrors((prev) => without(prev, id));
+      try {
+        await run();
+      } catch (err) {
+        if (alive.current) fail(id, words(err));
+        // What the row offers may have changed, such as a sign-in that is gone.
+        await refresh();
+      } finally {
+        working.current.delete(id);
+        if (alive.current) setBusy((prev) => without(prev, id));
+      }
+    },
+    [fail, preview, refresh]
+  );
+
+  const change = useCallback((service: ConnectorSetupService) => {
+    changes.current += 1;
+    setSetup((prev) => (prev ? { ...prev, services: prev.services.map((s) => (s.id === service.id ? service : s)) } : prev));
+    setOpen((prev) => (prev === service.id ? null : prev));
+    setAsking((prev) => (prev === service.id ? null : prev));
+    setSignIns((prev) => without(prev, service.id));
+    setLanded({ id: service.id, at: changes.current });
+  }, []);
+
+  const connect = useCallback(
+    (service: ConnectorSetupService, request: ConnectRequest) =>
+      work(service.id, async () => {
+        const { service: next } = await api.connect(service.id, request);
+        if (!alive.current) return;
+        change(next);
+        // The key leaves the page once it is stored.
+        setValues((prev) => without(prev, service.id));
+      }),
+    [api, change, work]
+  );
+
+  const signIn = useCallback(
+    (service: ConnectorSetupService) =>
+      work(service.id, async () => {
+        const started = await api.startOAuth(service.id);
+        if (!alive.current) return;
+        window.open(started.authorizationUrl, '_blank', 'noopener,noreferrer');
+        setSignIns((prev) => ({ ...prev, [service.id]: { url: started.authorizationUrl, since: Date.now() } }));
+      }),
+    [api, work]
+  );
+
+  const disconnect = useCallback(
+    (service: ConnectorSetupService) =>
+      work(service.id, async () => {
+        await api.revoke(service.id);
+        if (!alive.current) return;
+        change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
+        // Not waited for: the row is done, and a busy row that is not connected says "Connecting…".
+        void refresh();
+      }),
+    [api, change, refresh, work]
+  );
+
+  const toggle = useCallback(
+    (id: string) => {
+      if (preview) return fail(id, preview);
+      setErrors((prev) => without(prev, id));
+      setSignIns((prev) => without(prev, id));
+      setAsking(null);
+      setOpen((prev) => (prev === id ? null : id));
+    },
+    [fail, preview]
+  );
+
+  const ask = useCallback(
+    (id: string | null) => {
+      if (id && preview) return fail(id, preview);
+      if (id) setErrors((prev) => without(prev, id));
+      setAsking(id);
+    },
+    [fail, preview]
+  );
+
+  const type = useCallback((id: string, next: ConnectValues) => setValues((prev) => ({ ...prev, [id]: next })), []);
+
+  return {
+    setup, services, places: places ?? [], scanning, loadError, scanError,
+    row: (id) => ({
+      open: open === id,
+      asking: asking === id,
+      busy: busy[id] === true,
+      error: errors[id] ?? null,
+      values: values[id] ?? {},
+      signInUrl: signIns[id]?.url ?? null,
+      landed: landed?.id === id ? landed.at : 0,
+    }),
+    start, scan: () => look(true), connect, signIn, disconnect, toggle, ask, type,
+  };
+}
