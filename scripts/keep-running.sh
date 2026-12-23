@@ -34,6 +34,10 @@ case "$NAME" in
     ;;
 esac
 
+# What a person types to install this service again.
+INSTALL="scripts/keep-running.sh install"
+[ "$NAME" = "command-inbox" ] || INSTALL="$INSTALL --name $NAME"
+
 # Overridable so tests can run in a scratch HOME without reaching a real service manager.
 OS="${KEEP_RUNNING_OS:-$(uname -s)}"
 SYSTEMCTL="${KEEP_RUNNING_SYSTEMCTL:-systemctl}"
@@ -241,7 +245,7 @@ status_linux() {
   local unit
   unit="$(linux_unit)"
   if [ ! -e "$unit" ]; then
-    echo "No $NAME service is installed. Run: scripts/keep-running.sh install"
+    echo "No $NAME service is installed. Run: $INSTALL"
     return 0
   fi
   "$SYSTEMCTL" --user --no-pager status "$NAME.service" || true
@@ -315,28 +319,34 @@ uninstall_mac() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
-# The Node.js the plist starts: the first text of its ProgramArguments.
+# The Node.js that a plist of this script starts: the first path in its ProgramArguments.
 mac_node() {
-  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n 1p |
+  grep -q "$MARK" "$1" || return 0
+  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(\/.*\)<\/string>$/\1/p' "$1" | sed -n 1p |
     sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'
 }
 
 status_mac() {
-  local plist node
+  local plist node job="" loaded=1
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
-    echo "No $NAME service is installed. Run: scripts/keep-running.sh install"
+    echo "No $NAME service is installed. Run: $INSTALL"
     return 0
   fi
+  job="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || loaded=""
   node="$(mac_node "$plist")"
   if [ -n "$node" ] && [ ! -x "$node" ]; then
-    echo "The $NAME service cannot start $APP: its Node.js is gone from $node. Run: scripts/keep-running.sh install"
-    return 0
-  fi
-  if "$LAUNCHCTL" print "gui/$(id -u)/$NAME" >/dev/null 2>&1; then
+    # What runs goes on without the file it was started from, until it is started again.
+    if grep -Eq '^[[:space:]]*state = running' <<<"$job"; then
+      echo "$APP still runs, but the $NAME service cannot start it again: its Node.js is gone from $node. Run: $INSTALL"
+    else
+      echo "The $NAME service cannot start $APP: its Node.js is gone from $node. Run: $INSTALL"
+    fi
+    echo "Logs: $(mac_log)"
+  elif [ -n "$loaded" ]; then
     echo "The $NAME service is loaded. Logs: $(mac_log)"
   else
-    echo "The $NAME service is installed but not loaded. Run: scripts/keep-running.sh install"
+    echo "The $NAME service is installed but not loaded. Run: $INSTALL"
   fi
 }
 

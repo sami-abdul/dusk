@@ -7,7 +7,8 @@ import path from 'node:path';
  * use. A login service keeps the PATH it was installed with, and a tool can come after it.
  */
 export function commandPath(env: NodeJS.ProcessEnv = process.env): string {
-  const own = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  // Without a PATH a program is looked for in these two, so they stay in it.
+  const own = (env.PATH || '/usr/bin:/bin').split(path.delimiter).filter(Boolean);
   const local = path.join(env.HOME || os.homedir(), '.local', 'bin');
   return [...new Set([...own, local, '/opt/homebrew/bin', '/home/linuxbrew/.linuxbrew/bin', '/usr/local/bin'])].join(path.delimiter);
 }

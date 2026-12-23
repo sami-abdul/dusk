@@ -26,7 +26,7 @@ describe('A tool that came after the login service', () => {
     expect(commandPath({ HOME: '/Users/dana', PATH: '/Users/dana/tools:/usr/local/bin:/usr/bin' }).split(':')).toEqual([
       '/Users/dana/tools', '/usr/local/bin', '/usr/bin', '/Users/dana/.local/bin', '/opt/homebrew/bin', '/home/linuxbrew/.linuxbrew/bin',
     ]);
-    expect(commandPath({ HOME: '/Users/dana' }).split(':')[0]).toBe('/Users/dana/.local/bin');
+    expect(commandPath({ HOME: '/Users/dana' }).split(':').slice(0, 3)).toEqual(['/usr/bin', '/bin', '/Users/dana/.local/bin']);
   });
 
   it('is found there, such as the GitHub CLI', async () => {

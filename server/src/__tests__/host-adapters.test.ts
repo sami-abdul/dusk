@@ -287,6 +287,9 @@ describe('dictation setup', () => {
     fs.mkdirSync(onPath);
     vi.stubEnv('HOME', home);
     vi.stubEnv('PATH', onPath);
+    // This computer may have one of its own, in a folder where every tool is looked for.
+    const stat = fs.statSync;
+    vi.spyOn(fs, 'statSync').mockImplementation(((file: string) => stat(file.startsWith(home) ? file : `${home}${file}`)) as typeof fs.statSync);
     const voice = new VoiceService(home, { pythonBin, scriptPath });
     expect(voice.getStatus().available).toBe(false);
 
