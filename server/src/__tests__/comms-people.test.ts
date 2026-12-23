@@ -8,7 +8,7 @@ import { collectVaultComms } from '../collectors/comms.js';
 import { CommsPeople } from '../comms/people.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
-import type { CommsItem, CommsItemResponse, CommsMessage, DashboardSnapshot, WorkspaceDefinition } from '../types.js';
+import type { CommsAbout, CommsItem, CommsItemResponse, CommsMessage, DashboardSnapshot, WorkspaceDefinition } from '../types.js';
 
 const workspace = (id: string): WorkspaceDefinition => ({
   id, label: id, description: '', threadTitlePatterns: [`^${id}`], commsFilePatterns: [id], trackerSources: [],
@@ -207,5 +207,27 @@ describe('one stored conversation', () => {
     const alone = stored({ contact: 'Max Vogel', direction: 'outbound_draft', state: 'archived', conversationKey: null });
     expect((await get<CommsItemResponse>(`/api/comms/items/${alone.id}`)).body.person).toBeNull();
     expect((await get('/api/comms/items/comm_missing')).status).toBe(404);
+  });
+});
+
+describe('what Dusk knows about a person', () => {
+  const about = (id: string) => get<CommsAbout>(`/api/comms/people/${encodeURIComponent(id)}/about`);
+
+  it('comes for the person and for each of their conversations, and never for a hidden workspace', async () => {
+    const ask = { state: 'needs_reply', waitReason: null, messages: [{ id: 'm-ask', sender: 'Dana Reyes', isOperator: false, sentAt: at(3), text: 'Kommt das Logo heute?' }] } as const;
+    const chat = stored({ ...ask, messages: [...ask.messages] });
+    const mail = stored({ channel: 'Email', conversationKey: 'email:ops@studio.example:plan:dana@northwind.example' });
+    const { person } = findCommsPerson(await people(), chat.id)!;
+    const { status, body, cache } = await about(person.id);
+    expect([status, cache]).toEqual([200, 'private, no-store']);
+    expect(body).toMatchObject({
+      personId: person.id, status: { line: 'They asked: “Kommt das Logo heute?” You have not answered.', since: at(3) },
+      waitingOnYou: [{ text: 'Kommt das Logo heute?', itemId: chat.id, messageId: 'm-ask' }],
+    });
+    for (const id of [chat.id, mail.id, `person_${mail.id}`]) expect((await about(id)).body).toEqual(body);
+
+    expect(await about('person_comm_missing')).toMatchObject({ status: 404, body: { error: 'This person is no longer in Comms.' } });
+    await running.app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'studio', hidden: true } });
+    expect((await about(person.id)).status).toBe(404);
   });
 });

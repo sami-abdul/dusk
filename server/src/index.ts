@@ -126,7 +126,7 @@ import {
   createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
-import { DATA_DIR, forgetRunning, localUrl, noteRunning, StartProblem } from './start-checks.js';
+import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
@@ -1696,7 +1696,7 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
-  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts });
+  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts, config, liveThreads: environments.liveThreads });
 
   // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
   const maintenancePlanner = new MaintenancePlanner({
@@ -3130,7 +3130,7 @@ export async function createApp(opts?: {
 
     let snapshot;
     try {
-      snapshot = await sync.syncNow(false);
+      snapshot = await sync.syncNow(false, { accounts: false });
     } catch {
       snapshot = sync.emitSnapshot();
     }
@@ -3293,7 +3293,7 @@ export async function createApp(opts?: {
       summary: `Switched thread to ${body.provider} (${body.model})`,
       detail: null,
     });
-    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false);
+    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -3339,7 +3339,7 @@ export async function createApp(opts?: {
       summary: `Switched thread lane to ${body.lane}`,
       detail: null,
     });
-    const snapshot = await sync.syncNow(false);
+    const snapshot = await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -4204,7 +4204,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      sync.syncInBackground('with the account now in use');
+      void sync.accountChanged(item.source);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -4219,8 +4219,7 @@ export async function createApp(opts?: {
         : `Moved ${item.issueKey} due date to ${body.dueDate}`,
       detail: item.title,
     });
-    const snapshot = await sync.syncNow(false);
-    return { ok: true, snapshot };
+    return { ok: true, snapshot: sync.trackerItemChanged(item, body) };
   });
 
   // ---- Preference Rules ----
@@ -4429,6 +4428,9 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
+  const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
+    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
+  };
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
@@ -4451,19 +4453,17 @@ export async function createApp(opts?: {
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
-    // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
+    // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
-      if (connectorId !== 'linear' && connectorId !== 'plane') return;
-      sync.syncInBackground('after a tracker disconnect');
-      trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
+      void sync.accountChanged(connectorId);
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
     },
-    // What waits in a tool comes in when it is connected, not at the next timed sync.
+    // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
       if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
-      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a connect failed'));
-      if (connectorId !== 'linear' && connectorId !== 'plane') return;
+      void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
-      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker connect failed'));
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
     },
     setup: {
       read: (id) => toolReads.of(id),
@@ -4620,11 +4620,11 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
-  // A terminal that closes sends this to the server too, not only to the parent that `pnpm start` runs.
+  // A terminal that closes sends this to the server too, not only to the parent that `start.sh` runs.
   process.on('SIGHUP', shutdown);
 }
 
-/** Starts the server with the settings from this machine, as `pnpm start` does. */
+/** Starts the server with the settings from this machine, as `start.sh` does. */
 export async function startServer(config: RuntimeConfig = loadConfig()): Promise<void> {
   const { app, store } = await createApp({ config });
   // The note goes last. A hook added here would run before the one that closes the inbox.
@@ -4637,7 +4637,7 @@ export async function startServer(config: RuntimeConfig = loadConfig()): Promise
   await app.listen({ port: config.port, host: config.host });
   const { port } = app.server.address() as AddressInfo;
   const url = localUrl({ host: config.host, port });
-  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
+  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId(), parent: startParent() });
   console.log(`${BRAND.name} is running. Open ${url} in your browser.`);
   const t3 = t3InstallState(config);
   const linked = store.db.prepare("SELECT 1 FROM t3_environments WHERE id <> 'local' LIMIT 1").get();
