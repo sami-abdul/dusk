@@ -19,6 +19,12 @@ const KEEP_MS = 60 * 60_000;
 /** A stranger's requests make Dusk ask no more often than this. */
 const RETRY_MS = 5_000;
 
+/** How long ago that was. A time still to come means the clock was set back, so nothing kept from then counts. */
+const since = (at: number): number => {
+  const passed = Date.now() - at;
+  return passed < 0 ? Infinity : passed;
+};
+
 export interface Visitor {
   /** Whether the request may use a copy that has no access token. */
   own: boolean;
@@ -53,7 +59,7 @@ export class OwnDevices {
   }
 
   private age(): number {
-    return Date.now() - (this.known?.at ?? -Infinity);
+    return since(this.known?.at ?? -Infinity);
   }
 
   private look(address: string): Visitor {
@@ -67,7 +73,7 @@ export class OwnDevices {
 
   private refresh(): Promise<void> {
     if (this.asking) return this.asking;
-    if (Date.now() - this.askedAt < RETRY_MS) return Promise.resolve();
+    if (since(this.askedAt) < RETRY_MS) return Promise.resolve();
     this.asking = this.ask().then((tailnet) => {
       this.askedAt = Date.now();
       if (tailnet) this.known = { at: this.askedAt, tailnet };

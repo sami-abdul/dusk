@@ -272,6 +272,15 @@ describe('When Tailscale does not answer', () => {
     expect(await open(phone)).toBe(401);
   });
 
+  it('asks again when the clock was set back, rather than trust an answer from later on', async () => {
+    await start();
+    expect(await open(phone)).toBe(204);
+    says(tailnet({ peers: { phone: { UserID: TAGS, TailscaleIPs: ['100.64.0.2'], Tags: ['tag:server'] } } }));
+    now -= 120 * MINUTE;
+    expect(await open(phone)).toBe(401);
+    expect(asked()).toBe(2);
+  });
+
   it('asks once for many requests at the same time, and not for every try of a stranger', async () => {
     await start();
     await Promise.all(Array.from({ length: 20 }, () => open(serve('100.64.0.77'))));
