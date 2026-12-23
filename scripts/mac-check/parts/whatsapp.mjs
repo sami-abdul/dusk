@@ -19,10 +19,20 @@ export const title = 'WhatsApp on the Mac';
 const WHATSAPP = '/Applications/WhatsApp.app';
 const PERMISSIONS = '/Library/Application Support/com.apple.TCC/TCC.db';
 
-/** Presses a button of another program, as a person does with the mouse. */
+/** Presses a button of another program, wherever it is in the window. Says what came of it. */
 function press(program, button) {
-  const { status, stderr } = spawnSync('osascript', ['-e', `tell application "System Events" to tell process "${program}" to click (first button of window 1 whose name is "${button}")`], { encoding: 'utf8', timeout: 20_000 });
-  return status === 0 ? null : stderr.trim();
+  const { status, stdout, stderr } = spawnSync('osascript', ['-e', `
+    tell application "System Events" to tell process "${program}"
+      set frontmost to true
+      repeat with one in (entire contents of window 1)
+        if class of one is button and (name of one is "${button}" or description of one is "${button}") then
+          click one
+          return "pressed"
+        end if
+      end repeat
+      return "no such button"
+    end tell`], { encoding: 'utf8', timeout: 30_000 });
+  return status === 0 ? stdout.trim() : `${stderr.trim() || 'no answer within 30 s'}`;
 }
 
 export default async function run(report, { repo, out, home, temp }) {
@@ -116,6 +126,7 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('WhatsApp opens and shows a code to scan', async () => {
     openApp(WHATSAPP);
     const seen = [];
+    let pressed;
     for (let i = 0; i < 12; i++) {
       await sleep(5000);
       const now = look(`4-whatsapp-${i + 1}`, { secret: true });
@@ -124,9 +135,9 @@ export default async function run(report, { repo, out, home, temp }) {
         const files = fs.existsSync(container) ? fs.readdirSync(container).sort().join(', ') : 'no folder';
         return `The code came after ${(i + 1) * 5} s. It is covered in the picture and was not read.\nWhatsApp's folder: ${files}`;
       }
-      for (const name of ['Get started', 'Get Started', 'Continue', 'Agree and continue', 'OK']) press('WhatsApp', name);
+      pressed = press('WhatsApp', 'Continue');
     }
-    throw new Error(`No code came. The screen at the end:\n${seen.at(-1)}\nWhatsApp's folder: ${fs.existsSync(container) ? fs.readdirSync(container).sort().join(', ') : 'none'}`);
+    throw new Error(`No code came. Its button "Continue": ${pressed}. The screen at the end:\n${seen.at(-1)}\nWhatsApp's folder: ${fs.existsSync(container) ? fs.readdirSync(container).sort().join(', ') : 'none'}`);
   }, { needs: installed });
 
   await report.point(`${APP} before the permission`, async () => {

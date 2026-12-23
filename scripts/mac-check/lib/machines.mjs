@@ -12,7 +12,7 @@ const MACHINES = [
   { name: 'service', parts: ['keep-running', 'commands'] },
   { name: 'suite', parts: ['tests', 'sign-ins'] },
   { name: 't3', parts: ['t3', 'linked'] },
-  { name: 'apps', parts: ['tools', 'whatsapp'] },
+  { name: 'apps', parts: ['whatsapp', 'tools'] },
 ];
 
 export const PARTS = MACHINES.flatMap((machine) => machine.parts);

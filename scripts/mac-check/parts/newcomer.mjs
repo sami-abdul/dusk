@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { api, BASE, job, listener } from '../lib/app.mjs';
+import { api, BASE, job, listener, waitFor } from '../lib/app.mjs';
 import { answerCard, installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
 import { agree, build, said, takeAway, watchSilence } from '../lib/commands.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
@@ -120,7 +120,8 @@ export default async function run(report, { repo, out, home, temp }) {
     const seen = await walkSetup(page, { shot: (step) => shot(`${name}-${step}`) });
     await machineIs(thisMac, 'online', 60);
     for (const key of ASKING) check(await cardOf(threads[key]), `The thread "${key}" has no card.`);
-    await api('/api/onboarding/complete', { method: 'POST', body: { preferences: { quietHours: { enabled: true, start: '22:30', end: '06:45' } } } });
+    const { state } = await api('/api/onboarding/state');
+    await api('/api/onboarding/complete', { method: 'POST', body: { expectedVersion: state.version, preferences: { quietHours: { enabled: true, start: '22:30', end: '06:45' } } } });
     const { contexts } = await api('/api/settings/contexts');
     await api('/api/settings/contexts', { method: 'PATCH', body: { contextId: contexts.find((one) => one.label === 'Personal').contextId, hidden: true } });
     await addRule('from before');
@@ -286,6 +287,7 @@ export default async function run(report, { repo, out, home, temp }) {
         its.commandsOf(`Keep ${APP} running`)[0][0],
       ];
       for (const line of lines) await type(line);
+      check((await waitFor(true)) !== null, `It does not answer half a minute after its install. launchd says ${JSON.stringify(job())}.`);
       const seen = await setUp(name);
       held = await holding();
       old = await build();
