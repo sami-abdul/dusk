@@ -28,6 +28,8 @@ export type ChannelFilter = 'all' | CommsChannelGroup;
 export const CHANNEL_ORDER: readonly CommsChannelGroup[] = ['WhatsApp', 'Missive', 'Email', 'Slack', 'Calls', 'Other'];
 
 export interface PeopleDirectory {
+  /** Everyone the server knows, in every workspace, also those whose conversations are all archived. */
+  everyone: readonly CommsPerson[];
   /** Everyone listed in the open workspace, newest first. */
   people: CommsPerson[];
   /** The conversations the snapshot carries. Older ones are read by ID when they are opened. */
@@ -66,8 +68,8 @@ export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'co
   return found;
 }
 
-/** Whether a conversation was put away. Null when nothing the page has says so. */
-function isArchived(conversation: CommsPersonConversation, items: ReadonlyMap<string, CommsItem>): boolean {
+/** Whether a conversation was put away. A conversation nothing is known about counts as not archived. */
+export function isArchived(conversation: CommsPersonConversation, items: ReadonlyMap<string, CommsItem>): boolean {
   const flag = (conversation as { archived?: boolean }).archived;
   return flag ?? items.get(conversation.itemId)?.state === 'archived';
 }
@@ -80,6 +82,7 @@ export function readDirectory(
   const items = new Map(snapshot.comms.map((item) => [item.id, item]));
   const everyone = snapshot.people ?? groupCommsPeople(snapshot.comms);
   return {
+    everyone,
     items,
     inNeedsYou: draftsInNeedsYou(snapshot),
     people: everyone.filter(
@@ -412,6 +415,50 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
   return messages;
 }
 
+/** A reply that went out from this page. */
+export interface SentReply {
+  /** The `CommsItem.id` it answers. */
+  itemId: string;
+  text: string;
+  at: string;
+}
+
+/** How far the account's clock and this one may differ. */
+const CLOCK_SLACK_MS = 2 * 60_000;
+
+/** Adds replies that went out from here, each until the account reports it as a message of its own. */
+export function withSentReplies(messages: ChatMessage[], replies: readonly SentReply[]): ChatMessage[] {
+  const own = messages.filter((message) => message.side === 'out' && message.variant !== 'note');
+  const missing = replies.filter((reply) => {
+    const at = timeOf(reply.at);
+    return !own.some((message) => {
+      const sentAt = timeOf(message.sentAt);
+      return sentAt >= at - CLOCK_SLACK_MS && (sentAt <= at + CLOCK_SLACK_MS || flat(message.text) === flat(reply.text));
+    });
+  });
+  if (missing.length === 0) return messages;
+  const all = [...messages];
+  for (const reply of missing) {
+    const later = all.findIndex((message) => timeOf(message.sentAt) > timeOf(reply.at));
+    all.splice(later < 0 ? all.length : later, 0, {
+      id: `sent:${reply.itemId}:${reply.at}`,
+      side: 'out',
+      sender: 'You',
+      sentAt: reply.at,
+      text: reply.text,
+      delivery: 'sent',
+    });
+  }
+  return all;
+}
+
+/** What Archive puts away: the open messages of a conversation, and the drafts that wait in it. */
+export function itemsToArchive(thread: CommsThread): { messages: CommsItem[]; drafts: CommsItem[] } {
+  const open = (entries: readonly ThreadEntry[]) =>
+    entries.flatMap(({ item }) => (item && item.state !== 'archived' ? [item] : []));
+  return { messages: open([...thread.entries, ...(thread.sent ? [thread.sent] : [])]), drafts: open(thread.drafts) };
+}
+
 /** When the oldest message without an answer came. */
 export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;
@@ -452,6 +499,20 @@ export function findThread(
   const threads = buildThreads(found.person, items);
   const thread = (found.conversation && threadWith(threads, found.conversation.itemId)) ?? threadToOpen(threads, 'all');
   return thread ? { person: found.person, thread } : null;
+}
+
+/** A conversation that was asked for and cannot be opened, with its person when they have others here. */
+export interface LostConversation {
+  itemId: string;
+  person: CommsPerson | null;
+}
+
+/** Null when the ID leads to a conversation that can be opened. */
+export function missingConversation({ everyone, items }: PeopleDirectory, itemId: string): LostConversation | null {
+  const found = findCommsPerson(everyone, itemId);
+  if (found && !(found.conversation && isArchived(found.conversation, items))) return null;
+  const listed = found?.person.conversations.some((conversation) => !isArchived(conversation, items));
+  return { itemId, person: listed ? found!.person : null };
 }
 
 /** Who comes next after the open person: the next one in the list who needs an answer, from the top after the end. */

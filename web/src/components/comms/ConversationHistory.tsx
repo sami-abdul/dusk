@@ -78,7 +78,7 @@ interface RowsProps extends ConversationHistoryProps {
 }
 
 function HistoryRows({
-  messages, shortened, olderElsewhere, channel, channelIcon, nowMs, target, onTargetDone, rootRef,
+  messages, shortened, olderElsewhere, channel, channelIcon, nowMs, target, onTargetDone, state, onRetry, rootRef,
 }: RowsProps) {
   // The window is held by the first message on the page, not by a count: messages that arrive at the
   // end, and old ones the reader drops, never move what is being read.
@@ -126,6 +126,8 @@ function HistoryRows({
     if (!target || doneNonce.current === target.nonce) return;
     const at = messages.findIndex((message) => message.id === target.messageId);
     if (at < 0) {
+      // It may be in a conversation that is still read
+      if (state === 'loading') return;
       doneNonce.current = target.nonce;
       onTargetDone(false);
       return;
@@ -144,7 +146,7 @@ function HistoryRows({
     }
     setMarkedId(target.messageId);
     onTargetDone(true);
-  }, [target, messages, start, onTargetDone, rootRef]);
+  }, [target, messages, start, state, onTargetDone, rootRef]);
   useEffect(() => {
     if (!markedId) return;
     const timer = setTimeout(() => setMarkedId(null), MARK_MS);
@@ -159,7 +161,11 @@ function HistoryRows({
             Show earlier messages
           </Button>
         ) : (
-          olderElsewhere && (
+          state === 'failed' ? (
+            <Button type="button" size="compact" variant="ghost" leadingIcon={RefreshCw} data-read-rest onClick={onRetry}>
+              Some messages could not be read. Try again
+            </Button>
+          ) : olderElsewhere && (
             <p data-older-elsewhere className="py-1 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
               Older messages are in {channel}.
             </p>

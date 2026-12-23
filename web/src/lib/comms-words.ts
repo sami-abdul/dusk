@@ -115,7 +115,6 @@ export interface Standing {
 function restingLine(item: CommsItem | null, name: string, nowMs: number): string {
   const when = whenWords(item?.lastActivityAt ?? item?.updatedAt, nowMs);
   if (!item) return '';
-  if (item.state === 'archived') return `Archived ${whenWords(item.updatedAt, nowMs)}.`;
   if (item.direction === 'outbound_draft') return `You sent the last message ${whenWords(item.updatedAt, nowMs)}.`;
   switch (item.waitReason) {
     case 'automated': return `An automated message came ${when}. It needs no answer.`;
@@ -130,10 +129,28 @@ function restingLine(item: CommsItem | null, name: string, nowMs: number): strin
   }
 }
 
+/** What the page knows about a conversation beyond its data. */
+export interface StandingContext {
+  status?: 'open' | 'archived' | 'gone';
+  /** When a reply went out from this page. */
+  answeredAt?: string | null;
+}
+
 /** The line above the messages: whose turn it is in this conversation, and why. */
-export function standingOf(person: CommsPerson, thread: CommsThread, nowMs: number): Standing {
+export function standingOf(
+  person: CommsPerson, thread: CommsThread, nowMs: number, { status = 'open', answeredAt = null }: StandingContext = {}
+): Standing {
   const name = shortName(person);
   const newest = [...thread.entries].reverse();
+  const lastInbound = Math.max(0, ...newest.map(({ item }) => timeOf(item?.lastInboundAt) ?? 0));
+  if (answeredAt && (timeOf(answeredAt) ?? 0) >= lastInbound) {
+    return { turn: 'them', lead: 'Their turn', detail: `You answered ${whenWords(answeredAt, nowMs)}.` };
+  }
+  if (status === 'gone') return { turn: 'none', lead: 'Closed', detail: 'This is how it last looked.' };
+  if (status === 'archived') {
+    const at = newest[0]?.item?.updatedAt ?? thread.drafts[0]?.item?.updatedAt ?? thread.sent?.item?.updatedAt;
+    return { turn: 'none', lead: 'Archived', detail: at ? `It was put away ${whenWords(at, nowMs)}.` : 'It was put away.' };
+  }
   const waiting = newest.find(({ item }) => item && isWaitingOnOperator(item))?.item;
   if (thread.next === 'you') {
     const since = waiting ? waitingSinceOf(waiting) : thread.lastActivityAt;
@@ -163,4 +180,10 @@ export function readWords(iso: string | null | undefined, nowMs: number): string
   if (ago < HOUR) return `Read ${Math.floor(ago / MINUTE)} min ago`;
   const words = whenWords(iso, nowMs);
   return `Read ${words}`;
+}
+
+/** Where an answer goes, inside a sentence: "by email", "in WhatsApp". */
+export function onChannel(channel: string): string {
+  const name = channel.trim();
+  return /^e?-?mail$/i.test(name) ? 'by email' : `in ${name || 'the channel'}`;
 }

@@ -1,0 +1,291 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lucide-react';
+import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
+import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
+import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
+import { Button } from '@/components/ui/button';
+import { InputMessage } from '@/components/ui/input-message';
+import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { onChannel } from '@/lib/comms-words';
+import type { CommsItem, DashboardSnapshot } from '@/lib/types';
+import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
+import { draftConfirmKey, useDraftActions, type LaterAsk } from './useDraftActions';
+import { useFieldMax } from './useFieldMax';
+
+export interface DraftComposerProps {
+  item: CommsItem;
+  /** The person as the list names them. */
+  to: string;
+  /** The operator's own address or number the answer goes out from, when it is known. */
+  account: string | null;
+  menu?: ReactNode;
+  then?: ReactNode;
+  offline: boolean;
+  /** Changes with every sync. */
+  stamp: string;
+  onSnapshot: (snapshot: DashboardSnapshot) => void;
+  onConfirmed: () => void;
+  onUnsaved: (unsaved: boolean) => void;
+}
+
+function ThreadLink({ href, children = 'Open thread' }: { href: string | null; children?: ReactNode }) {
+  if (!href) return null;
+  return (
+    <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
+      <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+    </Button>
+  );
+}
+
+/** A question that came up before Copy, when the draft itself is out of date. */
+function OutdatedNotice({ sent, busy, onYes, onNo }: { sent: boolean; busy: boolean; onYes: () => void; onNo: () => void }) {
+  const noRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => noRef.current?.focus({ preventScroll: true }), []);
+  const title = sent ? 'The agent already knows that this was sent' : 'This draft is no longer in T3 as it stands here';
+  return (
+    <Banner status="warning" role="group" aria-label={title} data-copy-question={sent ? 'sent' : 'gone'}>
+      <BannerTitle>{title}</BannerTitle>
+      <BannerDescription>{sent ? 'Copy it only when you want to send it once more.' : 'Look into the thread before you send it.'}</BannerDescription>
+      <BannerActions>
+        <BannerAction variant="primary" data-copy-anyway loading={busy} disabled={busy} onClick={onYes}>Copy it anyway</BannerAction>
+        <BannerAction ref={noRef} variant="ghost" data-dont-copy disabled={busy} onClick={onNo}>Go back</BannerAction>
+      </BannerActions>
+    </Banner>
+  );
+}
+
+const CARE = 'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] leading-[17px] text-[var(--u-high-ink)]';
+
+/**
+ * An agent's draft in the composer: read it, change it, send it back for changes, or copy it, send
+ * it yourself and confirm. Nothing here sends anything to the person.
+ */
+export function DraftComposer({
+  item, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
+}: DraftComposerProps) {
+  const activeDraftConfirmKey = draftConfirmKey(item);
+  const draft = useDraftActions({ item, stamp, onSnapshot, onConfirmed });
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  useAutoHeight(fieldRef, draft.text, useFieldMax());
+  const [asking, setAsking] = useState(() => draft.note.trim().length > 0 || draft.uncertainRevision !== null);
+  const noteRef = useRef<HTMLDivElement>(null);
+  const threadUrl = safeT3Link(item.threadLink);
+  const busy = draft.confirming || draft.revising;
+
+  useEffect(() => onUnsaved(draft.unsaved), [draft.unsaved, onUnsaved]);
+  useEffect(() => () => onUnsaved(false), [onUnsaved]);
+
+  const openNote = () => {
+    if (asking && !draft.note.trim()) return setAsking(false);
+    setAsking(true);
+    requestAnimationFrame(() => noteRef.current?.querySelector('textarea')?.focus());
+  };
+
+  const where = onChannel(item.channel);
+  const self = account ? `from ${account} yourself` : 'yourself';
+  const hint = offline ? (
+    'You are offline. Your changes are kept, and you can confirm when the connection is back.'
+  ) : draft.copied ? (
+    <>Copied. Send it {where}, then slide{item.threadId ? ', and the agent knows' : ' to mark it sent'}.</>
+  ) : (
+    <>Copy it and send it {where} {self}. Then slide{item.threadId ? ', and the agent knows' : ' to mark it sent'}.</>
+  );
+
+  return (
+    <div data-draft-composer className="flex flex-col gap-2">
+      {draft.uncertainConfirm && (
+        <div role="alert" data-uncertain-confirm className={CARE}>
+          <span className="min-w-[220px] flex-1">
+            It is not sure that the agent heard about this. Look into the thread first. Trying again tells the agent, and sends nothing to {to}.
+          </span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <ThreadLink href={threadUrl} />
+            <Button type="button" size="compact" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline} onClick={() => void draft.retryConfirm()}>
+              Tell the agent again
+            </Button>
+          </span>
+        </div>
+      )}
+      <LaterQuestion ask={draft.laterAsk} busy={busy || draft.copying} yesDisabled={draft.yesDisabled} onYes={draft.answerYes} onNo={draft.answerNo} />
+
+      <ComposerFrame
+        data-draft-confirm
+        data-confirm-key={activeDraftConfirmKey}
+        chip={offline ? { tone: 'high', icon: CloudOff, label: 'Offline' } : { tone: 'high', icon: PencilLine, label: 'Draft, not sent' }}
+        to={`For ${to} · ${item.channel}`}
+        menu={menu}
+        hint={hint}
+        then={then}
+        left={
+          <>
+            <Button
+              type="button"
+              size="compact"
+              variant={draft.copied ? 'secondary' : 'primary'}
+              leadingIcon={Copy}
+              data-copy-draft
+              loading={draft.copying}
+              disabled={draft.copying || draft.text.trim().length === 0}
+              onClick={() => void draft.copy()}
+            >
+              {draft.copied ? 'Copy again' : 'Copy draft'}
+            </Button>
+            {item.threadId && (
+              <Button
+                type="button"
+                size="compact"
+                variant="ghost"
+                leadingIcon={MessageSquareReply}
+                data-ask-changes
+                aria-expanded={asking}
+                onClick={openNote}
+              >
+                Ask for changes
+              </Button>
+            )}
+          </>
+        }
+        right={
+          // The slider fills its parent and has no width of its own
+          <div key={activeDraftConfirmKey} className="w-[200px] max-w-full shrink-0" data-confirm-slider>
+            <GlassSlideToConfirm
+              key={activeDraftConfirmKey}
+              size="sm"
+              disabled={busy || offline}
+              pendingLabel="Confirming"
+              successLabel="Marked sent"
+              onConfirm={draft.confirm}
+              onConfirmError={draft.showConfirmError}
+            >
+              Slide after sending
+            </GlassSlideToConfirm>
+          </div>
+        }
+      >
+        {(draft.sourceChanged || draft.older) && (
+          <div data-draft-source-changed className={`mt-2 ${CARE}`}>
+            <span className="min-w-[180px] flex-1">
+              {draft.sourceChanged
+                ? 'The agent changed this draft. Your version is still here.'
+                : draft.older?.text !== null
+                  ? 'The agent wrote a new draft. Your changes to the one before are kept.'
+                  : 'The agent wrote a new draft. Your note about the one before is kept.'}
+            </span>
+            <span className="flex items-center gap-1.5">
+              {draft.sourceChanged ? (
+                <Button type="button" size="compact" variant="secondary" data-load-latest onClick={draft.loadLatest}>Load latest</Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    data-take-older
+                    onClick={() => {
+                      if (draft.older?.note) setAsking(true);
+                      draft.takeOlder();
+                    }}
+                  >
+                    {draft.older?.text !== null ? 'Use my version' : 'Use my note'}
+                  </Button>
+                  <Button type="button" size="compact" variant="ghost" data-drop-older onClick={draft.dropOlder}>Drop it</Button>
+                </>
+              )}
+            </span>
+          </div>
+        )}
+        <textarea
+          ref={fieldRef}
+          value={draft.text}
+          onChange={(event) => draft.setText(event.target.value)}
+          aria-label={`Draft for ${to}`}
+          data-draft-editor
+          data-composer-field
+          rows={3}
+          className={`mt-2 ${COMPOSER_FIELD}`}
+        />
+        {draft.edited && (
+          <button
+            type="button"
+            data-reset-draft
+            onClick={draft.loadLatest}
+            className="mt-1 rounded px-0.5 text-[12px] leading-[17px] text-[var(--brand-ink)] underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+          >
+            Back to the agent’s wording
+          </button>
+        )}
+      </ComposerFrame>
+
+      {draft.uncertainRevision && (
+        <div role="alert" data-uncertain-revision className={CARE}>
+          <div className="min-w-[220px] flex-1">
+            <p style={{ fontVariationSettings: '"wght" 560' }}>It is not sure that the agent got this. Look into the thread before you send it again.</p>
+            <p className="opacity-85">{draft.uncertainRevision.detail}</p>
+          </div>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <ThreadLink href={threadUrl} />
+            <Button
+              type="button"
+              size="compact"
+              variant="secondary"
+              data-retry-revision
+              loading={draft.revising}
+              disabled={draft.revising || offline}
+              onClick={() => {
+                const { note, clientRequestId } = draft.uncertainRevision!;
+                void draft.requestRevision(note, { allowRetry: true, confirmNotDelivered: true, overrideClientRequestId: clientRequestId });
+              }}
+            >
+              Send it again
+            </Button>
+            <Button type="button" size="compact" variant="ghost" disabled={draft.revising} onClick={draft.dismissUncertainRevision}>Dismiss</Button>
+          </span>
+        </div>
+      )}
+      {item.threadId && asking && (
+        <div ref={noteRef}>
+          <InputMessage
+            // Its own key: sharing the slider's key left a copy behind on each update
+            key={`revision:${activeDraftConfirmKey}`}
+            data-revision-composer
+            value={draft.note}
+            onValueChange={draft.setNote}
+            onSend={(value) => void draft.requestRevision(value)}
+            disabled={draft.revising || offline}
+            minRows={1}
+            maxRows={5}
+            sendLabel="Ask the agent for this change"
+            placeholder="What should the agent change?"
+            textareaProps={{
+              'aria-label': 'What should the agent change?',
+              onKeyDownCapture: (event) => {
+                if (event.key !== 'Escape' || draft.note.trim()) return;
+                event.stopPropagation();
+                setAsking(false);
+              },
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LaterQuestion({ ask, busy, yesDisabled, onYes, onNo }: {
+  ask: LaterAsk | null;
+  busy: boolean;
+  yesDisabled: boolean;
+  onYes: () => void;
+  onNo: () => void;
+}) {
+  if (!ask) return null;
+  if (ask.mode === 'copy' && ask.check.state !== 'later') {
+    return <OutdatedNotice sent={ask.check.state === 'sent'} busy={busy} onYes={onYes} onNo={onNo} />;
+  }
+  const activity = ask.mode === 'copy' ? (ask.check.state === 'later' ? ask.check.activity : null) : ask.activity;
+  if (!activity) return null;
+  return (
+    <LaterActivityNotice activity={activity} mode={ask.mode} busy={busy} sendDisabled={yesDisabled} onSendAnyway={onYes} onDontSend={onNo} />
+  );
+}

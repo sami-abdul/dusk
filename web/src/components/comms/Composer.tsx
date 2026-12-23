@@ -1,0 +1,196 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, Eye } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuItem } from '@/components/ui/menu-item';
+import { readReplyLock } from '@/lib/comms-reply-lock';
+import { composerChoices, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
+import { readReply } from '@/lib/comms-typed';
+import { onChannel, shortName, whenWords } from '@/lib/comms-words';
+import type { CommsItem, DashboardSnapshot } from '@/lib/types';
+import { ComposerFrame } from './ComposerFrame';
+import { DraftComposer } from './DraftComposer';
+import { ReplyComposer } from './ReplyComposer';
+import { ThenNext } from './ThenNext';
+import type { OpenView } from './useOpenConversation';
+import { draftConfirmKey, excerptOf } from './useDraftActions';
+import { WhatsAppComposer } from './WhatsAppComposer';
+
+export const choiceKey = ({ kind, item }: ComposerChoice) => `${kind}:${item.id}`;
+
+/** What the person wrote last in this conversation. */
+const lastWords = (item: CommsItem) => item.messages?.filter((message) => !message.isOperator).at(-1)?.text ?? item.preview;
+
+/** Whether the operator began an answer of their own there, or one is on its way. */
+const isStarted = (choice: ComposerChoice) =>
+  choice.kind !== 'draft' && (readReply(choice.item).trim() !== '' || readReplyLock(choice.item.id) !== null);
+
+/** The way to answer that opens: the first one, unless there is text the operator started elsewhere. */
+export function firstChoice(choices: readonly ComposerChoice[]): ComposerChoice | null {
+  return choices.find(isStarted) ?? choices[0] ?? null;
+}
+
+/**
+ * The way to answer that stays open while data arrives. A newer message or draft joins the menu. It
+ * takes the place of an empty field only, never of a draft, of typed text or of what was picked.
+ */
+export function heldChoice(
+  choices: readonly ComposerChoice[], chosen: string | null, held: { picked: boolean; focused: boolean }
+): ComposerChoice | null {
+  const current = choices.find((entry) => choiceKey(entry) === chosen);
+  if (!current) return firstChoice(choices);
+  if (current.kind === 'draft' || held.picked || held.focused || isStarted(current)) return current;
+  return firstChoice(choices);
+}
+
+export interface ComposerProps {
+  person: CommsPerson;
+  thread: CommsThread;
+  status: OpenView['status'];
+  /** A draft or a message the operator came for, from a card, a link or the panel. */
+  wanted: { itemId: string; nonce: number } | null;
+  /** When a reply went out from here, and nobody wrote since. */
+  answeredAt: string | null;
+  offline: boolean;
+  nowMs: number;
+  /** Changes with every sync. */
+  stamp: string;
+  next: CommsPerson | null;
+  thenNext: boolean;
+  onThenNext: (on: boolean) => void;
+  onSnapshot: (snapshot: DashboardSnapshot) => void;
+  /** A draft was confirmed. */
+  onConfirmed: () => void;
+  onSentReply: (reply: SentReply) => void;
+  onUnsaved: (unsaved: boolean) => void;
+}
+
+/** Below every conversation: the way to answer it, or where to answer it instead. */
+export function Composer({
+  person, thread, status, wanted, answeredAt, offline, nowMs, stamp, next, thenNext, onThenNext, onSnapshot, onConfirmed, onSentReply, onUnsaved,
+}: ComposerProps) {
+  const choices = useMemo(() => (status === 'open' ? composerChoices(thread) : []), [thread, status]);
+  const [{ chosen, picked }, setHeld] = useState<{ chosen: string | null; picked: boolean }>(() => {
+    const asked = choices.find(({ item }) => item.id === wanted?.itemId);
+    const first = asked ?? firstChoice(choices);
+    return { chosen: first ? choiceKey(first) : null, picked: Boolean(asked) };
+  });
+  const seenNonce = useRef(wanted?.nonce ?? null);
+  useEffect(() => {
+    if (!wanted || seenNonce.current === wanted.nonce) return;
+    seenNonce.current = wanted.nonce;
+    const asked = choices.find(({ item }) => item.id === wanted.itemId);
+    if (asked) setHeld({ chosen: choiceKey(asked), picked: true });
+  }, [wanted, choices]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focused = typeof document !== 'undefined' && Boolean(rootRef.current?.contains(document.activeElement));
+  const choice = heldChoice(choices, chosen, { picked, focused });
+  const key = choice ? choiceKey(choice) : null;
+  useEffect(() => {
+    if (key !== chosen) setHeld({ chosen: key, picked: false });
+  }, [key, chosen]);
+
+  const name = shortName(person);
+  const accountOf = useCallback(
+    (itemId: string) => person.conversations.find((conversation) => conversation.itemId === itemId)?.account ?? null,
+    [person]
+  );
+
+  const drafts = choices.filter(({ kind }) => kind === 'draft');
+  const replies = choices.filter(({ kind }) => kind === 'reply');
+  const labelOf = (entry: ComposerChoice): string => {
+    if (entry.kind === 'draft') return `Draft from ${whenWords(entry.item.updatedAt, nowMs)}: “${excerptOf(entry.item.fullText, 40)}”`;
+    if (entry.kind === 'whatsapp') return 'Write your own in WhatsApp';
+    return replies.length > 1 ? `Answer “${excerptOf(lastWords(entry.item), 40)}”` : `Write your own ${onChannel(entry.item.channel)}`;
+  };
+  const shortLabel = choice?.kind === 'draft' && drafts.length > 1 ? `Draft ${drafts.indexOf(choice) + 1} of ${drafts.length}` : 'Other ways';
+  const menu: ReactNode = choices.length > 1 && choice ? (
+    <DropdownMenu size="compact">
+      <DropdownTrigger
+        render={
+          <Button type="button" size="compact" variant="ghost" trailingIcon={ChevronDown} data-composer-choices={choices.length} className="-my-1 -mr-1.5 shrink-0">
+            {shortLabel}
+          </Button>
+        }
+      />
+      <DropdownContent align="end" className="w-72 max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
+        <DropdownLabel>Ways to answer</DropdownLabel>
+        {choices.map((entry, i) => (
+          <MenuItem key={choiceKey(entry)} index={i} label={labelOf(entry)} checked={entry === choice} onSelect={() => setHeld({ chosen: choiceKey(entry), picked: true })} />
+        ))}
+      </DropdownContent>
+    </DropdownMenu>
+  ) : null;
+
+  const then = <ThenNext next={next} on={thenNext} onChange={onThenNext} />;
+  let composer: ReactNode;
+  if (choice?.kind === 'draft') {
+    composer = (
+      <DraftComposer
+        key={`${choice.item.workspace}:${draftConfirmKey(choice.item)}`}
+        item={choice.item}
+        to={person.name}
+        account={accountOf(choice.item.id)}
+        menu={menu}
+        then={then}
+        offline={offline}
+        stamp={stamp}
+        onSnapshot={onSnapshot}
+        onConfirmed={onConfirmed}
+        onUnsaved={onUnsaved}
+      />
+    );
+  } else if (choice?.kind === 'reply') {
+    composer = (
+      <ReplyComposer
+        key={`${choice.item.workspace}:${choice.item.id}`}
+        item={choice.item}
+        answering={replies.length > 1 ? excerptOf(lastWords(choice.item), 120) || null : null}
+        menu={menu}
+        then={then}
+        offline={offline}
+        nowMs={nowMs}
+        onSnapshot={onSnapshot}
+        onSent={onSentReply}
+        onUnsaved={onUnsaved}
+      />
+    );
+  } else if (choice?.kind === 'whatsapp') {
+    composer = (
+      <WhatsAppComposer key={`${choice.item.workspace}:${choice.item.id}`} item={choice.item} to={person.name} menu={menu} onUnsaved={onUnsaved} />
+    );
+  } else {
+    composer = (
+      <ComposerFrame
+        data-comms-next
+        data-read-only
+        chip={{ tone: 'neutral', icon: Eye, label: 'Read only here' }}
+        to={`${person.name} · ${thread.channel}`}
+        hint={readOnlyLine({ person, thread, status, name, answered: answeredAt !== null })}
+        className="border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none"
+      />
+    );
+  }
+  return <div ref={rootRef}>{composer}</div>;
+}
+
+/** Where to answer when this screen cannot, and what happens then. */
+export function readOnlyLine({ person, thread, status, name, answered = false }: {
+  person: Pick<CommsPerson, 'kind'>;
+  thread: CommsThread;
+  status: OpenView['status'];
+  name: string;
+  answered?: boolean;
+}): string {
+  if (status === 'gone') return 'This conversation is not stored here any more.';
+  if (status === 'archived' || answered) {
+    const back = person.kind === 'group' ? 'It comes back with the next message.' : `It comes back when ${name} writes again.`;
+    return answered ? `Your answer is out. ${back}` : back;
+  }
+  if (thread.channelGroup === 'Calls') return `These are the records of your calls with ${name}.`;
+  const saved = thread.entries.some(({ item }) => item?.linkedReply?.draftSaved);
+  if (saved) return 'Your answer is a draft in Outlook. Open Outlook and send it there.';
+  const where = onChannel(thread.channel);
+  if (thread.next === 'you') return `Answer ${name} ${where}. This clears once your answer shows up there.`;
+  return `You can read this here. Write to ${name} ${where}.`;
+}

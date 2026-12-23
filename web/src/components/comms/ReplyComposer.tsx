@@ -1,0 +1,246 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AlertTriangle, CloudOff, Mail, Reply } from 'lucide-react';
+import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { Button } from '@/components/ui/button';
+import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { api, ApiError } from '@/lib/api';
+import { lockReply, readReplyLock, subscribeReplyLocks, unlockReply } from '@/lib/comms-reply-lock';
+import type { SentReply } from '@/lib/comms-people';
+import { readReply, writeReply } from '@/lib/comms-typed';
+import { whenWords } from '@/lib/comms-words';
+import { connectorsApi } from '@/lib/connectors-api';
+import { sha256Hex } from '@/lib/draft-store';
+import type { CommsItem, DashboardSnapshot } from '@/lib/types';
+import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
+import { useFieldMax } from './useFieldMax';
+
+/**
+ * Whether a failed send may still have gone out. An answer that refuses the reply says that nothing
+ * did. No answer at all, or one that leaves it open, does not.
+ */
+export function mayHaveArrived(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  return error.status >= 500 && error.status !== 501;
+}
+
+export interface ReplyComposerProps {
+  item: CommsItem;
+  /** The message it answers, when the person sent more than one. */
+  answering: string | null;
+  menu?: ReactNode;
+  then?: ReactNode;
+  offline: boolean;
+  nowMs: number;
+  onSnapshot: (snapshot: DashboardSnapshot) => void;
+  onSent: (reply: SentReply) => void;
+  onUnsaved: (unsaved: boolean) => void;
+}
+
+/** A reply that goes out through a linked account: write, read it once more, slide. */
+export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onSnapshot, onSent, onUnsaved }: ReplyComposerProps) {
+  const target = item.linkedReply!;
+  const savesDraft = target.connectorId === 'outlook-zoho';
+  const most = target.connectorId === 'slack' ? 4000 : 50_000;
+  const [body, setBodyState] = useState(() => readReply(item));
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const lock = useSyncExternalStore(
+    useCallback((notify) => (typeof window === 'undefined' || !window.addEventListener ? () => {} : subscribeReplyLocks(notify)), []),
+    () => readReplyLock(item.id)?.at ?? null,
+    () => null
+  );
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  useAutoHeight(fieldRef, body, useFieldMax());
+  const setBody = (text: string) => {
+    setBodyState(text);
+    writeReply(item, text);
+  };
+  const payload = { commsId: item.id, recipient: target.recipient, subject: target.subject, body };
+
+  const unsaved = body.trim().length > 0;
+  useEffect(() => onUnsaved(unsaved), [unsaved, onUnsaved]);
+  useEffect(() => () => onUnsaved(false), [onUnsaved]);
+
+  const review = async () => {
+    if (busy || !body.trim()) return;
+    setBusy(true);
+    try {
+      setToken((await connectorsApi.reviewReply(target.connectorId, payload)).confirmationToken);
+    } catch (error) {
+      toast.error('Could not prepare the reply', { description: (error as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const send = async () => {
+    setBusy(true);
+    try {
+      const result = await connectorsApi.confirmReply(target.connectorId, payload, token);
+      if (savesDraft ? !result.draftSaved : !result.sent) throw new Error('The answer did not say whether it arrived.');
+      writeReply(item, '');
+      unlockReply(item.id);
+      toast.success(savesDraft ? 'Draft saved in Outlook' : `Sent to ${target.recipient}`, {
+        description: savesDraft ? 'Open Outlook and send it there.' : undefined,
+      });
+      void api.getSnapshot().then(onSnapshot).catch(() => undefined);
+      // A draft in Outlook is not out yet, so the person still waits
+      if (!savesDraft) onSent({ itemId: item.id, text: body, at: new Date().toISOString() });
+    } catch (error) {
+      setToken('');
+      if (mayHaveArrived(error)) {
+        lockReply(item.id);
+        toast.warning('Not sure it arrived', { description: `Look in ${item.channel} before you send it again.` });
+      } else {
+        toast.error('Nothing was sent', { description: (error as Error).message });
+      }
+      throw error;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** The operator looked and found the reply there: the conversation is answered. */
+  const itArrived = async () => {
+    setResolving(true);
+    try {
+      if (!savesDraft) {
+        const res = await api.confirmComms(item.id, 'archive', undefined, {
+          expectedBodyHash: sha256Hex(item.fullText),
+          expectedEventId: item.sourceMessageId ?? null,
+          expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
+        });
+        onSnapshot(res.snapshot);
+      }
+      writeReply(item, '');
+      setBodyState('');
+      unlockReply(item.id);
+      if (!savesDraft) onSent({ itemId: item.id, text: body, at: lock ?? new Date().toISOString() });
+    } catch (error) {
+      toast.error('Could not close the conversation', { description: (error as Error).message });
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  const via = target.connectorId === 'slack' ? 'as a reply in the thread' : `with the subject “${target.subject}”`;
+  const from = target.from ? ` from ${target.from}` : '';
+  const what = savesDraft
+    ? <>Saves a draft in Outlook{from}. You send it there.</>
+    : <>Sends{from} {`in ${item.channel}`}, {via}.</>;
+  const to = `To ${target.recipient}`;
+
+  if (lock) {
+    return (
+      <ComposerFrame
+        data-linked-reply
+        data-reply-locked
+        chip={{ tone: 'high', icon: AlertTriangle, label: savesDraft ? 'Not sure it was saved' : 'Not sure it arrived' }}
+        to={to}
+        menu={menu}
+        hint={
+          savesDraft
+            ? `Outlook did not answer ${whenWords(lock, nowMs)}. Look in its drafts first, so there are not two.`
+            : `${item.channel} did not answer ${whenWords(lock, nowMs)}. Look there first, so ${target.recipient} does not get it twice.`
+        }
+        left={
+          <Button type="button" size="compact" variant="secondary" data-reply-arrived loading={resolving} disabled={resolving || offline} onClick={() => void itArrived()}>
+            {savesDraft ? 'It is there' : 'It arrived'}
+          </Button>
+        }
+        right={
+          <Button type="button" size="compact" variant="ghost" data-reply-not-arrived disabled={resolving} onClick={() => unlockReply(item.id)}>
+            {savesDraft ? 'It is not there, write it again' : 'It did not arrive'}
+          </Button>
+        }
+      >
+        {body && <p data-locked-text className="mt-2 max-h-36 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">{body}</p>}
+      </ComposerFrame>
+    );
+  }
+
+  if (token) {
+    return (
+      <ComposerFrame
+        data-linked-reply
+        data-reply-review
+        chip={offline ? { tone: 'high', icon: CloudOff, label: 'Offline' } : { tone: 'brand', icon: Reply, label: savesDraft ? 'Ready to save' : 'Ready to send' }}
+        to={to}
+        hint={offline ? 'You are offline. Your reply is kept, and you can send it when the connection is back.' : what}
+        then={savesDraft ? null : then}
+        left={<Button type="button" size="compact" variant="ghost" data-edit-reply disabled={busy} onClick={() => setToken('')}>Change it</Button>}
+        right={
+          <div className="w-[200px] max-w-full shrink-0" data-reply-slider>
+            <GlassSlideToConfirm
+              size="sm"
+              disabled={offline}
+              onConfirm={send}
+              pendingLabel={savesDraft ? 'Saving' : 'Sending'}
+              successLabel={savesDraft ? 'Draft saved' : 'Sent'}
+            >
+              {savesDraft ? 'Slide to save draft' : 'Slide to send'}
+            </GlassSlideToConfirm>
+          </div>
+        }
+      >
+        <p data-reply-text className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink)]">{body}</p>
+      </ComposerFrame>
+    );
+  }
+
+  return (
+    <ComposerFrame
+      data-linked-reply
+      chip={offline
+        ? { tone: 'high', icon: CloudOff, label: 'Offline' }
+        : savesDraft
+          ? { tone: 'brand', icon: Mail, label: 'Saves in Outlook' }
+          : { tone: 'brand', icon: Reply, label: 'You can answer here' }}
+      to={to}
+      menu={menu}
+      hint={offline ? 'You are offline. Your text is kept, and you can send it when the connection is back.' : what}
+      then={savesDraft ? null : then}
+      right={
+        <>
+          {body.length > most * 0.9 && (
+            <span className={`text-[12px] tabular-nums ${body.length > most ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
+              {`${body.length} of ${most}`}
+            </span>
+          )}
+          <Button
+            type="button"
+            size="compact"
+            variant="primary"
+            data-review-reply
+            loading={busy}
+            disabled={!body.trim() || body.length > most || busy || offline}
+            onClick={() => void review()}
+          >
+            {savesDraft ? 'Read it over' : 'Read it over, then send'}
+          </Button>
+        </>
+      }
+    >
+      {answering && (
+        <p data-answering className="mt-2 truncate px-0.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">Answers “{answering}”</p>
+      )}
+      <textarea
+        ref={fieldRef}
+        value={body}
+        onChange={(event) => setBody(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          void review();
+        }}
+        aria-label="Reply"
+        placeholder={`Write to ${target.recipient}`}
+        data-composer-field
+        rows={2}
+        disabled={busy}
+        className={`mt-2 ${COMPOSER_FIELD}`}
+      />
+    </ComposerFrame>
+  );
+}
