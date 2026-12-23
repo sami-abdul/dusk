@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
-import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
@@ -113,6 +112,7 @@ import {
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
+import { LivePages } from './live-pages.js';
 import {
   createConnectorRuntime,
   oauthCorrelationCookieName,
@@ -125,7 +125,7 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { SyncEngine } from './sync.js';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
+  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
@@ -1120,29 +1120,24 @@ export async function createApp(opts?: {
     return reply.code(500).send({ error: 'Internal server error' });
   });
 
-  // Track active SSE connections and per-card in-flight decision locks for clean concurrency
-  const sseClients = new Set<{
-    raw: ServerResponse;
-    sendEvent: (event: string, payload: unknown) => void;
-    cleanup: () => void;
-  }>();
+  // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
+  const pages = new LivePages(() => sync.buildSnapshot());
+  sync.subscribe(() => pages.changed());
+  sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
-    config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
+    config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
     autoRegister: t3Consented,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
-    const profile = providers[0]?.profile ?? t3ProfileOnDisk(config);
-    for (const client of Array.from(sseClients)) {
-      client.sendEvent('catalog', { providers, profile });
-    }
+    pages.send('catalog', { providers, profile: providers[0]?.profile ?? t3ProfileOnDisk(config) });
   };
   let fastWatchInterval: NodeJS.Timeout | null = null;
   const fastWatchEnabled = !opts?.disableTimer || opts?.fastWatchIntervalMs !== undefined;
   const fastWatchMs = Math.max(50, Math.floor(opts?.fastWatchIntervalMs ?? FAST_T3_WATCH_INTERVAL_MS));
   const updateFastWatchLoop = () => {
     if (!fastWatchEnabled) return;
-    if (sseClients.size > 0) {
+    if (pages.size > 0) {
       if (!fastWatchInterval) {
         fastWatchInterval = setInterval(() => {
           void sync.syncT3Fast().catch((err) => console.warn('[sync] fast T3 watch failed:', err));
@@ -1154,6 +1149,7 @@ export async function createApp(opts?: {
       fastWatchInterval = null;
     }
   };
+  pages.onCount = updateFastWatchLoop;
   const inFlightCardMutations = new Set<string>();
   const inFlightCommsMutations = new Set<string>();
   const inFlightDraftConfirmKeys = new Set<string>();
@@ -1630,7 +1626,7 @@ export async function createApp(opts?: {
   // Health probe
   app.get('/api/health', async (): Promise<HealthResponse> => ({
     ok: true,
-    syncedAt: sync.buildSnapshot().syncedAt,
+    syncedAt: sync.syncedAt,
     authRequired: Boolean(config.apiToken),
     capabilities: hostAdapters.capabilities(),
   }));
@@ -1658,10 +1654,8 @@ export async function createApp(opts?: {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
     // Set once the connector store is up, further down. Settings files still win.
     linkedAccess: () => sync.linkedAccounts?.trackerAccess() ?? null,
-    broadcast: (event) => {
-      for (const client of Array.from(sseClients)) client.sendEvent('workstreams_updated', event);
-    },
-    listening: () => sseClients.size > 0,
+    broadcast: (event) => pages.send('workstreams_updated', event),
+    listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
     ...opts?.trackerDeps,
   });
@@ -1798,71 +1792,11 @@ export async function createApp(opts?: {
 
   // Live SSE stream
   app.get('/api/events', (req, reply) => {
-    if (sseClients.size >= MAX_SSE_CLIENTS) {
+    if (pages.size >= MAX_SSE_CLIENTS) {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    });
-
-    let closed = false;
-    const safeWrite = (chunk: string) => {
-      if (closed || reply.raw.writableEnded || reply.raw.destroyed) {
-        cleanup();
-        return;
-      }
-      try {
-        reply.raw.write(chunk);
-      } catch {
-        cleanup();
-      }
-    };
-
-    const sendEvent = (event: string, payload: unknown) => {
-      safeWrite(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-    };
-
-    const send = (payload: unknown) => {
-      sendEvent('snapshot', payload);
-    };
-    const sendTimeline = (payload: TimelineUpdatedEvent) => {
-      safeWrite(`event: timeline_updated\ndata: ${JSON.stringify(payload)}\n\n`);
-    };
-
-    const unsub = sync.subscribe(send);
-    const unsubTimeline = sync.subscribeTimeline(sendTimeline);
-    const heartbeat = setInterval(() => {
-      sendEvent('heartbeat', { ts: new Date().toISOString() });
-    }, 15_000);
-
-    const clientEntry = {
-      raw: reply.raw,
-      sendEvent,
-      cleanup: () => {},
-    };
-
-    const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(heartbeat);
-      unsub();
-      unsubTimeline();
-      sseClients.delete(clientEntry);
-      updateFastWatchLoop();
-      if (!reply.raw.writableEnded && !reply.raw.destroyed) {
-        try {
-          reply.raw.end();
-        } catch {
-          // ignore
-        }
-      }
-    };
-    clientEntry.cleanup = cleanup;
-    sseClients.add(clientEntry);
-    updateFastWatchLoop();
+    pages.open(req.raw, reply.raw);
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
@@ -1870,10 +1804,6 @@ export async function createApp(opts?: {
       sync.forgetKeptT3Reads();
       void sync.syncT3Fast({ force: true }).catch((err) => console.warn('[sync] T3 read on connect failed:', err));
     }
-
-    req.raw.on('close', cleanup);
-    reply.raw.on('error', cleanup);
-    send(sync.buildSnapshot());
   });
 
   // ---- Card Actions ----
@@ -4590,7 +4520,7 @@ export async function createApp(opts?: {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     stopReaders(config);
-    for (const client of Array.from(sseClients)) client.cleanup();
+    pages.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);

@@ -127,7 +127,8 @@ describe('Automation API and schedule', () => {
     expect(all.ok).toBe(true);
     expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health']);
     expect(all.run.trigger).toBe('run_all');
-    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ snapshotSeq: all.snapshot.snapshotSeq }));
+    expect(emit).toHaveBeenCalled();
+    expect(all.snapshot.snapshotSeq).toEqual(expect.any(Number));
     const direct = await run('reconcile_comms');
     expect(direct.run).toMatchObject({ trigger: 'manual', status: 'ok', taskId: 'reconcile_comms', durationMs: expect.any(Number) });
     for (let i = 0; i < 10; i++) await run();
