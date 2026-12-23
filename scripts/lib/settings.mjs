@@ -3,19 +3,40 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CODE } from './product.mjs';
+import { run } from './shell.mjs';
 import { Stop } from './talk.mjs';
-import { writeWhole } from './versions.mjs';
+import { fill, writeWhole } from './versions.mjs';
 
 const brand = fs.readFileSync(path.join(CODE, 'packages/shared/src/brand.ts'), 'utf8');
 const names = /configDirNames: \[([^\]]*)\]/.exec(brand)[1].match(/[\w-]+/g);
 
+/** The files in them. */
+export const SETTINGS = ['workspaces.json', 'linear.env', 'plane.env'];
+
 /** The folders under `~/.config` that may hold them. */
 export const settingsFolders = () => names.map((name) => path.join(os.homedir(), '.config', name));
+
+/** The settings that a copy holds, each with the folder it is for. */
+export const settingsIn = (copy) => settingsFolders().map((folder) => [path.join(copy, `settings-${path.basename(folder)}`), folder]).filter(([from]) => fs.existsSync(from));
+
+/** Puts the settings of a copy in place on a computer that has none, and gives back the folders it filled. */
+export async function takeSettings(copy) {
+  if (settingsFolders().some((folder) => fs.existsSync(folder) && fs.readdirSync(folder).length)) return [];
+  const inside = settingsIn(copy);
+  const folders = inside.map(([, folder]) => folder);
+  await fill(folders, async () => {
+    for (const [from, folder] of inside) {
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+      await run('cp', ['-RPp', `${from}/.`, folder]);
+    }
+  });
+  return folders;
+}
 
 /** The main file, with the port in it. A new one goes in the first folder. */
 function mainFile() {
   if (process.env.COMMAND_INBOX_CONFIG) return process.env.COMMAND_INBOX_CONFIG;
-  const files = settingsFolders().map((folder) => path.join(folder, 'workspaces.json'));
+  const files = settingsFolders().map((folder) => path.join(folder, SETTINGS[0]));
   return files.find((file) => fs.existsSync(file)) ?? files[0];
 }
 
