@@ -838,12 +838,13 @@ export async function createApp(opts?: {
 
   /**
    * An earlier note about a draft, from Comms or from its card. `sent`: T3 has it, so another one
-   * would be a repeat, `words` is what it says, and `told` whether the operator heard that it went out.
-   * `missing`: a try ended without an answer and T3 does not have it. `open` is that try. A `sent` note
-   * has one too when the operator asked for it once more since. Null: none was tried, or T3 rolled it back.
+   * would be a repeat, `words` is what it says, `sentAt` when it first went out, and `told` whether the
+   * operator heard that. `missing`: a try ended without an answer and T3 does not have it. `open` is that
+   * try. A `sent` note has one too when the operator asked for it once more since. Null: none was tried,
+   * or T3 rolled it back.
    */
   type EarlierNote =
-    | { state: 'sent'; id: string; messageId: string; words: string; told: boolean; open: NoteTry | null }
+    | { state: 'sent'; id: string; messageId: string; words: string; sentAt: string; told: boolean; open: NoteTry | null }
     | { state: 'missing'; open: NoteTry }
     | { state: 'unreadable' };
 
@@ -852,7 +853,9 @@ export async function createApp(opts?: {
     for (const row of store.draftNotes(note)) {
       const found = await findOwnT3Message(config, threadId, row, words);
       if (found?.live) {
-        return { state: 'sent', id: row.id, messageId: found.id, words: found.words, told: row.toldAt !== null, open };
+        return {
+          state: 'sent', id: row.id, messageId: found.id, words: found.words, sentAt: row.createdAt, told: row.toldAt !== null, open,
+        };
       }
       // Without a history reader nothing can be looked up, so the operator is asked to check the thread.
       if (found === undefined && t3HistoryAvailable(config)) return { state: 'unreadable' };
@@ -2553,7 +2556,7 @@ export async function createApp(opts?: {
       if (prior?.state === 'sent') {
         keepNote(prior);
         finalMessage = prior.words;
-        confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.now() };
+        confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.parse(prior.sentAt) };
       } else if (prior || confirmReceiptInfo?.status === 'uncertain') {
         // Generic draft text also needs the existing sibling and draft-version checks.
         if (safeToRepeat(prior) || (body.confirmNotDelivered && !retry?.messageId)) {
@@ -2608,7 +2611,8 @@ export async function createApp(opts?: {
         }
       }
       const alreadyNotifiedT3 = confirmReceiptInfo?.status === 'confirmed';
-      let sentAt = alreadyNotifiedT3 ? new Date(confirmReceiptInfo!.createdAtMs).toISOString() : retry?.sentAt;
+      let sentAt = alreadyNotifiedT3 ? new Date(confirmReceiptInfo!.createdAtMs).toISOString()
+        : retry?.sentAt ?? openTry(prior)?.createdAt;
       const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
       const keptOpen = leavesOpen(card, body);
       let messageId = retry?.messageId ?? null;
@@ -4548,7 +4552,7 @@ export async function createApp(opts?: {
       if (prior?.state === 'sent') {
         keepNote(prior);
         words = prior.words;
-        confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.now() };
+        confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.parse(prior.sentAt) };
       } else if (prior || confirmReceiptInfo?.status === 'uncertain') {
         if (body.confirmNotDelivered || safeToRepeat(prior)) {
           if (draftChanged()) {
@@ -4600,6 +4604,7 @@ export async function createApp(opts?: {
         }
       }
       const alreadyNotifiedT3 = confirmReceiptInfo?.status === 'confirmed';
+      let sentAt = alreadyNotifiedT3 ? new Date(confirmReceiptInfo!.createdAtMs).toISOString() : openTry(prior)?.createdAt;
       if (body.action === 'request_revision') {
         const note = body.revisionNote?.trim() ?? '';
         if (!draft || !note) {
@@ -4735,6 +4740,7 @@ export async function createApp(opts?: {
             dispatchFailedBeforeDelivery: true,
           });
         }
+        sentAt ??= new Date().toISOString();
         const res = await postDraftNote(draft.threadId, words, aboutSent, openTry(prior), body.clientRequestId);
         if (!res.ok) {
           const { preDelivery } = res;
@@ -4767,7 +4773,7 @@ export async function createApp(opts?: {
       try {
         store.transaction(() => {
           store.updateCommsState(item.id, nextState);
-          if (body.action === 'approved_sent') store.closeDraftCards(item, 'confirmed_sent_in_comms');
+          if (body.action === 'approved_sent') store.closeDraftCards(item, 'confirmed_sent_in_comms', { resolvedAt: sentAt });
           else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
           if (confirmReceiptKeys.length > 0) {
             store.clearT3ConfirmReceipts(confirmReceiptKeys);

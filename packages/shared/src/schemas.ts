@@ -454,8 +454,9 @@ export const healthResponseSchema = z.object({
 
 // ---- Requests that act on cards and drafts ----
 
-/** An ID that T3 made. Those of messages and requests are known to reach 574 characters. */
+/** An ID that T3 made. It names a message by the agent and the turn that wrote it, and is known to reach 574 characters. */
 const t3Id = z.string().max(4096);
+const askMessageId = t3Id.nullable();
 /** A paired machine's card is named by its machine, its thread and its ask, with T3's ID of each. */
 const cardId = z.string().min(1).max(1400);
 
@@ -463,7 +464,7 @@ const cardId = z.string().min(1).max(1400);
 const expectedCardState = z.object({
   status: cardStatus.optional(),
   updatedAt: z.string().nullable().optional(),
-  askMessageId: t3Id.nullable().optional(),
+  askMessageId: askMessageId.optional(),
 });
 const cardExpectations = z.object({
   expectedStatus: expectedCardState.shape.status,
@@ -482,7 +483,7 @@ export const cardReplyRequestSchema = z.object({
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
   sendAnyway: t3Id.min(1).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
-  expectedAskMessageId: t3Id.nullable().optional(),
+  expectedAskMessageId: askMessageId.optional(),
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedDraftBody: z.string().max(50_000).optional(),
@@ -524,7 +525,7 @@ export const cardDecideRequestSchema = z.object({
     .default([]),
   note: z.string().max(8000).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
-  expectedAskMessageId: t3Id.nullable().optional(),
+  expectedAskMessageId: askMessageId.optional(),
   attachments: z
     .array(z.object({ path: z.string().min(1).max(512) }))
     .max(10)
@@ -537,7 +538,7 @@ export const cardDecideRequestSchema = z.object({
 
 /** `POST /api/cards/:id/take-default`. The body is optional. */
 export const takeDefaultRequestSchema = z.object({
-  expectedAskMessageId: t3Id.nullable().optional(),
+  expectedAskMessageId: askMessageId.optional(),
   expectedItems: z
     .array(
       z.object({
@@ -572,7 +573,7 @@ export const cardStatusRequestSchema = cardExpectations.extend({
 export const batchCardStatusRequestSchema = z.object({
   ids: z.array(cardId).min(1).max(200),
   expectedCardStates: z.record(expectedCardState).optional(),
-  expectedAskMessageIds: z.record(t3Id.nullable()).optional(),
+  expectedAskMessageIds: z.record(askMessageId).optional(),
   status: cardStatus,
   expectedAskMessageId: expectedCardState.shape.askMessageId,
   snoozedUntil: z.string().datetime().nullable().optional(),

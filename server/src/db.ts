@@ -1380,7 +1380,8 @@ export class Store {
         Boolean(input.threadId) &&
         Number.isFinite(inputAskMs) &&
         // PR closure is stamped at sync time. A later ask can predate that local stamp.
-        (existing.resolutionNote === 'pr_closed'
+        // So can a later draft: it is an ask of its own, whatever was said about the one before.
+        (existing.resolutionNote === 'pr_closed' || input.metadata.draftId
           ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
             (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
@@ -1977,8 +1978,13 @@ export class Store {
     return rows.filter((r) => r.id !== draft.id && to(r) === to(draft)).map((r) => r.full_text);
   }
 
-  /** Closes the Inbox card that shows this draft. With `onlyAsk`, a card that asks for more stays open. */
-  closeDraftCards(item: CommsItem, resolutionNote: string, { onlyAsk = false } = {}): void {
+  /**
+   * Closes the Inbox card that shows this draft. With `onlyAsk`, a card that asks for more stays open.
+   * `resolvedAt` is when the agent was told, if that was before now.
+   */
+  closeDraftCards(
+    item: CommsItem, resolutionNote: string, { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
+  ): void {
     if (!item.threadId || item.direction !== 'outbound_draft') return;
     const rows = this.db.prepare(
       `SELECT * FROM cards WHERE thread_id = ? AND kind = 'outbound_draft'
@@ -2010,7 +2016,7 @@ export class Store {
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
       if (onlyAsk && card.items.length > 1) continue;
-      this.updateCardStatus(card.id, 'done', { resolutionNote });
+      this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt });
     }
     this.reconcileWorkstreamsFromOpenCards();
   }
