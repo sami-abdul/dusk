@@ -8,7 +8,7 @@ import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
 import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
-import { address, savePort } from './settings.mjs';
+import { address, saveSettings } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
@@ -87,7 +87,7 @@ async function install(p, given) {
     throw err instanceof Stop ? err : new Stop(`${APP} could not be stopped, and nothing was changed. The last lines were:\n${tail(err.output ?? err.message)}`);
   }));
   const at = await toTheEnd(async () => {
-    if (port) savePort(where.port);
+    if (port) saveSettings({ port: where.port });
     const before = currentVersion(p);
     const copy = fs.existsSync(p.inbox) ? nameCopy(p, 'before-update') : null;
     if (copy) await keepCopy(p, copy);
