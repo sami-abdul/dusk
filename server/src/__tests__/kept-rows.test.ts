@@ -25,10 +25,10 @@ const chat = (id: string, text = 'Can you confirm the date?'): CommsItem => ({
 });
 const thread = (id: string): Workstream => ({
   id, workspace: 'work', title: id, threadId: id, threadLink: `t3-thread://v2/env-laptop/${id}`, status: 'idle', activeProvider: 'claude-slot-a', activeModel: 'claude-opus-5-5',
-  activeOptions: null, activeRun: null, lane: 'min', blockedOnMeCount: 0, waitingOnOthersCount: 0, hasActiveRun: false,
+  activeRun: null, lane: 'min', blockedOnMeCount: 0, waitingOnOthersCount: 0, hasActiveRun: false,
   runningWorkersCount: 0, itemCount: 1, compactionRisk: false, openPrs: [], blockedOnMeSummary: [],
   waitingOnOthersSummary: [], runningSummary: [], lastActivityAt: at,
-} as Workstream);
+});
 
 const open = (id: string) => store.listCards('open').find((one) => one.id === id);
 const stored = (id: string) => store.listComms().find((one) => one.id === id);
@@ -65,7 +65,7 @@ describe('rows kept between reads', () => {
 
   it('forgets what a transaction wrote and took back', () => {
     open('a');
-    expect(() => store.runInTransaction(() => {
+    expect(() => store.transaction(() => {
       card('a', 'Never happened');
       expect(open('a')?.title).toBe('Never happened');
       throw new Error('taken back');
