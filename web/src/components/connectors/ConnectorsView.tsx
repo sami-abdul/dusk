@@ -1,3 +1,4 @@
+import { ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { BRAND, toolState, type ConnectorsOverviewResponse, type RemoteMcpServer, type WorkspaceRoute } from '@dusk/shared';
 import '../onboarding/onboarding.css';
@@ -115,25 +116,30 @@ function ShowsIn({
   const kept = chosen.length > 1 || names.length < chosen.length;
   const hidden = chosen.filter((ws) => hiddenIds.includes(ws)).length;
   if (hidden > 0) names.push(`${hidden} hidden workspace${hidden === 1 ? '' : 's'}`);
-  if (names.length === 0) names.push('a workspace that is gone');
+  if (chosen.length > 0 && names.length === 0) names.push('a workspace that is gone');
+  const fits = 'the workspace that fits';
   return (
     <label className="tool-shows">
       Shows in
-      <select
-        className="onb-select"
-        aria-label={`${name} shows in`}
-        value={kept ? 'kept' : (chosen[0] ?? '')}
-        data-tool-shows={id}
-        onChange={(event) => onChoose(event.target.value)}
-      >
-        {!messages && <option value="">the workspace that fits</option>}
-        {workspaces.map((ws) => (
-          <option key={ws.id} value={ws.id}>
-            {ws.label}
-          </option>
-        ))}
-        {kept && <option value="kept">{listWords(names)}</option>}
-      </select>
+      {/* The words are drawn in the row's own size, and the list box lies over them. */}
+      <span className="tool-shows-pick">
+        <span aria-hidden="true">{listWords(names) || fits}</span>
+        <ChevronDown aria-hidden="true" />
+        <select
+          aria-label={`${name} shows in`}
+          value={kept ? 'kept' : (chosen[0] ?? '')}
+          data-tool-shows={id}
+          onChange={(event) => onChoose(event.target.value)}
+        >
+          {!messages && <option value="">{fits}</option>}
+          {workspaces.map((ws) => (
+            <option key={ws.id} value={ws.id}>
+              {ws.label}
+            </option>
+          ))}
+          {kept && <option value="kept">{listWords(names)}</option>}
+        </select>
+      </span>
     </label>
   );
 }

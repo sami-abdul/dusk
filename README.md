@@ -281,7 +281,7 @@ A workstream belongs to its workspace's context until you pick another one from 
 
 ### Workstreams
 
-The Workstreams tab reads Plane and Linear with the keys in the settings files, and GitHub through the `gh` command's own sign-in. Accounts linked in Connectors do not feed it yet.
+The Workstreams tab reads Plane and Linear with the keys in the settings files. When a file holds no key, it uses the account connected in Settings, Connectors. It reads GitHub through the `gh` command's own sign-in.
 
 | Setting | Goes in | Holds |
 |---|---|---|
