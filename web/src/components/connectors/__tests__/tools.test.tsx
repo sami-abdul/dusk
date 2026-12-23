@@ -198,13 +198,14 @@ describe('the list and its scan', () => {
   it('shows the list when the scan fails, with the reason', async () => {
     const list = await open({ getSetup: vi.fn(async () => unscanned([github()])), runMachineCheck: vi.fn(async () => Promise.reject(new Error('HTTP 500'))) });
     expect(list.ids()).toEqual(['github']);
-    expect(list.tools().scanError).toBe('Could not look for tools: HTTP 500');
+    expect(list.tools().scanError).toBe('Could not look for tools. Dusk answered with an error, HTTP 500.');
   });
 
   it('says that the list could not be loaded, and loads it on Try again', async () => {
     let up = false;
-    const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new Error('HTTP 502')))) });
-    expect(list.tools().loadError).toBe('Could not load your tools: HTTP 502');
+    // What a browser says when nothing answers.
+    const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new TypeError('Failed to fetch')))) });
+    expect(list.tools().loadError).toBe('Could not load your tools. Dusk did not answer. Check that it is running.');
     up = true;
     await call(list.tools().start);
     expect([list.tools().loadError, list.ids()]).toEqual([null, ['github']]);
@@ -369,7 +370,7 @@ describe('disconnecting from a row', () => {
 
 describe('what the scan found', () => {
   const panel = (patch: Partial<Parameters<typeof ToolScan>[0]['tools']>) =>
-    mount(() => ToolScan({ place: 'this Mac', tools: { setup: setupOf([]), services: null, scanning: false, scanError: null, scan: vi.fn(), ...patch } })).then((screen) => screen.markup());
+    mount(() => ToolScan({ place: 'this Mac', tools: { setup: setupOf([]), services: null, scanning: false, loadError: null, scanError: null, scan: vi.fn(), ...patch } })).then((screen) => screen.markup());
 
   it('names the tools it found, marks the connected ones, and leaves the others out', async () => {
     const services = [connectedGitHub(), service({ usedBy: ['Claude Code'] }), service({ id: 'plane', name: 'Plane' })];
@@ -392,9 +393,16 @@ describe('what the scan found', () => {
     expect(html).toContain('GitHub CLI: did not answer');
     expect(html).toContain('No tools set up');
     // A failed scan found nothing and also ruled nothing out.
-    const failed = await panel({ setup: unscanned([github()]), scanError: 'Could not look for tools: HTTP 500' });
-    expect(failed).toContain('Could not look for tools: HTTP 500');
+    const failed = await panel({ setup: unscanned([github()]), scanError: 'Could not look for tools.' });
+    expect(failed).toContain('Could not look for tools.');
     expect(failed).not.toContain('Nothing found');
+  });
+
+  it('does not say that it is looking when the list could not be loaded', async () => {
+    expect(await panel({ setup: null })).toContain('Looking on this Mac…');
+    const lost = await panel({ setup: null, loadError: 'Could not load your tools.' });
+    expect(lost).toContain('Tools on this Mac');
+    expect(lost).not.toMatch(/Looking|onb-skeleton|data-onb-run-check/);
   });
 
   it('always says what it reads, and never speaks of T3', async () => {

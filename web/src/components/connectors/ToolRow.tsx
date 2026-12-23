@@ -8,7 +8,7 @@ import { disconnectWords, panelMethods, toolWords, type ToolWords } from './tool
 import './tool-rows.css';
 import type { ToolRowState, Tools } from './useTools';
 
-/** One tool in the list: its logo, its name with its state, what to know, and its one action. */
+/** One tool in the list: its logo, its name with its state, what to know, and what to press. */
 export function ToolRow({
   id, name, state, status, pill = null, children, action, below, rowRef, onKeyDown,
 }: {
@@ -109,21 +109,37 @@ export function ServiceRow({
     )
   ) : (
     words.main && (
-      <button
-        ref={opensPanel ? openerRef : undefined}
-        type="button"
-        className="onb-btn"
-        data-size="xs"
-        data-variant={opensPanel ? undefined : 'ink'}
-        data-onb-connect={id}
-        aria-label={opensPanel && row.open ? `Close ${name}` : `${words.main.text}: ${name}`}
-        aria-expanded={opensPanel ? row.open : undefined}
-        aria-controls={opensPanel ? panelId : undefined}
-        aria-disabled={row.busy || undefined}
-        onClick={press}
-      >
-        {opensPanel && row.open ? 'Close' : !working ? words.main.text : words.main.press.kind === 'sign_in' ? 'Opening…' : 'Connecting…'}
-      </button>
+      <>
+        <button
+          ref={opensPanel ? openerRef : undefined}
+          type="button"
+          className="onb-btn"
+          data-size="xs"
+          data-variant={opensPanel ? undefined : 'ink'}
+          data-onb-connect={id}
+          aria-label={opensPanel && row.open ? `Close ${name}` : `${words.main.text}: ${name}`}
+          aria-expanded={opensPanel ? row.open : undefined}
+          aria-controls={opensPanel ? panelId : undefined}
+          aria-disabled={row.busy || undefined}
+          onClick={press}
+        >
+          {opensPanel && row.open ? 'Close' : !working ? words.main.text : words.main.press.kind === 'sign_in' ? 'Opening…' : 'Connecting…'}
+        </button>
+        {words.other && (
+          <button
+            ref={opensPanel ? undefined : openerRef}
+            type="button"
+            className="onb-link tool-other"
+            data-onb-other={id}
+            aria-label={row.open ? `Close ${name}` : `${words.other}: ${name}`}
+            aria-expanded={row.open}
+            aria-controls={panelId}
+            onClick={() => tools.toggle(id)}
+          >
+            {row.open ? 'Close' : words.other}
+          </button>
+        )}
+      </>
     )
   );
 
@@ -186,20 +202,6 @@ export function ServiceRow({
         </span>
       )}
       {words.note && <span className="tool-note">{words.note}</span>}
-      {words.other && (
-        <button
-          ref={opensPanel ? undefined : openerRef}
-          type="button"
-          className="onb-link tool-other"
-          data-onb-other={id}
-          aria-label={row.open ? `Close ${name}` : `${words.other}: ${name}`}
-          aria-expanded={row.open}
-          aria-controls={panelId}
-          onClick={() => tools.toggle(id)}
-        >
-          {row.open ? 'Close' : words.other}
-        </button>
-      )}
     </ToolRow>
   );
 }

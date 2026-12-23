@@ -1,13 +1,13 @@
 ## 1. Rows and states, merged first
 
-- [ ] 1.1 Remove the T3 source from the check, the contract, the wiring and the T3 client, with its text and tests
-- [ ] 1.2 Shared rule for a tool's state, and a test for every state
-- [ ] 1.3 The scan names each app it looked at, says what failed, and the answer names the computer Dusk runs on
-- [ ] 1.4 A key in Dusk's settings file that is in use counts as connected
-- [ ] 1.5 Connecting starts a sync, and each connected tool says what came in, that it is reading, or that the read failed
-- [ ] 1.6 One shared row with its words, one-press connect, Disconnect that asks once, and errors under the row
-- [ ] 1.7 The tools step: scan on open, what was found by name, order that holds still, tools without a way in left out
-- [ ] 1.8 Browser checks at 1440x900, 1100x760 and 390x844, light and dark, keyboard only, slow and failing answers
+- [x] 1.1 Remove the T3 source from the check, the contract, the wiring and the T3 client, with its text and tests
+- [x] 1.2 Shared rule for a tool's state, and a test for every state
+- [x] 1.3 The scan names each app it looked at, says what failed, and the answer names the computer Dusk runs on
+- [x] 1.4 A key in Dusk's settings file that is in use counts as connected
+- [x] 1.5 Connecting starts a sync, and each connected tool says what came in, that it is reading, or that the read failed
+- [x] 1.6 One shared row with its words, one-press connect, Disconnect that asks once, and errors under the row
+- [x] 1.7 The tools step: scan on open, what was found by name, order that holds still, tools without a way in left out
+- [x] 1.8 Browser checks at 1440x900, 1100x760 and 390x844, light and dark, keyboard only, slow and failing answers
 
 ## 2. Outlook, and real logos
 

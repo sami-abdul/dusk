@@ -76,7 +76,13 @@ export interface Tools {
   type: (id: string, values: ConnectValues) => void;
 }
 
-const words = (err: unknown) => (err instanceof Error && err.message ? err.message : 'Something went wrong. Try again.');
+/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+function words(err: unknown): string {
+  if (err instanceof TypeError) return `${BRAND.name} did not answer. Check that it is running.`;
+  const message = err instanceof Error ? err.message : '';
+  if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
+  return message || 'Something went wrong. Try again.';
+}
 const placesOf = (setup: ConnectorSetupResponse): ToolPlace[] => setup.services.map((s) => ({ id: s.id, state: toolState(s) }));
 
 function without<T>(record: Record<string, T>, id: string): Record<string, T> {
@@ -155,7 +161,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         take(next);
         setPlaces((prev) => (again || !prev || !listInUse() ? placesOf(next) : prev));
       } catch (err) {
-        if (alive.current) setScanError(`Could not look for tools: ${words(err)}`);
+        if (alive.current) setScanError(`Could not look for tools. ${words(err)}`);
       } finally {
         scanRunning.current = false;
         if (alive.current) setScanning(false);
@@ -170,7 +176,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     try {
       first = await api.getSetup();
     } catch (err) {
-      if (alive.current) setLoadError(`Could not load your tools: ${words(err)}`);
+      if (alive.current) setLoadError(`Could not load your tools. ${words(err)}`);
       return;
     }
     if (!alive.current) return;

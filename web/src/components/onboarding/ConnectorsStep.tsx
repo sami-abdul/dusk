@@ -79,12 +79,14 @@ export function ConnectorsStep({
 
         <div className="onb-float-body">
           {tools.loadError && (
-            <p className="onb-status" data-tone="warn" role="alert" data-onb-connectors-error>
-              {tools.loadError}{' '}
-              <button type="button" className="onb-link" onClick={() => void tools.start()}>
+            <div className="tools-lost" role="alert" data-onb-connectors-error>
+              <p className="onb-status" data-tone="warn">
+                {tools.loadError}
+              </p>
+              <button type="button" className="onb-btn" data-size="xs" onClick={() => void tools.start()}>
                 Try again
               </button>
-            </p>
+            </div>
           )}
           {(tools.setup || !tools.loadError) && (
             <ToolList

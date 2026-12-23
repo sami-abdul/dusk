@@ -13,21 +13,21 @@ const failedWords = ({ label, summary }: MachineCheckSourceResult) => `${label}:
  * What the scan of this computer found, by name, and where it looked. It runs by itself when the
  * list opens, so what it reads is always on screen.
  */
-export function ToolScan({ tools, place }: { tools: Pick<Tools, 'setup' | 'services' | 'scanning' | 'scanError' | 'scan'>; place: string }) {
-  const { setup, services, scanning, scanError, scan } = tools;
+export function ToolScan({ tools, place }: { tools: Pick<Tools, 'setup' | 'services' | 'scanning' | 'loadError' | 'scanError' | 'scan'>; place: string }) {
+  const { setup, services, scanning, loadError, scanError, scan } = tools;
   const last = setup?.lastCheck ?? null;
   const found = (services ?? setup?.services ?? []).filter(foundOnComputer);
   const failed = last?.sources.filter((source) => source.state === 'failed') ?? [];
-  const looking = scanning && !last;
+  const looking = !last && (scanning || (!setup && !loadError));
   return (
     <section className="tool-scan" data-onb-check aria-labelledby="tool-scan-title">
       <div className="tool-scan-head">
         <ScanSearch aria-hidden="true" />
         <strong id="tool-scan-title" role="status">
-          {looking || !setup ? `Looking on ${place}…` : found.length > 0 ? `Found on ${place}` : last ? `Nothing found on ${place}` : `Tools on ${place}`}
+          {looking ? `Looking on ${place}…` : found.length > 0 ? `Found on ${place}` : last ? `Nothing found on ${place}` : `Tools on ${place}`}
         </strong>
       </div>
-      {looking || !setup ? (
+      {looking ? (
         <div className="tool-found" aria-hidden="true">
           <span className="onb-skeleton tool-chip-blank" />
           <span className="onb-skeleton tool-chip-blank" />
@@ -63,9 +63,12 @@ export function ToolScan({ tools, place }: { tools: Pick<Tools, 'setup' | 'servi
         keeps names, never keys, and connects nothing by itself.
       </p>
       <div className="tool-scan-foot">
-        <button type="button" className="onb-btn" data-size="xs" data-onb-run-check aria-disabled={scanning || !setup || undefined} onClick={() => !scanning && setup && void scan()}>
-          <RefreshCw aria-hidden="true" data-spin={scanning || undefined} /> {scanning ? 'Looking…' : 'Scan again'}
-        </button>
+        {/* With no list there is nothing to fill in, and the list has a Try again of its own. */}
+        {(setup || looking) && (
+          <button type="button" className="onb-btn" data-size="xs" data-onb-run-check aria-disabled={looking || scanning || undefined} onClick={() => !looking && !scanning && void scan()}>
+            <RefreshCw aria-hidden="true" data-spin={scanning || undefined} /> {scanning ? 'Looking…' : 'Scan again'}
+          </button>
+        )}
         {last && (
           <details className="tool-places">
             <summary>Where {BRAND.name} looked</summary>

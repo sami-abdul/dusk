@@ -13,7 +13,7 @@ export interface ToolWords {
   note: string | null;
   /** The one main button. Null for a connected tool, and for one this install cannot connect again. */
   main: { text: string; press: ToolPress } | null;
-  /** A quiet second way, which opens the panel. */
+  /** A quiet second way next to the main button, which opens the panel. */
   other: string | null;
 }
 

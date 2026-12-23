@@ -15,10 +15,10 @@
 .tool-intake { font-size: 11.5px; line-height: 16px; font-weight: 600; color: var(--ink); }
 .tool-intake[data-state="reading"] { font-weight: 450; color: var(--ink-tertiary); }
 .tool-intake[data-state="failed"] { font-weight: 450; color: var(--u-high-ink); }
-.onb-link.tool-other { align-self: flex-start; padding: 1px 0; font-size: 11.5px; color: var(--ink-tertiary); text-decoration: underline; text-decoration-color: var(--hairline-strong); text-underline-offset: 2px; border-bottom: 0; }
-.onb-link.tool-other:hover { color: var(--ink); text-decoration-color: currentColor; }
-.tool-act { flex: none; display: flex; align-items: center; }
-.tool-act .onb-link { font-size: 11.5px; }
+.tool-act { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.tool-act .onb-link { padding: 3px 5px; margin-right: -5px; font-size: 11.5px; line-height: 16px; border-radius: 6px; }
+.onb-link.tool-other { text-decoration: underline; text-decoration-color: var(--hairline-strong); text-underline-offset: 2px; border-bottom: 0; }
+.onb-link.tool-other:hover { text-decoration-color: currentColor; }
 .onb-btn[aria-disabled="true"], .tool-act .onb-link[aria-disabled="true"] { opacity: 0.55; cursor: default; transform: none; }
 .onb-btn[data-variant="warn"] { background: var(--u-urgent-soft); color: var(--u-urgent-ink); border-color: var(--u-urgent-edge); }
 
@@ -28,6 +28,9 @@
 .tool-wait a { display: inline-flex; align-items: center; gap: 2px; font-weight: 600; color: var(--brand-ink); }
 .tool-wait a svg { width: 11px; height: 11px; }
 .tool-error { margin: 7px 0 0; line-height: 16px; }
+
+.tools-lost { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 4px 0 8px; }
+.tools-lost .onb-status { flex: 1 1 220px; margin: 0; }
 
 .tool-blank { display: flex; align-items: center; gap: 9px; min-height: 52px; }
 .tool-blank .onb-skeleton:first-child { width: 32px; height: 32px; flex: none; }
@@ -53,18 +56,20 @@
 .tool-places li strong { font-weight: 600; color: var(--ink); }
 .tool-places li[data-state="failed"] { color: var(--u-high-ink); }
 
-/* A narrow list, as on a phone: a long button goes under the words it belongs to */
-@container tools (max-width: 359px) {
+/* A narrow list, as on a phone: long buttons go under the words they belong to */
+@container tools (max-width: 400px) {
   .onb-svc[data-state="found"] .onb-svc-row,
   .onb-svc[data-state="sign_in_again"] .onb-svc-row { flex-wrap: wrap; align-items: flex-start; }
   .onb-svc[data-state="found"] .onb-svc-text,
   .onb-svc[data-state="sign_in_again"] .onb-svc-text { flex-basis: calc(100% - 41px); }
   .onb-svc[data-state="found"] .tool-act,
-  .onb-svc[data-state="sign_in_again"] .tool-act { padding-left: 41px; }
+  .onb-svc[data-state="sign_in_again"] .tool-act { flex: 1 1 100%; flex-flow: row wrap; align-items: center; gap: 2px 8px; padding-left: 41px; }
 }
+/* Every button is tall enough for a thumb */
 @media (pointer: coarse) {
-  .onb-svc .onb-btn, .tool-scan .onb-btn { min-height: 38px; padding-inline: 13px; }
-  .onb-svc .onb-link, .tool-places summary { min-height: 32px; }
+  .onb-svc .onb-btn, .tool-scan .onb-btn, .tools-lost .onb-btn { min-height: 44px; padding-inline: 13px; }
+  .tool-act .onb-link { min-height: 44px; }
+  .tool-places summary { padding-block: 14px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .tool-scan svg[data-spin] { animation: tool-spin 900ms linear infinite; }
