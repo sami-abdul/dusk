@@ -182,12 +182,35 @@ export interface TidyingPlans {
   notes: string[];
 }
 
+export const SCAN_MACHINE_STATES = ['read', 'sending', 'offline', 'signed_out', 'off'] as const;
+export type ScanMachineState = (typeof SCAN_MACHINE_STATES)[number];
+
+/** A machine of a scan: this device when its T3 was read, and every machine in Connections. */
+export interface ScanMachine {
+  /** T3's ID of the machine, as in Connections. */
+  id: string;
+  name: string;
+  /** The device this server runs on. */
+  thisDevice: boolean;
+  /** Its threads in the scan. Those of all machines add up to `totals.userThreads`. */
+  threads: number;
+  /**
+   * `read`: its whole list is here. `sending`: it is connecting or still sends its list, so a scan
+   * shortly after may hold more. `offline`: it does not answer. `signed_out`: it no longer takes this
+   * pairing. `off`: a person turned it off in Connections. A machine that sent its list and then went
+   * offline or signed out still counts with the threads it sent.
+   */
+  state: ScanMachineState;
+}
+
 export interface ScanPreviewResult {
   /** `live` read T3 now, `cached` reused a scan from the last few seconds, `synthetic` is a sample. */
   source: 'live' | 'cached' | 'synthetic';
   readOnly: true;
   scannedAt: string;
   t3Connected: boolean;
+  /** This device first, then the others by name. Empty for the sample. */
+  machines: ScanMachine[];
   totals: {
     userThreads: number;
     buriedAsks: number;
