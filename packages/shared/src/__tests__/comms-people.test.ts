@@ -1,0 +1,408 @@
+import { describe, expect, it } from 'vitest';
+import {
+  commsFullName, countCommsPeople, findCommsPerson, groupCommsPeople, groupCommsRows, isWaitingOnOperator,
+  normalizeChannelGroup, readCommsRow, type CommsItem, type CommsMessage,
+} from '../index.js';
+
+const at = (day: number, hour = 9) => new Date(Date.UTC(2026, 11, day, hour)).toISOString();
+
+let made = 0;
+function item(patch: Partial<CommsItem> & { contact: string }): CommsItem {
+  const day = Math.min(28, ++made);
+  const text = patch.fullText ?? 'Hello';
+  return {
+    id: `comm_${made}`, workspace: 'studio', channel: 'WhatsApp', direction: 'inbound', state: 'waiting', waitReason: 'acknowledged',
+    conversationKey: null, subject: patch.contact, preview: text, fullText: text, sourceFile: null, threadId: null, threadLink: null,
+    lastActivityAt: at(day), createdAt: at(day), updatedAt: at(day), ...patch,
+  };
+}
+const said = (sender: string, text: string, patch: Partial<CommsMessage> = {}): CommsMessage => ({
+  id: `m-${sender}-${text}`, sender, isOperator: false, sentAt: at(1), text, ...patch,
+});
+const waiting = { state: 'needs_reply', waitReason: null } as const;
+const draft = { direction: 'outbound_draft', state: 'pending_review', waitReason: null, threadId: 'thread-1' } as const;
+const chat = (jid: string) => ({ conversationKey: `whatsapp-mac:${jid}` });
+const mail = (address: string, subject = 'invoice') => ({
+  channel: 'Email', conversationKey: `email:ops@studio.example:${subject}:${address}`,
+});
+
+const names = (...items: CommsItem[]) => groupCommsPeople(items).map((person) => person.name).sort();
+
+describe('who is one person', () => {
+  it('joins one person over WhatsApp, email and a draft', () => {
+    const people = groupCommsPeople([
+      item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example') }),
+      item({ contact: 'dana  REYES', channel: 'WhatsApp', ...draft }),
+      item({ contact: 'Lee Park', ...mail('lee@northwind.example') }),
+    ]);
+    expect(people).toHaveLength(2);
+    const dana = people.find((person) => person.name === 'Dana Reyes')!;
+    expect(dana.conversations.map((entry) => [entry.kind, entry.channelGroup, entry.canSend])).toEqual([
+      ['draft', 'WhatsApp', 'draft_by_agent'], ['chat', 'Email', 'read_only'], ['chat', 'WhatsApp', 'open_app'],
+    ]);
+    expect(dana.conversations[1].account).toBe('ops@studio.example');
+  });
+
+  it('never joins two people on a first name', () => {
+    expect(names(
+      item({ contact: 'Dana', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'Dana', ...chat('491700000002@s.whatsapp.net') }),
+      item({ contact: 'Dana', ...draft }),
+      item({ contact: 'Dana R.', ...draft }),
+      item({ contact: 'Dana Reyes', ...draft }),
+    )).toEqual(['Dana', 'Dana', 'Dana', 'Dana R.', 'Dana Reyes']);
+  });
+
+  it('does not count a label as a second name', () => {
+    expect(names(
+      item({ contact: 'Dana (Northwind)', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'Dana (Northwind)', ...chat('491700000002@s.whatsapp.net') }),
+      item({ contact: 'Dana via Support', ...mail('dana@northwind.example') }),
+      item({ contact: 'Dana via Support', ...mail('dana@studio.example') }),
+    )).toHaveLength(4);
+    expect(names(
+      item({ contact: 'Dana Reyes (Northwind)', channel: 'Slack', conversationKey: 'D100' }),
+      item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'dana.reyes@studio.example', ...mail('dana.reyes@studio.example') }),
+    )).toEqual(['Dana Reyes', 'dana.reyes@studio.example']);
+  });
+
+  it('does not take words that name nobody for a person', () => {
+    for (const contact of ['the client', 'Client Team', 'der Kunde', 'el cliente', 'Team Inbox']) {
+      expect(names(item({ contact, ...draft }), item({ contact, ...draft })), contact).toEqual([contact, contact]);
+    }
+    // The title of a log whose sender could not be read. A subject can hold a colon.
+    const unread = (subject: string) => item({ contact: 'Morning Log', channel: 'Email', conversationKey: `email:ops@studio.example:${subject}` });
+    expect(names(unread('plan'), unread('invoice'), unread('plan: march'), unread('agenda: june'))).toHaveLength(4);
+    expect(names(
+      item({ contact: 'Dana Reyes', ...mail('dana reyes', 'plan: march') }), item({ contact: 'Dana Reyes', ...draft }),
+    )).toEqual(['Dana Reyes']);
+  });
+
+  it('does not take a company, a channel or a second person for a surname', () => {
+    for (const contact of [
+      'Dana, Northwind', 'Dana/Northwind', 'Dana of Northwind', 'Dana from Northwind', 'Dana - Northwind', 'Dana WhatsApp', 'Dana (work)',
+      'Dana & Lee', 'Dana Reyes & Lee Park', 'Dana und Lee', 'Dana y Lee', 'Dana Reyes, Lee Park',
+    ]) expect(commsFullName(contact, 'WhatsApp'), contact).toBeNull();
+    expect(commsFullName('Dana Reyes, Lee Park', 'Email')).toBeNull();
+    expect(commsFullName('Dana Reyes of Northwind')).toBe('dana reyes');
+  });
+
+  it('knows one name from two', () => {
+    // A title, a name of two parts, and words that belong to a name.
+    for (const contact of [
+      'Jean-Pierre', 'Dana_Northwind', 'Dana:Northwind', 'Dana: Northwind', '[External] Dana', 'Dr. Khan', 'Dr.Khan', 'Mr Smith', 'Frau Müller',
+      'Señor García', 'Uncle Bob', 'Ahmed bhai', 'Abdul Rahman', 'van Dyke', 'the designer', 'la diseñadora', 'أبو علي', 'my designer',
+    ]) expect(commsFullName(contact), contact).toBeNull();
+    expect(commsFullName('Dr. Dana Khan')).toBe(commsFullName('Dana Khan'));
+    expect(commsFullName('[External] Dana Khan')).toBe(commsFullName('Khan, Dr. Dana', 'Email'));
+    expect(commsFullName('Jean-Pierre Dupont')).toBe(commsFullName('Jean Pierre DUPONT'));
+    expect(commsFullName('Abdul Rahman Khan')).toBe('abdul rahman khan');
+    expect(names(
+      item({ contact: 'Jean-Pierre', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Jean-Pierre', ...chat('491700000002@s.whatsapp.net') }),
+    )).toHaveLength(2);
+  });
+
+  it('reads a name with and without its accents as one', () => {
+    expect(names(
+      item({ contact: 'José Silva', ...mail('jose@northwind.example') }), item({ contact: 'Jose Silva', ...mail('jose@northwind.example', 'plan') }),
+      item({ contact: 'JOSE SILVA', ...draft }),
+    )).toHaveLength(1);
+    expect(names(
+      item({ contact: 'Søren Groß', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Soren Gross', ...mail('soren@northwind.example') }),
+    )).toHaveLength(1);
+    // Vowel signs tell these two names apart.
+    expect(commsFullName('रमा शर्मा')).not.toBe(commsFullName('राम शर्मा'));
+  });
+
+  it('keeps every word of a name that looks like an article', () => {
+    expect(names(
+      item({ contact: 'An Nguyen Van', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'My Nguyen Van', ...chat('491700000002@s.whatsapp.net') }),
+    )).toEqual(['An Nguyen Van', 'My Nguyen Van']);
+    expect(commsFullName('de Vries, Anna', 'Email')).toBe(commsFullName('Anna de Vries'));
+  });
+
+  it('files a mail to several people under none of them', () => {
+    expect(names(
+      item({ contact: 'dana@northwind.example', ...mail('dana@northwind.example') }),
+      item({ contact: 'dana@northwind.example, lee@northwind.example', channel: 'Missive' }),
+      item({ contact: 'Dana Reyes <dana@northwind.example>; Lee Park <lee@northwind.example>', channel: 'Outlook' }),
+    )).toHaveLength(3);
+    expect(names(
+      item({ contact: 'dana@northwind.example', ...mail('dana@northwind.example') }),
+      item({ contact: 'dana@northwind.example <Dana@northwind.example>', channel: 'Outlook' }),
+    )).toEqual(['dana@northwind.example']);
+  });
+
+  it('joins on the same address or number whatever the name says', () => {
+    const [person, ...rest] = groupCommsPeople([
+      item({ contact: 'Dana', ...mail('dana@northwind.example', 'plan') }),
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example', 'invoice') }),
+      item({ contact: 'dana@northwind.example', channel: 'Missive' }),
+    ]);
+    expect(rest).toEqual([]);
+    expect(person.name).toBe('Dana Reyes');
+    expect(names(
+      item({ contact: '+49 170 000-0001', ...draft }),
+      item({ contact: 'Dana', ...chat('491700000001@s.whatsapp.net') }),
+    )).toEqual(['Dana']);
+  });
+
+  it('keeps workspaces apart', () => {
+    expect(names(
+      item({ contact: 'Dana Reyes', workspace: 'studio' }), item({ contact: 'Dana Reyes', workspace: 'northwind' }),
+    )).toEqual(['Dana Reyes', 'Dana Reyes']);
+  });
+
+  it('does not take a shared mailbox or a notification address for a person', () => {
+    expect(names(
+      item({ contact: 'Dana Reyes', ...mail('hello@northwind.example') }),
+      item({ contact: 'Lee Park', ...mail('hello@northwind.example') }),
+      item({ contact: 'Lee Park', ...chat('491700000002@s.whatsapp.net') }),
+      item({ contact: 'hello@northwind.example', channel: 'Missive' }),
+    )).toEqual(['Dana Reyes', 'Lee Park', 'hello@northwind.example']);
+    // A label or a family name in common does not make two people one, whoever wrote first.
+    for (const [first, second] of [['Dana via Tracker', 'Lee via Tracker'], ['Dana Reyes', 'Lee Reyes']]) {
+      expect(names(
+        item({ contact: 'home@northwind.example', channel: 'Outlook' }),
+        item({ contact: first, ...mail('home@northwind.example') }), item({ contact: second, ...mail('home@northwind.example') }),
+      )).toEqual([first, second, 'home@northwind.example'].sort());
+    }
+    expect(names(
+      item({ contact: 'D. Reyes', ...mail('dana@northwind.example') }), item({ contact: 'Dana', ...mail('dana@northwind.example', 'plan') }),
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example', 'launch') }),
+    )).toHaveLength(3);
+    // Only one name was seen so far, but the address says that more will come.
+    expect(names(
+      item({ contact: 'Dana Reyes', ...mail('notifications@tracker.example') }),
+      item({ contact: 'notifications@tracker.example', channel: 'Outlook' }),
+    )).toEqual(['Dana Reyes', 'notifications@tracker.example']);
+  });
+
+  it('reads names in other scripts, and "Last, First"', () => {
+    expect(names(
+      item({ contact: 'Jürgen Groß', ...chat('491700000003@s.whatsapp.net') }),
+      item({ contact: 'Groß, Jürgen', ...mail('j.gross@northwind.example') }),
+      item({ contact: 'ليلى حداد', ...chat('971500000001@s.whatsapp.net') }),
+      item({ contact: 'ليلى حداد', ...mail('layla@northwind.example') }),
+      item({ contact: '山田 花子', ...chat('819000000001@s.whatsapp.net') }),
+      item({ contact: '山田 花子', ...draft }),
+      item({ contact: '花子', ...draft }),
+    )).toEqual(['Jürgen Groß', 'ليلى حداد', '花子', '山田 花子'].sort());
+    expect(commsFullName('D. Reyes')).toBeNull();
+    expect(commsFullName('Dana 2')).toBeNull();
+    // The same letters in two Unicode forms.
+    expect(commsFullName('Jürgen Groß')).toBe(commsFullName('Jürgen Groß'));
+  });
+
+  it('gives a group chat and a channel a row of their own', () => {
+    const people = groupCommsPeople([
+      item({ contact: 'Dana Reyes', subject: 'Dana Reyes (group)', ...chat('1203630000@g.us') }),
+      item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'Dana Reyes', subject: '#launch', channel: 'Slack', conversationKey: 'C100' }),
+      item({ contact: 'Lee Park', subject: '#launch', channel: 'Slack', conversationKey: 'C100' }),
+      item({ contact: 'Launch crew', conversationKey: 'whatsapp:launch-crew', messages: [said('Dana Reyes', 'In?'), said('Lee Park', 'Yes')] }),
+      item({ contact: 'Launch crew', ...draft }),
+      item({ contact: '#launch', channel: 'Slack', ...draft }),
+    ]);
+    expect(people.map((person) => [person.kind, person.name, person.conversations.length]).sort()).toEqual([
+      ['group', '#launch', 3], ['group', 'Dana Reyes', 1], ['group', 'Launch crew', 2], ['person', 'Dana Reyes', 1],
+    ]);
+    expect(people.find((person) => person.name === 'Launch crew')!.lastLine).toEqual({
+      fromYou: false, text: 'Yes', sender: 'Lee Park', unsent: false,
+    });
+  });
+
+  it('sees a group in a chat log, also when the first to write has no name', () => {
+    const read = (messages: CommsMessage[], isSomeoneElse?: (sender: string) => boolean) => groupCommsRows([readCommsRow(
+      item({ contact: 'Launch crew', conversationKey: 'whatsapp:launch-crew', messages }), { isSomeoneElse }
+    )]).people[0];
+    const kind = (...messages: CommsMessage[]) => read(messages).kind;
+    expect(kind(said('+49 170 0000001', 'Hi'), said('Dana Reyes', 'In?'), said('Lee Park', 'Yes'))).toBe('group');
+    expect(kind(said('+49 170 0000001', 'Hi'), said('+49 170 0000002', 'Hi'))).toBe('group');
+    // One person, before and after their number was saved, and what a teammate noted.
+    expect(kind(said('+49 170 0000001', 'Hi'), said('Dana', 'In?'), said('Dana Reyes', 'Yes'), said('Lee Park', 'Note', { external: false }))).toBe('person');
+    // In a shared inbox people are known by address only, or by name and address.
+    expect(kind(said('dana@northwind.example', 'Hi'), said('lee@northwind.example', 'Hi'))).toBe('group');
+    expect(kind(said('Dana Reyes <dana@northwind.example>', 'Hi'), said('Lee Park <lee@northwind.example>', 'Hi'))).toBe('group');
+    expect(kind(said('dana@northwind.example', 'Hi'), said('Dana@Northwind.example', 'Hi'))).toBe('person');
+    expect(kind(said('José', 'Hi'), said('Jose', 'Hi'))).toBe('person');
+    expect(kind(said('Dana Reyes', 'Hi'), said('Tracker', 'Issue 7 was closed', { automatedEvidence: true }))).toBe('person');
+    // A teammate or a machine that writes there makes no group, and the line says who wrote it.
+    const answered = [said('Dana Reyes', 'Is it fixed?', { external: true }), said('Lee Park', 'Yes', { external: true })];
+    expect(read(answered, (sender) => sender === 'Lee Park')).toMatchObject({
+      kind: 'person', lastLine: { fromYou: false, sender: 'Lee Park', text: 'Yes' },
+    });
+  });
+
+  it('leaves a draft alone when its name fits a person and a group', () => {
+    expect(groupCommsPeople([
+      item({ contact: 'Dana', ...chat('1203630000@g.us') }), item({ contact: 'Dana', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'Dana', ...draft }),
+    ])).toHaveLength(3);
+  });
+
+  it('gives a draft to the person of that full name, not to a group named after them', () => {
+    const people = groupCommsPeople([
+      item({ contact: 'Dana Reyes', ...chat('1203630000@g.us') }), item({ contact: 'Dana Reyes', ...mail('dana@northwind.example') }),
+      item({ contact: 'Dana Reyes', ...draft }),
+    ]);
+    expect(people.map((person) => [person.kind, person.next]).sort()).toEqual([['group', 'none'], ['person', 'draft']]);
+  });
+
+  it('keeps the messages of one Slack chat together', () => {
+    const [person, ...rest] = groupCommsPeople([
+      item({ contact: 'dana', subject: 'Direct message', channel: 'Slack', conversationKey: 'D100', ...waiting }),
+      item({ contact: 'dana', subject: 'Direct message', channel: 'Slack', conversationKey: 'D100', ...waiting }),
+      item({ contact: 'dana', subject: 'Direct message', channel: 'Slack', conversationKey: 'D200', ...waiting }),
+    ]);
+    expect(rest).toHaveLength(1);
+    expect([person, ...rest].map((entry) => entry.conversations.length).sort()).toEqual([1, 2]);
+    expect(person.conversations[0].subject).toBeNull();
+  });
+});
+
+describe('a person', () => {
+  it('waits since their oldest open message, on whichever channel', () => {
+    const [dana] = groupCommsPeople([
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example'), ...waiting, lastInboundAt: at(14), lastActivityAt: at(14) }),
+      item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net'), ...waiting, lastInboundAt: at(16), lastActivityAt: at(16) }),
+      item({ contact: 'Dana Reyes', ...draft }),
+    ]);
+    expect([dana.next, dana.waitingSince]).toEqual(['you', at(14)]);
+    expect(countCommsPeople([dana])).toEqual({ waiting: 1, drafts: 1, all: 1 });
+  });
+
+  it('says who has the next move', () => {
+    const next = (...items: CommsItem[]) => groupCommsPeople(items).map((person) => [person.next, person.waitingSince]);
+    expect(next(item({ contact: 'Dana Reyes', direction: 'waiting_external', waitReason: 'operator_replied', lastActivityAt: at(3) })))
+      .toEqual([['them', at(3)]]);
+    expect(next(item({ contact: 'Dana Reyes' }))).toEqual([['none', null]]);
+    expect(next(item({ contact: 'Dana Reyes', state: 'archived', direction: 'waiting_external' }))).toEqual([['none', null]]);
+    expect(next(item({ contact: 'Dana Reyes', ...draft }))).toEqual([['draft', null]]);
+    // An old answer of ours on one channel says nothing once the talk went on and closed on another.
+    expect(next(
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example'), direction: 'waiting_external', waitReason: 'operator_replied', lastActivityAt: at(1) }),
+      item({ contact: 'Dana Reyes', lastActivityAt: at(9) }),
+    )).toEqual([['none', null]]);
+  });
+
+  it('never shows an unsent draft as something you wrote', () => {
+    const messages = [said('Dana Reyes', 'Can we\nmove it?')];
+    const [dana] = groupCommsPeople([
+      item({ contact: 'Dana Reyes', messages }), item({ contact: 'Dana Reyes', ...draft, fullText: 'Sure, Tuesday.' }),
+    ]);
+    expect(dana.lastLine).toEqual({ fromYou: false, text: 'Can we move it?', sender: null, unsent: false });
+    const [onlyDraft] = groupCommsPeople([item({ contact: 'Dana Reyes', ...draft, fullText: 'Sure, Tuesday.' })]);
+    expect(onlyDraft.lastLine).toEqual({ fromYou: true, text: 'Sure, Tuesday.', sender: null, unsent: true });
+  });
+
+  it('never shows a teammate\'s comment as something they said', () => {
+    const messages = [said('Dana Reyes', 'Can you do Friday?', { external: true }), said('Lee Park', 'Do not promise it', { external: false })];
+    const line = (...own: CommsMessage[]) => groupCommsPeople([item({ contact: 'Dana Reyes', channel: 'Missive', messages: own })])[0].lastLine;
+    expect(line(...messages)).toMatchObject({ text: 'Can you do Friday?', sender: null });
+    expect(line(messages[1])).toMatchObject({ text: 'Do not promise it', sender: 'Lee Park' });
+  });
+
+  it('lists the last draft you sent, and none that was replaced', () => {
+    const [dana, ...rest] = groupCommsPeople([
+      item({ contact: 'Dana Reyes', ...draft, state: 'archived' }),
+      item({ contact: 'Dana Reyes', ...draft, state: 'approved', updatedAt: at(4), fullText: 'First' }),
+      item({ contact: 'Dana Reyes', ...draft, state: 'approved', updatedAt: at(5), fullText: 'Second' }),
+      item({ contact: 'Lee Park', ...draft, state: 'archived' }),
+    ]);
+    expect(rest).toEqual([]);
+    expect(dana.conversations).toHaveLength(1);
+    expect(dana.lastLine).toMatchObject({ fromYou: true, text: 'Second', unsent: false });
+    expect([dana.next, dana.waitingSince]).toEqual(['them', at(5)]);
+    const answered = groupCommsPeople([
+      item({ contact: 'Dana Reyes', ...draft, state: 'approved', updatedAt: at(5) }),
+      item({ contact: 'Dana Reyes', lastActivityAt: at(6) }),
+    ]);
+    expect(answered.map((person) => person.next)).toEqual(['none']);
+  });
+
+  it('keeps the calls of one regular meeting together', () => {
+    const call = { channel: 'Calls', waitReason: 'call', messages: [said('Call summary', 'Agreed on Friday')] } as const;
+    const [sync, ...rest] = groupCommsPeople([item({ contact: 'Weekly', ...call, messages: [...call.messages] }), item({ contact: 'Weekly', ...call, messages: [...call.messages] })]);
+    expect(rest).toEqual([]);
+    expect(sync.conversations.map((entry) => entry.kind)).toEqual(['call', 'call']);
+  });
+
+  it('says what can be done with each conversation', () => {
+    const linkedReply = { connectorId: 'missive', generation: 1, recipient: 'dana@northwind.example', subject: 'Re: Plan', from: 'ops@studio.example' } as const;
+    const way = (patch: Partial<CommsItem>) => groupCommsPeople([item({ contact: 'dana@northwind.example', channel: 'Missive', ...patch })])[0].conversations[0];
+    expect(way({ linkedReply, ...waiting })).toMatchObject({ canSend: 'here', account: 'ops@studio.example' });
+    expect(way({ linkedReply, state: 'archived' }).canSend).toBe('read_only');
+    expect(way({ linkedReply: { ...linkedReply, connectorId: 'outlook-zoho', draftSaved: true }, ...waiting }).canSend).toBe('read_only');
+    expect(way({ channel: 'Calls', waitReason: 'call' })).toMatchObject({ kind: 'call', canSend: 'read_only' });
+  });
+
+  it('cuts a long last line on a whole character', () => {
+    const [dana] = groupCommsPeople([item({ contact: 'Dana Reyes', messages: [said('Dana Reyes', '👍🏽'.repeat(200))] })]);
+    expect(Array.from(dana.lastLine!.text)).toHaveLength(160);
+    // Throws on half a character.
+    expect(encodeURIComponent(dana.lastLine!.text)).toMatch(/^%F0/);
+  });
+});
+
+describe('the ID', () => {
+  const whatsapp = item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') });
+  const email = item({ contact: 'dana@northwind.example', ...mail('dana@northwind.example') });
+  const link = item({ contact: 'Dana Reyes', ...mail('dana@northwind.example', 'plan') });
+  const rows = (...items: CommsItem[]) => groupCommsRows(items.map((entry) => readCommsRow(entry)));
+
+  it('stays the same when new conversations arrive, and says nothing about the person', () => {
+    const before = rows(whatsapp).people[0].id;
+    const after = rows(whatsapp, email, link).people;
+    expect(after).toHaveLength(1);
+    expect(after[0].id).toBe(before);
+    expect(before).not.toMatch(/dana|reyes|49170/i);
+  });
+
+  it('leads to the person from a conversation, and from an ID given out before two rows became one', () => {
+    const [, emailAlone] = rows(whatsapp, email).people.sort((a, b) => a.name.localeCompare(b.name)).reverse();
+    const { people, personOf } = rows(whatsapp, email, link);
+    expect(findCommsPerson(people, email.id)).toMatchObject({ person: { id: people[0].id }, conversation: { itemId: email.id } });
+    expect(findCommsPerson(people, `person_${email.id}`)).toEqual({ person: people[0], conversation: null });
+    expect(findCommsPerson(people, people[0].id)).toEqual({ person: people[0], conversation: null });
+    expect(findCommsPerson(people, 'comm_missing')).toBeNull();
+    expect(personOf.get(link.id)).toBe(people[0].id);
+    expect(emailAlone.id).toBeDefined();
+  });
+
+  it('is known for a replaced draft too, to a person or to a group', () => {
+    const old = item({ contact: 'Dana Reyes', ...draft, state: 'archived' });
+    expect(rows(whatsapp, old).personOf.get(old.id)).toBe(`person_${whatsapp.id}`);
+    const crew = item({ contact: 'Launch crew', ...chat('1203630000@g.us') });
+    const oldForCrew = item({ contact: 'Launch crew', ...draft, state: 'archived' });
+    expect(rows(crew, oldForCrew).personOf.get(oldForCrew.id)).toBe(`person_${crew.id}`);
+  });
+});
+
+it('counts people who wait by the rule of the badge', () => {
+  const items = [
+    item({ contact: 'Dana Reyes', ...waiting }), item({ contact: 'Dana Reyes', ...mail('dana@northwind.example'), ...waiting }),
+    item({ contact: 'Lee Park', ...waiting }), item({ contact: 'Max Vogel', ...draft }),
+    item({ contact: 'Ida Holm', ...mail('ida@northwind.example'), state: 'archived' }),
+  ];
+  const people = groupCommsPeople(items);
+  expect(countCommsPeople(people)).toEqual({ waiting: 2, drafts: 1, all: 4 });
+  expect(people.flatMap((person) => person.conversations).filter((entry) => entry.next === 'you')).toHaveLength(items.filter(isWaitingOnOperator).length);
+});
+
+it('sorts channels into groups', () => {
+  expect(['WhatsApp', 'Missive', 'Zoho Mail', 'Outlook', 'Slack', 'Fathom', 'Signal'].map(normalizeChannelGroup))
+    .toEqual(['WhatsApp', 'Missive', 'Email', 'Email', 'Slack', 'Calls', 'Other']);
+});
+
+it('groups 5,000 conversations quickly', () => {
+  const rows = Array.from({ length: 5000 }, (_, index) => readCommsRow(item({
+    contact: `Person${index % 1500} Family${index % 1500}`, ...mail(`p${index % 1500}@northwind.example`, `topic ${index}`),
+  })));
+  const started = performance.now();
+  expect(groupCommsRows(rows).people).toHaveLength(1500);
+  expect(performance.now() - started).toBeLessThan(1000);
+});
