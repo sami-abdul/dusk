@@ -1,0 +1,151 @@
+import { useSyncExternalStore } from 'react';
+import type { Away } from './away-words';
+import { onDuskComputer } from './dusk-computer';
+
+/**
+ * Whether Dusk still answers this page.
+ *
+ * The live connection says when something came in, and when it broke. After a break, after a long
+ * silence, or when a request takes long, the page asks for a sign of life, and goes on asking while
+ * none comes. Only then does it say that Dusk is away. When Dusk answers, it connects again.
+ */
+
+/** Time between two questions while Dusk is away. */
+export const ASK_EVERY_MS = 2_000;
+/** A gap up to this long, such as a restart, passes without a word. */
+export const GRACE_MS = 3_000;
+/** The server sends something every 15 seconds. After this long without anything the page asks. */
+export const QUIET_MS = 20_000;
+/** After this long what the page shows is old, and the connection is dead even if the browser has not noticed. */
+export const OLD_MS = 35_000;
+const ANSWER_LIMIT_MS = 5_000;
+/** How often a page connects anew while Dusk answers and the live connection still fails. */
+const CONNECT_EVERY_MS = 10_000;
+
+let away: Away | null = null;
+const readers = new Set<() => void>();
+
+function setAway(next: Away | null): void {
+  if (next === away) return;
+  away = next;
+  for (const reader of readers) reader();
+}
+
+/** Why Dusk cannot be reached, or `null` while it answers. */
+export const awayNow = (): Away | null => away;
+
+export function subscribeAway(reader: () => void): () => void {
+  readers.add(reader);
+  return () => readers.delete(reader);
+}
+
+export const useAway = (): Away | null => useSyncExternalStore(subscribeAway, awayNow, awayNow);
+
+/** One question to Dusk. `null` when it answers, `slow` when no answer came in time. */
+async function ask(): Promise<Away | 'slow' | null> {
+  try {
+    const { status } = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_LIMIT_MS) });
+    // A proxy, such as Tailscale Serve, answers in place of a program that is stopped.
+    if (status === 502 || status === 503) return 'stopped';
+    return status === 504 ? 'silent' : null;
+  } catch (err) {
+    if (!(err instanceof TypeError)) return 'slow';
+    // On its own computer a request fails only when the program is not there.
+    if (onDuskComputer()) return 'stopped';
+    return navigator.onLine === false ? 'offline' : 'silent';
+  }
+}
+
+export interface DuskWatch {
+  /** Something came in over the live connection. */
+  alive(): void;
+  /** The live connection broke. */
+  broken(): void;
+  stop(): void;
+}
+
+export interface DuskWatchOptions {
+  /** Dusk answers and the live connection is gone: load everything and connect. */
+  connect: () => void;
+  /** True while another message already says what goes on, as during a restart. */
+  hushed?: () => boolean;
+}
+
+let askNow: (() => void) | null = null;
+let aliveAt = 0;
+
+/** A request takes long, so the page asks whether Dusk is still there. */
+export const doubtDusk = (): void => askNow?.();
+
+/** When Dusk last gave a sign of life. What the page shows is from then. */
+export const lastAlive = (): number => aliveAt;
+
+/** Watches over one open page until `stop`. */
+export function watchDusk({ connect, hushed = () => false }: DuskWatchOptions): DuskWatch {
+  aliveAt = Date.now();
+  let connected = true;
+  let connectedAt = -Infinity;
+  let failingSince: number | null = null;
+  let slowOnes = 0;
+  let asking = false;
+  let stopped = false;
+
+  const step = async () => {
+    // Nobody sees a hidden page. It asks as soon as somebody does.
+    if (stopped || asking || document.hidden) return;
+    asking = true;
+    const askedAt = Date.now();
+    const found = await ask();
+    asking = false;
+    // The live connection brought something meanwhile, which says more than this answer.
+    if (stopped || (connected && aliveAt >= askedAt)) return;
+    const old = Date.now() - aliveAt > OLD_MS;
+    if (found === null) {
+      const wasAway = away !== null;
+      failingSince = null;
+      slowOnes = 0;
+      setAway(null);
+      if (wasAway || old) connected = false;
+      if (connected || (!wasAway && Date.now() - connectedAt < CONNECT_EVERY_MS)) return;
+      connectedAt = Date.now();
+      connect();
+      return;
+    }
+    failingSince ??= askedAt;
+    slowOnes = found === 'slow' ? slowOnes + 1 : 0;
+    // One late answer can be a slow network. Two in a row are not, nor is one after a long silence.
+    if (slowOnes === 1 && !old && away === null) return;
+    if (away === null && ((!old && Date.now() - failingSince < GRACE_MS) || hushed())) return;
+    setAway(found === 'slow' ? 'silent' : found);
+  };
+
+  const look = () => {
+    if (away !== null || !connected || failingSince !== null || Date.now() - aliveAt > QUIET_MS) void step();
+  };
+  const wakers = [[document, 'visibilitychange'], [window, 'pageshow'], [window, 'online'], [window, 'offline']] as const;
+  for (const [target, event] of wakers) target.addEventListener(event, look);
+  const timer = setInterval(look, ASK_EVERY_MS);
+  const asked = () => void step();
+  askNow = asked;
+
+  return {
+    alive() {
+      aliveAt = Date.now();
+      connected = true;
+      failingSince = null;
+      slowOnes = 0;
+      setAway(null);
+    },
+    broken() {
+      connected = false;
+      void step();
+    },
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      for (const [target, event] of wakers) target.removeEventListener(event, look);
+      if (askNow === asked) askNow = null;
+      setAway(null);
+    },
+  };
+}

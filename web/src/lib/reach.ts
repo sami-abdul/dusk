@@ -1,0 +1,53 @@
+import { useSyncExternalStore } from 'react';
+import { BRAND } from '@dusk/shared/brand';
+import { awayNow, doubtDusk, subscribeAway } from './away';
+import { onDuskComputer } from './dusk-computer';
+
+/** After this long without an answer the page asks whether Dusk is still there. */
+const LONG_MS = 5_000;
+
+/** Whether a request can get out. On its own computer Dusk answers without a network. */
+export const canReach = (): boolean =>
+  awayNow() === null && (onDuskComputer() || typeof navigator === 'undefined' || navigator.onLine !== false);
+
+function subscribe(reader: () => void): () => void {
+  const leave = subscribeAway(reader);
+  window.addEventListener('online', reader);
+  window.addEventListener('offline', reader);
+  return () => {
+    leave();
+    window.removeEventListener('online', reader);
+    window.removeEventListener('offline', reader);
+  };
+}
+
+export const useCanReach = (): boolean => useSyncExternalStore(subscribe, canReach, canReach);
+
+/** Why no request gets through, in one sentence. */
+export function unreachable(): string {
+  if (onDuskComputer()) return `${BRAND.name} is not running.`;
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+    ? 'This device is offline.'
+    : `${BRAND.name} does not answer.`;
+}
+
+/** A request that got no answer. What it asked for may have happened all the same. */
+export class NoAnswerError extends TypeError {
+  constructor(cause: unknown) {
+    super(unreachable(), { cause });
+    this.name = 'NoAnswerError';
+  }
+}
+
+/** `fetch` for Dusk's own server. When no answer comes, its error says so in plain words. */
+export async function reach(url: string, init?: RequestInit): Promise<Response> {
+  const long = setTimeout(doubtDusk, LONG_MS);
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    // A request that was called off or ran out of time keeps its own error.
+    throw err instanceof TypeError ? new NoAnswerError(err) : err;
+  } finally {
+    clearTimeout(long);
+  }
+}

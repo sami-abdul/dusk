@@ -1,4 +1,5 @@
 import { ApiError, notifyUnauthorized } from '@/lib/api';
+import { reach } from '@/lib/reach';
 import type {
   MobilePairSession,
   OnboardingPreferencesPatch,
@@ -16,7 +17,7 @@ export class OnboardingConflictError extends ApiError {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },

@@ -3,6 +3,8 @@ import {
   type ConnectMethod, type ConnectorSetupService, type DuskComputer, type ReadyConnectMethod, type ToolState,
 } from '@dusk/shared';
 
+export { onDuskComputer } from '@/lib/dusk-computer';
+
 /** What a row of the tools list says, and what its buttons do. Setup and Settings share it. */
 export interface ToolWords {
   state: ToolState;
@@ -19,11 +21,6 @@ export interface ToolWords {
 
 /** `open` shows the panel under the row. The others connect with one press. */
 export type ToolPress = { kind: 'connect'; method: ReadyConnectMethod } | { kind: 'sign_in' } | { kind: 'open' };
-
-/** Whether this page is open on the computer Dusk runs on. */
-export function onDuskComputer(hostname: string | undefined = globalThis.window?.location?.hostname): boolean {
-  return hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname ?? '');
-}
 
 /** `this Mac` is true only on that Mac, so a page open on another device names the computer. */
 export function computerWords(computer: DuskComputer, here: boolean): string {

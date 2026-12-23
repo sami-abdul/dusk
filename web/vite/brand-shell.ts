@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs';
 import type { Plugin } from 'vite';
-import { BRAND, buildWebManifest, renderLogoSvg } from '@dusk/shared/brand';
+import { BRAND, buildWebManifest, renderLogoSvg, scenicGradient } from '@dusk/shared/brand';
+import { awayWords, START_WITH, type Away } from '../src/lib/away-words';
 
 /**
  * Fills the files a browser loads before React with the product's name, colours and logo, so that a
  * rename needs no edit outside `packages/shared/src/brand.ts`.
  *
  * - `index.html`: `%BRAND_NAME%` becomes the name, escaped for HTML.
- * - `shell/sw.js`: `__BRAND_NAME__` becomes the name as a quoted JavaScript string.
+ * - `shell/sw.js`: `__BRAND_NAME__` becomes the name as a quoted JavaScript string, and
+ *   `__AWAY_PAGE__` the page from `shell/away.html`, with the words the open page has for the same.
  * - `/manifest.json` and `/icon.svg` are written from the brand module.
  */
 
@@ -17,6 +19,12 @@ const VALUES: Record<string, string> = {
   DESCRIPTION: BRAND.description,
   CANVAS_LIGHT: BRAND.theme.light.canvas,
   CANVAS_DARK: BRAND.theme.dark.canvas,
+  SURFACE_LIGHT: BRAND.theme.light.surface,
+  SURFACE_DARK: BRAND.theme.dark.surface,
+  INK_LIGHT: BRAND.theme.light.ink,
+  INK_DARK: BRAND.theme.dark.ink,
+  SKY_LIGHT: scenicGradient('light'),
+  SKY_DARK: scenicGradient('dark'),
 };
 
 function valueOf(key: string): string {
@@ -38,6 +46,19 @@ export function fillScript(source: string): string {
   return source.replace(/__BRAND_([A-Z]+(?:_[A-Z]+)*)__/g, (_match, key: string) => JSON.stringify(valueOf(key)));
 }
 
+const inShell = (file: string) => readFileSync(new URL(`../shell/${file}`, import.meta.url), 'utf8');
+
+/** What a browser shows when it opens the product and gets no answer. `{name}` stands for the computer. */
+export function awayPage(): string {
+  const words = (computer: string | null) =>
+    Object.fromEntries((['stopped', 'silent', 'offline'] satisfies Away[]).map((away) => [away, awayWords(away, computer)]));
+  const all = JSON.stringify({ here: words(null), named: words('{name}'), nameless: words(''), startWith: START_WITH });
+  return fillHtml(inShell('away.html'))
+    .replace('%LOGO%', () => renderLogoSvg().trim())
+    // A name with `</script>` in it must not end the script.
+    .replace('__WORDS__', () => all.replaceAll('<', '\\u003c'));
+}
+
 /** The generated files, by the path they are served from. */
 export function shellFiles(): Record<string, { type: string; body: string }> {
   return {
@@ -45,7 +66,7 @@ export function shellFiles(): Record<string, { type: string; body: string }> {
     'icon.svg': { type: 'image/svg+xml', body: renderLogoSvg() },
     'sw.js': {
       type: 'text/javascript',
-      body: fillScript(readFileSync(new URL('../shell/sw.js', import.meta.url), 'utf8')),
+      body: fillScript(inShell('sw.js')).replace('__AWAY_PAGE__', () => JSON.stringify(awayPage())),
     },
   };
 }

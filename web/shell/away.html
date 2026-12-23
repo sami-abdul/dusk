@@ -1,0 +1,102 @@
+<!doctype html>
+<!--
+  What a browser shows when it opens the product and gets no answer. The service worker in sw.js keeps
+  this page. The build fills in the name, the colours and the words of web/src/lib/away-words.ts.
+  `data-away` is set by the service worker when something answered in place of the program.
+-->
+<html lang="en" data-away="">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>%BRAND_NAME%</title>
+    <style>
+      :root { --surface: %BRAND_SURFACE_LIGHT%; --ink: %BRAND_INK_LIGHT%; --quiet: rgb(18 24 42 / 0.68); --field: rgb(18 24 42 / 0.06); --sky: %BRAND_SKY_LIGHT%; color-scheme: light; }
+      .dark { --surface: %BRAND_SURFACE_DARK%; --ink: %BRAND_INK_DARK%; --quiet: rgb(237 238 240 / 0.7); --field: rgb(255 255 255 / 0.08); --sky: %BRAND_SKY_DARK%; color-scheme: dark; }
+      * { box-sizing: border-box; margin: 0; }
+      [hidden] { display: none !important; }
+      body { min-height: 100dvh; display: grid; place-items: center; padding: 20px; background: var(--sky) fixed; color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+      main { width: min(440px, 100%); padding: 28px; border-radius: 20px; background: var(--surface); box-shadow: 0 24px 64px rgb(17 25 48 / 0.28); }
+      svg { display: block; width: 40px; height: 40px; margin-bottom: 18px; }
+      h1 { font-size: 20px; line-height: 1.3; font-weight: 620; overflow-wrap: anywhere; }
+      p { margin-top: 6px; color: var(--quiet); }
+      #start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+      code { flex: 1 1 220px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--field); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; user-select: all; }
+      button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--ink); color: var(--surface); font: inherit; font-weight: 560; cursor: pointer; }
+      button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+      #foot { margin-top: 18px; font-size: 13.5px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      %LOGO%
+      <div role="status">
+        <h1 id="title"></h1>
+        <p id="hint"></p>
+      </div>
+      <div id="start" hidden>
+        <code id="command"></code>
+        <button id="copy" type="button">Copy</button>
+      </div>
+      <p id="foot">This page opens %BRAND_NAME% by itself as soon as it answers.</p>
+    </main>
+    <script>
+      (() => {
+        const WORDS = __WORDS__;
+        const $ = (id) => document.getElementById(id);
+        // The same entries the open page reads: web/src/App.tsx and web/src/lib/dusk-about.ts.
+        let about = {};
+        try {
+          if (localStorage.getItem('command-inbox-theme-v2') === 'dark') document.documentElement.classList.add('dark');
+          about = JSON.parse(localStorage.getItem('command-inbox-about')) || {};
+        } catch {
+          // Storage can be blocked: the words then name no computer.
+        }
+        const here = /^(localhost|\[::1\]|127(\.\d{1,3}){3})$/.test(location.hostname);
+        const place = here ? 'here' : about.name ? 'named' : 'nameless';
+
+        // The same answers as in web/src/lib/away.ts.
+        const unanswered = () => (here ? 'stopped' : navigator.onLine === false ? 'offline' : 'silent');
+        const ask = async () => {
+          try {
+            const { status } = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+            return status === 502 || status === 503 ? 'stopped' : status === 504 ? 'silent' : null;
+          } catch (error) {
+            return error instanceof TypeError ? unanswered() : 'silent';
+          }
+        };
+
+        const show = (away) => {
+          const { title, hint } = WORDS[place][away];
+          const command = here && away === 'stopped' && about.command;
+          const say = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+          say('title', title.replace('{name}', () => about.name));
+          say('hint', command ? WORDS.startWith : hint);
+          say('command', command || '');
+          $('start').hidden = !command;
+        };
+        $('copy').onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(about.command);
+            $('copy').textContent = 'Copied';
+          } catch {
+            getSelection().selectAllChildren($('command'));
+          }
+        };
+
+        let asking = false;
+        const look = async () => {
+          if (asking || document.hidden) return;
+          asking = true;
+          const away = await ask();
+          asking = false;
+          if (away === null) location.reload();
+          else show(away);
+        };
+        show(document.documentElement.dataset.away || unanswered());
+        setInterval(look, 2000);
+        for (const event of ['visibilitychange', 'online', 'offline']) window.addEventListener(event, look);
+      })();
+    </script>
+  </body>
+</html>

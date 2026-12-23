@@ -1,0 +1,49 @@
+## ADDED Requirements
+
+### Requirement: The page says when Dusk does not answer
+When the live connection is lost and Dusk does not answer, the page SHALL say so in one line on every screen, in setup and over open windows. The line SHALL name what is known: that Dusk is not running, that the computer it runs on does not answer, or that this device is offline. It SHALL say from when the things on the page are, and that the page carries on by itself. On the computer that runs Dusk it SHALL show the command that starts Dusk. A restart asked for on this page SHALL keep its own message and not get a second one. An interruption of a few seconds SHALL not show the line.
+
+#### Scenario: Dusk is stopped while a page is open on its computer
+- **WHEN** Dusk is stopped and a page is open on the same computer
+- **THEN** within five seconds the page says "Dusk is not running", shows the command that starts it and the time of the last update, on whichever screen is open
+
+#### Scenario: The computer sleeps while a phone has the page open
+- **WHEN** nothing answers at the address of Dusk
+- **THEN** the page names the computer and says that it does not answer and may be asleep or off
+
+#### Scenario: Dusk is stopped behind Tailscale Serve
+- **WHEN** the address answers with 502 because Dusk is stopped on that computer
+- **THEN** the page says that Dusk is not running on that computer
+
+#### Scenario: The wifi is off on the computer that runs Dusk
+- **WHEN** the browser says it is offline and Dusk still answers on the same computer
+- **THEN** the page says nothing, and a reply can be sent
+
+### Requirement: The page carries on by itself
+While Dusk does not answer, the page SHALL look for it every two seconds while it is visible, and at once when it becomes visible again or the network returns. When Dusk answers, the page SHALL load the current state and take the line away without a press. A page that comes back into view after its live connection has been silent for longer than one sign of life SHALL connect again at once. Text typed meanwhile SHALL be kept.
+
+#### Scenario: Dusk starts again
+- **WHEN** Dusk is started again after a stop
+- **THEN** the page shows the current state within five seconds, without a reload, and the text in an open reply is still there
+
+#### Scenario: A phone comes out of a pocket
+- **WHEN** a page was frozen for an hour and becomes visible again
+- **THEN** it loads the current state at once, or says that Dusk does not answer
+
+### Requirement: No raw error for a request without an answer
+A request that got no answer SHALL be reported as "Dusk is not running" on the computer that runs it, "Dusk does not answer" on another device, or "This device is offline". The browser's own words, such as "Failed to fetch", SHALL not reach the screen. Such a failure SHALL still count as uncertain where a send may have gone through.
+
+#### Scenario: Sync pressed while Dusk is stopped
+- **WHEN** a person presses Sync now while Dusk is stopped
+- **THEN** the notice says that Dusk is not running
+
+### Requirement: Opening Dusk while it is stopped
+A browser that has opened Dusk before, on the same computer or over https, SHALL show a page of Dusk's own when Dusk does not answer. The page SHALL say what is known in the words of the line, show the command that starts Dusk on its own computer, and open Dusk as soon as it answers. It SHALL hold no card, message or name of a person. Every other request SHALL go to the network as before.
+
+#### Scenario: A bookmark opened while Dusk is stopped
+- **WHEN** a person opens the address of Dusk on its computer while it is stopped
+- **THEN** they see "Dusk is not running" with the command, and Dusk opens by itself once it runs
+
+#### Scenario: A phone opens Dusk while the computer sleeps
+- **WHEN** a phone opens the https address and nothing answers
+- **THEN** it sees that the computer does not answer and may be asleep or off, and Dusk opens by itself once it answers

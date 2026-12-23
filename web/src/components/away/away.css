@@ -1,0 +1,54 @@
+.away-strip {
+  position: fixed;
+  inset: 0 0 auto;
+  /* Over windows and pictures that fill the page, and over toasts. */
+  z-index: 200;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  padding: 7px max(16px, env(safe-area-inset-right)) 7px max(16px, env(safe-area-inset-left));
+  padding-top: max(7px, env(safe-area-inset-top));
+  background: color-mix(in oklab, var(--u-high) 13%, var(--surface));
+  border-bottom: 1px solid var(--u-high-edge);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.away-strip strong {
+  font-weight: 620;
+}
+
+.away-start {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+}
+
+.away-start code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  user-select: all;
+}
+
+/* The page and every layer that fills it start under the line. */
+[data-away] [data-shell] {
+  height: calc(100dvh - var(--away-height));
+  margin-top: var(--away-height);
+}
+
+[data-away] :is(.fixed.inset-0, .onb-overlay, .onb-modal-scrim) {
+  top: var(--away-height);
+}
+
+[data-away] [data-slot='toast-region'] {
+  margin-top: var(--away-height);
+}

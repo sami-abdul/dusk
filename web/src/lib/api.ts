@@ -1,4 +1,5 @@
 import { pr11Api } from './pr11-api';
+import { reach } from './reach';
 import type { DecisionSelection } from '@dusk/shared';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
@@ -244,7 +245,7 @@ export function assertStartThreadResult<
 }
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {

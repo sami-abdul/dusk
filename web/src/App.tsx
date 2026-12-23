@@ -24,6 +24,7 @@ import {
   Settings,
   Sun,
 } from 'lucide-react';
+import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { clearAllSentHistory } from '@/components/composer/useCardReply';
@@ -48,7 +49,9 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
+import { useAway, watchDusk, type DuskWatch } from '@/lib/away';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { useRememberDusk } from '@/lib/dusk-about';
 import { openThread } from '@/lib/environments-api';
 import {
   notifyLiveSnapshot,
@@ -77,6 +80,8 @@ import {
 import { areAllContextsHidden } from '@/lib/contexts-api';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
+import { NoAnswerError } from '@/lib/reach';
+import { restartUnderWay } from '@/lib/restart-api';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
@@ -334,6 +339,19 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  // Whether Dusk answers at all. When it does again, everything is loaded anew.
+  const away = useAway();
+  const duskWatch = useRef<DuskWatch | null>(null);
+  useEffect(() => {
+    if (authRequired) return;
+    const watch = watchDusk({ connect: () => setAuthNonce((n) => n + 1), hushed: restartUnderWay });
+    duskWatch.current = watch;
+    return () => {
+      duskWatch.current = null;
+      watch.stop();
+    };
+  }, [authRequired]);
+  useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
@@ -603,7 +621,7 @@ export function App() {
             markSnapshotDelivered();
             setAuthRequired(true);
             setError(null);
-          } else if (!receivedSse && !hasSnapshotRef.current) {
+          } else if (!receivedSse && !hasSnapshotRef.current && !(err instanceof NoAnswerError)) {
             if (bootStallTimer !== null) {
               window.clearTimeout(bootStallTimer);
               bootStallTimer = null;
@@ -620,10 +638,13 @@ export function App() {
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
       onFetchSnapshot: () => loadSnapshot(),
       onDisconnectedChange: (disconnected) => {
-        if (active) setSseDisconnected(disconnected);
+        if (!active) return;
+        setSseDisconnected(disconnected);
+        if (disconnected) duskWatch.current?.broken();
       },
       onActivity: () => {
         receivedSse = true;
+        duskWatch.current?.alive();
       },
       onSnapshotData: (rawData) => {
         try {
@@ -943,7 +964,7 @@ export function App() {
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && (
+      {sseDisconnected && !away && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -1209,13 +1230,11 @@ export function App() {
                   <p>
                     {/incomplete or malformed/i.test(error)
                       ? `Could not load ${BRAND.name}: the server returned an unexpected response while starting up. Please retry.`
-                      : /failed to fetch|networkerror|load failed|network request failed/i.test(error)
-                        ? `Could not reach ${BRAND.name}. Check that the server is running and retry.`
-                        : /^HTTP\s*50[234]\b/i.test(error)
-                          ? `${BRAND.name} is temporarily unavailable. Please retry in a moment.`
-                          : /^HTTP\s*5\d\d\b/i.test(error)
-                            ? `${BRAND.name} hit a temporary server error while loading. Please retry.`
-                            : `Could not connect to ${BRAND.name}: ${error}`}
+                      : /^HTTP\s*50[234]\b/i.test(error)
+                        ? `${BRAND.name} is temporarily unavailable. Please retry in a moment.`
+                        : /^HTTP\s*5\d\d\b/i.test(error)
+                          ? `${BRAND.name} hit a temporary server error while loading. Please retry.`
+                          : `Could not connect to ${BRAND.name}: ${error}`}
                   </p>
                   <div className="flex justify-center">
                     <Button
@@ -1236,7 +1255,7 @@ export function App() {
               </div>
             ) : !snapshot ? (
               <AppBootSkeleton
-                stalled={bootStalled}
+                stalled={bootStalled && !away}
                 onRetry={() => {
                   setBootStalled(false);
                   setError(null);
@@ -1258,10 +1277,8 @@ export function App() {
                 onOpenHealth={() => setView('health')}
                 onOpenTidyingPlan={openTidyingPlan}
                 onBusyChange={setInboxBusy}
-                sseDisconnected={sseDisconnected}
                 providerCatalog={providerCatalog}
                 onRefreshCatalog={refreshProviderCatalog}
-                onRetryConnection={() => void handleSync()}
                 connectorNudges={connectorNudges}
                 onOpenComms={handleJumpToComms}
                 onOpenConnectors={openConnectors}
@@ -1512,6 +1529,7 @@ export function App() {
           </>
         )}
       </div>
+      <AwayStrip hasState={Boolean(snapshot) && !authRequired} />
     </FluidProvider>
   );
 }

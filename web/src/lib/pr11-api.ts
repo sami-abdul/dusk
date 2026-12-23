@@ -5,6 +5,7 @@ import {
   isValidDashboardSnapshot,
   notifyUnauthorized,
 } from './api';
+import { reach } from './reach';
 import type {
   AutomationRunRecord,
   AutomationRunResult,
@@ -17,7 +18,7 @@ import type {
 import type { DashboardSnapshot } from './types';
 
 async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {

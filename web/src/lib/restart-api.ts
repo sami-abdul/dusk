@@ -18,11 +18,25 @@ export type RestartStep =
   /** The request did not get through, or was refused. Nothing was closed. */
   | { phase: 'failed'; problem: string };
 
+let underWay = false;
+
+/** True from the press until the restart ended, well or not. Its own message says how it goes. */
+export const restartUnderWay = (): boolean => underWay;
+
 const readStatus = () =>
   apiFetch<RestartStatusResponse>('/api/restart', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
 
 /** Restarts the program this page belongs to and reports each step until a new start answers. */
 export async function restartServer(onStep: (step: RestartStep) => void, signal?: AbortSignal): Promise<void> {
+  underWay = true;
+  try {
+    await follow(onStep, signal);
+  } finally {
+    underWay = false;
+  }
+}
+
+async function follow(onStep: (step: RestartStep) => void, signal?: AbortSignal): Promise<void> {
   onStep({ phase: 'restarting' });
   let before: RestartStatusResponse;
   try {

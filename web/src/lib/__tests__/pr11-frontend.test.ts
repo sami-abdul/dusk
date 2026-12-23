@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import {
   ComposerEdgeBanners,
@@ -49,6 +50,7 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { normalizeAutomationSettings } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry, ProviderCatalogModel } from '@/lib/pr11-types';
+import { NoAnswerError } from '@/lib/reach';
 import type {
   DashboardSnapshot,
   HealthCheck,
@@ -410,7 +412,7 @@ describe('useMessageQueue FIFO queue, error handling, retry, and reconciliation'
     expect(formatQueueErrorMessage(new Error('offline'), false)).toMatchObject({
       status: 0,
       timedOut: false,
-      message: 'You are offline — messages cannot send until reconnected',
+      message: `Not sent. ${BRAND.name} does not answer.`,
     });
     expect(formatQueueErrorMessage(new ApiError('Gateway Timeout', 504), true)).toMatchObject({
       status: 504,
@@ -420,7 +422,7 @@ describe('useMessageQueue FIFO queue, error handling, retry, and reconciliation'
       status: 409,
       message: 'Ask changed',
     });
-    expect(formatQueueErrorMessage(new TypeError('Failed to fetch'), true)).toMatchObject({
+    expect(formatQueueErrorMessage(new NoAnswerError(new TypeError('Failed to fetch')), true)).toMatchObject({
       status: 0,
       timedOut: true,
     });
@@ -594,8 +596,6 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
         FluidProvider,
         null,
         createElement(ComposerEdgeBanners, {
-          online: true,
-          sseDisconnected: false,
           activeSub: makeSub({ name: 'Slot Alpha', state: 'limited', canServe: false, sevenDayPct: 100 }),
           onSwitchProvider: () => undefined,
         })
@@ -608,7 +608,7 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
 
   it('keeps authentication actions visible even if the signed-out account is over quota', () => {
     const html = renderToStaticMarkup(createElement(FluidProvider, null, createElement(ComposerEdgeBanners, {
-      online: true, activeSub: makeSub({ state: 'signed_out', canServe: false, fiveHourPct: 100 }),
+      activeSub: makeSub({ state: 'signed_out', canServe: false, fiveHourPct: 100 }),
       onSwitchProvider: () => undefined, onOpenHealth: () => undefined,
     })));
     expect(html).toContain('data-edge-banner="signed_out"');
@@ -626,7 +626,7 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
       { ...limited, state: 'unknown' as const, fiveHourPct: 100 },
       { provider: 'other', label: 'Slot', providerId: 'slot', status: 'limited' as const },
     ]) {
-      const html = renderToStaticMarkup(createElement(ComposerEdgeBanners, { activeSub, online: true }));
+      const html = renderToStaticMarkup(createElement(ComposerEdgeBanners, { activeSub }));
       expect(html).not.toContain('Usage limit reached');
     }
     expect(resolveActiveSubBannerState({ ...limited, quotaExhausted: true })?.status).toBe('limited');

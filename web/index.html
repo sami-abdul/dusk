@@ -7,26 +7,33 @@
     <script>
       // This must run before Vite's entry script and module preloads.
       (function () {
-        function showFailure() {
+        var message;
+        function show() {
           var root = document.getElementById('root');
           if (!root) {
-            document.addEventListener('DOMContentLoaded', showFailure, { once: true });
+            document.addEventListener('DOMContentLoaded', show, { once: true });
             return;
           }
-          if (root.hasChildNodes()) return;
-          root.appendChild(document.getElementById('boot-failure').content.cloneNode(true));
-          root.querySelector('button').onclick = function () { window.location.reload(); };
+          root.replaceChildren(document.getElementById(message).content.cloneNode(true));
+          var button = root.querySelector('button');
+          if (button) button.onclick = function () { window.location.reload(); };
         }
         function onError(event) {
           var el = event.target;
-          if (el.tagName === 'SCRIPT' || (el.tagName === 'LINK' && el.rel === 'modulepreload')) showFailure();
+          if (el.tagName !== 'SCRIPT' && !(el.tagName === 'LINK' && el.rel === 'modulepreload')) return;
+          window.clearTimeout(timer);
+          message = 'boot-failure';
+          show();
         }
-        var timer = window.setTimeout(showFailure, 8000);
+        var timer = window.setTimeout(function () {
+          message = 'boot-slow';
+          show();
+        }, 8000);
         window.addEventListener('error', onError, true);
         window.addEventListener('ci:mounted', function () {
           window.clearTimeout(timer);
           window.removeEventListener('error', onError, true);
-          document.removeEventListener('DOMContentLoaded', showFailure);
+          document.removeEventListener('DOMContentLoaded', show);
         }, { once: true });
       })();
     </script>
@@ -52,6 +59,11 @@
     </script>
   </head>
   <body>
+    <template id="boot-slow">
+      <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
+        <p role="status">%BRAND_NAME% is still loading. It opens by itself.</p>
+      </main>
+    </template>
     <template id="boot-failure">
       <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
         <p role="status">%BRAND_NAME% could not load. Check your connection and reload to try again.</p>
