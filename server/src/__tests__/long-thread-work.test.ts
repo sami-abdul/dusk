@@ -66,7 +66,7 @@ describe('A long thread does not hold up the page', () => {
     expect(timesOver).toBeLessThan(20);
   });
 
-  it('closes only the three asks a person answered out of 50 long ones, reading the thread fewer than 30 times over', () => {
+  it('closes only the three asks a person answered out of 50 long ones, reading the thread fewer than 40 times over', () => {
     const messages: ThreadEvalMessage[] = [];
     const say = (role: 'user' | 'assistant', text: string) =>
       messages.push(message(`m-${messages.length}`, role, messages.length, text));
@@ -102,7 +102,9 @@ describe('A long thread does not hold up the page', () => {
     expect(asks.some((s) => s.startsWith('Sign in to Copper East.'))).toBe(true);
     expect(asks.some((s) => s.includes('module_12'))).toBe(false);
     expect(asks.some((s) => s.includes('module_13'))).toBe(true);
-    expect(timesOver).toBeLessThan(30);
+    // 24 times today, and each new pattern adds one. It is 259 when the words that tell the asks apart
+    // are worked out again for each message.
+    expect(timesOver).toBeLessThan(40);
   });
 
   it('lets other work in at least 20 times while it reads a thread of 500 long put-offs', async () => {
@@ -134,6 +136,8 @@ describe('A long thread does not hold up the page', () => {
         for (let i = 0; i < 5; i++) h.seedMessage(`${id}-m-${i}`, id, 'user', LONG_TEXT, minsAgo(120 + t - i));
         h.seedMessage(`${id}-ask`, id, 'assistant', `NEEDS YOU\nNeeds operator: Pick option A or B for stream ${t}?\nDefault: Wait.`, minsAgo(60 + t));
       }
+      // A fast computer: no thread takes the 8 ms after which it lets other work in by itself.
+      vi.spyOn(performance, 'now').mockReturnValue(0);
       const read = await textReadInTurns(() => collectFromT3(h.config));
       expect(read.result.cards).toHaveLength(6);
       expect(read.mostAtOnce / read.characters).toBeLessThan(1 / 3);

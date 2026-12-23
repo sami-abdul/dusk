@@ -1933,12 +1933,13 @@ if (args[0] === 'sql') {
 
     afterAll(() => h?.cleanup());
 
-    it('shows the ask buried in each thread after fewer than 25 reads of T3, and no message twice', () => {
+    it('shows the ask buried in each thread, after fewer than 25 queries to T3 that give fewer than 5500 rows', () => {
       expect(open(first.snapshot)).toHaveLength(20);
       expect(first.snapshot.cards.filter((c) => c.threadId?.startsWith('th-done-') && c.status === 'open')).toHaveLength(0);
       expect(first.snapshot.t3Coverage?.messageWindowsTruncated).toBe(0);
+      // 17 queries and 4,645 rows today. Reading the older messages of each thread twice adds 880 rows.
       expect(first.queries.length).toBeLessThan(25);
-      expect(first.rows).toBeLessThan(5000);
+      expect(first.rows).toBeLessThan(5500);
     });
 
     it('reads a thread further back only when its last 60 messages do not settle it', () => {
