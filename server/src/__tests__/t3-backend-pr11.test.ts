@@ -235,10 +235,10 @@ describe('provider catalog', () => {
     } });
     const home = (id: string) => resolveProviderHomePath(config, id);
     expect(home('slot-a')).toEqual({ driver: 'claudeAgent', homePath: path.join(os.homedir(), 'profile-a'),
-      binaryPath: path.join(os.homedir(), 'bin/cli') });
-    expect(home('slot-b')).toEqual({ driver: 'codex', homePath: file('account'), binaryPath: 'codex' });
+      namedHome: path.join(os.homedir(), 'profile-a'), binaryPath: path.join(os.homedir(), 'bin/cli') });
+    expect(home('slot-b')).toEqual({ driver: 'codex', homePath: file('account'), namedHome: file('account'), binaryPath: 'codex' });
     expect(home('slot-c')?.homePath).toMatch(/\/providers\/antigravity\/[0-9a-f]{64}$/);
-    expect(home('codex')?.homePath).toBe(path.join(os.homedir(), '.codex'));
+    expect(home('codex')).toMatchObject({ homePath: path.join(os.homedir(), '.codex'), namedHome: null });
     for (const id of ['none', '../bad', 'disabled', 'traversal', 'absolute', 'relative', 'symlink', 'unsafe', 'missing']) {
       expect(home(id)).toBeNull();
     }
