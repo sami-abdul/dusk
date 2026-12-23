@@ -148,14 +148,17 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
   const out: MaintenanceModelCandidate[] = [];
   for (const entry of inputs.providers) {
     const id = entry.providerInstanceId;
-    if (entry.unused || !entry.models.length || !MAINTENANCE_DRIVERS.has(entry.driver)) continue;
+    if (entry.unused || !MAINTENANCE_DRIVERS.has(entry.driver)) continue;
     const said = t3.get(id);
     const picked = inputs.inUse?.providerInstanceId === id ? inputs.inUse : null;
+    const kept = picked && said && !said.models?.length ? picked : null;
+    // With no model to guess either, such as when the person hid them all, the card has the picked one.
+    const named: ProviderCatalogEntry['models'] = entry.models.length || !kept ? entry.models : [{ id: kept.model, label: kept.model, options: [] }];
     // Nothing starts on a plan that is off, so whether its program runs here is not asked.
-    if (isOff(entry, said) ? !picked : !inputs.canRun(id, entry.driver)) continue;
-    const lightest = pickModel(entry.models)!;
+    if (!named.length || (isOff(entry, said) ? !picked : !inputs.canRun(id, entry.driver))) continue;
+    const lightest = pickModel(named)!;
     const model = tidyingModel(lightest);
-    const models = entry.models.map(tidyingModel);
+    const models = named.map(tidyingModel);
     const quota = quotaFor(entry, said, inputs.connected ?? inputs.t3 !== null, subs.get(id));
     out.push({
       providerInstanceId: id,
@@ -165,7 +168,7 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
       driver: entry.driver,
       status: quota.healthy ? 'ok' : quota.note === 'Signed out in T3' ? 'signed_out' : 'limited',
       quota,
-      models: picked && said && !said.models?.length ? keepPicked(models, entry.driver, picked) : models,
+      models: kept ? keepPicked(models, entry.driver, kept) : models,
       recommendedModel: model.id,
       recommendedEffort: model.recommendedEffort,
       effortOptionId: effortOption(lightest)?.id ?? null,
@@ -262,14 +265,15 @@ export class MaintenancePlanner {
 
   /**
    * This device's T3 as it answers now, or did within the last minute. While it does not, `answer` is
-   * null and `last` is what it said last for this T3 profile, however long ago that was.
+   * null and `last` is what it said last for this T3 profile, however long ago that was. `reused` says
+   * that the answer is one from before this call.
    */
-  private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null }> {
+  private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null; reused?: true }> {
     const now = (this.deps.now ?? Date.now)();
     const profile = this.deps.profile?.() ?? null;
     const kept = this.t3Cache?.profile === profile ? this.t3Cache : null;
     const recent = kept !== null && now - kept.at < (this.deps.t3TtlMs ?? 60_000);
-    if (kept && recent && !fresh) return { answer: kept.value, last: null };
+    if (kept && recent && !fresh) return { answer: kept.value, last: null, reused: true };
     let value: readonly T3ProviderLimits[] | null = null;
     try {
       value = (await this.deps.t3Limits?.()) ?? null;
@@ -296,7 +300,7 @@ export class MaintenancePlanner {
 
   /** T3's answer, or what it said last, with the plans that this and its files name. */
   private async read(fresh: boolean) {
-    const { answer, last } = await this.t3(fresh);
+    const { answer, last, reused } = await this.t3(fresh);
     const connected = this.deps.t3Connected?.();
     // What a T3 that is silent now said last names more plans than its files do. One that is no longer
     // connected may still answer another way, so there its last word comes second.
@@ -308,7 +312,7 @@ export class MaintenancePlanner {
     }
     const named = new Set(answer?.map((p) => p.instanceId));
     const unnamed = answer ? catalog.providers.map((p) => p.providerInstanceId).filter((id) => !named.has(id)).join(' ') : '';
-    return { answer, connected, t3, catalog, unnamed };
+    return { answer, connected, t3, catalog, unnamed, reused };
   }
 
   /**
@@ -340,9 +344,9 @@ export class MaintenancePlanner {
     if (refused) return { candidates: [], notes: [refused], live: false };
     let read = await this.read(options.fresh === true);
     // A plan in T3's settings that its answer from before does not name was added since. T3 is asked
-    // about it right away, but not again and again about one it never names.
-    if (!options.fresh && read.unnamed && read.unnamed !== this.askedAbout) read = await this.read(true);
-    this.askedAbout = read.unnamed;
+    // about it right away, but not again and again about one it never names, nor when it just answered.
+    if (read.reused && read.unnamed && read.unnamed !== this.askedAbout) read = await this.read(true);
+    if (read.answer) this.askedAbout = read.unnamed;
     const { answer, connected, t3, catalog } = read;
     let subscriptions: SubscriptionStatus[] = [];
     try {

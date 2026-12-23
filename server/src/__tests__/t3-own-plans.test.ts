@@ -152,6 +152,12 @@ describe('the plans T3 has by itself', () => {
     });
     // A plan T3 names the models of has those and no other.
     expect(plansWhile({ ...pick, model: 'gpt-older' }, codex)[0].models.map((m) => m.id)).toEqual(['gpt-5.6', 'gpt-5.6-mini']);
+    // Nor is it gone when the person hid every model there is to guess.
+    settings({ providerModelPreferences: { codex: { hiddenModels: plans({ ...codex, ...signedOut })[0].models.map((m) => m.id) } } });
+    expect(plans({ ...codex, ...signedOut })).toEqual([]);
+    expect(plansWhile(pick, { ...codex, ...signedOut })).toMatchObject([
+      { status: 'signed_out', recommendedModel: 'gpt-5.6-mini', models: [{ id: 'gpt-5.6-mini', efforts: [{ value: 'low', label: 'Low' }] }] },
+    ]);
   });
 
   it('are left out by the list T3 gives after setup too, while one the person set up says why it cannot run', async () => {
@@ -396,11 +402,12 @@ describe('reading the plans', () => {
   });
 
   it('asks T3 about a plan added to its settings since its last answer, and once about one it never names', async () => {
-    let t3 = t3Says(codex);
+    let t3: T3ProviderLimits[] | null = t3Says(codex);
     let asked = 0;
-    const planner = new MaintenancePlanner({
+    const start = () => new MaintenancePlanner({
       getCatalog: readCatalog, t3Limits: async () => { asked += 1; return t3; }, t3Connected: () => true, canRun, listSubscriptions: () => [],
     });
+    let planner = start();
     const rooms = async () => Object.fromEntries((await planner.candidates()).candidates.map((c) => [c.providerInstanceId, c.quota.note ?? c.quota.headroomPct]));
     expect(await rooms()).toEqual({ codex: 65 });
     studioSettings();
@@ -412,6 +419,17 @@ describe('reading the plans', () => {
     settings({ providerInstances: { studio: instance, side: instance } });
     for (let i = 0; i < 3; i += 1) expect(await rooms()).toMatchObject({ side: 'No usage reading yet' });
     expect(asked).toBe(3);
+    // Not after a press of Check again that T3 left without an answer either.
+    const named = t3;
+    t3 = null;
+    await planner.candidates({ fresh: true });
+    await rooms();
+    expect(asked).toBe(4);
+    // An answer T3 gave in the same read needs no second one.
+    [t3, planner] = [named, start()];
+    await rooms();
+    await rooms();
+    expect(asked).toBe(5);
   });
 
   it('takes a list T3 gives another way over what it said last, once it is no longer connected', async () => {
