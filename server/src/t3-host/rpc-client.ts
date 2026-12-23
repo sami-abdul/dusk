@@ -16,6 +16,8 @@ interface Options {
   onChange(connected: boolean, authRejected?: boolean): void;
   /** Whether a thread may raise cards. Agent-made threads, forks and excluded titles stay out. */
   accepts(thread: ShellThread): boolean;
+  /** The threads the inbox holds, each with its last row, to keep up with one whose new row cannot be read. */
+  held?(): ReadonlyMap<string, { row: ShellThread }>;
   onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
   heartbeatMs?: number;
   /** The waits before a failed read of an idle thread is tried again, one for each further try. */
@@ -33,7 +35,8 @@ const shell = z.object({
   thread: z.unknown(), snapshot: z.object({ threads: z.array(z.unknown()) }).optional(),
   resolvedRepositoryIdentityRoots: z.unknown(),
 });
-const rowId = z.object({ id: threadId });
+// What a thread row says when it cannot be read as a whole: which thread it is, and whether it has left.
+const rowPart = z.object({ id: threadId, archivedAt: z.unknown(), settledAt: z.unknown(), deletedAt: z.unknown() });
 const config = z.object({
   environment: z.object({ environmentId: z.string() }).optional(),
   providers: z.array(z.unknown()),
@@ -254,11 +257,17 @@ export class RpcClient {
     if (data.directEndpoints) this.options.onDiscovery?.(data.directEndpoints);
   }
 
-  /** The thread of a row when it belongs in the inbox, null when it does not, and undefined when the row cannot be read. */
-  private listed(row: unknown): ShellThread | null | undefined {
-    const t = shellThread.safeParse(row);
-    if (!t.success) return undefined;
-    return !t.data.archivedAt && !t.data.settledAt && !t.data.deletedAt && this.options.accepts(t.data) ? t.data : null;
+  /**
+   * Reads a thread row: `thread` when it belongs in the inbox and `left` when it does not. With neither,
+   * the row cannot be read. Then `id` still says which thread it is, unless not even that can be read.
+   */
+  private row(raw: unknown): { id?: string; thread?: ShellThread; left?: boolean } {
+    const thread = shellThread.safeParse(raw).data;
+    const part = thread ?? rowPart.safeParse(raw).data;
+    if (part?.archivedAt || part?.settledAt || part?.deletedAt || (thread && !this.options.accepts(thread))) {
+      return { id: part?.id, left: true };
+    }
+    return { id: part?.id, thread };
   }
 
   private shell(raw: unknown) {
@@ -271,19 +280,19 @@ export class RpcClient {
         // Repository details never stand for the list. Only a connection's first message is taken as
         // the list when it carries threads too, as T3's own client does.
         const details = item.resolvedRepositoryIdentityRoots !== undefined;
-        if (!rows || (details && (this.shellReady || !rows.length))) return;
-        return this.list(rows);
+        if (!rows || (details && this.shellReady)) return;
+        if (!details || rows.length) return this.list(rows);
+        // Details came before any list. They still say that T3 answers.
+        this.shellReady = true;
+        return;
       }
       case 'thread.updated': {
-        const t = this.listed(item.thread);
-        if (t && item.location !== 'archive') {
-          this.options.onEvent({ type: 'thread.updated', thread: t });
-          this.track(t);
-        } else if (t === null || item.location === 'archive') {
-          const key = rowId.safeParse(item.thread);
-          if (key.success) this.remove(key.data.id);
-        }
-        return;
+        const { id, thread, left } = this.row(item.thread);
+        if (!id) return;
+        if (left || item.location === 'archive') return this.remove(id);
+        if (!thread) return this.follow(id, true);
+        this.options.onEvent({ type: 'thread.updated', thread });
+        return this.track(thread);
       }
       case 'thread.removed':
         if (item.threadId) this.remove(item.threadId);
@@ -302,24 +311,31 @@ export class RpcClient {
     }
   }
 
-  /** Takes T3's full list. A row that cannot be read still says its thread is there. */
-  private list(rows: readonly unknown[]) {
-    const threads: ShellThread[] = [];
-    const unread: string[] = [];
-    for (const row of rows) {
-      const t = this.listed(row);
-      if (t) threads.push(t);
-      else if (t === undefined) {
-        const key = rowId.safeParse(row);
-        if (key.success) unread.push(key.data.id);
+  /**
+   * Takes T3's full list. A row that cannot be read still says its thread is there. One that does not
+   * even say which thread it is may be any thread the list does not name. So such a list is no full one:
+   * it brings the rows it holds, and takes away only the threads it says have left.
+   */
+  private list(raw: readonly unknown[]) {
+    const rows = raw.map((row) => this.row(row));
+    const threads = rows.flatMap((row) => row.thread ?? []);
+    const unread = rows.flatMap((row) => (row.id && !row.thread && !row.left ? [row.id] : []));
+    this.shellReady = true;
+    if (rows.every((row) => row.id)) {
+      this.options.onEvent({ type: 'snapshot', threads, ...(unread.length ? { unread } : {}) });
+      const kept = new Set([...unread, ...threads.map((t) => t.id)]);
+      for (const id of [...this.watching.keys()]) if (!kept.has(id)) this.watch(id, false);
+      this.forgetReads();
+    } else {
+      const named = new Set(rows.map((row) => row.id));
+      unread.push(...[...this.options.held?.().keys() ?? []].filter((id) => !named.has(id)));
+      for (const { id, thread, left } of rows) {
+        if (thread) this.options.onEvent({ type: 'thread.updated', thread });
+        else if (id && left) this.remove(id);
       }
     }
-    this.shellReady = true;
-    this.options.onEvent({ type: 'snapshot', threads, ...(unread.length ? { unread } : {}) });
-    const kept = new Set([...unread, ...threads.map((t) => t.id)]);
-    for (const id of [...this.watching.keys()]) if (!kept.has(id)) this.watch(id, false);
-    this.forgetReads();
     for (const t of threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) this.track(t);
+    for (const id of unread) this.follow(id);
   }
 
   private remove(id: string) {
@@ -343,13 +359,25 @@ export class RpcClient {
     for (const id of [...this.failed.keys()]) this.forgetFailure(id);
   }
 
-  private track(t: ShellThread) {
+  private track(t: ShellThread, live = Boolean(t.activeRunId || t.pendingRuntimeRequest || t.status === 'queued')) {
     this.forgetFailure(t.id);
     if (this.reading.has(t.id)) this.outdated.add(t.id);
-    const live = Boolean(t.activeRunId || t.pendingRuntimeRequest || t.status === 'queued');
     this.watch(t.id, live);
     if (!live && !t.latestVisibleMessage) this.hydration.set(t.id, t);
     else this.hydration.delete(t.id);
+  }
+
+  /**
+   * Keeps up with a thread whose row cannot be read, by what the thread itself sends. In a new list it
+   * goes by the last row the inbox holds: its live stream when it ran then, or else one read. With `news`
+   * of it the live stream starts, and stays until a row of it can be read again.
+   */
+  private follow(id: string, news = false) {
+    const held = this.options.held?.().get(id);
+    if (!held) return;
+    const row = { ...held.row, latestVisibleMessage: null };
+    if (news || this.watching.has(id)) this.track(row, true);
+    else this.track(row);
   }
 
   // T3 deliberately omits message bodies from shell snapshots, even for completed runs.
@@ -364,8 +392,9 @@ export class RpcClient {
       const current = () => this.reading.get(id) === row && !this.outdated.has(id) && !this.hydration.has(id) && !this.watching.has(id);
       void this.timeline(id).then((data) => {
         if (!current()) return;
-        this.forgetFailure(id);
         this.options.onEvent({ type: 'projection', threadId: id, projection: data });
+        // Only now: a read the inbox could not take counts as a failed try too, so the tries still end.
+        this.forgetFailure(id);
       }).catch(() => {
         // A thread can disappear between the list and its detail read. The shell owns removal. Any
         // other failure, such as a busy T3 that answers too late, would keep the thread's card away
@@ -404,17 +433,21 @@ export class RpcClient {
     }
     if (!enabled || current) return;
     const request = this.subscribe('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true }, (raw) => {
-      const item = detail.parse(raw);
+      // As on the thread list, a message that cannot be read changes nothing and never ends the connection.
+      const { projection, event } = detail.safeParse(raw).data ?? {};
       const emit = this.options.onEvent;
-      if (item.projection) emit({ type: 'projection', threadId: id, projection: item.projection });
-      const event = item.event;
-      if (event?.type === 'message.updated') emit({ type: 'message.updated', threadId: id, message: message.parse(event.payload) });
+      if (projection) emit({ type: 'projection', threadId: id, projection });
+      if (event?.type === 'message.updated') {
+        const update = message.safeParse(event.payload).data;
+        if (update) emit({ type: 'message.updated', threadId: id, message: update });
+      }
       if (event?.type === 'runtime-request.updated') {
-        emit({ type: 'runtime-request.updated', threadId: id, request: runtimeRequest.parse(event.payload) });
+        const update = runtimeRequest.safeParse(event.payload).data;
+        if (update) emit({ type: 'runtime-request.updated', threadId: id, request: update });
       }
       if (event?.type === 'run.updated' || event?.type === 'run.created') {
-        const update = run.parse(event.payload);
-        emit({ type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update });
+        const update = run.safeParse(event.payload).data;
+        if (update) emit({ type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update });
       }
     });
     this.watching.set(id, request);
