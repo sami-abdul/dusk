@@ -13,6 +13,7 @@ import { MobilePairQr } from '../MobilePairQr';
 import {
   defaultOnboardingPreferences,
   mergePreferences,
+  type OnboardingMode,
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
 } from '../onboarding-types';
