@@ -168,6 +168,19 @@ describe('Dusk open from another device', () => {
     expect((await other.ask('POST', '/api/connectors/gitlab/sign-in', { origin: REMOTE })).status).toBe(401);
     expect((await other.ask('POST', `/api/connectors/gitlab/sign-in/${attempt}/return`, { address: back })).status).toBe(401);
   });
+
+  it("without a token, somebody else's device on the same tailnet gets no link, and the two pages do nothing for it", async () => {
+    await start();
+    const phone = new Browser(dusk, REMOTE);
+    const { attempt, openPath } = await phone.panel('gitlab');
+    const back = await phone.press(openPath);
+    const stranger = new Browser(dusk, REMOTE, { 'x-forwarded-for': '100.64.0.3' });
+    expect((await stranger.ask('POST', '/api/connectors/gitlab/sign-in', { origin: REMOTE })).status).toBe(401);
+    expect((await stranger.visit('/api/connectors/gitlab/sign-in/open?ticket=guess')).statusCode).toBe(410);
+    expect((await stranger.visit(back, 'cross-site')).statusCode).toBe(409);
+    expect((await phone.status('gitlab', attempt)).state).toBe('waiting');
+    expect((await phone.visit(back, 'cross-site')).body).toContain('GitLab is connected');
+  });
 });
 
 describe('only the browser that went there finishes the sign-in', () => {

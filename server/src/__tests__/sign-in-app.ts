@@ -17,6 +17,14 @@ export const PORT = 8471;
 /** Dusk on the computer it runs on, and from another device. */
 export const HERE = `http://127.0.0.1:${PORT}`;
 export const REMOTE = 'https://studio.example.ts.net';
+/** What `tailscale status --json` says there: the phone belongs to the person Dusk runs for. */
+const TAILNET = {
+  Self: { ID: 'n1', UserID: 11, TailscaleIPs: ['100.64.0.1'] },
+  Peer: { phone: { ID: 'n2', UserID: 11, TailscaleIPs: ['100.64.0.2'] } },
+  User: { 11: { LoginName: 'dana@northwind.example' } },
+};
+/** What Tailscale Serve adds to a request from that phone. */
+const FROM_PHONE = { 'x-forwarded-proto': 'https', 'x-forwarded-host': new URL(REMOTE).host, 'x-forwarded-for': '100.64.0.2' };
 
 export interface SignInApp {
   app: Awaited<ReturnType<typeof createApp>>['app'];
@@ -52,6 +60,8 @@ export interface SignInAppOptions {
 export async function startSignInApp(options: SignInAppOptions = {}): Promise<SignInApp> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sign-in-app-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', path.join(dir, 'none.json'));
+  vi.stubEnv('TAILSCALE_BIN', path.join(dir, 'tailscale'));
+  fs.writeFileSync(path.join(dir, 'tailscale'), `#!/bin/sh\necho '${JSON.stringify(TAILNET)}'\n`, { mode: 0o700 });
   let now = Date.now();
   let log = '';
   vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
@@ -126,7 +136,7 @@ export class Browser {
     const cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
     const res = await this.dusk.app.inject({
       method, url: url.pathname + url.search, payload,
-      headers: { host: url.host, ...(url.protocol === 'https:' ? { 'x-forwarded-proto': 'https' } : {}), ...(cookie ? { cookie } : {}), ...this.headers, ...extra },
+      headers: { host: url.host, ...(url.protocol === 'https:' ? FROM_PHONE : {}), ...(cookie ? { cookie } : {}), ...this.headers, ...extra },
     });
     for (const line of [res.headers['set-cookie'] ?? []].flat()) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(line)!;
