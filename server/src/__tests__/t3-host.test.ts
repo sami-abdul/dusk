@@ -14,6 +14,7 @@ import { localHistoryState, READER_BOUNDS } from '../adapters/t3-history.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
+import { T3_NO_ANSWER, T3_NOT_CONNECTED } from '../services/maintenance-plans.js';
 import { SyncEngine } from '../sync.js';
 import { ConnectLogin } from '../t3-host/connect.js';
 import { PAIRING_MS } from '../t3-host/routes.js';
@@ -594,6 +595,30 @@ describe('Authenticated RPC and environment routes', () => {
     expect((await call('DELETE', path)).status).toBe(200);
     expect((await call('GET')).body.summary.total).toBe(0);
     expect(store.db.prepare('SELECT * FROM t3_route_sessions').all()).toHaveLength(0);
+  });
+
+  it('counts this device\'s T3 as connected while it is offline, and not once it is turned off or refused', async () => {
+    const { app, call, pair, host, environments } = await fixture();
+    const why = async () =>
+      (await app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh: true } })).json().preview.maintenance.notes;
+    expect(environments.localConnected()).toBe(false);
+    await pair();
+    expect(environments.localConnected()).toBe(true);
+    await call('PATCH', '/' + host.id, { enabled: false });
+    expect(environments.localConnected()).toBe(false);
+    expect(await why()).toEqual([T3_NOT_CONNECTED.none]);
+    await call('PATCH', '/' + host.id, { enabled: true });
+    const status = async () => (await call('GET')).body.environments[0].status;
+    await vi.waitFor(async () => expect(await status()).toBe('online'));
+    vi.spyOn(environments, 'localProviderLimits').mockResolvedValue(null);
+    host.drop();
+    await vi.waitFor(async () => expect(await status()).not.toBe('online'));
+    expect(environments.localConnected()).toBe(true);
+    expect(await why()).toEqual([T3_NO_ANSWER.none]);
+    host.state.reject = true;
+    await call('POST', '/probe-all');
+    expect(await status()).toBe('sign_in');
+    expect(environments.localConnected()).toBe(false);
   });
 
   it('reconnects with a fresh ticket when the host stops answering heartbeats', async () => {

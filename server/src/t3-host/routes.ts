@@ -9,11 +9,12 @@ import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem } from './adapter.js';
-import { EnvironmentAggregator, scoped } from './aggregator.js';
-import { EnvironmentAskStore } from './asks.js';
+import { EnvironmentAggregator, listState, scoped } from './aggregator.js';
+import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
@@ -80,8 +81,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
+  const oldUntil = oldAsksUntil(deps.store);
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks);
+  aggregate.oldUntil = oldUntil;
   const login = new ConnectLogin();
   const sending = new Set<string>();
   const closing = new AbortController();
@@ -91,6 +94,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentPushCards = () => aggregate.pushable();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  // Only this copy's own key: the same ask filed by this device's reader alerts by its own rules.
+  aggregate.onQuiet = (card) => deps.store.markPushSent(pushKey(card), card.id);
   aggregate.onShown = (id) => publish(id);
 
   let flush: NodeJS.Timeout | undefined;
@@ -103,19 +108,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (deps.listening && !deps.listening()) return;
     if (event && 'threadId' in event && !unknown) changed.add(scoped(id, event.threadId));
     else if (event?.type === 'thread.updated') changed.add(scoped(id, event.thread.id));
+    sync.announce();
+    if (!changed.size) return;
     flush ??= setTimeout(() => {
       flush = undefined;
-      sync.emitSnapshot();
-      if (changed.size) {
-        sync.emitTimelineUpdated({ threadIds: [...changed], dbChanged: false, updatedAt: new Date().toISOString() });
-        changed.clear();
-      }
+      sync.emitTimelineUpdated({ threadIds: [...changed], dbChanged: false, updatedAt: new Date().toISOString() });
+      changed.clear();
     }, 80).unref();
   }
 
   function attach(host: Environment) {
     hosts.get(host.id)?.stop();
-    const adapter = new T3HostAdapter(host, config, sessions, (event) => publish(host.id, event));
+    const adapter = new T3HostAdapter(host, config, sessions, (event) => publish(host.id, event), () => aggregate.threads(host.id));
     hosts.set(host.id, adapter);
     aggregate.attach(adapter);
     return adapter;
@@ -651,14 +655,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   return {
     /** Paired machines' live thread lists, for setup's import preview. */
     threadLists: () => aggregate.threadLists(),
-    /** Waits up to `ms` while an enabled machine is still connecting, such as one paired a moment ago. */
+    /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
+    liveThreads: (passes: (thread: { id: string; title: string }) => boolean) => aggregate.liveThreads(passes),
+    /** Waits up to `ms` while a machine is still connecting or sending its list, such as one paired a moment ago. */
     async settled(ms: number) {
       const until = Date.now() + ms;
-      while (Date.now() < until && !closing.signal.aborted && [...hosts.values()].some((a) => a.status === 'connecting')) {
+      while (Date.now() < until && !closing.signal.aborted && [...hosts.values()].some((a) => listState(a) === 'sending')) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },
-    /** This device's T3 providers with their health and quota, or null when it is not paired over RPC. */
+    /** Whether this device's T3 is paired, turned on and lets this server in, so it answers once it can be reached. */
+    localConnected: () => ['online', 'connecting', 'degraded'].includes(hosts.get(config.t3EnvironmentId)?.status ?? ''),
+    /** This device's T3 providers with their health and quota, or null when it is not connected over RPC. */
     async localProviderLimits() {
       try {
         return (await hosts.get(config.t3EnvironmentId)?.providerLimits()) ?? null;

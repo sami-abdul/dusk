@@ -39,7 +39,7 @@ export function EnvironmentCard({ card, onBack }: { card: Pick<InboxCard, 'id' |
   };
   return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
     <header className="flex flex-wrap items-center gap-3">
-      <button className="lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
+      <button className="-my-3 -ml-3 grid size-11 shrink-0 place-items-center lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
       <MachineBadge item={source} />
       {card.threadLink && <a className="ml-auto inline-flex items-center gap-1 text-brand-ink"
         href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}

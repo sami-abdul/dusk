@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
-import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,6 +101,7 @@ import { ruleMatchesCard } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
+  t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
 import { isValidPushEndpoint } from './services/push.js';
@@ -116,6 +116,7 @@ import {
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
+import { LivePages } from './live-pages.js';
 import {
   createConnectorRuntime,
   oauthCorrelationCookieName,
@@ -126,13 +127,14 @@ import {
   createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
-import { DATA_DIR, forgetRunning, localUrl, noteRunning, StartProblem } from './start-checks.js';
+import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
+  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
 import { readBuildId } from './build-info.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
+import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
 
@@ -1046,6 +1048,7 @@ export async function createApp(opts?: {
     }
     return payload;
   });
+  compressAnswers(app);
 
   // Set once the connectors runtime exists. Until then no OAuth callback can pass the token gate.
   let oauthCallbackCorrelated: (connectorId: string, state: string | undefined, cookie: string | undefined) => boolean =
@@ -1141,29 +1144,24 @@ export async function createApp(opts?: {
     return reply.code(500).send({ error: 'Internal server error' });
   });
 
-  // Track active SSE connections and per-card in-flight decision locks for clean concurrency
-  const sseClients = new Set<{
-    raw: ServerResponse;
-    sendEvent: (event: string, payload: unknown) => void;
-    cleanup: () => void;
-  }>();
+  // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
+  const pages = new LivePages(() => sync.buildSnapshot());
+  sync.subscribe(() => pages.changed());
+  sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
-    config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
+    config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
     autoRegister: t3Consented,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
-    const profile = providers[0]?.profile ?? t3ProfileOnDisk(config);
-    for (const client of Array.from(sseClients)) {
-      client.sendEvent('catalog', { providers, profile });
-    }
+    pages.send('catalog', { providers, profile: providers[0]?.profile ?? t3ProfileOnDisk(config) });
   };
   let fastWatchInterval: NodeJS.Timeout | null = null;
   const fastWatchEnabled = !opts?.disableTimer || opts?.fastWatchIntervalMs !== undefined;
   const fastWatchMs = Math.max(50, Math.floor(opts?.fastWatchIntervalMs ?? FAST_T3_WATCH_INTERVAL_MS));
   const updateFastWatchLoop = () => {
     if (!fastWatchEnabled) return;
-    if (sseClients.size > 0) {
+    if (pages.size > 0) {
       if (!fastWatchInterval) {
         fastWatchInterval = setInterval(() => {
           void sync.syncT3Fast().catch((err) => console.warn('[sync] fast T3 watch failed:', err));
@@ -1175,6 +1173,7 @@ export async function createApp(opts?: {
       fastWatchInterval = null;
     }
   };
+  pages.onCount = updateFastWatchLoop;
   const inFlightCardMutations = new Set<string>();
   const inFlightCommsMutations = new Set<string>();
   const inFlightDraftConfirmKeys = new Set<string>();
@@ -1652,7 +1651,7 @@ export async function createApp(opts?: {
   const build = readBuildId();
   app.get('/api/health', async (): Promise<HealthResponse> => ({
     ok: true,
-    syncedAt: sync.buildSnapshot().syncedAt,
+    syncedAt: sync.syncedAt,
     authRequired: Boolean(config.apiToken),
     capabilities: hostAdapters.capabilities(),
     ...(build ? { build } : {}),
@@ -1683,10 +1682,8 @@ export async function createApp(opts?: {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
     // Set once the connector store is up, further down. Settings files still win.
     linkedAccess: () => sync.linkedAccounts?.trackerAccess() ?? null,
-    broadcast: (event) => {
-      for (const client of Array.from(sseClients)) client.sendEvent('workstreams_updated', event);
-    },
-    listening: () => sseClients.size > 0,
+    broadcast: (event) => pages.send('workstreams_updated', event),
+    listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
     ...opts?.trackerDeps,
   });
@@ -1700,29 +1697,33 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
-  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts });
+  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts, config, liveThreads: environments.liveThreads });
 
-  // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
+  // One planner for setup's list and the runs, so the plan setup recommends is the one a run would try first.
   const maintenancePlanner = new MaintenancePlanner({
     profile: () => t3ProfileOnDisk(config),
-    getCatalog: async () => {
-      const { providers, changed } = await catalogService.getCatalog(store);
+    getCatalog: async (fresh, t3) => {
+      // T3's own answer over the paired connection names every plan, the ones it has by itself too.
+      if (t3?.length) return { providers: catalogService.fromT3(store, t3), live: true };
+      const { providers, changed, source } = await catalogService.getCatalog(store, { forceRefresh: fresh });
       if (changed) broadcastCatalog(providers);
-      return providers;
+      return { providers, live: source === 'live' };
     },
     t3Limits: () => environments.localProviderLimits(),
+    t3Connected: () => environments.localConnected(),
+    settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
   });
-  const automation = new AutomationService(store, config, () => sync.emitSnapshot(), maintenancePlanner);
+  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
   if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
     setTimeout(() => {
       if (automation.settings.provider) return;
-      void automation.choosePlan().then(() => sync.emitSnapshot()).catch(() => {});
+      void automation.choosePlan().then(() => sync.announce()).catch(() => {});
     }, UPGRADE_PICK_DELAY_MS).unref();
   }
   let automationInterval: NodeJS.Timeout | undefined;
@@ -1761,7 +1762,7 @@ export async function createApp(opts?: {
       // The page's plans are out of date: offer again from the profile T3 uses now, before replying,
       // so the page's next read of the settings carries that offer.
       await automation.choosePlan().catch(() => {});
-      sync.emitSnapshot();
+      sync.announce();
       return reply.code(409).send({ ok: false, error: error.message, settings: automation.settings });
     }
   });
@@ -1770,7 +1771,8 @@ export async function createApp(opts?: {
     const { taskId } = z.object({
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
-    return automation.run(taskId);
+    const result = await automation.run(taskId);
+    return { ...result, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {
@@ -1786,10 +1788,7 @@ export async function createApp(opts?: {
         return providers;
       },
       planner: maintenancePlanner,
-      currentMaintenance: () => {
-        const { provider, model, effort } = automation.settings;
-        return { provider, model, effort };
-      },
+      tidyingPlanInUse: () => automation.planInUse(),
     }),
     config,
     onCommit: async (preferences) => {
@@ -1797,7 +1796,7 @@ export async function createApp(opts?: {
       // Finishing setup is the operator's consent to add this device. It runs in the background:
       // T3 may still be starting, and the next tries wait for it.
       const registering = environments.registerLocal();
-      // Only a plan the person agreed to on the import step becomes their pick, and only while the
+      // Only a plan the person agreed to on the tidying step becomes their pick, and only while the
       // T3 profile it was read under is still the one on disk. Otherwise tidying waits and Needs You asks.
       const consent = consentFor(preferences.maintenanceConsent, preferences.maintenanceModel);
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
@@ -1809,9 +1808,9 @@ export async function createApp(opts?: {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
         void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
-          .then(() => sync.emitSnapshot()).catch(() => {});
+          .then(() => sync.announce()).catch(() => {});
       }
-      sync.emitSnapshot();
+      sync.announce();
     },
   });
 
@@ -1824,71 +1823,11 @@ export async function createApp(opts?: {
 
   // Live SSE stream
   app.get('/api/events', (req, reply) => {
-    if (sseClients.size >= MAX_SSE_CLIENTS) {
+    if (pages.size >= MAX_SSE_CLIENTS) {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    });
-
-    let closed = false;
-    const safeWrite = (chunk: string) => {
-      if (closed || reply.raw.writableEnded || reply.raw.destroyed) {
-        cleanup();
-        return;
-      }
-      try {
-        reply.raw.write(chunk);
-      } catch {
-        cleanup();
-      }
-    };
-
-    const sendEvent = (event: string, payload: unknown) => {
-      safeWrite(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-    };
-
-    const send = (payload: unknown) => {
-      sendEvent('snapshot', payload);
-    };
-    const sendTimeline = (payload: TimelineUpdatedEvent) => {
-      safeWrite(`event: timeline_updated\ndata: ${JSON.stringify(payload)}\n\n`);
-    };
-
-    const unsub = sync.subscribe(send);
-    const unsubTimeline = sync.subscribeTimeline(sendTimeline);
-    const heartbeat = setInterval(() => {
-      sendEvent('heartbeat', { ts: new Date().toISOString() });
-    }, 15_000);
-
-    const clientEntry = {
-      raw: reply.raw,
-      sendEvent,
-      cleanup: () => {},
-    };
-
-    const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(heartbeat);
-      unsub();
-      unsubTimeline();
-      sseClients.delete(clientEntry);
-      updateFastWatchLoop();
-      if (!reply.raw.writableEnded && !reply.raw.destroyed) {
-        try {
-          reply.raw.end();
-        } catch {
-          // ignore
-        }
-      }
-    };
-    clientEntry.cleanup = cleanup;
-    sseClients.add(clientEntry);
-    updateFastWatchLoop();
+    pages.open(req.raw, reply.raw);
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
@@ -1896,10 +1835,6 @@ export async function createApp(opts?: {
       sync.forgetKeptT3Reads();
       void sync.syncT3Fast({ force: true }).catch((err) => console.warn('[sync] T3 read on connect failed:', err));
     }
-
-    req.raw.on('close', cleanup);
-    reply.raw.on('error', cleanup);
-    send(sync.buildSnapshot());
   });
 
   // ---- Card Actions ----
@@ -3197,7 +3132,7 @@ export async function createApp(opts?: {
 
     let snapshot;
     try {
-      snapshot = await sync.syncNow(false);
+      snapshot = await sync.syncNow(false, { accounts: false });
     } catch {
       snapshot = sync.emitSnapshot();
     }
@@ -3360,7 +3295,7 @@ export async function createApp(opts?: {
       summary: `Switched thread to ${body.provider} (${body.model})`,
       detail: null,
     });
-    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false);
+    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -3406,7 +3341,7 @@ export async function createApp(opts?: {
       summary: `Switched thread lane to ${body.lane}`,
       detail: null,
     });
-    const snapshot = await sync.syncNow(false);
+    const snapshot = await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -4271,7 +4206,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.syncNow(false).catch(() => undefined);
+      void sync.accountChanged(item.source);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -4286,8 +4221,7 @@ export async function createApp(opts?: {
         : `Moved ${item.issueKey} due date to ${body.dueDate}`,
       detail: item.title,
     });
-    const snapshot = await sync.syncNow(false);
-    return { ok: true, snapshot };
+    return { ok: true, snapshot: sync.trackerItemChanged(item, body) };
   });
 
   // ---- Preference Rules ----
@@ -4307,20 +4241,23 @@ export async function createApp(opts?: {
       priorityOverride: body.priorityOverride ?? null,
       active: true,
     });
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   app.patch('/api/rules/:id', async (req) => {
     const { id } = req.params as { id: string };
     const body = z.object({ active: z.boolean() }).parse(req.body);
     store.toggleRule(id, body.active);
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   app.delete('/api/rules/:id', async (req) => {
     const { id } = req.params as { id: string };
     store.deleteRule(id);
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   // ---- Push Notifications (Tier-1 VAPID) ----
@@ -4493,6 +4430,9 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
+  const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
+    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
+  };
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
@@ -4515,19 +4455,17 @@ export async function createApp(opts?: {
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
-    // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
+    // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
-      if (connectorId !== 'linear' && connectorId !== 'plane') return;
-      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a tracker disconnect failed'));
-      trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
+      void sync.accountChanged(connectorId);
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
     },
-    // What waits in a tool comes in when it is connected, not at the next timed sync.
+    // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
       if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
-      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a connect failed'));
-      if (connectorId !== 'linear' && connectorId !== 'plane') return;
+      void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
-      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker connect failed'));
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
     },
     setup: {
       read: (id) => toolReads.of(id),
@@ -4588,8 +4526,10 @@ export async function createApp(opts?: {
       root: webDist,
       prefix: '/',
       cacheControl: false,
+      // The build writes compressed copies beside its files, see web/vite/compressed-copies.ts.
+      preCompressed: true,
       setHeaders: (res, filePath) => {
-        const resolved = path.resolve(filePath);
+        const resolved = path.resolve(filePath).replace(/\.(?:br|gz)$/, '');
         if (resolved.endsWith('.html')) {
           res.setHeader('Cache-Control', HTML_NO_STORE);
           res.setHeader('Pragma', 'no-cache');
@@ -4620,7 +4560,7 @@ export async function createApp(opts?: {
   if (!opts?.disableTimer) {
     pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
     lastUploadPruneMs = Date.now();
-    void sync.syncNow(false).catch((err) => console.warn('[sync] initial sync failed:', err));
+    sync.syncInBackground('at start');
     syncInterval = setInterval(() => {
       if (Date.now() - lastUploadPruneMs >= 3600_000) {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
@@ -4635,7 +4575,7 @@ export async function createApp(opts?: {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     stopReaders(config);
-    for (const client of Array.from(sseClients)) client.cleanup();
+    pages.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);
@@ -4682,11 +4622,11 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
-  // A terminal that closes sends this to the server too, not only to the parent that `pnpm start` runs.
+  // A terminal that closes sends this to the server too, not only to the parent that `start.sh` runs.
   process.on('SIGHUP', shutdown);
 }
 
-/** Starts the server with the settings from this machine, as `pnpm start` does. */
+/** Starts the server with the settings from this machine, as `start.sh` does. */
 export async function startServer(config: RuntimeConfig = loadConfig()): Promise<void> {
   const { app, store } = await createApp({ config });
   // The note goes last. A hook added here would run before the one that closes the inbox.
@@ -4699,7 +4639,7 @@ export async function startServer(config: RuntimeConfig = loadConfig()): Promise
   await app.listen({ port: config.port, host: config.host });
   const { port } = app.server.address() as AddressInfo;
   const url = localUrl({ host: config.host, port });
-  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
+  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId(), parent: startParent() });
   console.log(`${BRAND.name} is running. Open ${url} in your browser.`);
   const t3 = t3InstallState(config);
   const linked = store.db.prepare("SELECT 1 FROM t3_environments WHERE id <> 'local' LIMIT 1").get();
