@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGuardedOpen, type Opened } from '../adapters/guarded-open.js';
 
@@ -29,7 +30,7 @@ async function dontAllow() {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   open.mockReset().mockImplementation(held);
   check = createGuardedOpen(open);
 });
@@ -63,6 +64,20 @@ describe('opening a file that macOS may hold', () => {
     open.mockRejectedValue(refusal);
     expect(await answer()).toEqual({ error: refusal });
     expect(await answer()).toEqual({ error: refusal });
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes no refusal for a Don't Allow because this process was busy when it came", async () => {
+    vi.useRealTimers();
+    open.mockImplementation(async () => {
+      await fs.promises.stat('.');
+      throw refusal;
+    });
+    const first = check();
+    // Nothing else of this process runs meanwhile, as in a long read of a database.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_600);
+    expect(await first).toEqual({ error: refusal });
+    expect(await check()).toEqual({ error: refusal });
     expect(open).toHaveBeenCalledTimes(2);
   });
 

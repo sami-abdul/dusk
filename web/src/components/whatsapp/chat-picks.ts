@@ -25,17 +25,19 @@ export function addPicks(picks: WhatsAppSelection, found: readonly WhatsAppChat[
 
 const plain = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 
+/** The digits of the number. A chat known by a linked ID has none in its ID, but can be shown by its number. */
+const phoneOf = ({ id, name }: WhatsAppChat) =>
+  whatsappPhoneFromChatId(id) ?? (/^\+?[\d\s().\u2010-\u2015-]+$/.test(name) ? name.replace(/\D/g, '') : '');
+
 /** What a search looks through: the name, the name they gave themselves, and the digits of the number. */
 export function searchTexts(chats: readonly WhatsAppChat[]): { chat: WhatsAppChat; text: string; phone: string }[] {
-  return chats.map((chat) => ({
-    chat, text: plain(`${chat.name} ${chat.alias ?? ''}`), phone: whatsappPhoneFromChatId(chat.id) ?? '',
-  }));
+  return chats.map((chat) => ({ chat, text: plain(`${chat.name} ${chat.alias ?? ''}`), phone: phoneOf(chat) }));
 }
 
 /** A number may be typed with spaces, a plus, or the zero in front that is used at home. */
 export function searchChats(texts: ReturnType<typeof searchTexts>, query: string): WhatsAppChat[] {
   const words = plain(query).split(/\s+/).filter(Boolean);
-  const digits = /^[\d\s+()./-]+$/.test(query.trim()) ? query.replace(/\D/g, '') : '';
+  const digits = /^[\d\s+()./\u2010-\u2015-]+$/.test(query.trim()) ? query.replace(/\D/g, '') : '';
   // Two digits are in nearly every number.
   const numbers = [digits, digits.replace(/^0+/, '')].filter((number) => number.length > 2);
   return texts

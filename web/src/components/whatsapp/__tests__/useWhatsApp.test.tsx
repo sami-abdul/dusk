@@ -144,6 +144,12 @@ describe('WhatsApp notices the permission by itself', () => {
     // The question of macOS takes the window away and gives it back, which must not ask again.
     await comeBack();
     expect(api.chats).toHaveBeenLastCalledWith(false);
+    // The same after the press that leads to the last step, which looks for sure by itself.
+    await call(() => wa.goTo('back'));
+    await call(() => wa.check());
+    expect(api.chats).toHaveBeenLastCalledWith(true);
+    await comeBack();
+    expect(api.chats).toHaveBeenLastCalledWith(false);
   });
 
   it('does not ask a computer that is no Mac again', async () => {
@@ -297,6 +303,17 @@ describe('restarting from the last step', () => {
     await call(() => wa.restart());
     await call(() => restarts.onStep!({ phase: 'back', status: back }));
     await call(() => wa.goTo('copy'));
+    await call(() => wa.goTo('back'));
+    await pass(RESTART_OFFER_MS + LOOK_EVERY_MS);
+    expect(screen.markup()).toContain('data-whatsapp-restart');
+  });
+
+  it('is offered again when the last restart ended while an earlier step was open', async () => {
+    const screen = await show();
+    await call(() => wa.goTo('back'));
+    await call(() => wa.restart());
+    await call(() => wa.goTo('switch'));
+    await call(() => restarts.onStep!({ phase: 'back', status: back }));
     await call(() => wa.goTo('back'));
     await pass(RESTART_OFFER_MS + LOOK_EVERY_MS);
     expect(screen.markup()).toContain('data-whatsapp-restart');

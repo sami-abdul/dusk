@@ -127,6 +127,8 @@ export function useWhatsApp({
     const mine = asked ? ++turn.current : turn.current;
     if (asked) {
       pressing.current = false;
+      // This look is the sure one. One more on the next return could bring macOS's question back.
+      mayHaveChanged.current = false;
       setBusy('check');
     }
     const answer: Promise<WhatsAppView> = statusOnly ? api.status().then((status) => ({ status, chats: null })) : api.chats(asked);
@@ -203,9 +205,10 @@ export function useWhatsApp({
     } else {
       saidOnAt.current = null;
       setRestartOffered(false);
-      // What they change now can need another restart, so the last one no longer stands in its way.
-      setRestarting((was) => (was?.phase === 'back' ? null : was));
     }
+    // What they change now can need another restart, so the last one no longer stands in its way. Also
+    // on the way to the last step: the restart can have ended while an earlier step was open.
+    setRestarting((was) => (was?.phase === 'back' ? null : was));
   }, []);
 
   const restartRun = useRef<AbortController | null>(null);
@@ -252,9 +255,7 @@ export function useWhatsApp({
     if (deaf || typeof window === 'undefined') return;
     const back = () => {
       if (isHidden()) return;
-      const sure = mayHaveChanged.current;
-      mayHaveChanged.current = false;
-      void look(sure, !open);
+      void look(mayHaveChanged.current, !open);
     };
     window.addEventListener('focus', back);
     globalThis.document?.addEventListener('visibilitychange', back);

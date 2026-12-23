@@ -49,6 +49,13 @@ describe('picking chats', () => {
     expect(find('49')).toEqual(['+49 1700 000004']);
   });
 
+  it('finds the number of a chat known by a linked ID', () => {
+    const linked = searchTexts([chat('987654321@lid', '+1 (555) 000\u20118888'), chat('987654322@lid', 'Dana Reyes')]);
+    for (const typed of ['5550008888', '555-000-8888', '+1 555 0008888']) expect(searchChats(linked, typed), typed).toHaveLength(1);
+    // The linked ID itself is no phone number.
+    expect(searchChats(linked, '987654')).toEqual([]);
+  });
+
   it('moves no row when the list is read again, and puts new chats first', () => {
     const later = [chat('5@g.us', 'New crew'), crew, chat(dana.id, 'Dana R.'), jose];
     expect(keepOrder(chats, later).map((entry) => entry.name)).toEqual(['New crew', 'Dana R.', 'José Silva', 'Launch crew']);

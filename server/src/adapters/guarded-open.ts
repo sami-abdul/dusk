@@ -20,6 +20,9 @@ export function isRefusal(error: unknown): boolean {
   return code === 'EPERM' || code === 'EACCES';
 }
 
+/** A timer that lets an answer go first when it came while this process was busy with something else. */
+const afterAnswers = (ms: number, then: () => void) => setTimeout(() => setImmediate(then), ms);
+
 /** `now` is for a check the user asked for with a press: it opens the file also during the pause. */
 export function createGuardedOpen(open: () => Promise<void>): (now?: boolean) => Promise<Opened> {
   let out: { since: number; result: Promise<Opened> } | null = null;
@@ -27,19 +30,22 @@ export function createGuardedOpen(open: () => Promise<void>): (now?: boolean) =>
 
   function start(): NonNullable<typeof out> {
     const since = Date.now();
+    let held = false;
+    const late = afterAnswers(ANSWERED_AFTER_MS, () => { held = true; });
     const result = open().then(
       (): Opened => {
         refused = null;
         return 'open';
       },
       (error: unknown): Opened => {
-        if (isRefusal(error) && Date.now() - since >= ANSWERED_AFTER_MS) {
+        if (isRefusal(error) && held) {
           const pause = Math.min(refused ? refused.pause * 2 : PAUSE_MS, LONGEST_PAUSE_MS);
           refused = { error, pause, until: Date.now() + pause };
         }
         return { error };
       }
     ).finally(() => {
+      clearTimeout(late);
       out = null;
     });
     out = { since, result };
@@ -51,7 +57,7 @@ export function createGuardedOpen(open: () => Promise<void>): (now?: boolean) =>
     if (!out && refused && Date.now() < refused.until) return Promise.resolve({ error: refused.error });
     const { since, result } = out ?? start();
     return new Promise((resolve) => {
-      const late = setTimeout(() => resolve('asking'), Math.max(since + ASKING_AFTER_MS - Date.now(), 0));
+      const late = afterAnswers(Math.max(since + ASKING_AFTER_MS - Date.now(), 0), () => resolve('asking'));
       void result.then((opened) => {
         clearTimeout(late);
         resolve(opened);

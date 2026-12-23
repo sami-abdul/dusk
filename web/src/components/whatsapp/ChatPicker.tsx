@@ -125,7 +125,8 @@ export function ChatPicker({
         </span>
       </label>
 
-      {chats.length >= SEARCH_FROM && (
+      {/* A search that is on keeps its field when the list gets shorter, so it can be cleared. */}
+      {(chats.length >= SEARCH_FROM || query !== '') && (
         <input
           ref={search}
           type="search"

@@ -217,13 +217,15 @@ describe('WhatsApp desktop reader', () => {
   it('marks the name people gave themselves, and shows it only where nobody saved one', async () => {
     buildFixture();
     const number = '15550008888@s.whatsapp.net';
+    const hyphen = '15550009999@s.whatsapp.net';
     addChats(
       // WhatsApp keeps a number it shows as a name between invisible marks.
-      [['987654321@lid', null, 0], [number, '\u202a+1 (555) 000-8888\u202c', 0]],
-      [['987654321@lid', 'Riley Example'], [number, 'Casey Example'], [PERSON, 'Lexi'], [GROUP, 'No person']],
+      [['987654321@lid', null, 0], [number, '\u202a+1 (555) 000-8888\u202c', 0], [hyphen, '+1\u00a0(555)\u00a0000\u20119999', 0]],
+      [['987654321@lid', 'Riley Example'], [number, 'Casey Example'], [hyphen, 'Robin Example'], [PERSON, 'Lexi'], [GROUP, 'No person']],
     );
     expect(await shown('987654321@lid')).toEqual(['~Riley Example', null]);
     expect(await shown(number)).toEqual(['+1 (555) 000-8888', '~Casey Example']);
+    expect(await shown(hyphen)).toEqual(['+1\u00a0(555)\u00a0000\u20119999', '~Robin Example']);
     expect(await shown(PERSON)).toEqual(['Alex Example', null]);
     expect(await shown(GROUP)).toEqual(['Launch crew', null]);
   });
@@ -368,7 +370,7 @@ describe('WhatsApp intake', () => {
     let allow = () => {};
     const open = vi.fn(() => new Promise<void>((resolve) => { allow = resolve; }));
     const mac = intake({ open });
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       const connecting = mac.connect();
       await vi.advanceTimersByTimeAsync(1_500);
@@ -672,13 +674,13 @@ describe('WhatsApp routes', () => {
 
   it('opens the file again right away only for a check the user pressed for', async () => {
     buildFixture();
-    // The user presses Don't Allow after two seconds.
+    // The user presses Don't Allow after a moment.
     const open = vi.fn(async () => {
-      vi.setSystemTime(Date.now() + 2_000);
+      await vi.advanceTimersByTimeAsync(1_200);
       throw Object.assign(new Error('Operation not permitted'), { code: 'EPERM' });
     });
     const app = await start('darwin', { open });
-    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       const get = async (url: string) => (await app.inject({ method: 'GET', url })).json();
       expect((await app.inject({ method: 'POST', url: '/api/whatsapp/connect' })).json()).toMatchObject({ state: 'needs_full_disk_access' });

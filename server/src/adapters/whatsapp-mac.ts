@@ -122,8 +122,8 @@ function coreDataToIso(value: unknown): string | null {
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 /** A name without the invisible marks that WhatsApp puts around a phone number. */
 const nameOf = (value: unknown): string => str(value).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
-/** WhatsApp keeps the number in the name's place when nobody saved a name. */
-const isNumber = (name: string): boolean => /^\+?[\d\s().-]+$/.test(name);
+/** WhatsApp keeps the number in the name's place when nobody saved a name, also with hyphens that do not break. */
+const isNumber = (name: string): boolean => /^\+?[\d\s().\u2010-\u2015-]+$/.test(name);
 const num = (value: unknown): number =>
   typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : 0;
 
