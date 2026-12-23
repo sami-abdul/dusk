@@ -1,10 +1,12 @@
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type ComposerProps } from '@/components/comms/Composer';
-import { LeftReplyNotice, type LeftReplyNoticeProps } from '@/components/comms/LeftReplyNotice';
+import { LeftTextNotice, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
+import { ReplyComposer } from '@/components/comms/ReplyComposer';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { buildThreads, composerChoices } from '@/lib/comms-people';
-import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
-import { readReply, writeReply } from '@/lib/comms-typed';
+import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
+import { readReply, rememberTyped, typedForDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
@@ -64,23 +66,27 @@ describe('the way to answer that is open', () => {
   });
 });
 
-describe('a reply whose field is gone', () => {
+describe('words whose field is gone', () => {
   beforeEach(() => void installBrowser());
   afterEach(() => vi.unstubAllGlobals());
 
   const answered = (id: string) => ({ ...message(id, 30), state: 'waiting' as const, direction: 'waiting_external' as const });
-  const open = (items: CommsItem[], status: ComposerProps['status'] = 'open') => {
+  const using = (items: CommsItem[], status: ComposerProps['status'] = 'open') => {
     const { people, items: known } = directoryOf(items);
     const props: ComposerProps = {
       person: people[0]!, thread: buildThreads(people[0]!, known)[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
       thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
     };
-    return mount(() => Composer(props));
+    return () => Composer(props);
   };
+  const open = (...what: Parameters<typeof using>) => mount(using(...what));
   const noticeIn = (view: Awaited<ReturnType<typeof open>>) => {
-    const props = find(view.now(), (_, kind) => kind === LeftReplyNotice);
-    return props && LeftReplyNotice(props as unknown as LeftReplyNoticeProps);
+    const props = find(view.now(), (_, kind) => kind === LeftTextNotice);
+    return props && LeftTextNotice(props as unknown as LeftTextNoticeProps);
   };
+  /** The message the field below answers. */
+  const answering = (view: Awaited<ReturnType<typeof open>>) =>
+    (find(view.now(), (_, kind) => kind === ReplyComposer)?.item as CommsItem | undefined)?.id ?? null;
 
   it('stays in view, says why it cannot go out, and can be copied or dropped', async () => {
     const item = answered('left');
@@ -117,5 +123,71 @@ describe('a reply whose field is gone', () => {
     expect(wordsOf(noticeIn(view))).toContain('Your reply may have arrived already. Look in Slack before you use it again.');
     await press(withData(noticeIn(view), 'data-drop-left'));
     expect([readReply(item), readReplyLock(item.id)]).toEqual(['', null]);
+  });
+
+  it('puts them into the field below, before what stands there', async () => {
+    const [old, fresh] = [answered('older'), message('newer', 1)];
+    writeReply(old, 'I look at it tonight');
+    const view = await open([old, fresh]);
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect([readReply(old), readReply(fresh)]).toEqual(['', 'I look at it tonight']);
+    expect([noticeIn(view), answering(view)]).toEqual([null, 'newer']);
+
+    writeReply(old, 'And one more thing');
+    await view.again(using([old, fresh]));
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect(readReply(fresh)).toBe('And one more thing\n\nI look at it tonight');
+  });
+
+  it('never puts them where a reply may have arrived already, nor when they may have', async () => {
+    const [old, fresh] = [answered('older'), message('newer', 1)];
+    writeReply(old, 'I look at it tonight');
+    const view = await open([old, fresh]);
+    expect(withData(noticeIn(view), 'data-use-left')).not.toBeNull();
+    await act(async () => void lockReply(fresh.id, ago(1)));
+    expect(withData(noticeIn(view), 'data-use-left')).toBeNull();
+
+    await act(async () => {
+      lockReply(old.id, ago(5));
+      unlockReply(fresh.id);
+    });
+    await view.again(using([old, fresh]));
+    expect(withData(noticeIn(view), 'data-use-left')).toBeNull();
+    expect(withData(noticeIn(view), 'data-copy-left')).not.toBeNull();
+  });
+
+  it('keeps the changes to a draft that closed elsewhere, and offers them to the field below', async () => {
+    const asked = message('asked', 30);
+    const answer = draft({ id: 'answer', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, answer]);
+    writeDraftText(answer, 'Friday is better');
+    await view.again(using([asked, answer]));
+    expect(noticeIn(view)).toBeNull();
+
+    await view.again(using([asked]));
+    expect(wordsOf(noticeIn(view))).toContain('The draft you changed is closed now.');
+    expect(wordsOf(noticeIn(view))).toContain('Friday is better');
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect([noticeIn(view), readReply(asked), typedForDraft(answer)]).toEqual([null, 'Friday is better', null]);
+  });
+
+  it('keeps a note about a draft that closed elsewhere, which is no answer', async () => {
+    const asked = message('asked-again', 30);
+    const answer = draft({ id: 'noted', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, answer]);
+    rememberTyped(answer, { note: 'Say it shorter' });
+    await view.again(using([asked]));
+    expect(wordsOf(noticeIn(view))).toContain('Say it shorter');
+    expect(withData(noticeIn(view), 'data-use-left')).toBeNull();
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), typedForDraft(answer)]).toEqual([null, null]);
+  });
+
+  it('leaves them to the draft that took the place of the old one', async () => {
+    const answer = draft({ id: 'answer', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-1' });
+    const view = await open([message('asked', 30), answer]);
+    writeDraftText(answer, 'Friday is better');
+    await view.again(using([message('asked', 30), draft({ id: 'second', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-1', minutesAgo: 1, text: 'Hi Mira, Friday.' })]));
+    expect(noticeIn(view)).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { BRAND } from '@dusk/shared';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AlertTriangle, Check, CloudOff, Mail, Reply } from 'lucide-react';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -53,7 +53,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   /** While a send is on its way from here, its lock is only for a page that never gets the answer. */
   const sending = useRef(false);
   const lock = useSyncExternalStore(
-    useCallback((notify) => (typeof window === 'undefined' || !window.addEventListener ? () => {} : subscribeReplyLocks(notify)), []),
+    subscribeReplyLocks,
     () => (sending.current ? null : readReplyLock(item.id)?.at ?? null),
     () => null
   );
@@ -193,7 +193,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           </Button>
         }
       >
-        {body && <p data-locked-text className="mt-2 max-h-36 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">{body}</p>}
+        {body && <p data-locked-text className="mt-2 max-h-36 low:max-h-16 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">{body}</p>}
       </ComposerFrame>
     );
   }
@@ -229,7 +229,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           </div>
         }
       >
-        <p data-reply-text className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink)]">{body}</p>
+        <p data-reply-text className="mt-2 max-h-52 low:max-h-16 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink)]">{body}</p>
       </ComposerFrame>
     );
   }

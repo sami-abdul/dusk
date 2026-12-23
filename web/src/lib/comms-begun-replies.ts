@@ -1,12 +1,13 @@
 import { isWaitingOnOperator } from './comms';
 import { timeOf, type CommsThread, type ComposerChoice } from './comms-people';
 import { pruneReplyLocks, readReplyLock, unlockReply } from './comms-reply-lock';
-import { readReply, writeReply } from './comms-typed';
+import { forgetTyped, readReply, typedForDraft, writeReply } from './comms-typed';
+import { typedSlotOf } from './draft-store';
 import type { CommsItem } from './types';
 
 /**
- * Replies that were begun here while the conversation went on elsewhere. Nothing that was typed goes
- * away unseen, and nothing that may have gone out can go out again without a question.
+ * What was typed here while the conversation went on elsewhere. Nothing that was typed goes away
+ * unseen, and nothing that may have gone out can go out again without a question.
  */
 
 /** How far the account's clock and this one may differ. */
@@ -40,19 +41,41 @@ export function settleReplies(items: readonly CommsItem[]): void {
   pruneReplyLocks((itemId) => stays.get(itemId) ?? true);
 }
 
-export interface LeftReply {
+/** Words that have no field any more. */
+export interface LeftText {
+  /** What they were typed as: an answer, a change to an agent's draft, or a note to that agent. */
+  kind: 'reply' | 'draft' | 'note';
+  /** What they were typed for. */
   item: CommsItem;
   text: string;
-  /** When it went out without an answer about its delivery. */
+  /** For a reply: when it went out without an answer about its delivery. */
   lockedAt: string | null;
 }
 
 /** The newest reply of a conversation that was begun and has no field any more. */
-export function leftReply(thread: CommsThread, choices: readonly ComposerChoice[]): LeftReply | null {
+export function leftReply(thread: CommsThread, choices: readonly ComposerChoice[]): LeftText | null {
   const open = new Set(choices.flatMap(({ kind, item }) => (kind === 'draft' ? [] : [item.id])));
   for (const { item } of [...thread.entries].reverse()) {
     const text = item && !open.has(item.id) ? readReply(item) : '';
-    if (item && text.trim()) return { item, text, lockedAt: readReplyLock(item.id)?.at ?? null };
+    if (item && text.trim()) return { kind: 'reply', item, text, lockedAt: readReplyLock(item.id)?.at ?? null };
   }
   return null;
+}
+
+/**
+ * What was typed for a draft that was open here and closed elsewhere. A new draft in its place offers
+ * the words itself.
+ */
+export function leftFromDraft(item: CommsItem | null, choices: readonly ComposerChoice[]): LeftText | null {
+  if (!item || choices.some((choice) => choice.kind === 'draft' && typedSlotOf(choice.item) === typedSlotOf(item))) return null;
+  const typed = typedForDraft(item);
+  const text = typed?.text ?? typed?.note;
+  return typed && text?.trim() ? { kind: typed.text === null ? 'note' : 'draft', item, text, lockedAt: null } : null;
+}
+
+/** Lets go of them. `waiting` are the drafts that still wait to be checked. */
+export function dropLeftText({ kind, item }: LeftText, waiting: ReadonlySet<string>): void {
+  if (kind !== 'reply') return forgetTyped(item, waiting);
+  writeReply(item, '');
+  unlockReply(item.id);
 }

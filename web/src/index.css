@@ -7,6 +7,11 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* A conversation on a phone is a container named `comms`, as high as the part of the page that is really
+   visible. `low`: the phone lies on its side, or a small one shows its keyboard. `flat`: both at once. */
+@custom-variant low (@container comms (max-height: 460px));
+@custom-variant flat (@container comms (max-height: 260px));
+
 @theme inline {
   --font-sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Geist Variable", system-ui, -apple-system, sans-serif;

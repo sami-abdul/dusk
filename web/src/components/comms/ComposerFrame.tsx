@@ -40,18 +40,25 @@ export function ComposerFrame({ chip, to, menu, children, hint, then, left, righ
         {menu}
       </div>
       {children}
-      <div className="mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-        <p data-composer-hint className="min-w-[200px] flex-1 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-          {hint}
-        </p>
-        {then}
-      </div>
-      {(left || right) && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 max-sm:flex-col max-sm:items-stretch">
-          {left && <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:flex-1">{left}</div>}
-          {right && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 max-sm:ml-0 max-sm:[&>button]:flex-1">{right}</div>}
+      {/* On a phone on its side the two rows are one, under the hint */}
+      <div className="low:sm:mt-1.5 low:sm:flex low:sm:flex-wrap low:sm:items-center low:sm:justify-end low:sm:gap-x-3">
+        <div className="mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 low:sm:contents">
+          <p data-composer-hint className="min-w-[200px] flex-1 text-[12px] leading-[17px] text-[var(--ink-secondary)] low:sm:order-first low:sm:basis-full">
+            {hint}
+          </p>
+          <div className="empty:hidden low:sm:order-1">{then}</div>
         </div>
-      )}
+        {(left || right) && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 max-sm:flex-col max-sm:items-stretch low:sm:contents">
+            {left && <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:flex-1 low:sm:mr-auto">{left}</div>}
+            {right && (
+              <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 max-sm:ml-0 max-sm:[&>button]:flex-1 low:sm:order-2 low:sm:ml-0">
+                {right}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

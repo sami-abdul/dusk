@@ -13,6 +13,7 @@ import {
 } from '@/lib/comms-people';
 import { onChannel, shortName, standingOf } from '@/lib/comms-words';
 import type { CommsMessage, DashboardSnapshot } from '@/lib/types';
+import { cn } from '@/lib/utils';
 import { channelIcon } from './channels';
 import { Composer } from './Composer';
 import { Button, useFingers } from './controls';
@@ -115,8 +116,11 @@ export function ConversationColumn({
         threadLink={threadLink}
         archive={archive}
       />
-      <ChannelTabs threads={threads} open={thread} nowMs={nowMs} onOpen={onOpenThread} compact={compact} />
-      <StatusLine standing={standing} action={action} compact={compact} />
+      {/* Side by side where the phone lies on its side, away while its keyboard is up as well */}
+      <div className={compact ? 'shrink-0 border-[var(--hairline)] low:sm:flex low:sm:items-center low:sm:border-b flat:hidden' : 'contents'}>
+        <ChannelTabs threads={threads} open={thread} nowMs={nowMs} onOpen={onOpenThread} compact={compact} />
+        <StatusLine standing={standing} action={action} compact={compact} />
+      </div>
       <ConversationHistory
         key={thread.key}
         messages={messages}
@@ -136,7 +140,14 @@ export function ConversationColumn({
             : 'No messages are stored for this conversation.'
         }
       />
-      <div data-comms-dock className={compact ? 'shrink-0 px-2.5 pt-1 pb-2.5' : 'shrink-0 px-5 pt-1 pb-4'}>
+      <div
+        data-comms-dock
+        // It may take all the room there is, and scrolls when that is not enough
+        className={cn(
+          'min-h-0 overflow-y-auto overscroll-contain pt-1',
+          compact ? 'px-2.5 pb-[max(10px,env(safe-area-inset-bottom))] low:pb-[max(6px,env(safe-area-inset-bottom))]' : 'px-5 pb-4'
+        )}
+      >
         <div className="mx-auto w-full max-w-[760px]">
           <SteadyBox key={`${person.workspace}:${thread.key}`}>
             <Composer

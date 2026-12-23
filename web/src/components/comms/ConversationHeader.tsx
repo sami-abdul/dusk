@@ -1,29 +1,30 @@
 import { useMemo, type ReactNode } from 'react';
-import { Archive, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, ExternalLink, PanelRight, type LucideIcon, type LucideProps } from 'lucide-react';
+import { Archive, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, ExternalLink, PanelRight } from 'lucide-react';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { Tabs } from '@/components/ui/tabs';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
 import { shortAge, shortName, type Standing } from '@/lib/comms-words';
+import type { IconComponent } from '@/lib/icon-context';
 import { cn } from '@/lib/utils';
-import { channelIcon } from './channels';
+import { channelMark } from './channels';
 import { Button, Menu, MenuItem, TabsItem, useTabSize } from './controls';
 import type { CommsLayout } from './useCommsLayout';
 
 /** The channel's mark with a dot when someone waits there. */
-const dotted = new Map<LucideIcon, LucideIcon>();
-function withDot(Icon: LucideIcon): LucideIcon {
+const dotted = new Map<IconComponent, IconComponent>();
+function withDot(Icon: IconComponent): IconComponent {
   let marked = dotted.get(Icon);
   if (!marked) {
-    marked = function WaitingIcon(props: LucideProps) {
+    marked = function WaitingIcon(props) {
       return (
         <span className="relative inline-flex">
           <Icon {...props} />
           <span data-waits className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-[var(--brand)] shadow-[0_0_0_1.5px_var(--surface)]" />
         </span>
       );
-    } as unknown as LucideIcon;
+    };
     dotted.set(Icon, marked);
   }
   return marked;
@@ -120,7 +121,7 @@ export function ConversationHeader({
   if (phone) {
     // The name is the way to the panel, as in the messengers people know
     return (
-      <header data-conversation-header className="flex h-14 shrink-0 items-center gap-0.5 px-1.5">
+      <header data-conversation-header className="flex h-14 shrink-0 items-center gap-0.5 px-1.5 low:h-12 flat:hidden">
         {back}
         <button
           type="button"
@@ -209,7 +210,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
 
   const nameOf = (thread: CommsThread) => thread.subject ?? (thread.entries.length === 0 ? 'New conversation' : 'No subject');
   return (
-    <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide overflow-x-auto px-3 pb-1' : 'px-4 pb-1 sm:px-5')}>
+    <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide overflow-x-auto px-3 pb-1 low:sm:pr-0' : 'px-4 pb-1 sm:px-5')}>
       {channels.length > 1 && (
         <Tabs
           size={tabSize}
@@ -229,7 +230,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
               index={index}
               label={channel}
               data-channel={channel}
-              icon={list.some(({ next }) => next === 'you') ? withDot(channelIcon(channel)) : channelIcon(channel)}
+              icon={list.some(({ next }) => next === 'you') ? withDot(channelMark(channel)) : channelMark(channel)}
             />
           ))}
         </Tabs>
@@ -275,7 +276,7 @@ export function StatusLine({ standing, action, compact }: { standing: Standing; 
       data-standing={standing.turn}
       className={cn(
         'flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--hairline)] text-[13px] leading-[19px]',
-        compact ? 'px-3 pt-1 pb-2' : 'px-4 pt-1.5 pb-3 sm:px-5'
+        compact ? 'px-3 pt-1 pb-2 low:sm:flex-1 low:sm:border-b-0' : 'px-4 pt-1.5 pb-3 sm:px-5'
       )}
     >
       <p className="flex min-w-0 flex-1 items-start gap-2 text-[var(--ink-secondary)]">

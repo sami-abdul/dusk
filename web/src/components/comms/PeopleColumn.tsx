@@ -1,10 +1,11 @@
 import { useMemo, useRef, type ReactNode, type Ref } from 'react';
-import { ChevronDown, Search, X } from 'lucide-react';
+import { ChevronDown, MessagesSquare, Search, X } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { DropdownContent, DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import type { ChannelFilter, CommsChannelGroup, PeopleSort, PersonHit } from '@/lib/comms-people';
 import { cn } from '@/lib/utils';
+import { channelMark } from './channels';
 import { Button, Menu, MenuItem, useFingers } from './controls';
 import { PersonRow } from './PersonRow';
 
@@ -130,11 +131,12 @@ export function PeopleColumn({
               checkedIndices={onWorkspace && workspaces.length > 1 ? [channelIndex, workspaceStart + workspaceIndex] : [channelIndex]}
             >
               <DropdownLabel>Channel</DropdownLabel>
-              <MenuItem index={0} label="All channels" checked={channel === 'all'} onSelect={() => onChannel('all')} />
+              <MenuItem index={0} icon={MessagesSquare} label="All channels" checked={channel === 'all'} onSelect={() => onChannel('all')} />
               {shownChannels.map((entry, i) => (
                 <MenuItem
                   key={entry.channel}
                   index={i + 1}
+                  icon={channelMark(entry.channel)}
                   label={`${entry.channel} ${entry.count}`}
                   data-channel-filter={entry.channel}
                   checked={channel === entry.channel}

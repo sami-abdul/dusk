@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
 import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
-import { leftReply } from '@/lib/comms-begun-replies';
-import { readReplyLock } from '@/lib/comms-reply-lock';
+import { dropLeftText, leftFromDraft, leftReply } from '@/lib/comms-begun-replies';
+import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
 import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
-import { readDraftText, readReply } from '@/lib/comms-typed';
+import { readDraftText, readReply, writeReply } from '@/lib/comms-typed';
 import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame } from './ComposerFrame';
 import { Button, Menu, MenuItem, useFingers } from './controls';
 import { DraftComposer } from './DraftComposer';
-import { LeftReplyNotice } from './LeftReplyNotice';
+import { copyWords, LeftTextNotice } from './LeftTextNotice';
 import { ReplyComposer } from './ReplyComposer';
 import { ThenNext } from './ThenNext';
 import type { OpenView } from './useOpenConversation';
@@ -91,8 +91,37 @@ export function Composer({
   useEffect(() => {
     if (key !== chosen) setHeld({ chosen: key, picked: false });
   }, [key, chosen]);
+
+  // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere
+  const waiting = useMemo(() => waitingDrafts(person), [person]);
+  const openDraft = useRef<CommsItem | null>(null);
+  if (choice?.kind === 'draft') openDraft.current = choice.item;
+  const fromDraft = leftFromDraft(openDraft.current, choices);
+  // A draft that was all there was stands below as it last looked
+  const left = leftReply(thread, choices) ?? (status === 'gone' && fromDraft?.kind === 'draft' ? null : fromDraft);
+  const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
+  const fieldLock = useSyncExternalStore(subscribeReplyLocks, () => (field ? readReplyLock(field.item.id)?.at ?? null : null), () => null);
+  /** Changes with every text that is put into the field from outside, so the field reads it. */
+  const [filled, setFilled] = useState(0);
   const [, setDropped] = useState(0);
-  const left = leftReply(thread, choices);
+  const drop = () => {
+    if (left) dropLeftText(left, waiting);
+    setDropped((n) => n + 1);
+  };
+  const takeLeft = () => {
+    if (!left || !field || readReplyLock(field.item.id)) return;
+    const own = readReply(field.item);
+    writeReply(field.item, own.trim() ? `${left.text.trimEnd()}\n\n${own}` : left.text);
+    dropLeftText(left, waiting);
+    setHeld({ chosen: choiceKey(field), picked: true });
+    setFilled((n) => n + 1);
+  };
+  useEffect(() => {
+    if (filled === 0) return;
+    const area = rootRef.current?.querySelector<HTMLTextAreaElement>('[data-composer-field]');
+    area?.focus({ preventScroll: true });
+    area?.setSelectionRange(area.value.length, area.value.length);
+  }, [filled]);
 
   const fingers = useFingers();
   const name = shortName(person);
@@ -101,7 +130,6 @@ export function Composer({
     [person]
   );
 
-  const waiting = useMemo(() => waitingDrafts(person), [person]);
   const drafts = choices.filter(({ kind }) => kind === 'draft');
   const replies = choices.filter(({ kind }) => kind === 'reply');
   const labelOf = (entry: ComposerChoice): string => {
@@ -150,7 +178,7 @@ export function Composer({
   } else if (choice?.kind === 'reply') {
     composer = (
       <ReplyComposer
-        key={`${choice.item.workspace}:${choice.item.id}`}
+        key={`${choice.item.workspace}:${choice.item.id}:${filled}`}
         item={choice.item}
         answering={replies.length > 1 ? excerptOf(lastWords(choice.item), 120) || null : null}
         menu={menu}
@@ -164,11 +192,12 @@ export function Composer({
     );
   } else if (choice?.kind === 'whatsapp') {
     composer = (
-      <WhatsAppComposer key={`${choice.item.workspace}:${choice.item.id}`} item={choice.item} to={person.name} menu={menu} onUnsaved={onUnsaved} />
+      <WhatsAppComposer key={`${choice.item.workspace}:${choice.item.id}:${filled}`} item={choice.item} to={person.name} menu={menu} onUnsaved={onUnsaved} />
     );
   } else {
     // The words of a draft that closed while it was open, with what the operator changed in it
     const closedDraft = status === 'gone' ? thread.drafts[0]?.item : null;
+    const closedWords = closedDraft ? readDraftText(closedDraft).text : '';
     composer = (
       <ComposerFrame
         data-comms-next
@@ -177,10 +206,11 @@ export function Composer({
         to={`${person.name} · ${thread.channel}`}
         hint={readOnlyLine({ person, thread, status, name, answered: answeredAt !== null })}
         className="border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none"
+        left={closedWords && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
       >
-        {closedDraft && (
-          <p data-closed-draft className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
-            {readDraftText(closedDraft).text}
+        {closedWords && (
+          <p data-closed-draft className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)] low:max-h-16">
+            {closedWords}
           </p>
         )}
       </ComposerFrame>
@@ -188,7 +218,14 @@ export function Composer({
   }
   return (
     <div ref={rootRef}>
-      {left && <LeftReplyNotice left={left} status={choices.length > 0 ? 'answerable' : status} onDropped={() => setDropped((n) => n + 1)} />}
+      {left && (
+        <LeftTextNotice
+          left={left}
+          status={choices.length > 0 ? 'answerable' : status}
+          onUse={field && !fieldLock && !left.lockedAt && left.kind !== 'note' ? takeLeft : null}
+          onDrop={drop}
+        />
+      )}
       {composer}
     </div>
   );
