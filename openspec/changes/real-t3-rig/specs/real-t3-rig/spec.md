@@ -7,6 +7,10 @@ The rig SHALL start two real T3 servers in containers, each with its own data fo
 - **WHEN** a person runs the start command with a T3 program on the host
 - **THEN** both servers answer, the first lists the second as a linked machine, and Dusk answers on a free local port
 
+#### Scenario: T3 updates itself
+- **WHEN** the host's T3 updates itself and deletes the version a rig runs on
+- **THEN** the rig's machines can still start and restart T3, from the rig's own copy on that host
+
 #### Scenario: Two rigs at once
 - **WHEN** two rigs with different names run on one host
 - **THEN** neither changes the other's ports, addresses, data or containers

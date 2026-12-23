@@ -87,6 +87,33 @@ export function programs(setting = process.env.T3_RIG_PROGRAM) {
   return [...found.values()].sort((a, b) => key(b.version).localeCompare(key(a.version)));
 }
 
+/**
+ * The rig's own copies, on this host only. T3 updates itself and deletes a version, also while a rig
+ * runs on it, and a machine whose program is gone can start nothing any more.
+ */
+const KEPT = path.join(STATE, 'programs');
+
+function keep({ version, file }) {
+  const own = path.join(KEPT, version, 't3');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  if (file !== own && !(fs.existsSync(own) && fs.statSync(own).size === fs.statSync(file).size)) {
+    const half = `${own}.${process.pid}`;
+    fs.copyFileSync(file, half, fs.constants.COPYFILE_FICLONE);
+    fs.renameSync(half, own);
+  }
+  fs.utimesSync(path.dirname(own), new Date(), new Date());
+  return { version, file: own };
+}
+
+/** Deletes the copies that no rig has and none was started with for a week. */
+function forgetPrograms() {
+  const used = new Set(Rig.names().flatMap((name) => Object.values(new Rig(name).info.t3 ?? {}).map((one) => one.version)));
+  for (const { version } of programs(KEPT)) {
+    const dir = path.join(KEPT, version);
+    if (!used.has(version) && Date.now() - fs.statSync(dir).mtimeMs > 7 * 24 * 3_600_000) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** The program a person asked for: a path, or the start of a version such as `0.1.17`. */
 export function program(wanted, setting = process.env.T3_RIG_PROGRAM) {
   if (wanted && wanted.includes('/')) {
@@ -98,8 +125,9 @@ export function program(wanted, setting = process.env.T3_RIG_PROGRAM) {
   if (!known.length) {
     throw new RigError('No T3 program. Set T3_RIG_PROGRAM to T3\'s program file for Linux, or to a folder of versions such as ~/.t3/runtime/versions.');
   }
-  const match = wanted ? known.find((one) => one.version === wanted) ?? known.find((one) => one.version.startsWith(wanted)) : known[0];
-  if (!match) throw new RigError(`No T3 ${wanted}. This host has ${known.map((one) => one.version).join(' and ')}.`);
+  const all = [...known, ...programs(KEPT).filter((own) => !known.some((one) => one.version === own.version))];
+  const match = wanted ? all.find((one) => one.version === wanted) ?? all.find((one) => one.version.startsWith(wanted)) : known[0];
+  if (!match) throw new RigError(`No T3 ${wanted}. This host has ${all.map((one) => one.version).join(' and ')}.`);
   return match;
 }
 
@@ -183,7 +211,7 @@ export class Rig {
     const count = machines ?? (fs.existsSync(this.file) ? this.machines.length : 2);
     if (!(count >= 2 && count <= MACHINES.length)) throw new RigError(`A rig has 2 to ${MACHINES.length} machines.`);
     const names = MACHINES.slice(0, count);
-    const wanted = Object.fromEntries(names.map((machine) => [machine, program(t3[machine])]));
+    const wanted = Object.fromEntries(names.map((machine) => [machine, keep(program(t3[machine]))]));
     const image = await ensureImage(say);
     await locked('slots', async () => {
       if (fs.existsSync(this.file)) return;
@@ -203,6 +231,7 @@ export class Rig {
       image, machines: names, t3: wanted, reader: reader ? historyReader() : null, insecureLan,
       cut: Object.fromEntries(names.map((machine) => [machine, []])), stopped: false,
     });
+    forgetPrograms();
 
     say(`Rig ${this.name}: ${names.map((machine) => `T3 ${wanted[machine].version} on ${label(machine)}`).join(', ')}`);
     await this.#certificates();

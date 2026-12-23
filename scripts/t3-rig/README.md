@@ -5,7 +5,8 @@ Studio the way a person links two machines in T3. Dusk runs on Laptop, as on a n
 threads are made up, and no machine of the rig can reach the internet.
 
 T3's program is not part of this repository. You give the rig its path. The rig mounts that one file
-read-only and copies it nowhere.
+read-only and never puts it into an image. It keeps a copy for itself on your computer, because T3
+updates itself and deletes older versions, also while a rig runs on one.
 
 ## Two-minute start
 
@@ -169,6 +170,8 @@ folder that holds the history reader, `T3_RIG_REPO` for the checkout that commit
 - After `restart studio`, T3 ends the turns that were running, and a question that was open can only be
   answered with a message. It does the same for a person.
 - T3 has no terminals and no page of its own in the rig.
+- The copies of T3's program are in `~/.cache/t3-rig/programs`, so `--t3 0.1.17` works after T3 deleted
+  it. A copy goes when no rig used it for a week.
 - A machine's home is `~/.cache/t3-rig/rigs/<name>/<machine>/home`, with Dusk in `dusk` on Laptop.
 - A thread's steps can do more than the options above: `machine/steps.mjs` lists them, and a script can
   use `lib/rig.mjs` directly, as the tests do.
