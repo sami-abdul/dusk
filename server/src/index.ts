@@ -131,6 +131,7 @@ import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
 } from './types.js';
 import { readBuildId } from './build-info.js';
+import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import { ContextService } from './contexts/service.js';
 
@@ -1683,6 +1684,7 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
   registerWhatsAppRoutes(app, { whatsapp, sync });
+  registerCommsPeopleRoutes(app, { store, people: sync.people, contexts });
 
   // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
   const maintenancePlanner = new MaintenancePlanner({

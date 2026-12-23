@@ -5,9 +5,11 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
+import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 
+export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/onboarding.js';
@@ -416,6 +418,11 @@ export interface DashboardSnapshot {
   workstreams: Workstream[];
   projects: T3Project[];
   comms: CommsItem[];
+  /**
+   * Everyone in Comms: all who wait or have a draft, and the newest others. It names conversations
+   * that `comms` leaves out. Missing on servers older than this list.
+   */
+  people?: CommsPerson[];
   health: HealthCheck[];
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
