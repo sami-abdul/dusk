@@ -25,8 +25,12 @@ A run SHALL end green and publish its outcome as the commit status `dusk/mac`, u
 - **WHEN** a point fails and the setting for red runs is off
 - **THEN** the run ends green and the commit status is red and names how many points failed
 
+#### Scenario: No Mac is free
+- **WHEN** a job of the run has waited 13 minutes for a Mac
+- **THEN** the run is cancelled before GitHub ends it as failed, and its parts count as without a result
+
 ### Requirement: One Command To Check Again
-One command SHALL start the check for a branch, wait for it and print each failed point.
+One command SHALL start the check for a branch, wait for it and print each failed point. It SHALL start a part again, at most twice, when GitHub had no Mac for it.
 
 #### Scenario: Check a branch again
 - **WHEN** a person runs the command with a branch name

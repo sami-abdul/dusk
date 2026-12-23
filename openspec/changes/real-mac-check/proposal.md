@@ -2,11 +2,11 @@
 
 Most people who set Dusk up will do it on a Mac, and no test of ours has ever run on one. The Mac parts are built against recorded shapes: launchd, the folders T3 uses there, the Keychain, Full Disk Access. The faults found on a Mac so far were found by hand.
 
-GitHub gives a public repository real Macs for nothing: Apple silicon, a signed-in user, a running launchd. Every run starts from a clean machine.
+GitHub gives a public repository real Macs for nothing, with a signed-in user and a running launchd. Every run starts from a clean machine.
 
 ## What Changes
 
-- A workflow, `.github/workflows/mac.yml`, that runs on GitHub's Macs by hand and when a pull request changes files that setup depends on.
+- A workflow, `.github/workflows/mac.yml`, that runs on GitHub's Macs: by hand on any branch, and by itself when a change to what sets Dusk up on a Mac reaches `main`. Intel Macs are the default, since Apple silicon ones are short.
 - Scripts under `scripts/mac-check/` that do on that Mac what a person does: follow the README's blocks word for word, walk through setup in Chrome and in Safari's engine, keep Dusk running with launchd, connect a real T3 for Mac, update and remove.
 - Each point is reported on its own. One that fails does not stop the others, the run itself ends green, and the outcome is the commit status `dusk/mac`, a page of results, and pictures and logs to download.
 - One command starts the check, waits and prints what broke.

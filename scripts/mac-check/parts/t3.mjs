@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { BASE, buildDusk, waitFor } from '../lib/dusk.mjs';
+import { BASE, buildDusk, INSTALL, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { check } from '../lib/report.mjs';
 import { installT3App, rigFolder, T3OnMac } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -282,6 +282,18 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('Every main screen, with T3', async () => {
     await walkScreens(page, BASE, { shot: (name) => shot(`11-${name}`) });
   }, { needs: paired });
+
+  await report.point('Dusk as a login service next to T3', async () => {
+    await terminal.interrupt();
+    const installed = await terminal.run(INSTALL, { timeoutMs: 90_000 });
+    check(installed.status === 0, installed.output);
+    try {
+      const back = await machineIs('online', 90);
+      return `online ${back.toFixed(1)} s after the script ended. ${await newAsk('Write the release notes')}`;
+    } finally {
+      await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
+    }
+  }, { needs: 'The threads are in the inbox' });
 
   await browser?.close();
   await terminal?.close();
