@@ -12,10 +12,7 @@ let root: string;
 /** A copy of the scripts in a folder with a space in its name, with a stand-in for the built server. */
 beforeEach(() => {
   root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'start-command-')), 'my apps');
-  for (const file of ['package.json', 'packages/shared/src/brand.ts', 'scripts/start.mjs', 'scripts/build-stamp.mjs', 'scripts/lib/product.mjs']) {
-    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    fs.copyFileSync(path.join(REPO, file), path.join(root, file));
-  }
+  for (const part of ['package.json', 'packages/shared/src/brand.ts', 'scripts']) fs.cpSync(path.join(REPO, part), path.join(root, part), { recursive: true });
   for (const part of ['packages/shared', 'server', 'web']) fs.mkdirSync(path.join(root, part, 'node_modules'), { recursive: true });
   fs.mkdirSync(path.join(root, 'server', 'dist'));
 });
@@ -37,21 +34,15 @@ const build = async () => {
 const start = () => run('scripts/start.mjs');
 
 describe('pnpm start', () => {
-  it('starts the server again on exit code 75, and ends with the code of any other end', async () => {
-    const counter = path.join(root, 'runs');
-    server(`
-      import fs from 'node:fs';
-      fs.appendFileSync(${JSON.stringify(counter)}, process.env.COMMAND_INBOX_RESTARTS);
-      process.exit(fs.readFileSync(${JSON.stringify(counter)}, 'utf8').length < 3 ? 75 : 7);
-    `);
+  it('tells the server which process started it, and ends with its code', async () => {
+    server("console.log(Number(process.env.COMMAND_INBOX_PARENT) === process.ppid); process.exit(7);");
     await build();
-    expect(await start()).toEqual({ code: 7, out: '' });
-    expect(fs.readFileSync(counter, 'utf8')).toBe('111');
+    expect(await start()).toEqual({ code: 7, out: 'true\n' });
   });
 
-  it('waits for the server to close when it is told to stop, and does not start it again', async () => {
+  it('waits for the server to close when it is told to stop', async () => {
     server(`
-      process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit(75); }, 100));
+      process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit(3); }, 100));
       setInterval(() => {}, 1000);
       console.log('up');
     `);
@@ -63,19 +54,20 @@ describe('pnpm start', () => {
       if (String(part).includes('up')) parent.kill('SIGTERM');
     });
     const code = await new Promise((resolve) => parent.once('exit', resolve));
-    expect({ code, out }).toEqual({ code: 75, out: 'up\nclosed\n' });
+    expect({ code, out }).toEqual({ code: 3, out: 'up\nclosed\n' });
   });
 
   it('says what to do in one line when there is no build, or one that did not finish', async () => {
-    expect(await start()).toEqual({ code: 1, out: `${BRAND.name} is not built yet. Run pnpm build, then pnpm start.\n` });
+    expect(await start()).toEqual({ code: 1, out: `${BRAND.name} is not built yet. Run: sh scripts/install.sh\n` });
     server('');
     await build();
     expect(await start()).toEqual({ code: 0, out: '' });
     await run('scripts/build-stamp.mjs', 'begin');
-    expect(await start()).toEqual({ code: 1, out: `The last build of ${BRAND.name} did not finish. Run pnpm build, then pnpm start.\n` });
+    expect(await start()).toEqual({ code: 1, out: `The last build of ${BRAND.name} did not finish. Run pnpm build, then start it again.\n` });
   });
 
   it('says so when the packages are not installed, before a build and before a start', async () => {
+    server('');
     fs.rmSync(path.join(root, 'web', 'node_modules'), { recursive: true });
     const line = `The packages ${BRAND.name} needs are not installed. Run pnpm install, then pnpm build.\n`;
     expect(await start()).toEqual({ code: 1, out: line });

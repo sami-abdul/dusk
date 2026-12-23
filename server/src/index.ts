@@ -125,7 +125,7 @@ import {
   createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
-import { DATA_DIR, forgetRunning, localUrl, noteRunning, StartProblem } from './start-checks.js';
+import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
@@ -4665,7 +4665,7 @@ export async function startServer(config: RuntimeConfig = loadConfig()): Promise
   await app.listen({ port: config.port, host: config.host });
   const { port } = app.server.address() as AddressInfo;
   const url = localUrl({ host: config.host, port });
-  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId() });
+  await noteRunning(DATA_DIR, { pid: process.pid, url, build: readBuildId(), parent: startParent() });
   console.log(`${BRAND.name} is running. Open ${url} in your browser.`);
   const t3 = t3InstallState(config);
   const linked = store.db.prepare("SELECT 1 FROM t3_environments WHERE id <> 'local' LIMIT 1").get();

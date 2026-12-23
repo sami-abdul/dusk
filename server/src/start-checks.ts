@@ -11,8 +11,15 @@ import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
 import type { RuntimeConfig } from './types.js';
 
-/** Where the inbox and everything else the server keeps is: the `data` folder of this copy. */
-export const DATA_DIR = fileURLToPath(new URL('../../data', import.meta.url));
+/**
+ * Where the inbox and everything else the server keeps is: the `data` folder of this copy. A version that
+ * an update made has a link there to the one folder that all versions use.
+ */
+export const DATA_DIR = realFolder(fileURLToPath(new URL('../../data', import.meta.url)));
+
+function realFolder(folder: string): string {
+  return fs.existsSync(folder) ? fs.realpathSync(folder) : folder;
+}
 
 /** A start that cannot go on, with a message made for the person who started it. */
 export class StartProblem extends Error {}
@@ -43,6 +50,13 @@ export interface Running {
   url: string;
   /** The build that runs, or null when it runs from its source. */
   build: string | null;
+  /** The `scripts/start.mjs` that runs it in a terminal. An update asks that one to start the next version. */
+  parent?: number | null;
+}
+
+/** Its number when `scripts/start.mjs` started this process, and null under a login service. */
+export function startParent(): number | null {
+  return Number(process.env.COMMAND_INBOX_PARENT) === process.ppid ? process.ppid : null;
 }
 
 const runningFile = (dataDir: string) => path.join(dataDir, 'running.json');
