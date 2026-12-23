@@ -132,10 +132,11 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
+import type { AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
-import { readBuildId } from './build-info.js';
+import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
@@ -1791,6 +1792,11 @@ export async function createApp(opts?: {
     capabilities: hostAdapters.capabilities(),
     ...(build ? { build } : {}),
   }));
+
+  app.get('/api/about', async (_req, reply): Promise<AboutResponse> => {
+    reply.header('Cache-Control', 'private, no-store');
+    return { version: readVersion(), updateCommand: `cd ${quote(folderOf(REPO_ROOT))} && sh scripts/update.sh` };
+  });
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
