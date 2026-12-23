@@ -1552,7 +1552,7 @@ export class SyncEngine {
         byWorkspace.set(t.workspace, list);
       }
       const trackerCards = [...byWorkspace].map(([ws, list]) => {
-        const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
+        const { trackerItemIds, ...content } = trackerTriageContent(list);
         return {
           ...content,
           fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),

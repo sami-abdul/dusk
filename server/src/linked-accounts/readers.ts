@@ -1,4 +1,5 @@
 import { getTodayPkt } from '../collectors/trackers.js';
+import { endOfPersonDay } from '../person-time.js';
 import type { LinkedCredential, LinkedHttpResponse, LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
 
 /**
@@ -185,12 +186,6 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
   return { items, truncated, scope };
 };
 
-/** The end of a due day in Pakistan time, in UTC, or null for a date that does not parse. */
-function endOfDayPkt(day: string): string | null {
-  const ms = Date.parse(`${day}T23:59:00+05:00`);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
-}
-
 /** Issues assigned to the user that are due by tomorrow or marked highest or high. */
 const JIRA_JQL =
   'assignee = currentUser() AND statusCategory != Done AND (duedate <= endOfDay("+1d") OR priority in (Highest, High)) ORDER BY updated DESC';
@@ -221,7 +216,7 @@ export const readJira: LinkedReader = async (cred, ctx) => {
     site = base;
     auth = `Basic ${Buffer.from(`${cred.settings.email}:${cred.token ?? ''}`).toString('base64')}`;
   }
-  // Due dates are days. They are read in Pakistan time, as the tracker collectors read them.
+  // Due dates are days where the person is, as the tracker collectors read them.
   const today = getTodayPkt();
   const items: LinkedItem[] = [];
   let truncated = false;
@@ -261,7 +256,7 @@ export const readJira: LinkedReader = async (cred, ctx) => {
         url: `${site.replace(/\/+$/, '')}/browse/${encodeURIComponent(key)}`,
         from: str(rec(fields.reporter).displayName),
         updatedAt: str(fields.updated),
-        dueAt: due ? endOfDayPkt(due) : null,
+        dueAt: endOfPersonDay(due),
         urgent: overdue,
       });
     }
