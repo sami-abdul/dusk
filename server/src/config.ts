@@ -362,7 +362,7 @@ export function loadConfig(
     tailscaleUrl:
       env.COMMAND_INBOX_TAILSCALE_URL ??
       userOverrides.tailscaleUrl ??
-      `http://${host}:${port}`,
+      `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`,
     apiToken: env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
     allowInsecureLan: env.COMMAND_INBOX_ALLOW_INSECURE_LAN === '1' || userOverrides.allowInsecureLan === true,
     t3EnvironmentId: 'local',

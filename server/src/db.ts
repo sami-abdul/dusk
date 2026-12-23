@@ -1070,18 +1070,26 @@ export class Store {
       const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
       const previousRequest = existing.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
-      const replacedRequest = input.status === 'open' && existing.status === 'done' &&
-        previousRequest && nextRequest && (
-          // A request closed because its row was gone comes back when T3 lists it as active again.
-          existing.resolutionNote === 't3_request_removed' ||
-          previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
-          previousRequest.questionsHash !== nextRequest.questionsHash ||
-          existing.summary !== input.summary || existing.body !== input.body ||
-          existing.items.length !== input.items.length ||
-          input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
-          computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
-            computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
-        );
+      const closedRequest = existing.status === 'done' && previousRequest && nextRequest;
+      const requestDiffers = closedRequest && (
+        previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
+        previousRequest.questionsHash !== nextRequest.questionsHash ||
+        existing.summary !== input.summary || existing.body !== input.body ||
+        existing.items.length !== input.items.length ||
+        input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
+        computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
+          computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
+      );
+      // A request closed because its row was gone or its thread archived comes back when T3 lists it as
+      // active again. One whose row was gone comes back as the person left it: hidden, or snoozed while
+      // its time has not come. What a rule hid is for the rules of today, which the input went through.
+      const wasGone = closedRequest && /^t3_request_(removed|archived)$/.test(existing.resolutionNote ?? '');
+      const replacedRequest = input.status === 'open' ? requestDiffers || wasGone : wasGone && input.status === 'hidden';
+      const before = wasGone && !requestDiffers
+        ? previousRequest.before as { status?: CardStatus; snoozedUntil?: string | null; note?: string | null } | undefined
+        : undefined;
+      const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
+        (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
       const isFreshT3AskEpisode =
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
@@ -1171,7 +1179,7 @@ export class Store {
         !snoozeExpired &&
         (existing.status === 'done' || existing.status === 'hidden' || existing.status === 'snoozed');
 
-      const nextStatus: CardStatus = keepStatus ? existing.status : input.status;
+      const nextStatus: CardStatus = keepStatus ? existing.status : restored?.status ?? input.status;
 
       // Preserve both priority AND ranking score when one-off manual_priority_override is set
       const nextPriority: Priority = existing.manualPriorityOverride
@@ -1182,11 +1190,11 @@ export class Store {
       // Preserve resolution_note for BOTH done and hidden cards (e.g. 'suppressed_by_rule')
       const nextResolutionNote =
         nextStatus === 'done' || nextStatus === 'hidden'
-          ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : input.resolutionNote
+          ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
       const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
       const nextSnoozedUntil =
-        nextStatus === 'snoozed' ? existing.snoozedUntil : null;
+        nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
 
       const sameAskMessage = sameAskMessageEarly;
       const preserved =
@@ -1256,7 +1264,7 @@ export class Store {
           : input.askCreatedAt
         : existing.askCreatedAt;
 
-      isNew = isReopenedEpisode;
+      isNew = isReopenedEpisode && !restored;
       // Keep the closed ask's ID and time together until the PR snapshot catches up.
       const heldByPr = keepStatus && existing.status === 'done' && existing.resolutionNote === 'pr_closed';
       input = {
