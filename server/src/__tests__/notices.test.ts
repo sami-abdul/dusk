@@ -50,8 +50,7 @@ describe.skipIf(!isCheckout)('NOTICES.md', () => {
     const titles = entries.map((entry) => entry.split('\n')[0]);
     for (const entry of entries) {
       for (const [, licence] of entry.matchAll(/^- Licence: (.+?)(?:\. Copyright .*)?$/gm)) {
-        // CC0 asks for nothing to be kept.
-        if (licence !== 'CC0 1.0 Universal') expect(titles).toContain(licence);
+        expect(titles).toContain(licence);
         expect(entry).toMatch(/^- Source: <https:\/\/\S+>$/m);
       }
     }
