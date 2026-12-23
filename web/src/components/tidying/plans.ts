@@ -1,0 +1,117 @@
+import {
+  consentFor,
+  samePlan,
+  type MaintenanceConsent,
+  type MaintenanceModelCandidate,
+  type MaintenanceModelConfig,
+  type OnboardingPreferences,
+  type TidyingPlans,
+} from '@dusk/shared';
+import { formatLocalTime } from '@/lib/api';
+
+/** The rules behind the tidying plan cards, the same in setup and in Settings. */
+
+/** Below this much room a plan still runs, but shows as low. Matches the server's planner. */
+export const LOW_ROOM_PCT = 25;
+
+/**
+ * The pick as this plan offers it now: the same model, with a thinking level that model takes. Null
+ * when the pick names another plan, or a model this one no longer has.
+ */
+export function fitPick(plan: MaintenanceModelCandidate, pick: MaintenanceModelConfig): MaintenanceModelConfig | null {
+  const model = plan.providerInstanceId === pick.providerInstanceId && plan.models.find((m) => m.id === pick.model);
+  if (!model) return null;
+  return { ...pick, effort: model.efforts.some((e) => e.value === pick.effort) ? pick.effort : model.recommendedEffort };
+}
+
+/** What a card stands for before the person changes its model: the plan as it runs now, or its lightest model. */
+export function cardPick(plan: MaintenanceModelCandidate, inUse: MaintenanceModelConfig | null): MaintenanceModelConfig {
+  return (inUse && fitPick(plan, inUse)) ?? {
+    providerInstanceId: plan.providerInstanceId,
+    model: plan.recommendedModel,
+    effort: plan.recommendedEffort,
+  };
+}
+
+/** The model and thinking level in words, such as "Claude Haiku 5.5 · Low effort". */
+export function pickModelText(plan: MaintenanceModelCandidate, pick: MaintenanceModelConfig): string {
+  const model = plan.models.find((m) => m.id === pick.model);
+  const effort = pick.effort && (model?.efforts.find((e) => e.value === pick.effort)?.label ?? pick.effort);
+  return [model?.label ?? pick.model, effort && `${effort} effort`].filter(Boolean).join(' · ');
+}
+
+/**
+ * The picked plan, only while the list on screen offers exactly that model and thinking level, with
+ * the agreement that pressing the button would record: the plan and the T3 profile it was listed
+ * under. Null means there is nothing to agree to.
+ */
+export function planOnScreen(
+  plans: TidyingPlans | null,
+  pick: MaintenanceModelConfig | null
+): { plan: MaintenanceModelCandidate; consent: MaintenanceConsent } | null {
+  const plan = pick && plans?.candidates.find((c) => c.providerInstanceId === pick.providerInstanceId);
+  if (!plans || !plan || !samePlan(fitPick(plan, pick), pick)) return null;
+  return { plan, consent: { plan: pick, profile: plans.profile } };
+}
+
+/** The plan these choices agree to, or null while none is agreed to. */
+export function agreedPlan(prefs: OnboardingPreferences): MaintenanceModelConfig | null {
+  return consentFor(prefs.maintenanceConsent, prefs.maintenanceModel)?.plan ?? null;
+}
+
+/**
+ * The plan marked Recommended: the first in the order tidying tries them. Only when there is a choice
+ * to make, and only while that plan can run and its room is known.
+ */
+export function recommendedPlan(plans: TidyingPlans): string | null {
+  const [best] = plans.candidates;
+  return plans.candidates.length > 1 && best.quota.healthy && best.quota.headroomPct !== null ? best.providerInstanceId : null;
+}
+
+/**
+ * The plans in the order their cards were first shown, with new ones after them. The page reads the
+ * plans again on its own while T3 connects, and a card must not move under the pointer.
+ */
+export function heldOrder(shown: readonly string[], plans: readonly MaintenanceModelCandidate[]): MaintenanceModelCandidate[] {
+  const at = (plan: MaintenanceModelCandidate) => {
+    const index = shown.indexOf(plan.providerInstanceId);
+    return index < 0 ? shown.length : index;
+  };
+  return [...plans].sort((a, b) => at(a) - at(b));
+}
+
+export interface PlanRoom {
+  text: string;
+  /** Room left as a share of the bar, or null when nobody knows it, and then there is no bar. */
+  pct: number | null;
+  tone: 'ok' | 'low' | 'none' | 'unknown';
+}
+
+/** How much is left, in words and for the bar. A plan without numbers is never called out of room. */
+export function planRoom(plan: MaintenanceModelCandidate): PlanRoom {
+  const { quota } = plan;
+  if (!quota.healthy && quota.note) return { text: quota.note, pct: null, tone: 'none' };
+  if (quota.exhausted) return { text: 'Out of room', pct: 0, tone: 'none' };
+  if (!quota.healthy) return { text: 'Cannot run now', pct: null, tone: 'none' };
+  if (quota.headroomPct === null) return { text: quota.note ?? 'Room not known', pct: null, tone: 'unknown' };
+  const pct = Math.round(quota.headroomPct);
+  return { text: pct < 1 ? 'Less than 1% left' : `${pct}% left`, pct, tone: quota.headroomPct >= LOW_ROOM_PCT ? 'ok' : 'low' };
+}
+
+/** When a plan that is out of room has room again, on the viewer's own clock, or null when nobody said. */
+export function roomAgain(plan: MaintenanceModelCandidate, nowMs = Date.now()): string | null {
+  const { exhausted, resetsAt } = plan.quota;
+  return exhausted && resetsAt && Date.parse(resetsAt) > nowMs ? `Room again ${formatLocalTime(resetsAt)}` : null;
+}
+
+/** What happens when a plan that cannot run now is the one picked. */
+export function waitingText(plan: MaintenanceModelCandidate, plans: readonly MaintenanceModelCandidate[]): string | null {
+  if (plan.quota.healthy) return null;
+  const until = plan.quota.note === 'Signed out in T3' ? 'you sign in to it in T3'
+    : plan.quota.note === 'Turned off in T3' ? 'you turn it on in T3'
+    : plan.quota.exhausted ? 'it has room'
+    : 'T3 can use it';
+  return plans.some((other) => other.quota.healthy)
+    ? `Until ${until}, tidying uses another of your plans.`
+    : `Tidying waits until ${until}.`;
+}

@@ -167,9 +167,6 @@ export function candidateChoice(candidate: MaintenanceModelCandidate): Maintenan
   return { providerInstanceId: candidate.providerInstanceId, model: candidate.recommendedModel, effort: candidate.recommendedEffort };
 }
 
-/** A fresh read this soon after the last one reuses it, so a page that reads again every second does not flood T3. */
-const FRESH_FLOOR_MS = 3_000;
-
 export interface PlannerDeps {
   /** `fresh` asks T3 for its model list again instead of the last answer. */
   getCatalog: (fresh: boolean) => Promise<ProviderCatalogEntry[]>;
@@ -193,16 +190,11 @@ export interface PlannerDeps {
 
 export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] | null } | null = null;
-  private lastFreshAt = -Infinity;
 
   constructor(private readonly deps: PlannerDeps) {}
 
-  private get now(): number {
-    return (this.deps.now ?? Date.now)();
-  }
-
   private async t3(fresh: boolean): Promise<readonly T3ProviderLimits[] | null> {
-    const now = this.now;
+    const now = (this.deps.now ?? Date.now)();
     const profile = this.deps.profile?.() ?? null;
     const last = this.t3Cache;
     const recent = last && last.profile === profile && now - last.at < (this.deps.t3TtlMs ?? 60_000) ? last.value : null;
@@ -225,8 +217,7 @@ export class MaintenancePlanner {
   async candidates(options: { fresh?: boolean } = {}): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[] }> {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], notes: [refused] };
-    const fresh = options.fresh === true && this.now - this.lastFreshAt >= FRESH_FLOOR_MS;
-    if (fresh) this.lastFreshAt = this.now;
+    const fresh = options.fresh === true;
     const notes: string[] = [];
     let providers: ProviderCatalogEntry[] = [];
     try {

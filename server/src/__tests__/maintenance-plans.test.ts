@@ -178,12 +178,8 @@ describe('the list of plans setup and Settings show', () => {
     expect(await note(false)).toBe('Signed out in T3');
     expect(await note(true)).toBeNull();
     expect(catalogReads).toEqual([false, false, true]);
-    // A page that reads again every second does not make T3 build its large answer every second.
-    now = 6_000;
-    signedIn = false;
-    expect(await note(true)).toBeNull();
-    now = 8_000;
-    expect(await note(true)).toBe('Signed out in T3');
+    // The new answer is the one reused from then on.
+    expect(await note(false)).toBeNull();
   });
 
   it('keeps the last answer when T3 does not answer a new read', async () => {

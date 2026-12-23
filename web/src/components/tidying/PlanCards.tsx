@@ -1,0 +1,176 @@
+import { useRef, useState, type KeyboardEvent } from 'react';
+import { Check } from 'lucide-react';
+import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingPlans } from '@dusk/shared';
+import { ProviderLogo } from '../ProviderLogo';
+import { cardPick, fitPick, heldOrder, pickModelText, planOnScreen, planRoom, recommendedPlan, roomAgain, waitingText } from './plans';
+import './plan-cards.css';
+
+/**
+ * One large card per plan that can run tidying, for setup and for Settings: its logo, its name, the
+ * model that would run, and how much is left in words and as a bar. No card is picked unless `pick`
+ * names it, and picking one saves nothing: the button beside the sentence on what tidying sends does.
+ *
+ * A plan that cannot run now is listed with the reason. Its card takes no click, arrow key or Enter,
+ * so it is never picked by accident. Its own button picks it.
+ */
+export function PlanCards({
+  plans,
+  pick,
+  onPick,
+  labelledBy,
+  disabled = false,
+}: {
+  plans: TidyingPlans;
+  pick: MaintenanceModelConfig | null;
+  onPick: (pick: MaintenanceModelConfig) => void;
+  /** The id of the text that says what is being picked. */
+  labelledBy: string;
+  disabled?: boolean;
+}) {
+  /** The plan whose model and thinking level are open for a change. */
+  const [changing, setChanging] = useState<string | null>(null);
+  const cards = useRef(new Map<string, HTMLButtonElement>());
+  const order = useRef<string[]>([]);
+  const shown = heldOrder(order.current, plans.candidates);
+  order.current = shown.map((plan) => plan.providerInstanceId);
+
+  const picked = planOnScreen(plans, pick)?.plan.providerInstanceId ?? null;
+  const recommended = recommendedPlan(plans);
+  const pickable = shown.filter((plan) => plan.quota.healthy || plan.providerInstanceId === picked);
+  const tabStop = picked ?? pickable[0]?.providerInstanceId;
+
+  const choose = (plan: MaintenanceModelCandidate) => {
+    if (disabled || plan.providerInstanceId === picked) return;
+    setChanging(null);
+    onPick(cardPick(plan, plans.inUse));
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
+    // Only on a card: the arrow keys of the model lists stay their own.
+    if (!step || pickable.length === 0 || (event.target as Element).getAttribute('role') !== 'radio') return;
+    event.preventDefault();
+    const from = pickable.findIndex((plan) => cards.current.get(plan.providerInstanceId) === event.target);
+    const next = pickable[(from + step + pickable.length) % pickable.length];
+    choose(next);
+    cards.current.get(next.providerInstanceId)?.focus();
+  };
+
+  return (
+    <div className="plan-cards" role="radiogroup" aria-labelledby={labelledBy} aria-disabled={disabled || undefined} onKeyDown={onKeyDown}>
+      {shown.map((plan) => {
+        const id = plan.providerInstanceId;
+        const checked = id === picked;
+        const blocked = !plan.quota.healthy && !checked;
+        const mine = checked && pick ? pick : cardPick(plan, plans.inUse);
+        const model = plan.models.find((m) => m.id === mine.model);
+        const canChange = checked && (plan.models.length > 1 || (model?.efforts.length ?? 0) > 1);
+        const room = planRoom(plan);
+        const again = roomAgain(plan);
+        const waiting = checked ? waitingText(plan, plans.candidates) : null;
+        const change = (next: MaintenanceModelConfig) => {
+          const fitted = fitPick(plan, next);
+          if (fitted) onPick(fitted);
+        };
+        return (
+          <div key={id} className="plan-card" data-plan-card={id} data-state={checked ? 'picked' : blocked ? 'blocked' : undefined}>
+            <button
+              ref={(el) => {
+                if (el) cards.current.set(id, el);
+                else cards.current.delete(id);
+              }}
+              type="button"
+              role="radio"
+              className="plan-main"
+              data-plan={id}
+              aria-checked={checked}
+              aria-disabled={blocked || disabled || undefined}
+              tabIndex={id === tabStop ? 0 : -1}
+              onClick={() => !blocked && choose(plan)}
+            >
+              <ProviderLogo driver={plan.driver} fallbackText={plan.shortBadge} fallbackColor={plan.accentColor} size={20} className="plan-logo" />
+              <span className="plan-about">
+                <span className="plan-name">
+                  <span className="plan-name-text" title={plan.displayName}>{plan.displayName}</span>
+                  {id === recommended && <span className="plan-tag" data-tone="brand">Recommended</span>}
+                  {id === plans.inUse?.providerInstanceId && <span className="plan-tag">In use now</span>}
+                </span>
+                <span className="plan-model" data-plan-model>{pickModelText(plan, mine)}</span>
+              </span>
+              <span className="plan-dot" aria-hidden="true">{checked && <Check strokeWidth={3} />}</span>
+              <span className="plan-room" data-tone={room.tone} data-plan-room>
+                {room.pct !== null && (
+                  <span className="plan-bar" aria-hidden="true">
+                    <span style={{ width: `${room.pct}%` }} />
+                  </span>
+                )}
+                <span className="plan-room-text">{room.text}</span>
+              </span>
+            </button>
+            {(blocked || waiting || canChange) && (
+              <div className="plan-more">
+                {(waiting || again) && (
+                  <span className="plan-note" data-plan-note>
+                    {[waiting, again && `${again}.`].filter(Boolean).join(' ')}
+                  </span>
+                )}
+                {blocked && (
+                  <button
+                    type="button"
+                    className="plan-action"
+                    data-plan-anyway={id}
+                    aria-label={`Pick ${plan.displayName} anyway`}
+                    disabled={disabled}
+                    onClick={() => {
+                      choose(plan);
+                      // This button goes away with the pick, so the keyboard stays on its card.
+                      cards.current.get(id)?.focus();
+                    }}
+                  >
+                    Pick it anyway
+                  </button>
+                )}
+                {canChange && (
+                  <button
+                    type="button"
+                    className="plan-action"
+                    data-plan-change
+                    aria-expanded={changing === id}
+                    disabled={disabled}
+                    onClick={() => setChanging((open) => (open === id ? null : id))}
+                  >
+                    Change model
+                  </button>
+                )}
+              </div>
+            )}
+            {canChange && changing === id && (
+              <div className="plan-options">
+                {plan.models.length > 1 && (
+                  <label>
+                    Model
+                    <select data-plan-model-select value={mine.model} disabled={disabled} onChange={(e) => change({ ...mine, model: e.target.value })}>
+                      {plan.models.map((m) => (
+                        <option key={m.id} value={m.id}>{m.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {(model?.efforts.length ?? 0) > 1 && (
+                  <label>
+                    Effort
+                    <select data-plan-effort-select value={mine.effort ?? ''} disabled={disabled} onChange={(e) => change({ ...mine, effort: e.target.value })}>
+                      {model!.efforts.map((e) => (
+                        <option key={e.value} value={e.value}>{e.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

@@ -11,6 +11,7 @@ import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type {
   MaintenanceModelConfig,
   ScanPreviewResult,
+  TidyingPlans,
   WorkspaceCluster,
   WorkspaceClusterOverride,
 } from './types.js';
@@ -173,7 +174,9 @@ export class OnboardingScanner {
     this.ttl = deps.cacheTtlMs ?? 20_000;
   }
 
-  async preview(options: { overrides?: readonly WorkspaceClusterOverride[]; refresh?: boolean } = {}): Promise<ScanPreviewResult> {
+  async preview(
+    options: { overrides?: readonly WorkspaceClusterOverride[]; refresh?: boolean; freshPlans?: boolean } = {}
+  ): Promise<ScanPreviewResult> {
     const nowMs = this.now().getTime();
     // A scan answers only for the machines paired, and on or off, when it started. A read after a
     // pairing or a change in Connections never joins or reuses one from before.
@@ -188,7 +191,7 @@ export class OnboardingScanner {
       // was paired, and would answer with the sample.
       if (options.refresh || this.inFlight?.machines !== machines) {
         const seq = ++this.started;
-        const running = this.scan(options.refresh === true).then((result) => {
+        const running = this.scan(options.freshPlans === true).then((result) => {
           // Only the newest live scan is kept. The sample and a scan taken while a paired machine was
           // connecting never are, and the older answer either replaces goes too, so no read reuses them.
           if (seq === this.started) {
@@ -215,9 +218,9 @@ export class OnboardingScanner {
     };
   }
 
-  private async scan(refresh: boolean): Promise<BaseScan> {
+  private async scan(freshPlans: boolean): Promise<BaseScan> {
     const scannedAt = this.now().toISOString();
-    const [threads, maintenance] = await Promise.all([this.scanThreads(), this.scanMaintenance(refresh)]);
+    const [threads, maintenance] = await Promise.all([this.scanThreads(), this.scanPlans(freshPlans)]);
     return { scannedAt, ...threads, maintenance };
   }
 
@@ -503,11 +506,15 @@ export class OnboardingScanner {
     };
   }
 
-  /** The plans for the tidying step. A refresh asks T3 for them again, as after signing in to one there. */
-  private scanMaintenance(refresh: boolean): Promise<ScanPreviewResult['maintenance']> {
+  /**
+   * The plans for the tidying step. A T3 paired a moment ago gets time to connect first, as it does
+   * for its threads, so the plans come with their room.
+   */
+  private async scanPlans(fresh: boolean): Promise<TidyingPlans> {
+    await this.deps.machinesSettled?.();
     return listTidyingPlans(this.planner, {
       profile: () => t3ProfileOnDisk(this.deps.config),
       inUse: () => this.deps.tidyingPlanInUse?.() ?? null,
-    }, { fresh: refresh });
+    }, { fresh });
   }
 }

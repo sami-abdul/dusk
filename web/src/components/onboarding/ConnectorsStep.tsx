@@ -54,7 +54,7 @@ export function serviceSubline(service: ConnectorSetupService): string {
 }
 
 /**
- * Screen 4: tools. Every service in the catalog that setup offers, each with its own Connect that
+ * Screen 5: tools. Every service in the catalog that setup offers, each with its own Connect that
  * finishes on this screen: the GitHub CLI's sign-in, a key in the settings files, a pasted key, or
  * OAuth where this install has a client ID. The machine check runs only when the user presses it,
  * and its plan is shown first.
@@ -226,7 +226,7 @@ export function ConnectorsStep({
 
   return (
     <StepLayout
-      step={4}
+      step={5}
       title="Connect your tools"
       copy="Bring in the rest of your work. Pull requests, issues and email that need you show up next to your agents' asks."
       extra={checkPanel}

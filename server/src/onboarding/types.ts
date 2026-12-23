@@ -20,7 +20,7 @@ export type {
   AlertPreferences, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
   MobilePairRedeemRequest, MobilePairSession, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
   OnboardingStateDto, OnboardingStatePatch, OnboardingStatus, OnboardingStepId, QuietHoursConfig,
-  ScanPreviewRequest, ScanPreviewResult, WorkspaceCluster, WorkspaceClusterOverride,
+  ScanPreviewRequest, ScanPreviewResult, TidyingPlans, WorkspaceCluster, WorkspaceClusterOverride,
 } from '@dusk/shared/types';
 
 export const onboardingStatusSchema = z.enum(ONBOARDING_STATUSES);
@@ -206,6 +206,8 @@ export const scanPreviewRequestSchema = z
     workspaceOverrides: workspaceOverridesSchema.optional(),
     /** Skip the short-lived scan cache. */
     refresh: z.boolean().optional(),
+    /** Ask T3 for the plans again too, as when the person presses "Check again". */
+    freshPlans: z.boolean().optional(),
   })
   .strict() satisfies z.ZodType<ScanPreviewRequest>;
 

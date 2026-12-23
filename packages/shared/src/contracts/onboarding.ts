@@ -113,6 +113,8 @@ export interface ScanPreviewRequest {
   workspaceOverrides?: WorkspaceClusterOverride[];
   /** Skip the short-lived scan cache. */
   refresh?: boolean;
+  /** Ask T3 for the plans again too, rather than reuse its answer of up to a minute ago. */
+  freshPlans?: boolean;
 }
 
 export interface WorkspaceCluster {
