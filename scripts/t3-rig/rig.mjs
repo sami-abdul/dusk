@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The rig's commands. `node scripts/t3-rig/rig.mjs help` lists them, README.md explains them.
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { BRAND } from '../../packages/shared/src/brand.ts';
 import { addContent, addMany, closing } from './lib/content.mjs';
@@ -12,11 +13,13 @@ Name your rig with --rig <name>, or once with: export T3_RIG=<name>
 Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions.
 
   up [--dusk <folder or commit>] [--ready] [--machines 3] [--t3 studio=0.1.17]
-     [--no-dusk] [--no-content] [--no-reader] [--allow-insecure-lan]
-                              --ready finishes ${BRAND.name}'s setup and pairs every machine
+     [--no-dusk] [--no-content] [--no-reader] [--allow-insecure-lan] [--idle 20]
+                              --ready finishes ${BRAND.name}'s setup and pairs every machine.
+                              It waits while three other rigs run, and a rig that nobody used for
+                              20 minutes goes down by itself with its data kept
   ready                       the same, on a rig that runs
   status                      addresses, versions and what is cut
-  list                        every rig on this host
+  list                        every rig on this host, and whether it runs
   down [--keep]               stops the rig and deletes it; --keep keeps its data for the next up
 
   threads <machine>           what T3 itself lists
@@ -72,7 +75,7 @@ const { values: opt, positionals } = parseArgs({
     rig: { type: 'string' }, dusk: { type: 'string' }, machines: { type: 'string' }, t3: { type: 'string', multiple: true },
     'laptop-t3': { type: 'string' }, 'studio-t3': { type: 'string' }, ttl: { type: 'string' }, route: { type: 'string' }, work: { type: 'string' },
     ready: { type: 'boolean' }, 'no-dusk': { type: 'boolean' }, 'no-content': { type: 'boolean' }, 'no-reader': { type: 'boolean' }, 'allow-insecure-lan': { type: 'boolean' },
-    keep: { type: 'boolean' }, project: { type: 'string' }, say: { type: 'string' }, needs: { type: 'string' }, default: { type: 'string' },
+    idle: { type: 'string' }, keep: { type: 'boolean' }, project: { type: 'string' }, say: { type: 'string' }, needs: { type: 'string' }, default: { type: 'string' },
     fail: { type: 'string' }, approve: { type: 'string' }, ask: { type: 'string' }, option: { type: 'string', multiple: true }, by: { type: 'string' },
     plan: { type: 'string' }, used: { type: 'string' }, week: { type: 'string' }, 'signed-out': { type: 'boolean' }, 'signed-in': { type: 'boolean' },
     help: { type: 'boolean' },
@@ -80,6 +83,8 @@ const { values: opt, positionals } = parseArgs({
 });
 const [command = 'help', ...rest] = positionals;
 const out = (text) => console.log(text);
+// A reader that has seen enough, such as `head`, does not end the command.
+process.stdout.on('error', () => undefined);
 const machine = (name) => {
   const known = rig.machines.find((one) => one === String(name ?? '').toLowerCase());
   if (!known) throw new RigError(`Name a machine: ${rig.machines.join(', ')}.`);
@@ -98,9 +103,12 @@ const route = (name) => {
 };
 const said = (text) => (opt.needs ? `${text}\n\n${closing('NEEDS YOU', opt.needs, opt.default ?? 'none')}` : text);
 
+const isDown = async (rig) => !(await Rig.active()).includes(rig.name);
+const DOWN = 'is down. "up" starts it again with its data.';
+
 async function status(rig) {
   const { t3, cut, dusk, insecureLan, reader } = rig.info;
-  out(`Rig ${rig.name}`);
+  out(`Rig ${rig.name}${await isDown(rig) ? ` ${DOWN}` : ''}`);
   const up = await rig.running('laptop', 'dusk');
   out(`  ${BRAND.name.padEnd(6)}  ${rig.duskUrl}  ${dusk ? `${dusk}, ${up ? 'running' : 'stopped'}` : 'not installed'}${insecureLan ? ', plain http to a private address allowed' : ''}`);
   out(`          T3's history reader: ${reader ? 'installed' : 'none, as on a stranger\'s machine'}`);
@@ -114,17 +122,18 @@ async function status(rig) {
 
 const commands = {
   help: () => out(HELP),
-  list: () => {
+  list: async () => {
+    const active = await Rig.active();
     for (const name of Rig.names()) {
       const { ports, t3, dusk } = new Rig(name).info;
-      out(`${name.padEnd(16)} ${BRAND.name} http://127.0.0.1:${ports.dusk}  ${dusk ?? 'none'}  T3 ${Object.entries(t3).map(([one, { version }]) => `${one} ${version}`).join(', ')}`);
+      out(`${name.padEnd(16)} ${active.includes(name) ? 'runs' : 'down'}  ${BRAND.name} http://127.0.0.1:${ports.dusk}  ${dusk ?? 'none'}  T3 ${Object.entries(t3).map(([one, { version }]) => `${one} ${version}`).join(', ')}`);
     }
   },
   versions: () => programs().forEach((one) => out(`${one.version}  ${one.file}`)),
   up: async (rig) => {
     await rig.up({
       t3: versions(), machines: opt.machines === undefined ? undefined : Number(opt.machines), dusk: opt['no-dusk'] ? null : opt.dusk ?? 'HEAD',
-      reader: !opt['no-reader'], insecureLan: Boolean(opt['allow-insecure-lan']), say: out,
+      reader: !opt['no-reader'], insecureLan: Boolean(opt['allow-insecure-lan']), idle: opt.idle === undefined ? undefined : Number(opt.idle), say: out,
     });
     if (!opt['no-content']) await addContent(rig, out);
     if (opt.ready) await rig.ready();
@@ -227,13 +236,17 @@ const commands = {
     out(rig.duskUrl);
   },
   t3: async (rig, name) => out(await rig.t3(machine(name), own)),
-  sh: (rig, name) => { spawnSync('docker', ['exec', '-it', '-w', '/home/dana', rig.container(machine(name)), 'bash'], { stdio: 'inherit' }); },
+  sh: (rig, name) => new Promise((resolve) => {
+    spawn('docker', ['exec', '-it', '-w', '/home/dana', rig.container(machine(name)), 'bash'], { stdio: 'inherit' }).on('close', resolve);
+  }),
   logs: async (rig, name) => {
     out(await rig.exec(name === 'dusk' ? 'laptop' : machine(name), ['tail', '-n', '80', `/home/dana/${name === 'dusk' ? 'dusk' : 't3'}.log`]));
   },
 };
 
 const free = new Set(['help', 'list', 'versions']);
+/** Whether the command works on a rig that is there. */
+const opens = !free.has(command) && command !== 'up' && command !== 'down';
 let rig;
 try {
   if (opt.help || !commands[command]) {
@@ -243,12 +256,16 @@ try {
   } else {
     if (!free.has(command)) {
       rig = new Rig(opt.rig ?? process.env.T3_RIG);
-      if (command !== 'up' && command !== 'down') void rig.info;
+      if (opens) {
+        void rig.info;
+        rig.use();
+      }
     }
     await commands[command](...(rig ? [rig] : []), ...rest);
   }
 } catch (error) {
-  console.error(error instanceof RigError ? error.message : error);
+  const down = rig && opens && fs.existsSync(rig.file) && await isDown(rig).catch(() => false);
+  console.error(down ? `Rig ${rig.name} ${DOWN}` : error instanceof RigError ? error.message : error);
   process.exitCode = 1;
 } finally {
   rig?.close();

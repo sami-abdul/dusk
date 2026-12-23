@@ -30,8 +30,10 @@ node scripts/t3-rig/rig.mjs down                    # deletes the rig and its da
 ```
 
 The first `up` on a host builds the image and needs the internet. After that a start takes under a
-minute and about 1 GB of memory. Every rig has its own name, networks, ports and data, so several
-can run at once.
+minute and about 1 GB of memory. Every rig has its own name, networks, ports and data, so three can
+run at once. They start one after another, and a fourth `up` waits until one of them is down.
+
+A rig that nobody used for 20 minutes goes down by itself. Its data stays, and `up` starts it again.
 
 ## What you get
 
@@ -80,7 +82,7 @@ title. `help` lists everything.
 
 ```sh
 status                                     # addresses, versions, what is cut
-list                                       # every rig on this host
+list                                       # every rig on this host, and whether it runs
 ready                                      # finish Dusk's setup and pair every machine
 dusk 8df88e2                               # put another Dusk in the rig: a commit or a built folder
 ```
@@ -157,14 +159,18 @@ Options of `up`:
 | `--machines <2 to 4>` | how many machines |
 | `--no-reader` | no history reader for T3, as on a computer without that tool |
 | `--allow-insecure-lan` | start Dusk with `COMMAND_INBOX_ALLOW_INSECURE_LAN=1` |
+| `--idle <minutes>` | after how long without use the rig goes down. Without it 20, and 0 is never |
 | `--no-content`, `--no-dusk` | leave the threads or Dusk out |
 
-Settings: `T3_RIG`, `T3_RIG_PROGRAM`, `T3_RIG_HOME` for the folder with all rigs, `T3_RIG_HISTORY` for the
-folder that holds the history reader, `T3_RIG_REPO` for the checkout that commits come from, and
-`T3_RIG_BASE` for another base image.
+Settings: `T3_RIG`, `T3_RIG_PROGRAM`, `T3_RIG_HOME` for the folder with all rigs, `T3_RIG_MOST` for how
+many may run at once, `T3_RIG_HISTORY` for the folder that holds the history reader, `T3_RIG_REPO` for
+the checkout that commits come from, and `T3_RIG_BASE` for another base image.
 
 ## Good to know
 
+- Use is a command of the rig, or a request from this host to its Dusk or T3. While a script has the
+  rig open through `lib/rig.mjs`, it is in use. Dusk's pages for setup and for connections ask every few
+  seconds, so close them when you are done.
 - `fill` lets T3 make one family of threads of each kind, then copies their rows with new IDs and
   older dates while T3 is stopped. Everything else is made through T3's own interface.
 - After `restart studio`, T3 ends the turns that were running, and a question that was open can only be

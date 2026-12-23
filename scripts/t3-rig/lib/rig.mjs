@@ -183,6 +183,12 @@ export class Rig {
     this.clients = new Map();
   }
 
+  /** The names of the rigs that run on this computer now. */
+  static async active() {
+    const names = await docker(['ps', '--filter', 'label=dusk.t3rig', '--format', '{{.Label "dusk.t3rig"}}']);
+    return [...new Set(names.split('\n').filter(Boolean))];
+  }
+
   static names() {
     try {
       return fs.readdirSync(path.join(STATE, 'rigs')).filter((name) => fs.existsSync(path.join(STATE, 'rigs', name, 'rig.json')));
@@ -245,10 +251,55 @@ export class Rig {
 
   /* ---------- Start ---------- */
 
-  /** `t3` names T3's version for each machine, `machines` says how many there are. */
-  async up({ t3 = {}, machines, dusk, reader = true, insecureLan = false, say = () => undefined } = {}) {
+  /**
+   * Notes that somebody uses the rig, now and for as long as this program has it open. Its containers
+   * end when nobody did for a while.
+   */
+  use() {
+    const file = path.join(this.dir, 'used');
+    const note = () => {
+      try {
+        // In place: the containers hold this very file.
+        fs.closeSync(fs.openSync(file, 'a'));
+        fs.utimesSync(file, new Date(), new Date());
+      } catch {
+        // Somebody deleted the rig meanwhile.
+      }
+    };
+    note();
+    // Well below the shortest limit, so the rig does not end during a long step of a command.
+    this.using ??= setInterval(note, 15_000).unref();
+  }
+
+  /**
+   * Starts rigs one after another, and while three run on this computer it waits until one is down.
+   * T3_RIG_MOST is another number than three.
+   */
+  async #inTurn(say, start) {
+    const most = Number(process.env.T3_RIG_MOST || 3);
+    if (!(most >= 1)) throw new RigError('T3_RIG_MOST says how many rigs may run at once, at least 1.');
+    for (let told = false; ; await sleep(5000)) {
+      const full = await locked('start', async () => {
+        const active = await Rig.active();
+        // One that runs already takes no more room when it starts again.
+        if (active.length >= most && !active.includes(this.name)) return active;
+        await start();
+        return null;
+      });
+      if (!full) return;
+      if (!told) say(`${full.length} rigs run on this computer: ${full.join(', ')}. This one starts when there is room again.`);
+      told = true;
+    }
+  }
+
+  /**
+   * `t3` names T3's version for each machine, `machines` says how many there are, and `idle` after
+   * how many minutes without use the rig goes down by itself, 0 for never.
+   */
+  async up({ t3 = {}, machines, dusk, reader = true, insecureLan = false, idle = 20, say = () => undefined } = {}) {
     const count = machines ?? (fs.existsSync(this.file) ? this.machines.length : 2);
     if (!(count >= 2 && count <= MACHINES.length)) throw new RigError(`A rig has 2 to ${MACHINES.length} machines.`);
+    if (!(idle === 0 || idle >= 1)) throw new RigError('Say after how many minutes without use the rig goes down, at least 1, or 0 for never.');
     const names = MACHINES.slice(0, count);
     const version = await docker(['version', '--format', '{{.Server.Version}}']);
     if (Number.parseInt(version, 10) < 28) throw new RigError(`The rig needs Docker 28 or newer to keep its machines away from this host. This is ${version}.`);
@@ -256,24 +307,31 @@ export class Rig {
     // Before anything changes, so a wrong name or a failed build leaves the rig as it is.
     if (dusk) await duskBuild(dusk, say);
     const image = await ensureImage(say);
-    await locked('slots', async () => {
-      if (fs.existsSync(this.file)) return;
-      const taken = new Set(Rig.names().map((name) => new Rig(name).info.slot));
-      const subnets = await docker(['network', 'ls', '-q']).then((ids) => (ids
-        ? docker(['network', 'inspect', ...ids.split('\n'), '--format', '{{range .IPAM.Config}}{{.Subnet}} {{end}}']) : ''));
-      for (let slot = 1; slot < 250; slot++) {
-        if (taken.has(slot) || subnets.includes(`10.213.${slot}.`) || subnets.includes(`198.18.${slot}.`)) continue;
-        const ports = Object.fromEntries(['dusk', ...MACHINES].map((one, i) => [one, 28000 + slot * 10 + i]));
-        if (!(await Promise.all(Object.values(ports).map(freePort))).every(Boolean)) continue;
-        this.save({ name: this.name, slot, ports, createdAt: new Date().toISOString() });
-        return;
-      }
-      throw new RigError('This host has no room for another rig. Stop one with: down --rig <name>');
-    });
+    await this.#inTurn(say, () => this.#raise({ names, wanted, image, dusk, reader, insecureLan, idle, say }));
+  }
+
+  /** Picks the number that this rig's ports and networks come from. */
+  async #place() {
+    const taken = new Set(Rig.names().map((name) => new Rig(name).info.slot));
+    const subnets = await docker(['network', 'ls', '-q']).then((ids) => (ids
+      ? docker(['network', 'inspect', ...ids.split('\n'), '--format', '{{range .IPAM.Config}}{{.Subnet}} {{end}}']) : ''));
+    for (let slot = 1; slot < 250; slot++) {
+      if (taken.has(slot) || subnets.includes(`10.213.${slot}.`) || subnets.includes(`198.18.${slot}.`)) continue;
+      const ports = Object.fromEntries(['dusk', ...MACHINES].map((one, i) => [one, 28000 + slot * 10 + i]));
+      if (!(await Promise.all(Object.values(ports).map(freePort))).every(Boolean)) continue;
+      this.save({ name: this.name, slot, ports, createdAt: new Date().toISOString() });
+      return;
+    }
+    throw new RigError('This host has no room for another rig. Stop one with: down --rig <name>');
+  }
+
+  async #raise({ names, wanted, image, dusk, reader, insecureLan, idle, say }) {
+    if (!fs.existsSync(this.file)) await this.#place();
     this.save({
-      image, machines: names, t3: wanted, reader: reader ? historyReader() : null, insecureLan,
-      cut: Object.fromEntries(names.map((machine) => [machine, []])), stopped: false,
+      image, machines: names, t3: wanted, reader: reader ? historyReader() : null, insecureLan, idle,
+      cut: Object.fromEntries(names.map((machine) => [machine, []])),
     });
+    this.use();
     forgetPrograms();
 
     say(`Rig ${this.name}: ${names.map((machine) => `T3 ${wanted[machine].version} on ${label(machine)}`).join(', ')}`);
@@ -286,7 +344,7 @@ export class Rig {
     }
     if (dusk) await this.installDusk(dusk, say);
     // A rig that had more machines before must not leave them running.
-    for (const machine of MACHINES.slice(count)) await docker(['rm', '-f', this.container(machine)]).catch(() => undefined);
+    for (const machine of MACHINES.slice(names.length)) await docker(['rm', '-f', this.container(machine)]).catch(() => undefined);
     for (const machine of names) await this.#createMachine(machine);
     await this.#createDoor();
     await Promise.all(names.map((machine) => this.startT3(machine)));
@@ -368,7 +426,7 @@ export class Rig {
   async #createMachine(machine) {
     const name = this.container(machine);
     await docker(['rm', '-f', name]).catch(() => undefined);
-    const { t3, reader, ports } = this.info;
+    const { t3, reader, ports, idle } = this.info;
     const hosts = this.machines.flatMap((m) => [
       ...['tailscale', 'connect'].map((route) => `${this.address(m, route).host}:${this.address(m, route).ip}`),
       `${m}.local:${this.address(m, 'lan').ip}`,
@@ -379,6 +437,7 @@ export class Rig {
       `${path.join(HERE, 'machine')}:/rig:ro`,
       `${path.join(this.dir, 'tls', machine)}:/rig-tls:ro`,
       `${this.agentDir(machine)}:/rig-agent`,
+      `${path.join(this.dir, 'used')}:/rig-used:ro`,
       ...(machine === 'laptop' && reader ? reader.map((file) => `${file}:/opt/t3-history/wattson_rulebook/${path.basename(file)}:ro`) : []),
     ];
     const onTailnet = (one) => ({ name: one, dns: this.address(one, 'tailscale').host, ip: this.address(one, 'tailscale').ip });
@@ -395,7 +454,7 @@ export class Rig {
         HOME, USER: 'dana', LANG: 'C.UTF-8', PATH: `${HOME}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
         // The rig's authority, for programs that read Node's own list: Dusk, and T3 before 0.1.18.
         NODE_EXTRA_CA_CERTS: '/rig-tls/ca.pem',
-        T3CODE_TELEMETRY_ENABLED: 'false', RIG_FRONT: JSON.stringify(front),
+        T3CODE_TELEMETRY_ENABLED: 'false', RIG_IDLE: idle, RIG_FRONT: JSON.stringify(front),
         RIG_TAILNET: JSON.stringify({ self: onTailnet(machine), peers: this.machines.filter((one) => one !== machine).map(onTailnet) }),
       }).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
       this.info.image, 'node', '/rig/front.mjs',
@@ -415,9 +474,10 @@ export class Rig {
       ...this.machines.map((machine) => ({ published: this.port(machine), host: this.door(machine), port: T3_PORT })),
     ].map((pass, i) => ({ ...pass, listen: 9001 + i }));
     await docker([
-      'create', '--init', '--name', name, '--label', `dusk.t3rig=${this.name}`,
+      'create', '--init', '--name', name, '--label', `dusk.t3rig=${this.name}`, ...userArgs(await rootless()),
       ...passes.flatMap((pass) => ['-p', `127.0.0.1:${pass.published}:${pass.listen}`]),
-      '-v', `${path.join(HERE, 'machine', 'door.mjs')}:/rig/door.mjs:ro`, '-e', `RIG_DOOR=${JSON.stringify(passes)}`,
+      '-v', `${path.join(HERE, 'machine')}:/rig:ro`, '-v', `${path.join(this.dir, 'used')}:/rig-used`,
+      '-e', `RIG_IDLE=${this.info.idle}`, '-e', `RIG_DOOR=${JSON.stringify(passes)}`,
       this.info.image, 'node', '/rig/door.mjs',
     ]);
     for (const machine of this.machines) await docker(['network', 'connect', this.network(`door-${machine}`), name]);
@@ -493,6 +553,7 @@ export class Rig {
   client(machine) {
     let client = this.clients.get(machine);
     if (!client) {
+      this.use();
       client = (async () => {
         const token = await this.t3(machine, ['auth', 'session', 'issue', '--token-only', '--ttl', '30d', '--label', 'Rig']);
         return new T3Client(this.t3Url(machine), token).connect();
@@ -503,6 +564,8 @@ export class Rig {
   }
 
   close() {
+    clearInterval(this.using);
+    this.using = undefined;
     for (const client of this.clients.values()) client.then((one) => one.close(), () => undefined);
     this.clients.clear();
   }
@@ -650,10 +713,7 @@ export class Rig {
     if (containers.length) await docker(['rm', '-f', ...containers]);
     const networks = (await docker(['network', 'ls', '-q', ...mine])).split('\n').filter(Boolean);
     if (networks.length) await docker(['network', 'rm', ...networks]);
-    if (keep) {
-      // A rig that never was, such as a mistyped name, must not get a file.
-      if (fs.existsSync(this.file)) this.save({ stopped: true });
-    } else fs.rmSync(this.dir, { recursive: true, force: true });
+    if (!keep) fs.rmSync(this.dir, { recursive: true, force: true });
     this.cached = undefined;
   }
 

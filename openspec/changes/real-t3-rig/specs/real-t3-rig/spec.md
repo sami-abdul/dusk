@@ -41,6 +41,17 @@ The rig SHALL cut and restore one address of a machine, slow a machine's connect
 - **WHEN** one address of a machine is cut
 - **THEN** connections over it fail and the machine still answers on its other addresses
 
+### Requirement: Easy On The Host
+Rigs SHALL start one after another, and no more SHALL run on one host at once than its limit, which is three unless the person sets another. A rig that nobody uses SHALL go down by itself and keep its data.
+
+#### Scenario: One rig too many
+- **WHEN** a person starts a rig while as many run as the limit allows
+- **THEN** the command names the rigs that run, and starts its own when one of them is down
+
+#### Scenario: Forgotten
+- **WHEN** no command uses a rig, and nothing is sent to it from the host, for 20 minutes
+- **THEN** all its containers end, and the next start brings the same threads, pairing and setup back
+
 ### Requirement: Real T3 Test Suite
 `pnpm test:real-t3` SHALL run Dusk's main flows against the rig on each T3 version it is given, and SHALL say in one line that it was skipped when no T3 program is given.
 
