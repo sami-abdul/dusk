@@ -30,3 +30,10 @@
 - [x] 5.1 The same steps against a real T3, on main and on this branch
 - [ ] 5.2 A snooze with the machine offline, and a failed run with the agent's report, against a real T3
 - [ ] 5.3 Typecheck, tests and build
+
+## 6. A failed run keeps its card
+
+- [x] 6.1 Failing tests: a row a moment behind, the same run tried again, two runs in a row, an old failure in a renamed thread
+- [x] 6.2 A run that closed as recovered opens again when T3 says it failed
+- [x] 6.3 The thread's own messages name the run and when it ended
+- [ ] 6.4 The checks of 5.2 once more with this change, against the other T3 version

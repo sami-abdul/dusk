@@ -88,3 +88,22 @@ A failed run of a paired machine SHALL raise one alert, whether T3's list names 
 #### Scenario: The link of the alert
 - **WHEN** the person opens the alert after the report took the place of the run's card
 - **THEN** the report's card opens
+
+### Requirement: A Failed Run Keeps Its Card
+A failed run of a paired machine SHALL have its card while T3 says that this run failed, also when a row of T3's thread list that still calls the run active arrives after the thread's own message that it failed. When T3 runs the same run again and it fails again, its card SHALL open again. What the thread itself sends SHALL say which run failed and when, before T3's list does. A failure SHALL count as being from when its run ended, so a later change of the thread, such as a new title, raises no alert for a run that failed before the first start of the updated server.
+
+#### Scenario: The list is a moment behind
+- **WHEN** a thread's own message says that its run failed, a list row that still calls the run active comes after it, and the next row says that the run failed
+- **THEN** the run has one card and has raised one alert
+
+#### Scenario: The same run tried again
+- **WHEN** T3 starts a failed run again under the same ID and it fails again
+- **THEN** the run's card is open again
+
+#### Scenario: Right after the run before it
+- **WHEN** a run fails before T3's list has named it
+- **THEN** its card stands for that run, and no second card or alert follows with the list
+
+#### Scenario: Old failure in a renamed thread
+- **WHEN** a run failed before the update and its thread is renamed after it
+- **THEN** its card is shown without an alert

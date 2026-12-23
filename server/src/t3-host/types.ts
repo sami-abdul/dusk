@@ -70,7 +70,8 @@ export const shellThread = z.object({
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
   createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(),
-  activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(), latestRunStartedAt: z.string().nullish(),
+  activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
+  latestRunStartedAt: z.string().nullish(), latestRunCompletedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
   latestUserAuthoredMessageAt: z.string().nullish(),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
@@ -86,7 +87,8 @@ export const provider = z.object({
 });
 export type Provider = z.infer<typeof provider>;
 export const runtimeRequest = pending.extend({ status: z.string() });
-export const run = z.object({ id: threadId, status: z.string(), startedAt: z.string().nullish() });
+export const run = z.object({ id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish() });
+export type Run = z.infer<typeof run>;
 export const projection = z.object({
   // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
   thread: shellThread.pick({

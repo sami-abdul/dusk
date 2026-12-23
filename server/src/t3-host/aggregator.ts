@@ -10,7 +10,7 @@ import {
   type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
-import type { Provider, ShellThread, StreamEvent } from './types.js';
+import type { Provider, Run, ShellThread, StreamEvent } from './types.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -72,6 +72,18 @@ const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
 // A dashboard key cannot pass the local CLI's thread ID validator, even for an identical T3 ID.
 export const scoped = (env: string, id: string) => '@' + env + '/' + id;
 
+/**
+ * Puts in a thread's row what the thread itself says of its run. T3's list can be a moment behind, so
+ * the row takes which run it is and its times too, not only how it stands.
+ */
+function setRun(row: ShellThread, run: Run) {
+  row.status = run.status;
+  row.activeRunId = active.has(run.status) ? run.id : null;
+  row.latestRunId = run.id;
+  row.latestRunStartedAt = run.startedAt;
+  row.latestRunCompletedAt = run.completedAt;
+}
+
 function thread(row: ShellThread, existing?: Thread): Thread {
   const pending = row.pendingRuntimeRequest;
   // The thread list names one pending request at most. Without one, T3 says none is pending.
@@ -127,10 +139,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       state.queue = new Set(projection.runs.filter((r) => r.status === 'queued').map((r) => r.id));
       // The run the row calls active has ended, which T3 may have said in a row that could not be read.
       const ended = projection.runs.find((r) => r.id === row.activeRunId && r.status !== 'queued' && !active.has(r.status));
-      if (ended) {
-        row.activeRunId = null;
-        row.status = ended.status;
-      }
+      if (ended) setRun(row, ended);
     }
     for (const request of projection.runtimeRequests) {
       if (request.status !== 'pending') {
@@ -163,14 +172,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
-    if (active.has(event.run.status)) {
-      row.activeRunId = event.run.id;
-      row.latestRunStartedAt = event.run.startedAt;
-      row.status = event.run.status;
-    } else if (row.activeRunId === event.run.id) {
-      row.activeRunId = null;
-      row.status = event.run.status;
-    }
+    if (active.has(event.run.status) || row.activeRunId === event.run.id) setRun(row, event.run);
     // Only once the row names its active run, so a full cache never drops that run's start.
     noteRuns(state, [event.run]);
   }
@@ -235,7 +237,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
-      report ? report.updatedAt : row.updatedAt, {
+      report ? report.updatedAt : row.latestRunCompletedAt ?? row.updatedAt, {
         cardKind: 'failed_run', summary, body: words?.text ?? (otherReport ? null : latest?.text) ?? summary, items: [],
         priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
       }));

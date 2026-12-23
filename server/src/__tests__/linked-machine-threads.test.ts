@@ -469,7 +469,7 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     t3.hold(listed('footer', 'Footer links', { updatedAt: at(22) }), [
       said('ask-footer', 'assistant', NEEDS('pick the links'), 2), said('done-footer', 'assistant', DONE, 22)]);
     // A failed run with the agent's own report, and one without.
-    const failed = { status: 'failed', latestRunStartedAt: at(2), updatedAt: at(4) };
+    const failed = { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: at(4) };
     t3.hold(listed('import', 'Nightly import', failed), [said('u3', 'user', 'Run it', 2), said('report-import', 'assistant', FAILED('check the file'), 3)]);
     t3.hold(listed('backup', 'Weekly backup', failed), [said('u4', 'user', 'Run it', 2)]);
     // A failed run that worked the next time.
@@ -552,6 +552,17 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     await vi.waitFor(() => expect(again.alerts).toEqual(['@studio/labels/ask-labels']), { timeout: 5000 });
   }, 20_000);
 
+  it('raise no alert for a run that failed before that start, also when its thread was only renamed since', async () => {
+    const t3 = await anotherMachine();
+    const renamed = new Date(Date.now() + 60_000).toISOString();
+    t3.hold(listed('import', 'Nightly import', { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: renamed }), []);
+    const inbox = await dusk(t3, earlier([]));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toEqual([]);
+  }, 20_000);
+
   it('stay hidden while their thread is snoozed, also after a restart while the machine is away', async () => {
     const t3 = await anotherMachine();
     const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
@@ -596,7 +607,7 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     const t3 = await anotherMachine();
     // Every read of the thread fails, so all Dusk has is the list, which holds no messages.
     t3.state.failReads = Infinity;
-    t3.hold(listed('import', 'Nightly import', { status: 'failed', latestRunStartedAt: at(2), updatedAt: at(4) }), [said('report-import', 'assistant', FAILED('check the file'), 3)]);
+    t3.hold(listed('import', 'Nightly import', { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: at(4) }), [said('report-import', 'assistant', FAILED('check the file'), 3)]);
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     const inbox = await dusk(t3, earlier([
       [ask('import', 'report-import', 3, { kind: 'failed', runId: 'run:import:1', runStartedAt: at(2) }), LOST], [ask('colour', 'ask-colour', 1), LOST],
@@ -689,6 +700,64 @@ describe('A failed run on another machine', () => {
     await again.sync.syncNow(true);
     await later();
     expect([await words(again), again.alerts]).toEqual([{ 'import/report': 'check the file' }, []]);
+  }, 20_000);
+
+  /** The other machine with one running thread, which Dusk follows live. */
+  async function watched() {
+    const t3 = await anotherMachine();
+    const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
+    t3.hold(running, [said('u1', 'user', 'Run it', 0)]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['import']), { timeout: 5000 });
+    return { t3, inbox, running };
+  }
+
+  it.each<[string, (id: string) => Said[], Record<string, string>]>([
+    ['without a report', () => [], { 'import/failed:run:import:1': 'Run failed' }],
+    ['with the agent\'s report', (now) => [{ ...said('report', 'assistant', FAILED('check the file'), 0), createdAt: now, updatedAt: now }], { 'import/report': 'check the file' }],
+  ])('keeps its card %s when T3\'s list is a moment behind the thread\'s own messages', async (_which, report, card) => {
+    const { t3, inbox, running } = await watched();
+    const { row } = failedNow();
+    for (const message of report(row.updatedAt)) t3.live('import', 'message.updated', message);
+    t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: row.latestRunCompletedAt });
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    // The row from just before the run failed, and then the one that says so too.
+    t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }));
+    await inbox.shows('Nightly import, row 12');
+    t3.hold(listed('import', 'Nightly import, stopped', row), report(row.updatedAt));
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await inbox.shows('Nightly import, stopped');
+    expect(await words(inbox)).toEqual(card);
+    await inbox.sync.syncNow(true);
+    await later();
+    expect([await words(inbox), inbox.alerts]).toEqual([card, [`@studio/${Object.keys(card)[0]}`]]);
+  }, 20_000);
+
+  it('has its card back when T3 tries the same run again and it fails again', async () => {
+    const { t3, inbox, running } = await watched();
+    const card = { 'import/failed:run:import:1': 'Run failed' };
+    t3.send(t3.updated(listed('import', 'Nightly import', failedNow().row)));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    t3.send(t3.updated({ ...running, status: 'preparing', updatedAt: new Date().toISOString() }));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual({}), { timeout: 5000 });
+    t3.send(t3.updated(listed('import', 'Nightly import', failedNow().row)));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+  }, 20_000);
+
+  it('has one card and one alert when it failed right after the run before it, ahead of T3\'s list', async () => {
+    const { t3, inbox } = await watched();
+    const { row } = failedNow();
+    t3.live('import', 'run.updated', { id: 'run:import:1', status: 'completed', startedAt: at(0), completedAt: at(1) });
+    t3.live('import', 'run.updated', { id: 'run:import:2', status: 'running', startedAt: at(2), completedAt: null });
+    t3.live('import', 'run.updated', { id: 'run:import:2', status: 'failed', startedAt: at(2), completedAt: row.latestRunCompletedAt });
+    const card = { 'import/failed:run:import:2': 'Run failed' };
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
+    t3.hold(listed('import', 'Nightly import, stopped', { ...row, latestRunId: 'run:import:2', latestRunStartedAt: at(2) }), []);
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await inbox.shows('Nightly import, stopped');
+    await inbox.sync.syncNow(true);
+    await later();
+    expect([await words(inbox), inbox.alerts]).toEqual([card, ['@studio/import/failed:run:import:2']]);
   }, 20_000);
 });
 
