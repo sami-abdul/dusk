@@ -71,6 +71,8 @@ export interface ChatBubbleProps {
   channelIcon?: LucideIcon;
   /** Spring in. Off for history that is already there when the thread opens. */
   animateIn?: boolean;
+  /** A link led here: a ring shows which message it meant. */
+  marked?: boolean;
   /** Urgency of the card, for the ask bubble's edge and badge. */
   tone?: Tone;
   /** Badge text on an ask or a draft. */
@@ -89,7 +91,7 @@ export interface ChatBubbleProps {
  * with an urgency edge and never folds. A draft is dashed: written, not sent.
  */
 export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function ChatBubble(
-  { message, first, last, showSender = false, channelIcon, animateIn = false, tone = 'normal', badge, onLoadFull, children, footer },
+  { message, first, last, showSender = false, channelIcon, animateIn = false, marked = false, tone = 'normal', badge, onLoadFull, children, footer },
   ref
 ) {
   const variant = message.variant ?? 'message';
@@ -139,6 +141,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
       data-chat-variant={variant}
       data-delivery-state={isOut && !isDraft && !isNote ? (isQueued ? 'queued' : 'sent') : undefined}
       data-message-id={message.id}
+      data-marked={marked || undefined}
       className={cn('flex items-end gap-2', isOut ? 'justify-end pl-8' : 'justify-start', first ? 'mt-2.5' : 'mt-0.5')}
     >
       {!isOut && (last ? <ChatAvatar name={message.sender} icon={channelIcon} /> : <span className="w-6 shrink-0" aria-hidden />)}
@@ -222,6 +225,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
 
         {(clock || message.delivery) && (
           <div className="mt-1 flex items-center justify-end gap-1.5 font-mono text-[10.5px] leading-[14px] tabular-nums text-[var(--ink-tertiary)]">
+            {message.via && last && <span data-message-via className="min-w-0 truncate font-sans">{message.via}</span>}
             {clock && <time dateTime={message.sentAt ?? undefined}>{clock}</time>}
             {isQueued ? (
               <span

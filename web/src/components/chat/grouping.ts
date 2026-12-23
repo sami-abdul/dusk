@@ -17,6 +17,8 @@ export interface ChatMessage {
   truncated?: boolean;
   delivery?: ChatDelivery;
   variant?: ChatVariant;
+  /** The account an outgoing message went out from, when it is known. */
+  via?: string;
 }
 
 export type ChatRow =
@@ -77,6 +79,8 @@ export function localClock(iso: string | null): string {
  */
 export function groupChatMessages(messages: ChatMessage[], nowMs: number = Date.now()): ChatRow[] {
   const rows: ChatRow[] = [];
+  // A day's row keeps its key when earlier messages of that day join above it, so nothing remounts.
+  const timesSeen = new Map<string, number>();
   let lastDay: string | null = null;
   let previous: { message: ChatMessage; row: Extract<ChatRow, { type: 'message' }>; at: number | null } | null = null;
 
@@ -85,7 +89,9 @@ export function groupChatMessages(messages: ChatMessage[], nowMs: number = Date.
     const at = timeOf(message.sentAt);
     let dayChanged = false;
     if (day && day !== lastDay) {
-      rows.push({ type: 'date', key: `date-${day}-${message.id}`, dayKey: day, label: datePillLabel(day, nowMs) });
+      const nth = (timesSeen.get(day) ?? 0) + 1;
+      timesSeen.set(day, nth);
+      rows.push({ type: 'date', key: nth === 1 ? `date-${day}` : `date-${day}-${nth}`, dayKey: day, label: datePillLabel(day, nowMs) });
       lastDay = day;
       dayChanged = true;
     }

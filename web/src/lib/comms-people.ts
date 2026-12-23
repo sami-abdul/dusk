@@ -1,0 +1,465 @@
+import {
+  countCommsPeople,
+  findCommsPerson,
+  groupCommsPeople,
+  isPendingDraft,
+  isWaitingOnOperator,
+  normalizeChannelGroup,
+  type CommsChannelGroup,
+  type CommsPerson,
+  type CommsPersonConversation,
+} from '@dusk/shared';
+import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
+import type { ChatMessage } from '@/components/chat/grouping';
+import type { CommsItem, DashboardSnapshot } from './types';
+
+/**
+ * What the Comms screen shows, worked out from the snapshot and nothing else: who is listed, in
+ * which order, and which messages and drafts make up the conversation that is open.
+ */
+
+export type PeopleTab = 'waiting_on_you' | 'drafts' | 'all';
+export const PEOPLE_TABS: readonly PeopleTab[] = ['waiting_on_you', 'drafts', 'all'];
+
+export type PeopleSort = 'newest' | 'longest_wait';
+export type ChannelFilter = 'all' | CommsChannelGroup;
+
+/** The order channels keep everywhere, so a tab never moves because a message arrived. */
+export const CHANNEL_ORDER: readonly CommsChannelGroup[] = ['WhatsApp', 'Missive', 'Email', 'Slack', 'Calls', 'Other'];
+
+export interface PeopleDirectory {
+  /** Everyone listed in the open workspace, newest first. */
+  people: CommsPerson[];
+  /** The conversations the snapshot carries. Older ones are read by ID when they are opened. */
+  items: ReadonlyMap<string, CommsItem>;
+  /** Drafts that are a card in Needs you. They are answered there, so Drafts leaves them out. */
+  inNeedsYou: ReadonlySet<string>;
+}
+
+const flat = (value: string) => value.trim().replace(/\s+/g, ' ');
+
+/**
+ * Drafts with an open card in Needs you. A card names its draft by ID, or else by thread, contact,
+ * channel and body, so two asks in one thread stay apart.
+ */
+export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms'>): ReadonlySet<string> {
+  const cards = snapshot.cards.filter((card) => card.status === 'open' && card.kind === 'outbound_draft' && card.threadId);
+  const found = new Set<string>();
+  if (cards.length === 0) return found;
+  const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  for (const item of snapshot.comms) {
+    if (!isPendingDraft(item) || !item.threadId) continue;
+    const handled = cards.some((card) => {
+      if (card.threadId !== item.threadId) return false;
+      const linkedId = text(card.metadata?.commsId) ?? text(card.metadata?.draftId);
+      if (linkedId) return linkedId === item.id;
+      const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
+      if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
+      const channel = text(card.metadata?.draftChannel)?.trim().toLowerCase();
+      if (channel && channel !== item.channel.trim().toLowerCase()) return false;
+      const body = text(card.metadata?.draftBody) ?? text(card.metadata?.draftText);
+      if (body && flat(body) !== flat(item.fullText)) return false;
+      return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
+    });
+    if (handled) found.add(item.id);
+  }
+  return found;
+}
+
+/** Whether a conversation was put away. Null when nothing the page has says so. */
+function isArchived(conversation: CommsPersonConversation, items: ReadonlyMap<string, CommsItem>): boolean {
+  const flag = (conversation as { archived?: boolean }).archived;
+  return flag ?? items.get(conversation.itemId)?.state === 'archived';
+}
+
+/** Everyone the open workspace lists. Someone whose conversations are all put away is not listed. */
+export function readDirectory(
+  snapshot: Pick<DashboardSnapshot, 'cards' | 'comms' | 'people'>,
+  workspaceFilter: string
+): PeopleDirectory {
+  const items = new Map(snapshot.comms.map((item) => [item.id, item]));
+  const everyone = snapshot.people ?? groupCommsPeople(snapshot.comms);
+  return {
+    items,
+    inNeedsYou: draftsInNeedsYou(snapshot),
+    people: everyone.filter(
+      (person) =>
+        (workspaceFilter === 'all' || person.workspace === workspaceFilter) &&
+        person.conversations.some((conversation) => !isArchived(conversation, items))
+    ),
+  };
+}
+
+export const personWaits = (person: CommsPerson) => person.conversations.some(({ next }) => next === 'you');
+
+export const personHasDraft = (person: CommsPerson, inNeedsYou: ReadonlySet<string>) =>
+  person.conversations.some(({ next, itemId }) => next === 'draft' && !inNeedsYou.has(itemId));
+
+export function inTab(person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlySet<string>): boolean {
+  if (tab === 'waiting_on_you') return personWaits(person);
+  if (tab === 'drafts') return personHasDraft(person, inNeedsYou);
+  return true;
+}
+
+/** People per tab. Search and the channel filter never change these: the badge counts the same people. */
+export function countTabs({ people, inNeedsYou }: PeopleDirectory): Record<PeopleTab, number> {
+  return {
+    waiting_on_you: countCommsPeople(people).waiting,
+    drafts: people.filter((person) => personHasDraft(person, inNeedsYou)).length,
+    all: people.length,
+  };
+}
+
+/** Lower case and without accents, so "jose" finds "José". */
+export const foldText = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+const foldedMessages = new WeakMap<CommsItem, string>();
+function foldedMessagesOf(item: CommsItem): string {
+  let folded = foldedMessages.get(item);
+  if (folded === undefined) {
+    folded = foldText([item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText].join('\n'));
+    foldedMessages.set(item, folded);
+  }
+  return folded;
+}
+
+export interface PersonHit {
+  person: CommsPerson;
+  /** The message that matched, when neither the name nor the last line shows why the person is here. */
+  found: { itemId: string; messageId: string | null; fromYou: boolean; text: string } | null;
+}
+
+/** The part of a long message around the first match, so the reader sees why it matched. */
+function around(text: string, words: readonly string[]): string {
+  const line = flat(text);
+  const at = Math.min(...words.map((word) => foldText(line).indexOf(word)).filter((index) => index >= 0));
+  return Number.isFinite(at) && at > 24 ? `…${line.slice(at - 16)}` : line;
+}
+
+/** People whose name, channel, subject or messages hold every word of the search. */
+export function searchPeople(
+  people: readonly CommsPerson[], query: string, items: ReadonlyMap<string, CommsItem>
+): PersonHit[] {
+  const words = foldText(query).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return people.map((person) => ({ person, found: null }));
+  const hits: PersonHit[] = [];
+  for (const person of people) {
+    const shown = foldText([
+      person.name, person.lastLine?.text ?? '',
+      ...person.conversations.flatMap((c) => [c.channel, c.channelGroup, c.subject ?? '']),
+    ].join('\n'));
+    const missing = words.filter((word) => !shown.includes(word));
+    if (missing.length === 0) {
+      hits.push({ person, found: null });
+      continue;
+    }
+    for (const conversation of person.conversations) {
+      const item = items.get(conversation.itemId);
+      if (!item || !missing.every((word) => foldedMessagesOf(item).includes(word))) continue;
+      const message = [...(item.messages ?? [])].reverse().find((m) => missing.some((word) => foldText(m.text).includes(word)));
+      hits.push({
+        person,
+        found: {
+          itemId: item.id,
+          messageId: message?.id ?? null,
+          fromYou: message ? message.isOperator : item.direction === 'outbound_draft',
+          text: around(message?.text ?? item.fullText, missing),
+        },
+      });
+      break;
+    }
+  }
+  return hits;
+}
+
+const timeOf = (iso: string | null | undefined) => {
+  const ms = Date.parse(iso ?? '');
+  return Number.isFinite(ms) ? ms : 0;
+};
+
+/** Newest first, or whoever has waited longest first and everyone else after them. */
+export function sortHits(hits: readonly PersonHit[], sort: PeopleSort): PersonHit[] {
+  const newest = (a: PersonHit, b: PersonHit) => timeOf(b.person.lastActivityAt) - timeOf(a.person.lastActivityAt);
+  if (sort === 'newest') return [...hits].sort(newest);
+  return [...hits].sort((a, b) => {
+    const [aWaits, bWaits] = [a.person.next === 'you', b.person.next === 'you'];
+    if (aWaits !== bWaits) return aWaits ? -1 : 1;
+    return aWaits ? timeOf(a.person.waitingSince) - timeOf(b.person.waitingSince) || newest(a, b) : newest(a, b);
+  });
+}
+
+export interface ListQuery {
+  tab: PeopleTab;
+  channel: ChannelFilter;
+  query: string;
+  sort: PeopleSort;
+}
+
+/** The rows of the left column. */
+export function listPeople(directory: PeopleDirectory, { tab, channel, query, sort }: ListQuery): PersonHit[] {
+  const people = directory.people.filter(
+    (person) =>
+      inTab(person, tab, directory.inNeedsYou) &&
+      (channel === 'all' || person.conversations.some(({ channelGroup }) => channelGroup === channel))
+  );
+  return sortHits(searchPeople(people, query, directory.items), sort);
+}
+
+/** How many people of a tab use each channel, for the filter menu. */
+export function countChannels(directory: PeopleDirectory, tab: PeopleTab): { channel: CommsChannelGroup; count: number }[] {
+  const people = directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou));
+  return CHANNEL_ORDER.map((channel) => ({
+    channel,
+    count: people.filter((person) => person.conversations.some(({ channelGroup }) => channelGroup === channel)).length,
+  }));
+}
+
+// ---- One conversation ----
+
+export interface ThreadEntry {
+  conversation: CommsPersonConversation;
+  /** Null while an older conversation is read. */
+  item: CommsItem | null;
+}
+
+/** What the middle column shows at once: the messages of one conversation and the drafts that answer it. */
+export interface CommsThread {
+  /** Stays the same while messages and drafts come and go. */
+  key: string;
+  channelGroup: CommsChannelGroup;
+  /** The channel as people call it: "Outlook" rather than "Email". */
+  channel: string;
+  subject: string | null;
+  /** Conversations and calls, oldest first. Slack files one conversation per message. */
+  entries: ThreadEntry[];
+  /** Drafts that wait to be checked, newest first. */
+  drafts: ThreadEntry[];
+  /** The last draft that was sent, when the conversation does not show it as a message yet. */
+  sent: ThreadEntry | null;
+  next: CommsPersonConversation['next'];
+  lastActivityAt: string | null;
+}
+
+/** "Re: Launch timeline" and "launch timeline" are one subject. */
+const subjectKey = (subject: string) => foldText(flat(subject)).replace(/^(?:(?:re|aw|fwd?|wg)\s*:\s*)+/, '');
+
+/** The subject a mail draft names in its first line, when it has one. */
+function draftSubject(item: CommsItem | null): string | null {
+  const line = /^\s*(?:subject|betreff)\s*:\s*(.+)$/im.exec(item?.fullText.split('\n').slice(0, 3).join('\n') ?? '');
+  return line ? subjectKey(line[1]) : null;
+}
+
+/** Every message of a day's calls or Slack mentions belongs in one flow. Other channels keep theirs apart. */
+const ONE_FLOW: ReadonlySet<CommsChannelGroup> = new Set(['Slack', 'Calls']);
+
+const bySeen = (a: ThreadEntry, b: ThreadEntry) => timeOf(a.conversation.lastActivityAt) - timeOf(b.conversation.lastActivityAt);
+
+/**
+ * The conversations of a person as the middle column shows them. A draft joins the conversation it
+ * answers: the only one on its channel, or the one with the subject the draft names. Without such a
+ * conversation it stands alone, because messages above it would read as its context.
+ */
+export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, CommsItem>): CommsThread[] {
+  const threads: CommsThread[] = [];
+  const place = (channel: CommsPersonConversation) => (channel.channelGroup === 'Other' ? channel.channel : channel.channelGroup);
+  const loose: ThreadEntry[] = [];
+
+  for (const conversation of person.conversations) {
+    const entry: ThreadEntry = { conversation, item: items.get(conversation.itemId) ?? null };
+    if (conversation.kind === 'draft') {
+      loose.push(entry);
+      continue;
+    }
+    const flow = ONE_FLOW.has(conversation.channelGroup) ? threads.find((t) => t.channelGroup === conversation.channelGroup) : undefined;
+    if (flow) {
+      flow.entries.push(entry);
+      continue;
+    }
+    threads.push({
+      key: ONE_FLOW.has(conversation.channelGroup) ? `${conversation.channelGroup}:${person.id}` : conversation.itemId,
+      channelGroup: conversation.channelGroup,
+      channel: conversation.channel,
+      subject: ONE_FLOW.has(conversation.channelGroup) ? null : conversation.subject,
+      entries: [entry],
+      drafts: [],
+      sent: null,
+      next: conversation.next,
+      lastActivityAt: conversation.lastActivityAt,
+    });
+  }
+
+  for (const entry of loose) {
+    const { conversation, item } = entry;
+    const same = threads.filter((t) => t.entries.length > 0 && t.channelGroup !== 'Calls' && place(t.entries[0].conversation) === place(conversation));
+    const named = same.length > 1 ? draftSubject(item) : null;
+    let target = same.length === 1 ? same[0] : named ? same.find((t) => t.subject && subjectKey(t.subject) === named) : undefined;
+    if (!target) {
+      const key = `draft:${place(conversation)}:${person.id}`;
+      target = threads.find((t) => t.key === key);
+      if (!target) {
+        target = {
+          key,
+          channelGroup: conversation.channelGroup,
+          channel: conversation.channel,
+          subject: null,
+          entries: [],
+          drafts: [],
+          sent: null,
+          next: 'none',
+          lastActivityAt: conversation.lastActivityAt,
+        };
+        threads.push(target);
+      }
+    }
+    if (conversation.next === 'draft') target.drafts.push(entry);
+    else if (!target.sent) target.sent = entry;
+  }
+
+  for (const thread of threads) {
+    thread.entries.sort(bySeen);
+    thread.drafts.sort((a, b) => bySeen(b, a));
+    const all = [...thread.entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])];
+    const newest = [...thread.entries].reverse()[0] ?? thread.drafts[0] ?? thread.sent;
+    thread.next = all.some(({ conversation }) => conversation.next === 'you') ? 'you'
+      : thread.drafts.length > 0 ? 'draft'
+      : newest?.conversation.next ?? 'none';
+    thread.lastActivityAt = [...all].sort(bySeen).at(-1)?.conversation.lastActivityAt ?? null;
+  }
+  return threads.sort(
+    (a, b) =>
+      CHANNEL_ORDER.indexOf(a.channelGroup) - CHANNEL_ORDER.indexOf(b.channelGroup) ||
+      timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt)
+  );
+}
+
+export const threadItemIds = (thread: CommsThread) =>
+  [...thread.entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])].map(({ conversation }) => conversation.itemId);
+
+export const threadWith = (threads: readonly CommsThread[], itemId: string) =>
+  threads.find((thread) => threadItemIds(thread).includes(itemId)) ?? null;
+
+/** The conversation a press on a person opens: the one that waits, then one with a draft, then the newest. */
+export function threadToOpen(threads: readonly CommsThread[], tab: PeopleTab): CommsThread | null {
+  const newestOf = (list: readonly CommsThread[]) => [...list].sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt))[0] ?? null;
+  const waiting = newestOf(threads.filter((thread) => thread.next === 'you'));
+  const drafted = newestOf(threads.filter((thread) => thread.drafts.length > 0));
+  const first = tab === 'drafts' ? drafted ?? waiting : waiting ?? drafted;
+  return first ?? newestOf(threads.filter((thread) => thread.channelGroup !== 'Calls')) ?? newestOf(threads);
+}
+
+/** The `CommsItem.id` that stands for a conversation in links and in the saved selection. */
+export function threadItemId(thread: CommsThread, tab: PeopleTab = 'all'): string {
+  if (tab === 'drafts' && thread.drafts.length > 0) return thread.drafts[0].conversation.itemId;
+  const waiting = [...thread.entries].reverse().find(({ conversation }) => conversation.next === 'you');
+  return (waiting ?? thread.entries.at(-1) ?? thread.drafts[0] ?? thread.sent!).conversation.itemId;
+}
+
+/**
+ * A conversation as chat messages. The reader keeps the recent messages of a conversation. A row
+ * that has none, such as an email digest or a call record, reads as one message. A draft that waits
+ * is not a message: it stands in the composer.
+ */
+export function buildCommsChat(item: CommsItem): ChatMessage[] {
+  const out: ChatMessage[] = (item.messages ?? []).map((m) => {
+    const isInternal = m.external === false;
+    return {
+      id: m.id,
+      side: m.isOperator ? 'out' : 'in',
+      sender: m.isOperator ? 'You' : m.sender,
+      sentAt: m.sentAt,
+      text: m.text,
+      variant: isInternal ? 'note' : undefined,
+      delivery: m.isOperator && !isInternal ? 'read' : undefined,
+    };
+  });
+  if (isPendingDraft(item)) return [];
+  if (out.length === 0 && item.fullText.trim()) {
+    const outbound = item.direction === 'outbound_draft' || item.direction === 'waiting_external';
+    out.push({
+      id: `body:${item.id}`,
+      side: outbound ? 'out' : 'in',
+      sender: outbound ? 'You' : item.contact,
+      sentAt: item.direction === 'outbound_draft' ? item.updatedAt : item.lastActivityAt ?? item.updatedAt,
+      text: item.fullText,
+      delivery: outbound ? 'sent' : undefined,
+    });
+  }
+  return out;
+}
+
+/** Every message of the open conversation, oldest first. A sent draft shows until its own message arrives. */
+export function threadMessages(thread: CommsThread): ChatMessage[] {
+  const seen = new Set<string>();
+  const messages: ChatMessage[] = [];
+  for (const { item } of thread.entries) {
+    for (const message of item ? buildCommsChat(item) : []) {
+      if (seen.has(message.id)) continue;
+      seen.add(message.id);
+      messages.push(message);
+    }
+  }
+  if (thread.entries.length > 1) messages.sort((a, b) => timeOf(a.sentAt) - timeOf(b.sentAt));
+  const sent = thread.sent?.item;
+  if (sent) {
+    const at = timeOf(sent.updatedAt);
+    const arrived = messages.some((m) => m.side === 'out' && m.variant !== 'note' && timeOf(m.sentAt) >= at);
+    if (!arrived) {
+      const [body] = buildCommsChat(sent);
+      const index = messages.findIndex((m) => timeOf(m.sentAt) > at);
+      if (body) messages.splice(index < 0 ? messages.length : index, 0, body);
+    }
+  }
+  return messages;
+}
+
+/** When the oldest message without an answer came. */
+export function waitingSinceOf(item: CommsItem): string | null {
+  if (!isWaitingOnOperator(item)) return null;
+  const messages = (item.messages ?? []).filter((message) => message.external !== false);
+  let since: string | null = null;
+  for (let i = messages.length - 1; i >= 0 && !messages[i].isOperator; i -= 1) since = messages[i].sentAt ?? since;
+  return since ?? item.lastInboundAt ?? item.lastActivityAt ?? item.updatedAt;
+}
+
+export type ComposerChoice =
+  /** An agent's draft: change it, copy it, send it by hand, confirm. */
+  | { kind: 'draft'; item: CommsItem }
+  /** A linked account sends the reply, or saves it as a draft in Outlook. */
+  | { kind: 'reply'; item: CommsItem }
+  /** WhatsApp on this Mac opens with the reply. */
+  | { kind: 'whatsapp'; item: CommsItem };
+
+/** The ways to answer in a conversation, first the one it opens with. */
+export function composerChoices(thread: CommsThread): ComposerChoice[] {
+  const present = (entries: readonly ThreadEntry[]) => entries.flatMap(({ item }) => (item ? [item] : []));
+  const newestFirst = present([...thread.entries].reverse());
+  const whatsapp = newestFirst.find((item) => isWhatsAppMacConversation(item.conversationKey));
+  return [
+    ...present(thread.drafts).filter(isPendingDraft).map((item) => ({ kind: 'draft' as const, item })),
+    ...newestFirst
+      .filter((item) => item.linkedReply && !item.linkedReply.draftSaved && isWaitingOnOperator(item))
+      .map((item) => ({ kind: 'reply' as const, item })),
+    ...(whatsapp ? [{ kind: 'whatsapp' as const, item: whatsapp }] : []),
+  ];
+}
+
+/** Where an ID leads: a card, a link or a saved selection names a conversation or a draft. */
+export function findThread(
+  people: readonly CommsPerson[], items: ReadonlyMap<string, CommsItem>, itemId: string
+): { person: CommsPerson; thread: CommsThread } | null {
+  const found = findCommsPerson(people, itemId);
+  if (!found) return null;
+  const threads = buildThreads(found.person, items);
+  const thread = (found.conversation && threadWith(threads, found.conversation.itemId)) ?? threadToOpen(threads, 'all');
+  return thread ? { person: found.person, thread } : null;
+}
+
+/** Who comes next after the open person: the next one in the list who needs an answer, from the top after the end. */
+export function nextToAnswer(hits: readonly PersonHit[], openPersonId: string | null, openIndex: number): CommsPerson | null {
+  const at = hits.findIndex(({ person }) => person.id === openPersonId);
+  const start = at >= 0 ? at + 1 : Math.max(0, openIndex);
+  const turn = [...hits.slice(start), ...hits.slice(0, start)].map(({ person }) => person).filter((person) => person.id !== openPersonId);
+  return turn.find((person) => person.next === 'you') ?? turn.find((person) => person.next === 'draft') ?? null;
+}
+
+export { normalizeChannelGroup, type CommsChannelGroup, type CommsPerson, type CommsPersonConversation };
