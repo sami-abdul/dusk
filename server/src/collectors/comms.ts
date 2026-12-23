@@ -2427,13 +2427,17 @@ export function openMessages(
   const open = new Map<number, string[]>(statements.map((index) => [index, []]));
   for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
   return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => {
-    const text = ownWords(messages[index].text);
-    return { message: { ...messages[index], text }, asks: asks.filter((ask) => text.includes(ask)) };
+    const whole = messages[index].text;
+    const text = ownWords(whole);
+    const asksItself = ACTIVE_ASK_RE.test(text) || TEAM_DECISION_REQUEST_RE.test(text);
+    // A message with one question comes back whole, with the mail quoted below it.
+    const own = asks.map((ask) => (ask === whole && asksItself ? text : ask));
+    return { message: { ...messages[index], text }, asks: own.filter((ask) => text.includes(ask)) };
   });
 }
 
 /** What someone wrote themselves, without the mail they answer or forward. */
-function ownWords(text: string): string {
+export function ownWords(text: string): string {
   const own = stripForwardedAndQuoted(text);
   return own.replace(/^[ \t]*>.*$/gm, '').trim() || own;
 }

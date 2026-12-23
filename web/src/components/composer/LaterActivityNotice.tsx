@@ -5,8 +5,8 @@ import { formatRelativeTime } from '@/lib/api';
 
 export interface LaterActivityNoticeProps {
   activity: DraftLaterActivity;
-  /** `send` confirms the draft; `revise` asks the agent to change it. */
-  mode: 'send' | 'revise';
+  /** `send` confirms the draft; `revise` asks the agent to change it; `copy` puts it on the clipboard. */
+  mode: 'send' | 'revise' | 'copy';
   busy?: boolean;
   /** The answer that goes to T3 is off, for example while the revision box is empty. */
   sendDisabled?: boolean;
@@ -14,6 +14,8 @@ export interface LaterActivityNoticeProps {
   /** "Go back": closes the question and leaves the draft as it was. */
   onDontSend: () => void;
 }
+
+const YES = { send: 'I sent this one', revise: 'Ask for the change anyway', copy: 'Copy this one anyway' } as const;
 
 /** The question shown in place of a send when something came after the draft in its thread. */
 export function laterActivityTitle(activity: DraftLaterActivity): string {
@@ -27,9 +29,9 @@ export function laterActivityTitle(activity: DraftLaterActivity): string {
 }
 
 /**
- * Asks before a confirmation or a revision goes to T3 when something came after the draft: the
- * operator wrote, a newer draft for the same person and channel arrived, or the agent finished.
- * Nothing went to T3. A confirm comes after the person sent the message by hand, so its answer is
+ * Asks before a confirmation or a revision goes to T3, or a draft goes to the clipboard, when
+ * something came after the draft: the operator wrote, a newer draft for the same person and channel
+ * arrived, or the agent finished. Nothing went to T3. A confirm comes after the person sent the message by hand, so its answer is
  * "I sent this one". Focus starts on Go back, so Enter alone never confirms.
  */
 export function LaterActivityNotice({ activity, mode, busy = false, sendDisabled = false, onSendAnyway, onDontSend }: LaterActivityNoticeProps) {
@@ -67,7 +69,7 @@ export function LaterActivityNotice({ activity, mode, busy = false, sendDisabled
       </BannerDescription>
       <BannerActions>
         <BannerAction variant="primary" data-send-anyway loading={busy} disabled={busy || sendDisabled} onClick={onSendAnyway}>
-          {mode === 'revise' ? 'Ask for the change anyway' : 'I sent this one'}
+          {YES[mode]}
         </BannerAction>
         <BannerAction ref={dontSendRef} variant="ghost" data-dont-send disabled={busy} onClick={onDontSend}>
           Go back
