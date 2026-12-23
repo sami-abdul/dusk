@@ -1,0 +1,123 @@
+## ADDED Requirements
+
+### Requirement: Each Connected Account Is Read On Its Own
+The server SHALL read each connected account on its own, with its own time limit and never with two reads at once, and SHALL show an account's items as soon as that account has answered. An account that is slow, refuses or fails SHALL NOT hold up another account, T3's asks or an alert.
+
+#### Scenario: One slow account
+- **WHEN** eight accounts are connected, three answer slowly and one refuses the sign-in
+- **THEN** the items of the other four show at once, the slow ones show when they answer, and only the refused one is reported
+
+#### Scenario: No window open
+- **WHEN** no window is open, a tracker takes ten seconds to answer and a T3 thread asks something
+- **THEN** the ask is filed and its alert goes out before the tracker has answered
+
+#### Scenario: A read runs past its time limit
+- **WHEN** a read is still running after its time limit
+- **THEN** the account is not asked again until that read has ended
+
+#### Scenario: A tool was just connected
+- **WHEN** the person connects a tool
+- **THEN** its items show within seconds and not at the next round
+
+#### Scenario: A tracker item is changed while its tracker is slow
+- **WHEN** the person closes or moves a Linear or Plane item and that tracker takes a minute to answer the next read
+- **THEN** the change shows at once
+
+#### Scenario: One account's answer cannot be stored
+- **WHEN** an account sends something the database cannot hold
+- **THEN** that account counts as failed and keeps its cards, and every other account and T3's asks are shown
+
+#### Scenario: The first card of a day
+- **WHEN** a new day starts and a tracker has not answered since
+- **THEN** no card for that day is made from its stored items until it has answered or failed
+
+### Requirement: A Service's Waiting Time Is Kept
+When a service says how long to wait, the server SHALL NOT ask it again before that time is over, SHALL keep what it has already read, and SHALL NOT report the account as failing for the wait it was asked to make.
+
+#### Scenario: A sign-in runs out during a read
+- **WHEN** a sign-in that the server can renew runs out while its account is read
+- **THEN** it is renewed and the person is not asked to sign in again
+
+#### Scenario: Too many requests on a later page
+- **WHEN** the second page of a read answers 429 with a waiting time
+- **THEN** the items of the first page show, no card closes, and the next request goes out after the waiting time
+
+### Requirement: A Bad Item Never Fails A Read
+The server SHALL check every item on its own. An item it cannot use SHALL be skipped and counted in Health, what was stored for it before SHALL stay, and every other item of the read SHALL be shown.
+
+#### Scenario: Linear issue without its last change
+- **WHEN** one Linear issue comes without `updatedAt`
+- **THEN** the sync succeeds, the other issues show, and Health says how many items could not be read
+
+#### Scenario: Odd values in any tracker or message list
+- **WHEN** an item is empty, or a field has another type than documented
+- **THEN** only that item is skipped
+
+### Requirement: An Incomplete Read Is Never Taken As Complete
+A read that stopped early or could not name one of its items SHALL close no card, SHALL be shown as incomplete in Health, and SHALL raise an alert once it has lasted 15 minutes. Items without a name SHALL hold the cards of missing items open for those 15 minutes and no longer. The 15 minutes SHALL go on over a restart, for failed reads as well, and SHALL start again for another account or after a gap of 15 minutes in which nobody read.
+
+#### Scenario: First read is incomplete
+- **WHEN** the first read of Linear misses items and stays that way for 15 minutes
+- **THEN** an alert says that some items could not be read
+
+#### Scenario: Restart in between
+- **WHEN** an account has failed for ten minutes and the server restarts
+- **THEN** its alert comes five minutes later, not fifteen
+
+### Requirement: Every Slack Conversation Gets Its Turn
+The Slack reader SHALL ask for one thread at most once per reading window, SHALL keep room for a mention in a channel however busy the direct chats are, SHALL go on after a failed or limited history read where it stopped, and SHALL read group direct messages when the sign-in allows it.
+
+#### Scenario: Busy direct chats
+- **WHEN** four direct chats have new replies on every visit and someone mentions the person in a channel thread
+- **THEN** the mention shows within the next two visits
+
+#### Scenario: Group direct message
+- **WHEN** a group direct message waits for an answer and the sign-in may read group messages
+- **THEN** it shows like a direct message
+
+#### Scenario: Sign-in without group messages
+- **WHEN** the sign-in may not read group messages
+- **THEN** direct messages and channels are read as before
+
+### Requirement: A Closed Card Stays Closed
+A card of a connected account that the person closed SHALL stay closed while the same item is still open at the service, also after a disconnect, after another site was connected in between, and when the item has no link. Items that differ only in the letter case of their GitLab path SHALL keep separate cards.
+
+#### Scenario: Another site and back
+- **WHEN** the person closes a Jira or GitLab card, connects another site and then the first one again
+- **THEN** the card stays closed
+
+#### Scenario: GitLab to-do without a link
+- **WHEN** a closed card of a GitLab to-do without a link is read again after an upgrade
+- **THEN** it stays closed
+
+### Requirement: A Change Goes Out With The Account That Read The Item
+Every change to a tracker item SHALL go out only when the account now connected is the one the item was read with, whichever screen it starts from.
+
+#### Scenario: Account changed since the read
+- **WHEN** the item was read with one account and another one is connected when the person closes it
+- **THEN** nothing is sent and the person is told why
+
+### Requirement: Due Alerts Are Checked Together
+The server SHALL check all due alerts for this device's T3 with one read, and SHALL try an alert again on the next pass when its check or its read failed.
+
+#### Scenario: Many due alerts
+- **WHEN** ten alerts are due at once
+- **THEN** one read checks them all
+
+#### Scenario: The check fails once
+- **WHEN** the check fails and the next pass can read T3
+- **THEN** the alert goes out on that pass
+
+### Requirement: Old Doubled Alerts Close After An Upgrade
+An alert for an account that an older build filed twice SHALL close once the newer alert for the same account exists or the account reads well again.
+
+#### Scenario: Old doubled Linear alert
+- **WHEN** a database holds two alerts for one refused Linear sign-in
+- **THEN** one of them is left after the first sync
+
+### Requirement: Unreadable Saved Sign-Ins Are Explained
+When the saved sign-ins cannot be opened, the server SHALL say what is wrong and what to do next, in Settings and in Health, and SHALL go on with everything that needs no sign-in.
+
+#### Scenario: Key file missing
+- **WHEN** the key that opens the saved sign-ins is missing
+- **THEN** Settings and Health name the missing file and the next step, and T3's asks keep coming
