@@ -225,6 +225,7 @@ export function standingOf(
   const newest = [...thread.entries].reverse();
   if (answeredAt) {
     const answered = `You answered ${whenWords(answeredAt, nowMs)}.`;
+    if (status === 'archived') return { turn: 'none', lead: 'Archived', detail: answered };
     if (status === 'open' && thread.drafts.length > 0) return { turn: 'draft', lead: 'Draft to check', detail: `${answered} The draft below was not sent.` };
     // Whether somebody answers in a channel is known only when they mention the operator
     const inChannel = newest.some(({ item }) => item && isSlackChannel(item));

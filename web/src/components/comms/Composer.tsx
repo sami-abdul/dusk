@@ -207,14 +207,14 @@ export function readOnlyLine({ person, thread, status, name, answered = false }:
       ? 'This draft is closed. The agent went on in its thread, or it was put away. Nothing was sent from here.'
       : 'This conversation is not stored here any more.';
   }
-  if (status === 'archived' || answered) {
-    const back = person.kind === 'group' ? 'It comes back with the next message.' : `It comes back when ${name} writes again.`;
-    return answered ? `Your answer is out. ${back}` : back;
+  if (status === 'archived') {
+    return person.kind === 'group' ? 'It comes back with the next message.' : `It comes back when ${name} writes again.`;
   }
   if (thread.channelGroup === 'Calls') return `These are the records of your calls with ${name}.`;
   const saved = thread.entries.at(-1)?.item?.linkedReply?.draftSaved;
   if (saved) return 'Your answer is a draft in Outlook. Open Outlook and send it there.';
   const where = onChannel(thread.channel);
+  if (answered) return `Your answer is out. To add something, write to ${name} ${where}.`;
   if (thread.next === 'you') return `Answer ${name} ${where}. This clears once your answer shows up there.`;
   return `You can read this here. Write to ${name} ${where}.`;
 }

@@ -299,6 +299,22 @@ describe('a person', () => {
     )).toEqual([['none', null]]);
   });
 
+  it('stays open after an answer from here, until the operator puts the chat away', () => {
+    const mention = (day: number, answeredOn: number, patch: Partial<CommsItem> = {}) => item({
+      contact: 'Dana Reyes', channel: 'Slack', conversationKey: 'D1', state: 'archived', waitReason: null, lastActivityAt: at(day), updatedAt: at(answeredOn),
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: '', answer: { text: 'Ja.', at: at(answeredOn) } }, ...patch,
+    });
+    const put = (...items: CommsItem[]) => groupCommsPeople(items)[0].conversations.map(({ archived }) => archived ?? false);
+    expect(put(mention(2, 3))).toEqual([false]);
+    // Archive writes its own moment on the last message, and what was answered before goes with it
+    expect(put(mention(2, 3), mention(4, 5))).toEqual([false, false]);
+    expect(put(mention(2, 3), mention(4, 5, { updatedAt: at(6) }))).toEqual([true, true]);
+    expect(put(mention(2, 3), item({ contact: 'Dana Reyes', channel: 'Slack', conversationKey: 'D1', state: 'archived', lastActivityAt: at(7), updatedAt: at(8) }))).toEqual([true, true]);
+    // An answer after that, or in another chat, is not part of it
+    expect(put(mention(2, 3, { updatedAt: at(4) }), mention(5, 6))).toEqual([false, true]);
+    expect(put(mention(2, 3), mention(4, 5, { conversationKey: 'D2', updatedAt: at(6) }))).toEqual([true, false]);
+  });
+
   it('never shows an unsent draft as something you wrote', () => {
     const messages = [said('Dana Reyes', 'Can we\nmove it?')];
     const [dana] = groupCommsPeople([

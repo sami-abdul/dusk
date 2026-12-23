@@ -1,3 +1,4 @@
+import { isPutAway } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -304,7 +305,7 @@ export function CommandPalette({
     }
 
     // Apply query filter across ALL non-archived conversations BEFORE truncating so #21..#113 remain searchable.
-    const activeComms = snapshot.comms.filter((x) => x.state !== 'archived');
+    const activeComms = snapshot.comms.filter((x) => !isPutAway(x));
     const orderedComms = [
       ...activeComms.filter((cm) => inScope(cm.workspace)),
       ...activeComms.filter((cm) => !inScope(cm.workspace)),

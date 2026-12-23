@@ -49,6 +49,10 @@ export interface CommsRow {
   time: number;
   /** When a draft was written. It answers nothing that came later. */
   writtenAt: number | null;
+  /** When an answer from here closed it. */
+  answeredAt: number | null;
+  /** When the operator put it away. */
+  putAwayAt: number | null;
   lastLine: CommsLastLine | null;
   waitingSince: string | null;
 }
@@ -196,6 +200,14 @@ export function commsNextMove(
   return wroteLast && item.state === 'waiting' ? 'them' : 'none';
 }
 
+/** Whether an answer from here closed a conversation. It writes its own moment on it, and Archive writes a later one. */
+const isClosedByAnswer = (item: Pick<CommsItem, 'state' | 'updatedAt' | 'linkedReply'>) =>
+  item.state === 'archived' && item.linkedReply?.answer?.at === item.updatedAt;
+
+/** Whether the operator put a conversation away. Whoever got an answer from here has the next move, and stays on the list. */
+export const isPutAway = (item: Pick<CommsItem, 'state' | 'updatedAt' | 'linkedReply'>): boolean =>
+  item.state === 'archived' && !isClosedByAnswer(item);
+
 export function commsSendWay(
   item: Pick<CommsItem, 'direction' | 'state' | 'linkedReply' | 'conversationKey'>
 ): CommsSendWay {
@@ -314,6 +326,7 @@ export function readCommsRow(
   const known = !isMail || (sender !== null &&
     (sender === emailAddressIn(sender) || sender === item.contact.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()));
   const kind = isDraft ? 'draft' : channelGroup === 'Calls' ? 'call' : 'chat';
+  const putAway = isPutAway(item);
   return {
     itemId: item.id,
     workspace: item.workspace,
@@ -337,11 +350,13 @@ export function readCommsRow(
       lastActivityAt: at,
       next,
       canSend: commsSendWay(item),
-      ...(item.state === 'archived' ? { archived: true as const } : {}),
+      ...(putAway ? { archived: true as const } : {}),
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),
     time: Date.parse(at) || 0,
     writtenAt: isDraft ? Date.parse(item.createdAt) || 0 : null,
+    answeredAt: isClosedByAnswer(item) ? Date.parse(item.updatedAt) || 0 : null,
+    putAwayAt: putAway ? Date.parse(item.updatedAt) || 0 : null,
     waitingSince: next === 'them' ? at : waits,
   };
 }
@@ -430,9 +445,25 @@ function withSentDrafts(rows: readonly Listed[]): Listed[] {
   });
 }
 
+/**
+ * A linked account files every message of a chat by itself, and Archive names the last one. What was
+ * answered from here in that chat until then goes with it.
+ */
+function withArchivedAnswers(rows: readonly Listed[]): readonly Listed[] {
+  if (rows.every((row) => row.answeredAt === null)) return rows;
+  const chatOf = (row: Listed) => row.group ?? row.chatKey;
+  const putAwayAt = new Map<string, number>();
+  for (const row of rows) {
+    if (row.putAwayAt !== null) putAwayAt.set(chatOf(row), Math.max(row.putAwayAt, putAwayAt.get(chatOf(row)) ?? 0));
+  }
+  return rows.map((row) => (row.answeredAt !== null && (putAwayAt.get(chatOf(row)) ?? 0) > row.answeredAt
+    ? { ...row, conversation: { ...row.conversation, archived: true } }
+    : row));
+}
+
 /** The person a set of rows makes, or null when none of them is listed. */
 function toPerson(rows: readonly CommsRow[]): CommsPerson | null {
-  const listed = rows.filter((row): row is Listed => row.conversation !== null).sort((a, b) => b.time - a.time);
+  const listed = [...withArchivedAnswers(rows.filter((row): row is Listed => row.conversation !== null))].sort((a, b) => b.time - a.time);
   // Of the drafts already sent, the newest on each channel is news. The rest is history of the thread.
   const sentOn = new Set<string>();
   const shown = withSentDrafts(listed).filter(({ conversation }) => {

@@ -46,7 +46,8 @@ describe('whose turn it is, in one line', () => {
   it('says that the other side has the next move', () => {
     expect(lineFor([chat({ id: 'mine', contact: 'Mira Holt', lines: [[DAY, 'me', 'Sent.']] })])).toMatch(/^Their turn\. You wrote yesterday at \d\d:\d\d\. No answer yet\.$/);
     expect(lineFor([asked], { answeredAt: ago(0) })).toBe('Their turn. You answered just now.');
-    expect(lineFor([asked], { answeredAt: ago(3 * HOUR), status: 'archived' })).toBe('Their turn. You answered 3 hours ago.');
+    expect(lineFor([asked], { answeredAt: ago(3 * HOUR) })).toBe('Their turn. You answered 3 hours ago.');
+    expect(lineFor([asked], { answeredAt: ago(3 * HOUR), status: 'archived' })).toBe('Archived. You answered 3 hours ago.');
   });
 
   it('claims no turn in a channel, where an answer shows only when it names the operator', () => {

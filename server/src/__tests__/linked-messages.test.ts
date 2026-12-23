@@ -133,12 +133,19 @@ describe('linked mail and chat', () => {
     // What was sent is the last word with them now. A saved draft is not.
     for (const { channel, linkedReply, id } of store.listComms()) {
       const { person, conversation } = findCommsPerson(sync.buildSnapshot().people!, id)!;
-      expect([linkedReply?.answer?.text, conversation?.next], channel).toEqual(channel === 'Outlook' ? [undefined, 'you'] : [reply, 'them']);
+      expect([linkedReply?.answer?.text, conversation?.next, conversation?.archived], channel)
+        .toEqual(channel === 'Outlook' ? [undefined, 'you', undefined] : [reply, 'them', undefined]);
       expect(person.lastLine).toEqual({ fromYou: true, text: 'Thursday <3 & Friday. Please confirm.', sender: null, unsent: false });
     }
     expect(store.listCards('open').filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId)).toEqual([open[0].id]);
     expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).statusCode).toBe(409);
     expect(posts).toHaveLength(3);
+    // Whoever was answered can still be put away, and stays away
+    const answered = store.listComms().find(c => c.channel === 'Slack')!;
+    const away = await instance.app.inject({ method: 'POST', url: `/api/comms/${encodeURIComponent(answered.id)}/confirm`, payload: { action: 'archive' } });
+    expect(away.statusCode).toBe(200);
+    await sync.syncNow(false);
+    expect(findCommsPerson(sync.buildSnapshot().people!, answered.id)?.conversation).toMatchObject({ next: 'them', archived: true });
   });
 
   it('follows Slack cursors and looks up the sender of a DM on a later page', async () => {
