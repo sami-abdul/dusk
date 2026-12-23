@@ -102,7 +102,10 @@ export interface WhatsAppStatusResponse {
 export interface WhatsAppChat {
   /** WhatsApp's own chat ID (its JID). */
   id: string;
+  /** What WhatsApp shows for the chat: the saved name, else the number, else the name they gave themselves. */
   name: string;
+  /** The name a person gave themselves, for a chat shown by its number. Marked with `~`, as in WhatsApp. */
+  alias: string | null;
   kind: 'person' | 'group';
   lastMessageAt: string | null;
   archived: boolean;

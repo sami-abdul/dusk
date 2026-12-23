@@ -120,6 +120,10 @@ function coreDataToIso(value: unknown): string | null {
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
+/** A name without the invisible marks that WhatsApp puts around a phone number. */
+const nameOf = (value: unknown): string => str(value).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+/** WhatsApp keeps the number in the name's place when nobody saved a name. */
+const isNumber = (name: string): boolean => /^\+?[\d\s().-]+$/.test(name);
 const num = (value: unknown): number =>
   typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : 0;
 
@@ -169,16 +173,21 @@ interface ChatRow {
   chat: WhatsAppChat;
 }
 
+/** The names people gave themselves, by chat ID. */
+function readOwnNames(db: DatabaseSync, columns: Columns): Map<string, string> {
+  if (!has(columns, 'ZWAPROFILEPUSHNAME', 'ZJID') || !has(columns, 'ZWAPROFILEPUSHNAME', 'ZPUSHNAME')) return new Map();
+  const rows = db
+    .prepare('SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (SELECT ZCONTACTJID FROM ZWACHATSESSION)')
+    .all() as Record<string, unknown>[];
+  return new Map(rows.map((row) => [str(row.jid).trim(), nameOf(row.name)]));
+}
+
 function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   const optional = (column: string) => (has(columns, 'ZWACHATSESSION', column) ? column : '0');
-  // The name a person gave themselves, looked up only for a chat without one, since it may have no index.
-  const pushName = has(columns, 'ZWAPROFILEPUSHNAME', 'ZJID') && has(columns, 'ZWAPROFILEPUSHNAME', 'ZPUSHNAME')
-    ? `CASE WHEN TRIM(COALESCE(ZPARTNERNAME, '')) = ''
-         THEN (SELECT pn.ZPUSHNAME FROM ZWAPROFILEPUSHNAME pn WHERE pn.ZJID = ZCONTACTJID LIMIT 1) END`
-    : 'NULL';
+  const ownNames = readOwnNames(db, columns);
   const rows = db
     .prepare(
-      `SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name, ${pushName} AS pushName, ZLASTMESSAGEDATE AS last,
+      `SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name, ZLASTMESSAGEDATE AS last,
               ZSESSIONTYPE AS type, ${optional('ZARCHIVED')} AS archived,
               ${optional('ZHIDDEN')} AS hidden, ${optional('ZREMOVED')} AS removed
        FROM ZWACHATSESSION
@@ -191,11 +200,15 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
     const jid = str(row.jid).trim();
     if (!jid || jid.endsWith('@broadcast') || num(row.hidden) || num(row.removed)) continue;
     const kind = num(row.type) === SESSION_GROUP || jid.endsWith('@g.us') ? 'group' : 'person';
+    const name = nameOf(row.name) || phoneLabel(jid);
+    const own = kind === 'person' && (!name || isNumber(name)) ? ownNames.get(jid) : '';
+    const alias = own ? `~${own}` : null;
     chats.push({
       pk: num(row.pk),
       chat: {
         id: jid,
-        name: str(row.name).trim() || str(row.pushName).trim() || phoneLabel(jid) || namelessLabel(jid, kind),
+        name: name || alias || namelessLabel(jid, kind),
+        alias: name ? alias : null,
         kind,
         lastMessageAt: coreDataToIso(row.last),
         archived: Boolean(num(row.archived)),
