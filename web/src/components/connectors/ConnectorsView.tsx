@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { BRAND, toolState, type ConnectorsOverviewResponse, type RemoteMcpServer, type WorkspaceRoute } from '@dusk/shared';
+import { BRAND, toolState, type ConnectorsOverviewResponse, type WorkspaceRoute } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { SectionLabel } from '@/components/SectionLabel';
 import { connectorsApi } from '@/lib/connectors-api';
@@ -13,7 +13,7 @@ import { useTools, without, words as whyFailed, type ToolsApi } from './useTools
 import { useWhatsAppSlot } from './whatsapp-slot';
 
 /** The calls this page makes besides the ones of the list. Tests pass their own. */
-export type AccountsApi = Pick<typeof connectorsApi, 'getOverview' | 'updateRouting' | 'deleteRemoteMcp'>;
+export type AccountsApi = Pick<typeof connectorsApi, 'getOverview' | 'updateRouting' | 'deleteRemoteMcp' | 'revoke'>;
 
 export interface ConnectorsViewProps {
   workspaces: WorkspaceDefinition[];
@@ -29,7 +29,15 @@ export interface ConnectorsViewProps {
 const BY_THEIR_PROJECT: ReadonlySet<string> = new Set(['linear', 'plane']);
 const ASK_AGAIN_MS = 10_000;
 
-/** Where the items of each account show up, and the servers added on an older version of this page. */
+/** What an older version stored and nothing here reads: a server, or an account of a tool such as Gmail. */
+interface Leftover {
+  id: string;
+  name: string;
+  detail: string | null;
+  remove: () => Promise<unknown>;
+}
+
+/** Where the items of each account show up, and what is left of an older version. */
 function useAccounts(api: AccountsApi) {
   const [overview, setOverview] = useState<ConnectorsOverviewResponse | null>(null);
   /** Choices that are not saved yet. The row shows them, and goes back when one cannot be saved. */
@@ -80,17 +88,24 @@ function useAccounts(api: AccountsApi) {
     setPicked((prev) => without(prev, id));
   };
 
-  const removeServer = async ({ id, name }: RemoteMcpServer) => {
+  const { connectors = [], remoteMcps = [] } = overview ?? {};
+  const leftovers: Leftover[] = [
+    ...connectors.filter((c) => !c.readable && c.status !== 'disconnected')
+      .map(({ id, name, accountLabel }) => ({ id, name, detail: accountLabel, remove: () => api.revoke(id) })),
+    ...remoteMcps.map(({ id, name, endpoint }) => ({ id, name, detail: endpoint, remove: () => api.deleteRemoteMcp(id) })),
+  ];
+  const removeLeftover = async ({ id, name, remove }: Leftover) => {
     say(id, '');
     try {
-      await api.deleteRemoteMcp(id);
-      setOverview((prev) => prev && { ...prev, remoteMcps: prev.remoteMcps.filter((server) => server.id !== id) });
+      await remove();
+      const others = <T extends { id: string }>(list: T[]) => list.filter((one) => one.id !== id);
+      setOverview((prev) => prev && { ...prev, connectors: others(prev.connectors), remoteMcps: others(prev.remoteMcps) });
     } catch (err) {
       say(id, `Could not remove ${name}. ${whyFailed(err)}`);
     }
   };
 
-  return { overview, picked, errors, choose, removeServer };
+  return { overview, picked, errors, choose, leftovers, removeLeftover };
 }
 
 /** Which workspace shows what comes in from one account. */
@@ -115,8 +130,9 @@ function ShowsIn({
   // Several were chosen on an older version of this page, or one that is hidden or gone since.
   const kept = chosen.length > 1 || names.length < chosen.length;
   const hidden = chosen.filter((ws) => hiddenIds.includes(ws)).length;
+  const gone = chosen.length - names.length - hidden;
   if (hidden > 0) names.push(`${hidden} hidden workspace${hidden === 1 ? '' : 's'}`);
-  if (chosen.length > 0 && names.length === 0) names.push('a workspace that is gone');
+  if (gone > 0) names.push(gone === 1 ? 'a workspace that is gone' : `${gone} workspaces that are gone`);
   const fits = 'the workspace that fits';
   return (
     <label className="tool-shows">
@@ -157,7 +173,7 @@ const Problem = ({ text }: { text?: string }) =>
  */
 export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool = null, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
   const tools = useTools({ api: toolsApi });
-  const { overview, picked, errors, choose, removeServer } = useAccounts(accountsApi);
+  const { overview, picked, errors, choose, leftovers, removeLeftover } = useAccounts(accountsApi);
   const whatsapp = useWhatsAppSlot(tools.places);
   const place = tools.setup ? computerWords(tools.setup.computer, onDuskComputer()) : 'this computer';
   const services = tools.services ?? [];
@@ -177,7 +193,6 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
   }, [openTool, place, tools]);
 
   const choice = workspaces.length + hiddenWorkspaceIds.length > 1;
-  const oldServers = overview?.remoteMcps ?? [];
   return (
     <div data-connectors-view className="tools-page">
       <div className="tools-page-parts">
@@ -220,20 +235,20 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
               );
             }}
           />
-          {oldServers.length > 0 && (
+          {leftovers.length > 0 && (
             <div className="tools-old">
               <SectionLabel>Added on an older version</SectionLabel>
-              <p>{BRAND.name} does not read these servers, so you can remove them.</p>
+              <p>{BRAND.name} does not read these, so you can remove them.</p>
               <ul>
-                {oldServers.map((server) => (
-                  <li key={server.id} data-old-server={server.id}>
+                {leftovers.map((old) => (
+                  <li key={old.id} data-tool-leftover={old.id}>
                     <span>
-                      <strong>{server.name}</strong> {server.endpoint}
+                      <strong>{old.name}</strong> {old.detail}
                     </span>
-                    <button type="button" className="onb-btn" data-size="xs" aria-label={`Remove ${server.name}`} onClick={() => void removeServer(server)}>
+                    <button type="button" className="onb-btn" data-size="xs" aria-label={`Remove ${old.name}`} onClick={() => void removeLeftover(old)}>
                       Remove
                     </button>
-                    <Problem text={errors[server.id]} />
+                    <Problem text={errors[old.id]} />
                   </li>
                 ))}
               </ul>

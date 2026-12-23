@@ -471,6 +471,8 @@ export class AccountReads {
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
     store.resolveStaleLinkedItems(linked.seenFingerprints, linked.settledConnectorIds, linked.settledScopes);
+    // A message this read did not bring may still be in a workspace the account went to before.
+    this.reroute(id);
   }
 
   /**

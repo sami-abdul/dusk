@@ -339,6 +339,21 @@ describe('connecting from a row', () => {
     expect(html).toContain('data-state="not_connected"');
   });
 
+  it('says no more that a press got no answer once the tool is connected all the same', async () => {
+    let connected = false;
+    const list = await open({
+      getSetup: vi.fn(async () => setupOf([connected ? connectedGitHub({ state: 'read', line: 'Nothing waits on you now' }) : foundGitHub()])),
+      connect: vi.fn(async () => {
+        connected = true;
+        throw new TypeError('Failed to fetch');
+      }),
+    });
+    await list.press('github', 'data-onb-connect');
+    const html = await list.html('github');
+    expect(html).toContain('data-status="connected"');
+    expect(html).not.toContain('did not answer');
+  });
+
   it('opens the key form under the row without the one-press ways, one row at a time', async () => {
     const connect = vi.fn(async () => ({ ok: true as const, service: service({ status: 'connected', authMode: 'api_key', accountLabel: 'dana@northwind.example' }) }));
     const list = await open({ getSetup: vi.fn(async () => setupOf([foundGitHub(), service()])), connect });
@@ -565,10 +580,18 @@ describe('an account that could not be checked or read', () => {
     expect(html).not.toContain('data-onb-check-tool');
   });
 
-  it('says that the tool still does not answer', async () => {
-    const list = await open({ getSetup: vi.fn(async () => setupOf([slack('error')])), probe: vi.fn(async () => probed('error')) });
+  it('says that the tool still does not answer, until a later read of it works', async () => {
+    let now = slack('error', { state: 'read', line: '2 messages wait on your reply' });
+    const list = await open({ getSetup: vi.fn(async () => setupOf([now])), probe: vi.fn(async () => probed('error')) });
     await list.press('slack', 'data-onb-check-tool');
+    await later(10_000);
     expect(await list.html('slack')).toContain('Slack did not answer the check. Try again in a few minutes.');
+    now = slack('connected', { state: 'read', line: 'Nothing waits on you now' });
+    // The page asks by itself, as Dusk goes on reading.
+    await later(10_000);
+    const html = await list.html('slack');
+    expect(html).toContain('Nothing waits on you now');
+    expect(html).not.toMatch(/did not answer|did not work/);
   });
 });
 

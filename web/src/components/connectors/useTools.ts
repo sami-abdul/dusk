@@ -118,7 +118,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState<Record<string, true>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  /** What the last press in a row ran into. With `stays`, only the next press in it takes the text away. */
+  const [errors, setErrors] = useState<Record<string, { text: string; stays: boolean }>>({});
   const [values, setValues] = useState<Record<string, ConnectValues>>({});
   const [signIns, setSignIns] = useState<Record<string, { url: string; since: number }>>({});
   const [landed, setLanded] = useState<{ id: string; at: number } | null>(null);
@@ -135,10 +136,12 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     setLoadError(null);
     setSetup(next);
     // A tool that is connected now needs no panel, no typed key and no sign-in page any more.
-    for (const { id } of next.services.filter((s) => toolState(s) === 'connected')) {
+    for (const { id, status, intake } of next.services.filter((s) => toolState(s) === 'connected')) {
       setSignIns((prev) => without(prev, id));
       setValues((prev) => without(prev, id));
       setOpen((prev) => (prev === id ? null : prev));
+      // Nor what a press ran into before the account answered.
+      if (status === 'connected' && intake?.state !== 'failed') setErrors((prev) => (prev[id]?.stays === false ? without(prev, id) : prev));
     }
   }, []);
 
@@ -234,7 +237,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const shown = services ?? [];
   const soon = shown.some((s) => s.intake?.state === 'reading') || Object.keys(signIns).length > 0;
   // The list says that Dusk does not answer until an answer comes, so it goes on asking.
-  const pace = !setup ? null : soon ? 'soon' : loadError || shown.some((s) => s.intake?.state === 'failed') ? 'later' : null;
+  const failed = shown.some((s) => s.status === 'error' || s.intake?.state === 'failed');
+  const pace = !setup ? null : soon ? 'soon' : loadError || failed ? 'later' : null;
   useEffect(() => {
     if (!pace) return;
     const began = Date.now();
@@ -266,11 +270,11 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     };
   }, [pace, refresh]);
 
-  const fail = useCallback((id: string, text: string) => setErrors((prev) => ({ ...prev, [id]: text })), []);
+  const fail = useCallback((id: string, text: string, stays = true) => setErrors((prev) => ({ ...prev, [id]: { text, stays } })), []);
 
   /** One piece of work at a time in a row. Its last error goes away when new work starts. */
   const work = useCallback(
-    async (id: string, run: () => Promise<void>) => {
+    async (id: string, run: () => Promise<void>, stays = false) => {
       if (preview) return fail(id, preview);
       if (working.current.has(id)) return;
       working.current.add(id);
@@ -279,7 +283,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       try {
         await run();
       } catch (err) {
-        if (alive.current) fail(id, words(err));
+        if (alive.current) fail(id, words(err), stays);
         // What the row offers may have changed, such as a sign-in that is gone.
         await refresh();
       } finally {
@@ -330,7 +334,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
         // Not waited for: the row is done, and a busy row that is not connected says "Connecting…".
         void refresh();
-      }),
+        // One that failed leaves a tool that is connected and answers, so its text stays.
+      }, true),
     [api, change, refresh, work]
   );
 
@@ -374,7 +379,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       open: open === id,
       asking: asking === id,
       busy: busy[id] === true,
-      error: errors[id] ?? null,
+      error: errors[id]?.text ?? null,
       values: values[id] ?? {},
       signInUrl: signIns[id]?.url ?? null,
       landed: landed?.id === id ? landed.at : 0,

@@ -5,7 +5,7 @@ import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAl
 
 import { BRAND } from '@dusk/shared/brand';
 import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
-import { apiKeyService, apiKeyVerdict } from './api-keys.js';
+import { apiKeyService, apiKeyVerdict, isSetupService } from './api-keys.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
 const MAX_PROBE_BODY_BYTES = 64 * 1024;
@@ -329,8 +329,13 @@ export class ConnectorHealthMonitor {
     return { status: 'connected', alertCard: null };
   }
 
-  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none. */
+  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none, or none that is read. */
   scanConnector(connectorId: string): 'connected' | 'disconnected' | 'expired' | null {
+    // Nobody has to sign in again to a tool Dusk does not read. An older version may have asked for it.
+    if (!isSetupService(connectorId)) {
+      this.clearRecoveryAlert(connectorId, false);
+      return null;
+    }
     const state = this.connectorStore.getConnector(connectorId);
     const hasToken = this.tokenStore.hasToken(connectorId);
     if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) return null;

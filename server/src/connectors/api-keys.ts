@@ -1,4 +1,3 @@
-import { BRAND } from '@dusk/shared/brand';
 import type { ApiKeyField, ApiKeyForm } from '@dusk/shared/types';
 import type { HealthProbeRequest } from './health-monitor.js';
 
@@ -240,6 +239,9 @@ export function apiKeyVerdict(
  */
 export const SETUP_SERVICE_ORDER = ['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho'] as const;
 
+/** Whether Dusk reads this tool. An account of any other one, such as Gmail, comes from an older version and can only be removed. */
+export const isSetupService = (id: string): boolean => (SETUP_SERVICE_ORDER as readonly string[]).includes(id);
+
 /** What each service brings to the inbox, in a few words. */
 export const SETUP_BLURBS: Readonly<Record<string, string>> = {
   github: 'Pull requests and reviews that wait on you',
@@ -250,7 +252,6 @@ export const SETUP_BLURBS: Readonly<Record<string, string>> = {
   slack: 'Messages that wait on your reply',
   missive: 'Conversations that wait on your reply',
   'outlook-zoho': 'Email that waits on your reply',
-  gmail: `${BRAND.name} does not read Gmail yet`,
 };
 
 /** Words in an MCP server's name, host or package that point at a service. */

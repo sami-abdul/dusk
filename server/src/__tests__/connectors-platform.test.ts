@@ -782,17 +782,17 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
       tokenStore,
       connectorStore: store,
       allowedOrigins: new Set(['http://127.0.0.1:8470']),
-      env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'gmail-client' },
+      env: { DUSK_OAUTH_OUTLOOK_ZOHO_CLIENT_ID: 'outlook-client' },
       now: () => nowMs,
       transport: {
         async postForm() {
           return {
             status: 200,
             body: JSON.stringify({
-              access_token: `gmail_tok_${nowMs}`,
-              refresh_token: 'gmail_ref',
+              access_token: `outlook_tok_${nowMs}`,
+              refresh_token: 'outlook_ref',
               expires_in: 120,
-              scope: 'https://www.googleapis.com/auth/gmail.readonly',
+              scope: 'Mail.Read',
             }),
           };
         },
@@ -800,16 +800,16 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
       onReauthenticated: (id) => healthMonitor.clearRecoveryAlert(id, true),
     });
 
-    // Connect Gmail
+    // Connect Outlook
     const s1 = oauth.startAuthorization({
-      connectorId: 'gmail',
-      redirectUri: 'http://127.0.0.1:8470/api/connectors/gmail/oauth/callback',
+      connectorId: 'outlook-zoho',
+      redirectUri: 'http://127.0.0.1:8470/api/connectors/outlook-zoho/oauth/callback',
     });
-    await oauth.handleCallback({ connectorId: 'gmail', code: 'c1', state: s1.state });
+    await oauth.handleCallback({ connectorId: 'outlook-zoho', code: 'c1', state: s1.state });
 
     // Trigger 401 revoked probe multiple times + token expiration scans multiple times
-    await healthMonitor.probeConnector('gmail');
-    await healthMonitor.probeConnector('gmail');
+    await healthMonitor.probeConnector('outlook-zoho');
+    await healthMonitor.probeConnector('outlook-zoho');
     nowMs += 300_000; // past expires_in
     healthMonitor.scanAllConnectors();
     healthMonitor.scanAllConnectors();
@@ -819,33 +819,33 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
     const alerts = healthMonitor.listRecoveryAlertCards();
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({
-      fingerprint: recoveryAlertFingerprint('gmail'),
-      connectorId: 'gmail',
+      fingerprint: recoveryAlertFingerprint('outlook-zoho'),
+      connectorId: 'outlook-zoho',
       kind: 'connector_alert',
       priority: 'high',
       status: 'open',
-      title: 'Reconnect Gmail',
+      title: 'Reconnect Outlook',
     });
 
-    // Also verify DB table only has ONE unresolved alert row for Gmail
+    // Also verify DB table only has ONE unresolved alert row for Outlook
     const openRows = store.listOpenAlerts();
     expect(openRows).toHaveLength(1);
-    expect(upsertedFingerprints.every((fp) => fp === 'connector_auth_recovery:gmail')).toBe(true);
+    expect(upsertedFingerprints.every((fp) => fp === 'connector_auth_recovery:outlook-zoho')).toBe(true);
 
-    // Re-authenticate Gmail -> alert card MUST auto-clear cleanly
+    // Re-authenticate Outlook -> alert card MUST auto-clear cleanly
     probeStatus = 200;
     const s2 = oauth.startAuthorization({
-      connectorId: 'gmail',
-      redirectUri: 'http://127.0.0.1:8470/api/connectors/gmail/oauth/callback',
+      connectorId: 'outlook-zoho',
+      redirectUri: 'http://127.0.0.1:8470/api/connectors/outlook-zoho/oauth/callback',
     });
-    await oauth.handleCallback({ connectorId: 'gmail', code: 'c2', state: s2.state });
+    await oauth.handleCallback({ connectorId: 'outlook-zoho', code: 'c2', state: s2.state });
 
     expect(healthMonitor.listRecoveryAlertCards()).toEqual([]);
     expect(store.listOpenAlerts()).toEqual([]);
-    expect(resolvedFingerprints).toContain('connector_auth_recovery:gmail');
-    expect(store.getConnector('gmail')?.status).toBe('connected');
+    expect(resolvedFingerprints).toContain('connector_auth_recovery:outlook-zoho');
+    expect(store.getConnector('outlook-zoho')?.status).toBe('connected');
 
-    const probeAfter = await healthMonitor.probeConnector('gmail');
+    const probeAfter = await healthMonitor.probeConnector('outlook-zoho');
     expect(probeAfter.ok).toBe(true);
     expect(probeAfter.needsReconnect).toBe(false);
 

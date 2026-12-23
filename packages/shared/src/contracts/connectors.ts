@@ -188,6 +188,8 @@ export interface ConnectorPublicItem {
   oauthConfigured: boolean;
   /** Whether it can be connected on this computer now, so the inbox suggests no tool that cannot be. */
   connectable: boolean;
+  /** Whether Dusk reads this tool. An account of one it does not read, such as Gmail, can only be removed. */
+  readable: boolean;
   /** The name of the setting that holds the OAuth client id, never its value. */
   clientIdEnvVar: string;
   status: ConnectorConnectionStatus;

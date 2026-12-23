@@ -4717,7 +4717,11 @@ export async function createApp(opts?: {
     },
     // Messages move by themselves. Its other items move with the read, which files each where it fits.
     onRouted: (connectorId) => {
-      sync.accountRouted(connectorId);
+      try {
+        sync.accountRouted(connectorId);
+      } catch (err) {
+        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+      }
       if (readsAtOnce) void sync.accountChanged(connectorId);
     },
     onChecked: (connectorId) => {

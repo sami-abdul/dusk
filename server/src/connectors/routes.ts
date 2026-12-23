@@ -7,6 +7,7 @@ import {
 } from '@dusk/shared/types';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { isSetupService } from './api-keys.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry, isKnownConnectorId } from './catalog.js';
 import type { ConnectorHealthMonitor } from './health-monitor.js';
 import {
@@ -255,6 +256,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       sendPolicy: entry.sendPolicy,
       oauthConfigured: deps.oauthManager.isOAuthConfigured(entry.id),
       connectable: deps.setup.methods(entry.id).length > 0,
+      readable: isSetupService(entry.id),
       clientIdEnvVar: entry.oauth.clientIdEnvVar,
       status,
       accountLabel: accountName(tokenMeta.accountLabel ?? state?.accountLabel ?? null, authMode),

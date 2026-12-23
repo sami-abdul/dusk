@@ -10,7 +10,7 @@ import { nudgeRules, settledConnectorIds, type ConnectorNudges } from '../useCon
 
 const item = (id: string, name: string, regexSources: string[], patch: Partial<ConnectorPublicItem> = {}): ConnectorPublicItem => ({
   id, name, category: 'code_and_trackers', description: '', scopes: [], scopeDetails: [], sendPolicy: 'read_only',
-  oauthConfigured: false, clientIdEnvVar: 'X', connectable: true, status: 'disconnected', accountLabel: null, grantedScopes: [],
+  oauthConfigured: false, clientIdEnvVar: 'X', connectable: true, readable: true, status: 'disconnected', accountLabel: null, grantedScopes: [],
   tokenExpiresAt: null, connectedAt: null, authMode: null,
   probe: { ok: null, checkedAt: null, latencyMs: null, error: null, label: '' },
   routing: { mode: 'all', workspaceIds: [], updatedAt: null },

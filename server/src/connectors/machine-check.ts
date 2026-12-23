@@ -8,10 +8,10 @@ import { BRAND } from '@dusk/shared/brand';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
 import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import {
-  apiKeyService, apiKeyVerdict, ApiKeyInputError, matchService, readApiKeyValues,
+  apiKeyService, apiKeyVerdict, ApiKeyInputError, isSetupService, matchService, readApiKeyValues,
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
 } from './api-keys.js';
-import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from './catalog.js';
+import { getConnectorCatalogEntry } from './catalog.js';
 import type { HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
 import type { ConnectorStore } from './store.js';
@@ -64,7 +64,6 @@ export function accountName(label: string | null, authMode: ConnectorAuthMode | 
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;
 type SettingsFileService = (typeof SETTINGS_FILE_SERVICES)[number];
 const isSettingsFileService = (id: string): id is SettingsFileService => (SETTINGS_FILE_SERVICES as readonly string[]).includes(id);
-const isSetupService = (id: string) => (SETUP_SERVICE_ORDER as readonly string[]).includes(id);
 
 const CHECK_TIMEOUT_MS = 8_000;
 /** A page that lists tools asks for a new scan once the last one is older than this. */
@@ -265,9 +264,7 @@ export class ConnectorSetup {
   }
 
   overview(): ConnectorSetupResponse {
-    // Setup's tools in their order. A stored account of any other tool is listed too, so it can be disconnected.
-    const ids = new Set<string>([...SETUP_SERVICE_ORDER, ...CONNECTOR_CATALOG.map(({ id }) => id)]);
-    const services = [...ids].filter((id) => getConnectorCatalogEntry(id) && this.offered(id)).map((id) => this.service(id));
+    const services = SETUP_SERVICE_ORDER.filter((id) => getConnectorCatalogEntry(id) && this.offered(id)).map((id) => this.service(id));
     const rank = { connected: 0, sign_in_again: 0, found: 1, not_connected: 2 };
     services.sort((a, b) => rank[toolState(a)] - rank[toolState(b)]);
     const { last } = this;

@@ -304,19 +304,24 @@ describe('the list of tools and the scan', () => {
     expect(tool(await configured.scan(), 'outlook-zoho')).toMatchObject({ methods: ['oauth'], usedBy: ['Claude Code'] });
   });
 
-  it('lists a stored account of a tool Dusk does not read yet, so that it can be disconnected', async () => {
+  it('keeps a stored account of a tool Dusk does not read apart from the tools, so that it can be removed', async () => {
     const { app, runtime, list, connect } = setup();
-    expect(ids(await list())).not.toContain('gmail');
+    const stored = async () => {
+      const { connectors } = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as ConnectorsOverviewResponse;
+      return connectors.filter((c) => !c.readable).map((c) => `${c.id} ${c.status} ${c.accountLabel}`);
+    };
+    expect(await stored()).toEqual(['gmail disconnected null']);
     const account = { authMode: 'oauth_pkce', accountLabel: 'dana@northwind.example' } as const;
     runtime.tokenStore.setToken({
       connectorId: 'gmail', accessToken: 'fake', refreshToken: 'fake', tokenType: 'Bearer', scope: '', scopes: [], expiresAt: null,
       obtainedAt: '2026-12-01T09:00:00.000Z', ...account,
     });
     runtime.connectorStore.upsertConnector({ id: 'gmail', tier: 'tier_b', status: 'connected', ...account });
-    expect(tool(await list(), 'gmail')).toMatchObject({ status: 'connected', methods: [], blurb: 'Dusk does not read Gmail yet' });
+    expect(await stored()).toEqual(['gmail connected dana@northwind.example']);
+    expect(ids(await list())).not.toContain('gmail');
     expect((await connect('gmail', { method: 'api_key', values: { apiKey: 'k' } })).statusCode).toBe(404);
     await app.inject({ method: 'POST', url: '/api/connectors/gmail/revoke', payload: {} });
-    expect(ids(await list())).not.toContain('gmail');
+    expect(await stored()).toEqual(['gmail disconnected null']);
   });
 
   it('says which tools can be connected here, and where the messages of an account go', async () => {
@@ -484,6 +489,23 @@ describe('an account in the running app', () => {
     expect([places(), bench.store.getCommsById(answered.id)]).toMatchObject([[other], { state: 'waiting', workspace: other }]);
   });
 
+  it('takes a choice that was saved, also when the messages could not move with it, and moves them with the next read', async () => {
+    bench = await accountsBench();
+    bench.services.slack.channels = [direct('D1', 'Can you check the offer?')];
+    await bench.connect('slack');
+    expect(await bench.until(() => places().length === 1)).toBe(true);
+    const [item] = bench.store.listComms();
+    // Answered, and no read brings it any more.
+    expect(bench.store.resolveCommsEvent(item, 'resolved_by_reconciler')).toBe(true);
+    bench.services.slack.channels = [];
+    const other = bench.config.workspaces.map((ws) => ws.id).find((id) => id !== item.workspace)!;
+    vi.spyOn(bench.store, 'moveLinkedComms').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    await showIn('slack', other);
+    expect(await bench.until(() => bench.store.getCommsById(item.id)!.workspace === other)).toBe(true);
+  });
+
   it('is read again after a check its service answered, and a good read ends a check that failed', async () => {
     bench = await accountsBench();
     const github = bench.services.services.github;
@@ -522,6 +544,8 @@ describe('an account in the running app', () => {
     expect(bench.openCards()).toHaveLength(1);
   });
 
+  const madeUp = 'local_demo' as never;
+
   it('is removed at the start when an older version made it up, and nothing else is', async () => {
     const linearEnvFile = path.join(tmp(), 'linear.env');
     fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=key-linear\n');
@@ -534,7 +558,6 @@ describe('an account in the running app', () => {
     // What those versions stored for a tool they could not sign in to.
     const vault = new EncryptedTokenStore({ vaultDir: path.join(bench.root, 'connectors') });
     const accounts = new ConnectorStore(bench.store.db);
-    const madeUp = 'local_demo' as never;
     for (const id of ['linear', 'slack']) {
       vault.setToken({
         connectorId: id, accessToken: 'dusk_demo_tok_1', refreshToken: 'dusk_demo_ref_1', tokenType: 'Bearer', scope: 'read', scopes: ['read'],
@@ -552,6 +575,16 @@ describe('an account in the running app', () => {
     await bench.tick();
     expect(bench.openCards().sort()).toEqual(cards);
     expect(new ConnectorStore(bench.store.db).getWorkspaceRoute('slack')).toMatchObject({ mode: 'selected', workspaceIds: ['work'] });
+  });
+
+  it('is removed at the start also when the saved keys cannot be opened', async () => {
+    bench = await accountsBench();
+    await bench.connect('github');
+    new ConnectorStore(bench.store.db).upsertConnector({ id: 'slack', tier: 'tier_b', status: 'connected', accountLabel: 'Local demo', authMode: madeUp });
+    fs.rmSync(path.join(bench.root, 'connectors', 'connectors.key'));
+    await bench.restart();
+    expect((await bench.app.inject({ method: 'GET', url: '/api/snapshot' })).statusCode).toBe(200);
+    expect(new ConnectorStore(bench.store.db).getConnector('slack')).toMatchObject({ status: 'disconnected', authMode: null });
   });
 });
 

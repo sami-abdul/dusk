@@ -27,7 +27,7 @@ const connected = (id: string, name: string, patch: Partial<ConnectorSetupServic
 
 const account = (id: string, patch: Partial<ConnectorPublicItem> = {}): ConnectorPublicItem => ({
   id, name: id, category: 'code_and_trackers', description: '', scopes: [], scopeDetails: [], sendPolicy: 'read_only',
-  oauthConfigured: false, clientIdEnvVar: 'X', connectable: true, status: 'connected', accountLabel: null, grantedScopes: [],
+  oauthConfigured: false, clientIdEnvVar: 'X', connectable: true, readable: true, status: 'connected', accountLabel: null, grantedScopes: [],
   tokenExpiresAt: null, connectedAt: null, authMode: 'api_key',
   probe: { ok: null, checkedAt: null, latencyMs: null, error: null, label: '' },
   routing: { mode: 'all', workspaceIds: [], updatedAt: null },
@@ -74,7 +74,8 @@ async function open({ services = SERVICES, accounts = {}, ...props }: Partial<Co
     getSetup: vi.fn(async () => setupOf(services)), runMachineCheck: vi.fn(), connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
   };
   const accountsApi: AccountsApi = {
-    getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never), ...accounts,
+    getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never),
+    revoke: vi.fn(async () => ({}) as never), ...accounts,
   };
   const screen = await mount(() => ConnectorsView({ workspaces: WORKSPACES, toolsApi, accountsApi, ...props }));
   await settle();
@@ -214,12 +215,15 @@ describe('which workspace shows the items of an account', () => {
     expect(page.moreHtml('slack')).toContain('Could not save that.');
   });
 
-  it('keeps several workspaces chosen on an older version, and counts hidden ones instead of naming them', async () => {
+  it('keeps several workspaces chosen on an older version, counts hidden ones instead of naming them, and says which are gone', async () => {
     const routed = async (id: string, category: ConnectorPublicItem['category'], ...ids: string[]) =>
       open({ hiddenWorkspaceIds: ['secret-client'], accounts: { getOverview: async () => overviewOf({ connectors: [account(id, { category, ...chosen(...ids) })] }) } });
     const github = await routed('github', 'code_and_trackers', 'northwind', 'products', 'secret-client');
     expect(github.offers('github')).toEqual(['the workspace that fits', 'Northwind', 'Products', '[Northwind, Products and 1 hidden workspace]']);
     expect(github.moreHtml('github')).not.toContain('secret-client');
+    const kept = async (...ids: string[]) => (await routed('github', 'code_and_trackers', ...ids)).offers('github').at(-1);
+    expect(await kept('northwind', 'removed-since')).toBe('[Northwind and a workspace that is gone]');
+    expect(await kept('secret-client', 'removed-since', 'removed-too')).toBe('[1 hidden workspace and 2 workspaces that are gone]');
     // Of several, messages go only to the first.
     expect((await routed('slack', 'client_and_team_comms', 'northwind', 'products')).offers('slack')).toEqual(['[Northwind]', 'Products']);
     expect((await routed('slack', 'client_and_team_comms', 'secret-client')).offers('slack')).toEqual(['Northwind', 'Products', '[1 hidden workspace]']);
@@ -243,17 +247,31 @@ describe('which workspace shows the items of an account', () => {
   });
 });
 
-describe('servers added on an older version', () => {
-  it('are listed only when there are any, with the one thing left to do', async () => {
+describe('what an older version added and Dusk does not read', () => {
+  const gmail = (patch: Partial<ConnectorPublicItem> = {}) =>
+    account('gmail', { name: 'Gmail', readable: false, connectable: false, status: 'expired', accountLabel: 'dana@northwind.example', ...patch });
+
+  it('is listed only when there is any, with the one thing left to do', async () => {
     const deleteRemoteMcp = vi.fn<AccountsApi['deleteRemoteMcp']>(async () => Promise.reject(new Error('HTTP 500')));
-    const { screen } = await open({ accounts: { getOverview: async () => overviewOf({ remoteMcps: [OLD_SERVER] }), deleteRemoteMcp } });
-    expect(screen.markup()).toContain('Dusk does not read these servers, so you can remove them.');
-    const remove = () => findAll(byAttr(screen.view(), 'data-old-server', 'rmcp_1').children, (el) => el.type === 'button')[0].props;
-    await click(remove());
+    const getOverview = async () => overviewOf({ connectors: [...ACCOUNTS, gmail()], remoteMcps: [OLD_SERVER] });
+    const { screen, accountsApi } = await open({ accounts: { getOverview, deleteRemoteMcp } });
+    expect(screen.markup()).toContain('Dusk does not read these, so you can remove them.');
+    expect(screen.markup()).toContain('dana@northwind.example');
+    const remove = (id: string) => click(findAll(byAttr(screen.view(), 'data-tool-leftover', id).children, (el) => el.type === 'button')[0].props);
+    await remove('rmcp_1');
     expect(screen.markup()).toContain('Could not remove Northwind tools. Dusk answered with an error, HTTP 500.');
     deleteRemoteMcp.mockResolvedValueOnce({} as never);
-    await click(remove());
+    await remove('rmcp_1');
     expect(deleteRemoteMcp).toHaveBeenLastCalledWith('rmcp_1');
-    expect(hasAttr(screen.view(), 'data-old-server')).toBe(false);
+    expect(accountsApi.revoke).not.toHaveBeenCalled();
+    await remove('gmail');
+    expect(accountsApi.revoke).toHaveBeenCalledWith('gmail');
+    expect(hasAttr(screen.view(), 'data-tool-leftover')).toBe(false);
+    expect(screen.markup()).not.toContain('Added on an older version');
+  });
+
+  it('leaves out a tool Dusk does not read when no account of it is stored', async () => {
+    const getOverview = async () => overviewOf({ connectors: [...ACCOUNTS, gmail({ status: 'disconnected', accountLabel: null })] });
+    expect((await open({ accounts: { getOverview } })).screen.markup()).not.toContain('Gmail');
   });
 });

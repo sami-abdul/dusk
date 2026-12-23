@@ -124,9 +124,9 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
 
   // Older versions stored a made-up account for a tool this computer could not sign in to. Nothing was
   // ever read with one, so the tool is not connected. Its cards and a key in its settings file stay.
+  // The key store leaves its stand-in out by itself: Dusk also starts when that store cannot be opened.
   for (const { id, authMode } of connectorStore.listConnectors()) {
     if (String(authMode) !== 'local_demo') continue;
-    tokenStore.deleteToken(id);
     connectorStore.forgetAccount(id);
     healthMonitor.clearRecoveryAlert(id, false);
   }
