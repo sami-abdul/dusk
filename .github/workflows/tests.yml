@@ -34,10 +34,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: server 1 of 4, id: server-1, parts: 'server:1/4' }
-          - { name: server 2 of 4, id: server-2, parts: 'server:2/4' }
-          - { name: server 3 of 4, id: server-3, parts: 'server:3/4' }
-          - { name: server 4 of 4, id: server-4, parts: 'server:4/4' }
+          - { name: server 1 of 2, id: server-1, parts: 'server:1/2' }
+          - { name: server 2 of 2, id: server-2, parts: 'server:2/2' }
           - { name: 'types, build, web, shared', id: rest, parts: types build web packages/shared }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +69,7 @@ jobs:
   answer:
     needs: part
     if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: ${{ vars.DUSK_RED_RUNS != 'true' }}
     permissions:

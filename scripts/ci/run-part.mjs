@@ -68,7 +68,8 @@ function run(part) {
     secondTry,
     tests: first.tests,
     files: { all: all.map(relative), ran: first.ran },
-    slowest: first.slowest,
+    slowFiles: first.slowFiles,
+    slowTests: first.slowTests,
   };
 }
 
@@ -89,17 +90,30 @@ function tests(cwd, files, flags = []) {
     cwd,
   );
   if (!fs.existsSync(file)) {
-    return { failed: [], tests: 0, ran: [], slowest: [], trouble: `the tests ended with code ${code} and no report` };
+    return { failed: [], tests: 0, ran: [], slowFiles: [], slowTests: [], trouble: `the tests ended with code ${code} and no report` };
   }
   const report = JSON.parse(fs.readFileSync(file, 'utf8'));
   const failed = brokenTests(report, root);
-  const seconds = (entry) => Math.round((entry.endTime - entry.startTime) / 100) / 10;
   return {
     failed,
     tests: report.numTotalTests,
     ran: report.testResults.map((entry) => relative(entry.name)),
-    slowest: report.testResults.map((entry) => [relative(entry.name), seconds(entry)]).sort((a, b) => b[1] - a[1]).slice(0, 100),
+    ...slow(report),
     trouble: code !== 0 && failed.length === 0 ? strayError(log, root) : undefined,
+  };
+}
+
+/** Files and tests that took over a second, the slowest first. */
+function slow(report) {
+  const over = (list) => list.filter((entry) => entry.seconds > 1).sort((a, b) => b.seconds - a.seconds);
+  const seconds = (ms) => Math.round((ms ?? 0) / 100) / 10;
+  return {
+    slowFiles: over(report.testResults.map((file) => ({ file: relative(file.name), seconds: seconds(file.endTime - file.startTime) }))),
+    slowTests: over(
+      report.testResults.flatMap((file) =>
+        file.assertionResults.map((test) => ({ file: relative(file.name), name: test.fullName, seconds: seconds(test.duration) })),
+      ),
+    ),
   };
 }
 
@@ -127,5 +141,5 @@ function report(result) {
   for (const line of result.details ?? []) console.log(`  ${line}`);
   for (const test of result.failed ?? []) console.log(`  failed: ${test.where} ${test.name}\n    ${test.message}`);
   for (const test of result.secondTry ?? []) console.log(`  passed on the second try: ${test.where} ${test.name}\n    ${test.message}`);
-  for (const [file, seconds] of (result.slowest ?? []).slice(0, 5)) console.log(`  ${seconds} s ${file}`);
+  for (const { file, seconds } of (result.slowFiles ?? []).slice(0, 5)) console.log(`  ${seconds} s ${file}`);
 }
