@@ -1,0 +1,367 @@
+/**
+ * Who is who in Comms: groups stored conversations into people, over all channels.
+ *
+ * Inside one workspace, two conversations are one person on hard evidence only: the same email
+ * address, the same phone number, or the same full name of two words or more. A first name is no
+ * evidence, and a group chat is never a person. When the evidence does not decide, there are two rows.
+ */
+
+import type {
+  CommsChannelGroup, CommsLastLine, CommsNextMove, CommsPerson, CommsPersonConversation, CommsSendWay,
+} from './contracts/comms.js';
+import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
+import type { CommsItem, CommsMessage } from './types.js';
+import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
+
+export function normalizeChannelGroup(channel: string): CommsChannelGroup {
+  const low = channel.toLowerCase();
+  if (low === 'slack') return 'Slack';
+  if (low.includes('whatsapp')) return 'WhatsApp';
+  if (low.includes('missive')) return 'Missive';
+  if (low.includes('outlook') || low.includes('mail') || low.includes('zoho') || low.includes('gmail')) return 'Email';
+  if (low.includes('call') || low.includes('fathom')) return 'Calls';
+  return 'Other';
+}
+
+/** What grouping needs from one conversation. The server keeps these rows, so a change re-reads one. */
+export interface CommsRow {
+  itemId: string;
+  workspace: string;
+  kind: CommsPersonConversation['kind'];
+  channelGroup: CommsChannelGroup;
+  /** The name as the channel or the agent gives it, without the labels Dusk adds. */
+  name: string;
+  /** The same name in one spelling, when it is a full name. */
+  fullName: string | null;
+  /** The words of the name, without labels such as "via Support". Empty for an address or a number. */
+  nameWords: string[];
+  /** Email addresses and phone numbers of the other side. */
+  addresses: string[];
+  /** For a group chat or a channel: what identifies it. */
+  group: string | null;
+  /** A direct message channel that files one conversation per message. */
+  directChat: string | null;
+  /** Null for a draft that was replaced or dropped: it belongs to a person but is not listed. */
+  conversation: CommsPersonConversation | null;
+  /** When something last happened in it, for sorting. */
+  time: number;
+  lastLine: CommsLastLine | null;
+  waitingSince: string | null;
+}
+
+const PERSON_ID_PREFIX = 'person_';
+const EMAIL_RE = /[^\s<>"'(),:;]+@[^\s<>"'(),:;]+\.[^\s<>"'(),:;]{2,}/;
+const LAST_LINE_CHARS = 160;
+
+// Addresses that carry many people's names, such as a tracker's notifications.
+const RELAY_ADDRESS_RE =
+  /(?:^|[._+-])(?:no[._-]?reply|do[._-]?not[._-]?reply|notifications?|notify|alerts?|automated|mailer[._-]?daemon|postmaster|bounces?|updates?|newsletter|digest|invitations?|messages?)(?:[._+-]|@)/;
+
+const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** Cuts on whole characters, so an emoji at the edge stays whole. */
+function clip(text: string, max: number): string {
+  const line = flat(text.slice(0, max * 4));
+  const chars = Array.from(line);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
+}
+
+export function emailAddressIn(text: string): string | null {
+  return EMAIL_RE.exec(text)?.[0].toLowerCase().replace(/\.+$/, '') ?? null;
+}
+
+/** The digits of a name that is nothing but a phone number. */
+function phoneNumberIn(name: string): string | null {
+  if (!/^\+?[\d\s().\/-]+$/.test(name.trim())) return null;
+  const digits = name.replace(/\D/g, '').replace(/^00/, '');
+  return digits.length >= 7 && digits.length <= 15 ? digits : null;
+}
+
+/** `Dana Reyes <dana@northwind.example>` without the address, and without the labels Dusk adds. */
+export function commsDisplayName(contact: string): string {
+  const name = flat(contact.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, '').replace(/["*`]/g, ''));
+  return name || emailAddressIn(contact) || flat(contact);
+}
+
+function nameWords(name: string): string[] {
+  if (emailAddressIn(name)) return [];
+  return name.normalize('NFKC').toLowerCase().split(/[^\p{L}\p{M}\p{N}'’]+/u)
+    // An initial says little. One character of a script without capitals can be a whole name.
+    .filter((word) => /\p{Lo}/u.test(word) || (/\p{L}/u.test(word) && Array.from(word).length > 1));
+}
+
+/** The name in one spelling, or null when it is not a full name: two words or more. */
+export function commsFullName(name: string): string | null {
+  // Mail directories write "Reyes, Dana".
+  const turned = /^([^\s,]+),\s*([^\s,]+(?:\s+[^\s,]+)?)$/.exec(name.trim());
+  const words = nameWords(turned ? `${turned[2]} ${turned[1]}` : name);
+  return words.length > 1 ? words.join(' ') : null;
+}
+
+/** The words that name the person: without "(Northwind)", "via Support" or "from Northwind". */
+function ownNameWords(name: string): string[] {
+  return nameWords(name.replace(/\s*(?:[([{|/@•·]|\s[-–—]\s|\s(?:via|from|at)\s).*$/iu, ''));
+}
+
+/** Whether two spellings can be one person: they share a word, or one of them names nobody. */
+const namesRelated = (a: readonly string[], b: readonly string[]) =>
+  a.length === 0 || b.length === 0 || a.some((word) => b.includes(word));
+
+export function commsNextMove(item: Pick<CommsItem, 'direction' | 'state' | 'waitReason'>): CommsNextMove {
+  if (isWaitingOnOperator(item)) return 'you';
+  if (isPendingDraft(item)) return 'draft';
+  const wroteLast = item.direction === 'waiting_external' || item.waitReason === 'operator_replied';
+  return wroteLast && item.state === 'waiting' ? 'them' : 'none';
+}
+
+export function commsSendWay(
+  item: Pick<CommsItem, 'direction' | 'state' | 'linkedReply' | 'conversationKey'>
+): CommsSendWay {
+  if (isPendingDraft(item)) return 'draft_by_agent';
+  if (item.linkedReply && !item.linkedReply.draftSaved && isWaitingOnOperator(item)) return 'here';
+  return isWhatsAppMacConversation(item.conversationKey) ? 'open_app' : 'read_only';
+}
+
+// What a log says when it does not know who wrote.
+const NO_NAME_RE = /^(?:contact|email|missive|system|teammate|unknown|whatsapp)$/i;
+
+/** The names of the other side. A teammate's comment in Missive is not part of the conversation. */
+const otherSide = (messages: readonly CommsMessage[]) => [...new Set(
+  messages.filter((message) => !message.isOperator && message.external !== false && !NO_NAME_RE.test(message.sender))
+    .map((message) => message.sender)
+)].map(ownNameWords);
+
+function groupOf(item: CommsItem, channelGroup: CommsChannelGroup): string | null {
+  const key = item.conversationKey ?? '';
+  if (item.direction === 'outbound_draft') return item.contact.trim().startsWith('#') ? `named:${flat(item.contact)}` : null;
+  if (channelGroup === 'Slack') return key.startsWith('D') ? null : `Slack:${key || item.subject}`;
+  if (key.startsWith(WHATSAPP_MAC_KEY_PREFIX)) return key.endsWith('@g.us') ? key : null;
+  if (channelGroup !== 'WhatsApp' && channelGroup !== 'Missive') return null;
+  // A chat log does not say that it is a group. Two people who share no name do.
+  const senders = otherSide(item.messages ?? []);
+  return senders.some((sender) => !namesRelated(sender, senders[0])) ? key || item.id : null;
+}
+
+function addressesOf(item: CommsItem, channelGroup: CommsChannelGroup): string[] {
+  const key = item.conversationKey ?? '';
+  const found = new Set<string>();
+  const phone = isWhatsAppMacConversation(key)
+    ? whatsappPhoneFromChatId(key.slice(WHATSAPP_MAC_KEY_PREFIX.length))
+    : phoneNumberIn(item.contact);
+  if (phone) found.add(phone);
+  // Never the address a reply goes to: that can be a list many people write through.
+  const written = emailAddressIn(item.contact);
+  if (written) found.add(written);
+  if (channelGroup === 'Email') {
+    // A stored thread's key ends with the address of the other side: `email:<account>:<subject>:<address>`.
+    const parts = key.split(':');
+    const address = parts.length > 3 && parts[0] === 'email' ? emailAddressIn(parts.at(-1)!) : null;
+    if (address && address !== parts[1]) found.add(address);
+  }
+  return [...found];
+}
+
+function lastLineOf(item: CommsItem, group: string | null, channelGroup: CommsChannelGroup): CommsLastLine | null {
+  if (item.direction === 'outbound_draft') {
+    return { fromYou: true, text: clip(item.fullText || item.preview, LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
+  }
+  const last = item.messages?.at(-1);
+  if (!last || channelGroup === 'Calls') {
+    const text = clip(item.preview, LAST_LINE_CHARS);
+    return text ? { fromYou: false, text, sender: null, unsent: false } : null;
+  }
+  return {
+    fromYou: last.isOperator,
+    text: clip(last.text, LAST_LINE_CHARS),
+    sender: group && !last.isOperator ? commsDisplayName(last.sender) : null,
+    unsent: false,
+  };
+}
+
+/** `waitingSince` is when their oldest unanswered message came. Without it, the newest one counts. */
+export function readCommsRow(item: CommsItem, waitingSince?: string | null): CommsRow {
+  const channelGroup = normalizeChannelGroup(item.channel);
+  const isDraft = item.direction === 'outbound_draft';
+  const next = commsNextMove(item);
+  const group = groupOf(item, channelGroup);
+  const at = isDraft ? item.updatedAt : item.lastActivityAt ?? item.updatedAt;
+  const waits = next === 'you' ? waitingSince ?? item.lastInboundAt ?? at : null;
+  const account = item.linkedReply?.from ?? /^email:([^:]+@[^:]+)/.exec(item.conversationKey ?? '')?.[1] ?? null;
+  const name = group?.startsWith('Slack:') ? flat(item.subject) || commsDisplayName(item.contact) : commsDisplayName(item.contact);
+  const directChat = !group && !isDraft && channelGroup === 'Slack' && item.conversationKey ? item.conversationKey : null;
+  const subject = flat(item.subject.replace(/\s+·\s+\d{4}-\d{2}-\d{2}$/, '').replace(/\s+\(group\)$/, ''));
+  const kind = isDraft ? 'draft' : channelGroup === 'Calls' ? 'call' : 'chat';
+  return {
+    itemId: item.id,
+    workspace: item.workspace,
+    kind,
+    channelGroup,
+    name,
+    fullName: commsFullName(name),
+    nameWords: ownNameWords(name),
+    addresses: group ? [] : addressesOf(item, channelGroup),
+    group,
+    directChat,
+    conversation: isDraft && item.state === 'archived' ? null : {
+      itemId: item.id,
+      kind,
+      channel: item.channel,
+      channelGroup,
+      subject: isDraft || directChat || !subject || subject.toLowerCase() === name.toLowerCase() ? null : clip(subject, LAST_LINE_CHARS),
+      account,
+      lastActivityAt: at,
+      next,
+      canSend: commsSendWay(item),
+    },
+    lastLine: lastLineOf(item, group, channelGroup),
+    time: Date.parse(at) || 0,
+    waitingSince: next === 'them' ? at : waits,
+  };
+}
+
+/** The index of the person each row belongs to. Rows that belong together share the index of the first one. */
+function joinRows(rows: readonly CommsRow[]): number[] {
+  const parent = rows.map((_, index) => index);
+  const find = (index: number): number => {
+    while (parent[index] !== index) index = parent[index] = parent[parent[index]];
+    return index;
+  };
+  const keyOf = (...parts: string[]) => parts.join('\n');
+  const firstWith = new Map<string, number>();
+  const join = (index: number, key: string) => {
+    const first = firstWith.get(key);
+    if (first === undefined) return void firstWith.set(key, index);
+    const [a, b] = [find(first), find(index)];
+    parent[Math.max(a, b)] = Math.min(a, b);
+  };
+
+  // An address that people with unrelated names write from is a shared mailbox and says nothing
+  // about who writes. Its rows are told apart by the name.
+  const nameAt = new Map<string, readonly string[]>();
+  const shared = new Set<string>();
+  // A draft names a group as its chat is named. A name that a person on that channel has too decides nothing.
+  const chatsNamed = new Map<string, Set<string | null>>();
+  const chatName = (row: CommsRow) =>
+    keyOf(row.workspace, row.channelGroup, row.name.normalize('NFKC').toLowerCase().replace(/^#/, ''));
+  for (const row of rows) {
+    for (const address of row.nameWords.length > 0 ? row.addresses : []) {
+      const mailbox = keyOf(row.workspace, address);
+      const known = nameAt.get(mailbox);
+      if (!known) nameAt.set(mailbox, row.nameWords);
+      else if (!namesRelated(known, row.nameWords)) shared.add(mailbox);
+    }
+    if (row.kind === 'chat') {
+      const named = chatsNamed.get(chatName(row));
+      if (named) named.add(row.group);
+      else chatsNamed.set(chatName(row), new Set([row.group]));
+    }
+  }
+
+  rows.forEach((row, index) => {
+    const named = row.kind === 'draft' ? chatsNamed.get(chatName(row)) : undefined;
+    const group = (named?.size === 1 ? [...named][0] : null) ?? row.group;
+    if (group) return join(index, keyOf(row.workspace, 'group', group));
+    if (row.fullName) join(index, keyOf(row.workspace, 'name', row.fullName));
+    if (row.directChat) join(index, keyOf(row.workspace, 'chat', row.directChat));
+    for (const address of row.addresses) {
+      const mixed = RELAY_ADDRESS_RE.test(address) || shared.has(keyOf(row.workspace, address));
+      join(index, mixed
+        ? keyOf(row.workspace, 'mailbox', address, row.nameWords.join(' '))
+        : keyOf(row.workspace, 'address', address));
+    }
+  });
+  return rows.map((_, index) => find(index));
+}
+
+/** How well a row's name says who this is: a full name, then any name, then an address or a number. */
+const nameRank = (row: CommsRow) => (row.fullName ? 2 : row.nameWords.length > 0 ? 1 : 0);
+
+/** The person a set of rows makes, or null when none of them is listed. */
+function toPerson(rows: readonly CommsRow[]): CommsPerson | null {
+  type Listed = CommsRow & { conversation: CommsPersonConversation };
+  const listed = rows.filter((row): row is Listed => row.conversation !== null).sort((a, b) => b.time - a.time);
+  // Of the drafts already sent, the newest on each channel is news. The rest is history of the thread.
+  const sentOn = new Set<string>();
+  const shown = listed.filter(({ conversation }) => {
+    if (conversation.kind !== 'draft' || conversation.next === 'draft') return true;
+    if (sentOn.has(conversation.channelGroup)) return false;
+    sentOn.add(conversation.channelGroup);
+    return true;
+  });
+  if (shown.length === 0) return null;
+
+  const isGroup = rows.some((row) => row.group);
+  const chats = shown.filter((row) => row.kind === 'chat');
+  const named = [...chats, ...shown].filter((row) => !isGroup || row.group);
+  const { name } = named.reduce((best, row) => (nameRank(row) > nameRank(best) ? row : best), named[0] ?? shown[0]);
+  const waiting = shown.filter((row) => row.conversation.next === 'you' && row.waitingSince)
+    .sort((a, b) => Date.parse(a.waitingSince!) - Date.parse(b.waitingSince!));
+  const newest = chats[0] ?? shown[0];
+  const said = shown.filter((row) => row.lastLine && !row.lastLine.unsent);
+  const next = waiting.length > 0 ? 'you'
+    : shown.some((row) => row.conversation.next === 'draft') ? 'draft'
+    : newest.conversation.next;
+  return {
+    id: `${PERSON_ID_PREFIX}${rows[0].itemId}`,
+    kind: isGroup ? 'group' : 'person',
+    name,
+    workspace: rows[0].workspace,
+    conversations: shown.map((row) => row.conversation),
+    lastActivityAt: shown[0].conversation.lastActivityAt,
+    lastLine: (said.find((row) => row.kind !== 'call') ?? said[0] ?? shown[0]).lastLine,
+    next,
+    waitingSince: next === 'you' ? waiting[0].waitingSince : next === 'them' ? newest.waitingSince : null,
+  };
+}
+
+/**
+ * The people behind these rows, newest first, and the person each row belongs to. A person is named
+ * by their first row, so pass the rows in the order they were stored and the ID never moves.
+ */
+export function groupCommsRows(rows: readonly CommsRow[]): { people: CommsPerson[]; personOf: Map<string, string> } {
+  const members = new Map<number, CommsRow[]>();
+  joinRows(rows).forEach((root, index) => {
+    const person = members.get(root);
+    if (person) person.push(rows[index]);
+    else members.set(root, [rows[index]]);
+  });
+  const people: { person: CommsPerson; time: number }[] = [];
+  const personOf = new Map<string, string>();
+  for (const own of members.values()) {
+    for (const row of own) personOf.set(row.itemId, `${PERSON_ID_PREFIX}${own[0].itemId}`);
+    const person = toPerson(own);
+    if (person) people.push({ person, time: Date.parse(person.lastActivityAt ?? '') || 0 });
+  }
+  people.sort((a, b) => b.time - a.time);
+  return { people: people.map(({ person }) => person), personOf };
+}
+
+/** The people in these conversations, for a server that does not send them. */
+export function groupCommsPeople(items: readonly CommsItem[]): CommsPerson[] {
+  const oldestFirst = [...items].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  return groupCommsRows(oldestFirst.map((item) => readCommsRow(item))).people;
+}
+
+/**
+ * The person and the conversation an ID leads to. Takes a `CommsPerson.id` or a `CommsItem.id`. An ID
+ * from before two rows became one still leads to the person.
+ */
+export function findCommsPerson(
+  people: readonly CommsPerson[], id: string
+): { person: CommsPerson; conversation: CommsPersonConversation | null } | null {
+  const isPerson = id.startsWith(PERSON_ID_PREFIX);
+  const itemId = isPerson ? id.slice(PERSON_ID_PREFIX.length) : id;
+  for (const person of people) {
+    if (person.id === id) return { person, conversation: null };
+    const conversation = person.conversations.find((entry) => entry.itemId === itemId);
+    if (conversation) return { person, conversation: isPerson ? null : conversation };
+  }
+  return null;
+}
+
+/** How many people wait on the operator, and how many have a draft to check. One person can be both. */
+export function countCommsPeople(people: readonly CommsPerson[]): { waiting: number; drafts: number; all: number } {
+  const having = (next: CommsNextMove) =>
+    people.filter((person) => person.conversations.some((conversation) => conversation.next === next)).length;
+  return { waiting: having('you'), drafts: having('draft'), all: people.length };
+}
