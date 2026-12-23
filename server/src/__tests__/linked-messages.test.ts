@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findCommsPerson } from '@dusk/shared/comms-people';
 import { createApp } from '../index.js';
 import type { LinkedHttpRequest, LinkedHttpResponse } from '../linked-accounts/index.js';
 
@@ -129,6 +130,12 @@ describe('linked mail and chat', () => {
     const open = store.listComms().filter(c => c.state === 'needs_reply');
     expect(open.map(c => c.channel)).toEqual(['Outlook']);
     expect(open[0].linkedReply?.draftSaved).toBe(true);
+    // What was sent is the last word with them now. A saved draft is not.
+    for (const { channel, linkedReply, id } of store.listComms()) {
+      const { person, conversation } = findCommsPerson(sync.buildSnapshot().people!, id)!;
+      expect([linkedReply?.answer?.text, conversation?.next], channel).toEqual(channel === 'Outlook' ? [undefined, 'you'] : [reply, 'them']);
+      expect(person.lastLine).toEqual({ fromYou: true, text: 'Thursday <3 & Friday. Please confirm.', sender: null, unsent: false });
+    }
     expect(store.listCards('open').filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId)).toEqual([open[0].id]);
     expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).statusCode).toBe(409);
     expect(posts).toHaveLength(3);
