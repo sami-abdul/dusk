@@ -105,13 +105,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (deps.listening && !deps.listening()) return;
     if (event && 'threadId' in event && !unknown) changed.add(scoped(id, event.threadId));
     else if (event?.type === 'thread.updated') changed.add(scoped(id, event.thread.id));
+    sync.announce();
+    if (!changed.size) return;
     flush ??= setTimeout(() => {
       flush = undefined;
-      sync.emitSnapshot();
-      if (changed.size) {
-        sync.emitTimelineUpdated({ threadIds: [...changed], dbChanged: false, updatedAt: new Date().toISOString() });
-        changed.clear();
-      }
+      sync.emitTimelineUpdated({ threadIds: [...changed], dbChanged: false, updatedAt: new Date().toISOString() });
+      changed.clear();
     }, 80).unref();
   }
 

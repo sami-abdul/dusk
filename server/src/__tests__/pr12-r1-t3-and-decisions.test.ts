@@ -4065,9 +4065,9 @@ if (args[0] === 'sql') {
       for (const openCard of h.store.listCards('open').filter((c) => c.threadId === tid)) {
         h.store.updateCardStatus(openCard.id, 'done');
       }
-      const snapAllFree = await h.syncEngine.syncT3Fast({ force: true });
+      await h.syncEngine.syncT3Fast({ force: true });
       expect(h.store.getCardById(`card-${tid}-12`)?.status).toBe('open');
-      expect(snapAllFree.snapshot?.t3Coverage?.asksOmitted).toBe(0);
+      expect(h.syncEngine.buildSnapshot().t3Coverage?.asksOmitted).toBe(0);
 
       // Guard: if a thread receives DONE while cards are parked past >500 messages, never reopen them
       const tidDone = 'th-parked-done-guard';
