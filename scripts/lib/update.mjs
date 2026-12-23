@@ -240,6 +240,8 @@ await main(async () => {
   const problem = systemProblem() ?? userProblem() ?? placeProblem(p);
   if (problem) throw new Stop(problem);
   await alone(p, async () => {
+    // Notes to a terminal from an update that was cut off would count as said now.
+    letGo(p);
     try {
       await finishTheLast(p);
       await (given.back ? returnToPrevious(p, given) : update(p, given));

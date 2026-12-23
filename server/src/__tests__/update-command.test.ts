@@ -229,6 +229,9 @@ describe('Updating in a terminal', () => {
     expect(installed.out).toContain('Start it with: sh scripts/start.sh');
     const terminal = product.open(folder, 'start');
     await terminal.says('version 1 is up');
+    // What an update leaves behind when a power cut ends it after it asked this terminal for a start.
+    fs.writeFileSync(path.join(folder, '.versions/hold.json'), JSON.stringify({ pid: 2 ** 30, run: 1 }));
+    fs.writeFileSync(path.join(folder, '.versions/ended.json'), JSON.stringify({ run: 1 }));
 
     product.release(2, { 'server/src/only-in-the-first.js': null });
     const updated = await product.run(folder, 'update', '--yes');
