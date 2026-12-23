@@ -68,6 +68,12 @@ function statusOf({ row, queue }: Thread, waits: boolean): Workstream['status'] 
   if ((row.activeRunId && active.has(row.status)) || queue.size || row.status === 'queued') return 'running';
   return row.status === 'failed' ? 'failed' : 'idle';
 }
+/** A thread of the store as the cards on the list leave it, when some of its open ones are not on it. */
+function waitingOn(thread: Workstream, cards: readonly InboxCard[]): Workstream {
+  const open = cards.filter((c) => c.threadId === thread.threadId && c.status === 'open').map((c) => c.summary);
+  return { ...thread, blockedOnMeCount: open.length, blockedOnMeSummary: open,
+    status: open.length ? thread.status : thread.hasActiveRun ? 'running' : 'idle' };
+}
 type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
 /** A machine's thread, for a page that only links to it. */
 export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
@@ -316,6 +322,12 @@ function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
   };
 }
 
+/** The ask a card of this computer shows: the message that asked, or the question or approval T3 waits on. */
+function askOf(card: InboxCard): string | null {
+  const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
+  return card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
+}
+
 /** Whether a thread is snoozed in T3: as T3's list says, or as last stored with its ask while that list is not here. */
 const snoozed = (state: Thread | undefined, stored: () => string | null) =>
   time(state ? state.row.snoozedUntil : stored()) > Date.now();
@@ -385,12 +397,23 @@ export class EnvironmentAggregator {
     if (this.file() || changed) this.onChanged?.();
   }
 
-  /** Whether a card is on the list now. One of a machine that is turned off, or of a thread snoozed in T3, is not. */
+  /**
+   * Whether a card is on the list now. One of a machine that is turned off, or of a thread snoozed in
+   * T3, is not. The history reader knows of neither, so the link to this computer's T3 says it of the
+   * cards that reader filed.
+   */
   shows(card: InboxCard): boolean {
-    const source = linkedSource(card);
+    const source = linkedSource(card) ?? this.overTheLink(card);
     if (!source) return true;
     const host = this.hosts.get(source.environmentId);
     return Boolean(host?.adapter.host.enabled) && !snoozed(host!.threads.get(source.threadId), () => this.asks.snoozedUntil(shownAsk(source)));
+  }
+
+  /** What the link to this computer's T3 calls the ask of a card that the history reader filed. Null without that link. */
+  private overTheLink(card: InboxCard) {
+    const environmentId = this.config.t3EnvironmentId;
+    if (!card.threadId || card.source === 'health' || !this.hosts.has(environmentId)) return null;
+    return { environmentId, threadId: card.threadId, askId: askOf(card) ?? '' };
   }
 
   /** The open cards the links keep, those off the list too. */
@@ -762,8 +785,7 @@ export class EnvironmentAggregator {
   private ownCard(card: InboxCard, localId: string): boolean {
     const filed = /^t3-thread:\/\/v2\/([^/]+)\//.exec(card.threadLink ?? '')?.[1];
     if (filed && filed !== 'local') return filed === localId || !this.hosts.has(filed);
-    const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
-    const askId = card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
+    const askId = askOf(card);
     if (!card.threadId || !askId) return true;
     return !this.asks.openHolders(card.threadId, askId)
       .some((id) => id !== localId && this.hosts.get(id)?.adapter.host.enabled);
@@ -785,10 +807,13 @@ export class EnvironmentAggregator {
     };
     const localMeta = (id: string) => ({ ...localTags, threadLink: link(localId, id) });
     const listed = new Set(base.workstreams.map((w) => w.threadId));
+    // The store counted every open card, also those of machines that are off and of threads snoozed in T3.
+    const away = this.store.listCards('open').filter((c) => !this.shows(c));
+    const off = new Set(away.map((c) => c.id));
     const cards = base.cards.flatMap((c) => {
+      if (off.has(c.id) || (c.status === 'snoozed' && !this.shows(c))) return [];
       const source = linkedSource(c);
       if (source) {
-        if ((c.status === 'open' || c.status === 'snoozed') && !this.shows(c)) return [];
         // A thread of this device goes by the ID it is listed under.
         return [this.tagged(c, source.environmentId === localId && active && listed.has(source.threadId) ? source.threadId : undefined)];
       }
@@ -806,7 +831,9 @@ export class EnvironmentAggregator {
         activeRunsByThread[id] = { ...run, ...localMeta(id) };
       }
     }
-    const workstreams = active ? base.workstreams.map((w) => {
+    const asleep = new Set(away.map((c) => c.threadId));
+    const workstreams = active ? base.workstreams.map((stored) => {
+      const w = asleep.has(stored.threadId) ? waitingOn(stored, cards) : stored;
       const key = scoped(localId, w.threadId);
       const current = byId.get(key);
       const original = { ...w, ...localMeta(w.threadId) };
@@ -829,8 +856,6 @@ export class EnvironmentAggregator {
     const open = [...cards, ...added].filter((c) => c.status === 'open');
     const counts = { ...base.counts, needsYou: open.length, urgent: open.filter((c) => c.priority === 'urgent').length,
       buried: open.filter((c) => c.buriedTurns > 0).length };
-    // The store counted every open card, also those of machines that are off and of threads snoozed in T3.
-    const away = this.open().filter((c) => !this.shows(c));
     const contextVisibility = base.contextVisibility && {
       ...base.contextVisibility,
       contexts: base.contextVisibility.contexts.map((context) => ({

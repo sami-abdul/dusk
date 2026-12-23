@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { linkedSource } from '../t3-host/linked-source.js';
-import type { InboxCard } from '../types.js';
+import type { DashboardSnapshot, InboxCard } from '../types.js';
 import {
   anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said,
   type Listed, type Machine, type Said,
@@ -536,6 +536,65 @@ describe('This computer, while its history reader stops and comes back', () => {
       expect(alerts(d)).toHaveLength(5);
     });
   }
+
+  it('leaves out the card of a thread that is snoozed in T3 until the snooze ends, whichever of the two keeps it', async () => {
+    const until = tomorrow();
+    const [row, messages] = waiting('later', 'Later');
+    const { t3, history } = await studio([{ ...row, snoozedUntil: until }, messages], waiting('open', 'Open'));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    let d = await dusk(null, dbPath, { ...history.config, ...contexts('Later') });
+    const seen = async () => {
+      const { cards, counts, contextVisibility, workstreams } = (await d.call('GET', '/snapshot')).body as DashboardSnapshot;
+      // A reader that stops, and a T3 that is not running, have a card of their own.
+      const others = cards.filter((card) => !card.threadId && card.status === 'open').length;
+      return { cards: cards.filter((card) => card.threadId).map((card) => card.threadTitle), needsYou: counts.needsYou - others,
+        inContexts: contextVisibility!.contexts.map((context) => [context.contextId, context.activeItemCount]),
+        threads: Object.fromEntries(workstreams.map((w) => [w.title, [w.status, w.blockedOnMeCount, w.blockedOnMeSummary.length]])) };
+    };
+    const asleep = { cards: ['Open'], needsYou: 1, inContexts: [['northwind', 0], ['other', 1]], threads: { Later: ['idle', 0, 0], Open: ['needs_you', 1, 1] } };
+    await d.shows('Later');
+    for (const turn of ['works', 'breaks', 'works'] as const) {
+      history[turn]();
+      await check(d);
+      expect([turn, await seen()]).toMatchObject([turn, asleep]);
+    }
+    const [open] = d.store.listCards('open').filter((card) => card.threadId === 'open');
+    await vi.waitFor(() => expect(alerts(d)).toEqual([open.id]));
+    // T3 is stopped, so that nothing but what was stored says that the thread is snoozed.
+    await d.close();
+    t3.state.away = true;
+    d = await dusk(null, dbPath, { ...history.config, ...contexts('Later') });
+    await check(d);
+    expect(await seen()).toMatchObject(asleep);
+    expect(alerts(d)).toEqual([]);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(until) + 1);
+    await check(d);
+    expect(await seen()).toMatchObject({ needsYou: 2, inContexts: [['northwind', 1], ['other', 1]], threads: { Later: ['needs_you', 1, 1], Open: ['needs_you', 1, 1] } });
+    const [later] = d.store.listCards('open').filter((card) => card.threadId === 'later');
+    await vi.waitFor(() => expect(alerts(d)).toEqual([later.id]));
+  });
+
+  it('leaves out the cards the reader filed while its T3 is turned off in Connections, and alerts for none of them', async () => {
+    const { t3, history, hold } = await studio(waiting('open', 'Open'));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    await vi.waitFor(() => expect(alerts(d)).toHaveLength(1));
+    await d.call('PATCH', '/environments/studio', { enabled: false });
+    hold(...waiting('more', 'More'));
+    await check(d);
+    expect(stored(d)).toHaveLength(2);
+    expect(await d.board()).toEqual({});
+    expect((await d.call('GET', '/snapshot')).body.counts.needsYou).toBe(0);
+    await later();
+    expect(alerts(d)).toHaveLength(1);
+    await d.call('PATCH', '/environments/studio', { enabled: true });
+    await check(d);
+    expect(Object.keys(await d.board()).sort()).toEqual(['More', 'Open']);
+    await vi.waitFor(() => expect(alerts(d)).toHaveLength(2));
+  });
 
   it('takes answers over the link once the reader has failed for a while, also on a hidden card that is opened again', async () => {
     Object.assign(READER_BOUNDS, { handOverMs: 300 });
