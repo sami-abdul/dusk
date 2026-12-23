@@ -22,7 +22,7 @@
 | Full states built in that time | | 6 a second | 1 a second |
 | Building the full state | | 46 ms | 25 ms |
 | One pass of the timer | | 1,191 ms | 647 ms |
-| **Memory** after a day of updates with a page asleep | under 300 MB | 4,002 MB | RUNNING |
+| **Memory** after a day of updates with a page asleep | under 300 MB | 4,002 MB | |
 | Memory, nobody looks | under 300 MB | 399 MB | 388 MB |
 | **First screen**, laptop | under 1 s | 0.94 s | |
 | First screen, phone over a slow link | | 8.1 s | |
@@ -34,6 +34,10 @@
 | Answer a card: box empty, card closed | under 100 ms | 72 and 1,548 ms | |
 | The same with agents at work | under 100 ms | 1,243 and 2,247 ms | |
 | Dusk's database after a month | | 19.8 MB | |
+
+Empty cells are filled when the last step is measured.
+
+The page's own files are 2,175 KB. A browser now loads them as 584 KB, or 670 KB when it reads only gzip.
 
 ## What the numbers say
 
@@ -49,3 +53,4 @@
 2. **Rows are kept while they do not change.** Cards and chats are parsed once and handed out frozen until a trigger or another process says the row changed. A trigger sees every write, so a new function that writes cannot forget to say so.
 3. **A pass writes only what differs.** Threads, chats and settings that are as they were are not written again.
 4. **The guard counts work.** `large-inbox.test.ts` counts history reads, queries, rows, letters parsed and files read for a pass and for the full state, on a made-up inbox. Time depends on what else the computer does. Counts do not.
+5. **Compressed once, at build time.** The build writes a compressed copy beside each file of the page, and the server passes it on. Long answers are compressed when they leave this computer, which is told by the address and by the header Tailscale's proxy adds. A page on the same computer reads them sooner as they are.
