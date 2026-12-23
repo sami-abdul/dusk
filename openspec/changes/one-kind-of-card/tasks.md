@@ -22,12 +22,16 @@
 - [ ] 3.1 Read what T3 asks and offer its own choices
 - [ ] 3.2 Answer questions and approvals over the link, on this computer too
 - [ ] 3.3 Name both as they are, and stop saying that the agent works while it waits
+- [ ] 3.4 Show a request for a secret on this computer as the same kind of card, in place of what `SecretRequestBanner.tsx` can say
+- [ ] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
 
 ## 4. Failed runs
 
 - [ ] 4.1 Say that the run failed and why
 - [ ] 4.2 Give one card for a run that failed and ended with an ask, with the failure said on it
 - [ ] 4.3 File a card for a failed run on this computer with the history reader
+- [ ] 4.4 Never offer a sign-in with one tap when the run failed
+- [ ] 4.5 Keep one card for a failure without words when its thread is renamed
 
 ## 5. Proof
 

@@ -3014,6 +3014,23 @@ export type DraftCheck =
  * when the list is full and none of it matches, an older row might, so the check asks.
  */
 const LATER_CANDIDATES = 100;
+/**
+ * What the reader of closing blocks drops around a line: all that `trim()` removes in JavaScript, the
+ * stars of bold text and what is left of the marks of a code fence. SQLite's own trim takes spaces only.
+ */
+const LINE_PADDING = [
+  9, 11, 12, 13, 32, 42, 96, 126, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
+  0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+];
+/**
+ * A message with DONE alone on a line, as in every closing block that says it. The reader leaves code
+ * blocks out, so a fence ends a line too. A sentence that only mentions the word is left out, so a
+ * hundred of those cannot fill the list.
+ */
+const DONE_LINE_SQL = `char(10) || ${LINE_PADDING.reduce(
+  (text, code) => `replace(${text}, char(${code}), '')`,
+  `replace(replace(json_extract(m.payload_json, '$.text'), '\`\`\`', char(10)), '~~~', char(10))`
+)} || char(10) GLOB '*' || char(10) || 'DONE' || char(10) || '*'`;
 const EXCERPT_CHARS = 160;
 
 function excerptOf(text: string): string {
@@ -3062,7 +3079,7 @@ export async function t3DraftCheck(
         WHERE m.message_id = ${message} AND m.thread_id = '${thread}') src ON 1
       UNION ALL ${later('user', `m.role = 'user'${own ? ` AND m.message_id NOT IN (${own})` : ''}`, 1)}
       UNION ALL ${later('draft', `m.role = 'assistant' AND m.payload_json GLOB '*Draft for*'`, LATER_CANDIDATES + 1)}
-      UNION ALL ${later('done', `m.role = 'assistant' AND m.payload_json GLOB '*DONE*'`, LATER_CANDIDATES + 1)}`,
+      UNION ALL ${later('done', `m.role = 'assistant' AND m.payload_json GLOB '*DONE*' AND ${DONE_LINE_SQL}`, LATER_CANDIDATES + 1)}`,
     1 + 1 + 2 * (LATER_CANDIDATES + 1)
   ));
   const source = rows.find((r) => r.kind === 'source');
