@@ -47,7 +47,7 @@ T3 has a Codex and a Claude plan without any settings of the person's, and names
 - **THEN** "Change model" does not offer it for tidying
 
 ### Requirement: Setup Consent Names The Picked Plan
-The tidying step SHALL show the sentence on what tidying sends in its fixed foot, beside the button that names the picked plan, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing the button SHALL store consent as the plan on screen and the T3 profile the scan read it under. Picking a card alone SHALL store nothing. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes without a pick, Dusk SHALL raise the Needs You card at once when a plan can be named, and the card SHALL name the Settings tab that holds the picker by the name that tab shows.
+The tidying step SHALL show the sentence on what tidying sends in its fixed foot, above the button that names the picked plan, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing the button SHALL store consent as the plan on screen and the T3 profile the scan read it under. Picking a card alone SHALL store nothing. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes without a pick, Dusk SHALL raise the Needs You card at once when a plan can be named, and the card SHALL name the Settings tab that holds the picker by the name that tab shows.
 
 #### Scenario: Many plans
 - **WHEN** T3 has ten plans and the person picks the last one

@@ -343,7 +343,7 @@ describe('screen 4: the plan for tidying', () => {
     expect(html).not.toMatch(/rules only|Pick a plan later/i);
   });
 
-  it('names the picked plan on the button, with what tidying sends said once beside it', async () => {
+  it('names the picked plan on the button, with what tidying sends said once above it', async () => {
     const { screen, box } = await mountTidying();
     await call(byType(screen.view(), PlanCards).onPick, claudePick);
     expect(box.flow.pick).toEqual(claudePick);
@@ -353,7 +353,7 @@ describe('screen 4: the plan for tidying', () => {
     expect(html).toContain('Tidy with Claude');
     const said = html.split(TIDYING_DISCLOSURE.replace(/'/g, '&#x27;'));
     expect(said).toHaveLength(2);
-    expect(said[0]).toContain('onb-float-foot');
+    expect(said[0]).toMatch(/class="onb-float-foot"[^>]* data-stacked/);
     expect(said[1]).toContain('data-onb-continue');
     // Picking a card agrees to nothing: only the button does.
     expect(box.flow.prefs).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
@@ -387,6 +387,8 @@ describe('screen 4: the plan for tidying', () => {
     expect(html).toContain('asks you in Needs You as soon as there is a plan.');
     expect(html).toContain('Pick a plan later');
     expect(html).not.toContain(TIDYING_DISCLOSURE.slice(0, 20));
+    // Its own sentence is short, and stands beside the button.
+    expect(html).not.toContain('data-stacked');
     expect(html).not.toContain('role="radiogroup"');
     await click(byAttr(screen.view(), 'data-onb-check-again', true));
     expect(onCheckAgain).toHaveBeenCalledTimes(1);

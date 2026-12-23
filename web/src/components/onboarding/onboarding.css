@@ -336,6 +336,11 @@
 }
 .onb-float-foot[data-has-plan] { gap: 14px; }
 .onb-float-foot[data-has-plan] > .onb-btn { flex: 0 1 auto; min-width: 0; }
+/* What tidying sends is a long sentence, so it takes the full width above the button: beside it, a long
+   plan name on the button would add lines and take room from the cards */
+.onb-float-foot[data-stacked] { flex-direction: column; align-items: flex-end; gap: 9px; }
+.onb-float-foot[data-stacked] > .onb-foot-plan { flex: none; width: 100%; }
+.onb-float-foot[data-stacked] > .onb-btn { max-width: 100%; }
 .onb-btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Off, it says what is missing, so it stays as easy to read as when it is on */
 .onb-float-foot[data-has-plan] > .onb-btn:disabled { opacity: 1; border-color: var(--hairline-strong); background: var(--surface-subtle); box-shadow: none; color: var(--ink-secondary); }
@@ -1097,7 +1102,7 @@ ol.onb-phone-how { list-style: decimal; padding-left: 17px; display: flex; flex-
   }
   .onb-float .plan-none { padding-bottom: 14px; }
   /* A card brought into view, by a pick or the Tab key, stops above that foot */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 150px; }
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 170px; }
   .onb-foot-plan { flex: none; }
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 40px; }
 }
