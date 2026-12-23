@@ -1,8 +1,8 @@
 ## REMOVED Requirements
 
 ### Requirement: Machine Check the User Starts
-**Reason**: The check waited for a press and asked T3 for a list that T3 never gives to Dusk.
-**Migration**: "Scan for Tools on This Computer" replaces it. The scan runs when the tools step or Settings, Connectors opens, and keeps the same limits on what is read and kept.
+**Reason**: The check asked for a press each time and asked T3 for a list that T3 never gives to Dusk.
+**Migration**: "Scan for Tools on This Computer" replaces it. The scan asks once and then runs when the tools step or Settings, Connectors opens. It keeps the same limits on what is read and kept.
 
 ## MODIFIED Requirements
 
@@ -44,11 +44,19 @@ Each service SHALL offer, in this order, the ways it can be connected on this ho
 ## ADDED Requirements
 
 ### Requirement: Scan for Tools on This Computer
-Dusk SHALL look for tools on the computer it runs on when the person opens the tools step or Settings, Connectors, unless it looked in the last five minutes, and when the person presses "Scan again". It SHALL NOT scan at start-up, in the background or from another screen. The screen SHALL say what the scan reads. The scan SHALL read only the GitHub CLI's sign-in status and the MCP settings files of Claude Code, Codex, Cursor and Claude Desktop at fixed paths. It SHALL NOT ask T3 which tools the agents use, list folders or open any other file. It SHALL keep only names, account logins and the service each entry points at, SHALL NOT read the GitHub CLI's token, and SHALL NOT read, keep, return or log any value from an entry's environment, headers or secret-looking arguments. The result SHALL be kept in memory only.
+Dusk SHALL look for tools on the computer it runs on only after the person said yes. The tools step and Settings, Connectors SHALL ask with one button and one line that says what the scan looks at and that nothing leaves the computer. Dusk SHALL keep the yes across restarts and SHALL NOT ask again. After the yes, the scan SHALL run when the person opens the tools step or Settings, Connectors, unless Dusk looked in the last five minutes, and when the person presses "Scan again". It SHALL NOT scan at start-up, in the background or from another screen. The scan SHALL read only the account the GitHub CLI's own settings name and the MCP settings files of Claude Code, Codex, Cursor and Claude Desktop at fixed paths. It SHALL send nothing to any service, SHALL NOT ask T3 which tools the agents use, and SHALL NOT list folders or open any other file. It SHALL keep only names, account logins and the service each entry points at, SHALL NOT read the GitHub CLI's token, and SHALL NOT read, keep, return or log any value from an entry's environment, headers or secret-looking arguments. What it found SHALL be kept in memory only.
 
-#### Scenario: The step opens
-- **WHEN** the person opens the tools step for the first time
-- **THEN** the scan runs without a press, and the step says what it reads and then which tools it found by name
+#### Scenario: Before the yes
+- **WHEN** the person opens the tools step and never said yes to the scan
+- **THEN** the list of tools shows, the step asks with one button and says what Dusk would look at, no file of another app is opened, and the GitHub CLI is not run
+
+#### Scenario: The yes
+- **WHEN** the person presses the button
+- **THEN** the scan runs, and what it found shows by name next to the list and in the rows, with nothing more to confirm
+
+#### Scenario: After the yes
+- **WHEN** the person opens the tools step or Settings, Connectors later, also after Dusk restarted
+- **THEN** the scan runs by itself, and nothing asks again
 
 #### Scenario: Scan again
 - **WHEN** the person presses "Scan again"
@@ -58,8 +66,8 @@ Dusk SHALL look for tools on the computer it runs on when the person opens the t
 - **WHEN** Dusk starts and nobody opens the tools step or Settings, Connectors
 - **THEN** no file of another app is opened and the GitHub CLI is not run for the scan
 
-#### Scenario: Request without the scan flag
-- **WHEN** the scan is requested without the flag the page sends
+#### Scenario: Request before the yes
+- **WHEN** the scan is requested without the person's yes, and none is stored
 - **THEN** it is refused and nothing is read
 
 #### Scenario: MCP entry with a token
@@ -67,8 +75,12 @@ Dusk SHALL look for tools on the computer it runs on when the person opens the t
 - **THEN** the finding says the app uses Linear, and the token appears nowhere in the response, the logs or the database
 
 #### Scenario: GitHub CLI signed in
-- **WHEN** `gh auth status` shows a login
-- **THEN** the finding holds that login and no token
+- **WHEN** the GitHub CLI's settings name a login for github.com
+- **THEN** the finding holds that login and no token, and GitHub was not asked
+
+#### Scenario: GitHub CLI with a token from the environment
+- **WHEN** the GitHub CLI takes its token from `GH_TOKEN` or `GITHUB_TOKEN`
+- **THEN** the finding says that it is signed in with a token, and the row names the account once it is connected
 
 #### Scenario: Something could not be read
 - **WHEN** the GitHub CLI does not answer or an app's settings file is not valid
@@ -114,8 +126,8 @@ Every listed tool SHALL be in exactly one state, with its own words and one main
 - **THEN** the row asks once, and only a second press disconnects
 
 #### Scenario: One press that fails
-- **WHEN** the GitHub CLI signed out after the scan and the person presses "Use this sign-in"
-- **THEN** the row says so, and stops offering the sign-in that is gone
+- **WHEN** the GitHub CLI signed out after the scan, or GitHub no longer takes its sign-in, and the person presses "Use this sign-in"
+- **THEN** the row says so and what to do, and stops offering that sign-in until the next scan
 
 ### Requirement: What Came In After Connecting
 Connecting a tool SHALL start a read of it at once. Until a read that began after the connect has stored its items, the row SHALL say that Dusk is reading. Then it SHALL say how much waits on the person there, counted from what the inbox holds, or that nothing waits. A read that failed SHALL say so and SHALL NOT show a count.

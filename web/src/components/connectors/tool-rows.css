@@ -38,6 +38,8 @@
 
 /* The scan */
 .tool-scan { display: flex; flex-direction: column; gap: 9px; width: 100%; max-width: 340px; padding: 13px 14px; border: 1px solid var(--hairline); border-radius: 14px; background: var(--surface-raised); font-size: 12px; line-height: 1.45; }
+.tool-scan[data-asks] { border-color: color-mix(in oklab, var(--brand) 34%, var(--hairline)); }
+.tool-scan-blank { height: 12px; }
 .tool-scan-head { display: flex; align-items: center; gap: 7px; font-size: 13px; }
 .tool-scan-head svg { width: 15px; height: 15px; flex: none; color: var(--brand-ink); }
 .tool-scan-head strong { min-width: 0; overflow-wrap: anywhere; }

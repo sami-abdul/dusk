@@ -131,6 +131,12 @@ export class ConnectorStore {
         count INTEGER NOT NULL DEFAULT 0
       );
 
+      -- One row once the person said yes to the scan of this computer for tools.
+      CREATE TABLE IF NOT EXISTS connector_scan_allowed (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        since TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS connector_generations (
         connector_id TEXT PRIMARY KEY,
         generation INTEGER NOT NULL DEFAULT 0,
@@ -366,6 +372,17 @@ export class ConnectorStore {
 
   clearFileKeyIgnored(connectorId: string): void {
     this.db.prepare('DELETE FROM connector_file_key_ignored WHERE connector_id = ?').run(connectorId);
+  }
+
+  // ---- connector_scan_allowed table ----
+
+  isScanAllowed(): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM connector_scan_allowed').get());
+  }
+
+  /** Keeps the person's yes to the scan, with the time of the first one. */
+  allowScan(since = new Date().toISOString()): void {
+    this.db.prepare('INSERT INTO connector_scan_allowed (id, since) VALUES (1, ?) ON CONFLICT(id) DO NOTHING').run(since);
   }
 
   // ---- connector_generations table ----
