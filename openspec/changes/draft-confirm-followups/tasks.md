@@ -26,4 +26,4 @@
 ## 4. Checks
 
 - [x] 4.1 A test for each case that fails without its fix
-- [ ] 4.2 The scenes on a real T3, both versions
+- [x] 4.2 The scenes on a real T3, both versions
