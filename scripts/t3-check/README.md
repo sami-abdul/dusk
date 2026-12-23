@@ -30,7 +30,7 @@ watches for ten minutes instead of four.
 | `connect` | Setup ends, and Dusk finds T3 and pairs by itself. The linked machine connects over each route alone, without the one it would take first, and when the one in use is cut. |
 | `restarts` | Dusk and both T3 servers restart alone and in all six orders. The linked machine goes away and comes back with an ask that was made meanwhile. Every ask alerts once. |
 | `stay` | Dusk is looked at twice a second. Answers are typed on its page and have to arrive once, in the right thread. Runs fail, cards are snoozed, projects are added, and nothing else may change. |
-| `update` | An older Dusk with threads, cards and alerts is updated to the commit. Everything stays, and nothing old alerts. |
+| `update` | An older Dusk that alerted for its asks is updated to the commit. Threads and cards stay, a card that was done or snoozed stays away, and nothing alerts again. |
 
 Each part is one file in `parts/`: a list of points, each with a title, what to do and what must be
 true. A point that fails stops no other. `lib/scene.mjs` knows what Dusk has to show of every thread, and

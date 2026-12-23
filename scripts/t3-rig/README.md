@@ -53,8 +53,8 @@ install, with T3's history reader when this host has one. Laptop reaches Studio 
 
 The link in T3 carries the first two. T3 refuses to link a plain http address of another machine. For a
 link that carries the home network too, a script gives `up` or `link` of `lib/rig.mjs` the routes, and
-T3 gets `https://studio.local`. The names answer inside the rig only. Their certificates come from the rig's own authority, which T3 and
-Dusk trust there.
+T3 gets `https://studio.local`. The names answer inside the rig only. Their certificates come from the
+rig's own authority, which T3 and Dusk trust there.
 
 ### The threads
 
@@ -182,8 +182,8 @@ the checkout that commits come from, and `T3_RIG_BASE` for another base image.
   seconds, and so does an open thread whose agent works, so close them when you are done.
 - `fill` lets T3 make one family of threads of each kind, then copies their rows with new IDs and
   older dates while T3 is stopped. Everything else is made through T3's own interface.
-- After `restart studio`, T3 ends the turns that were running, and a question that was open can only be
-  answered with a message. It does the same for a person.
+- After `restart studio`, T3 ends the turns that were running. It takes back an approval that was open,
+  and a question can then only be answered with a message. It does the same for a person.
 - T3 has no terminals and no page of its own in the rig.
 - The copies of T3's program are in `~/.cache/t3-rig/programs`, so `--t3 0.1.17` works after T3 deleted
   it. A copy goes when no rig used it for a week.
