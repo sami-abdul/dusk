@@ -127,7 +127,11 @@ Every listed tool SHALL be in exactly one state, with its own words and one main
 
 #### Scenario: One press that fails
 - **WHEN** the GitHub CLI signed out after the scan, or GitHub no longer takes its sign-in, and the person presses "Use this sign-in"
-- **THEN** the row says so and what to do, and stops offering that sign-in until the next scan
+- **THEN** the row says so and what to do, and stops offering that sign-in until the person presses "Scan again"
+
+#### Scenario: GitHub cannot be reached
+- **WHEN** the person presses "Use this sign-in" with no internet connection
+- **THEN** the row says that GitHub could not be asked, goes on offering the sign-in, and nothing says that it was refused
 
 ### Requirement: What Came In After Connecting
 Connecting a tool SHALL start a read of it at once. Until a read that began after the connect has stored its items, the row SHALL say that Dusk is reading. Then it SHALL say how much waits on the person there, counted from what the inbox holds, or that nothing waits. A read that failed SHALL say so and SHALL NOT show a count.

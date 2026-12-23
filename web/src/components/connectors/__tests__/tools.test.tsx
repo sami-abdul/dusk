@@ -345,6 +345,17 @@ describe('connecting from a row', () => {
     expect((byType((await list.row('github')).view(), ConnectPanel).service as ConnectorSetupService).methods).toEqual(['gh_cli', 'api_key']);
   });
 
+  it('names the account on that button only when the GitHub CLI gives one', async () => {
+    const button = async (ghLogin: string | null) => {
+      const panel = await mount(() => ConnectPanel({
+        id: 'panel', service: foundGitHub({ ghLogin }), values: {}, onValues: vi.fn(), busy: false, error: null, onConnect: vi.fn(), onSignIn: vi.fn(),
+      }));
+      return panel.markup();
+    };
+    expect(await button('dana-reyes')).toContain('Use the GitHub CLI, signed in as dana-reyes<');
+    expect(await button(null)).toContain('Use the GitHub CLI&#x27;s sign-in<');
+  });
+
   it('closes the panel on Escape, and leaves the key to the page when nothing is open', async () => {
     const list = await open({});
     expect(await key(byAttr((await list.row('linear')).view(), 'state'), 'Escape')).toEqual({ prevented: false, stopped: false });

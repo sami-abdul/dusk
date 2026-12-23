@@ -5,7 +5,7 @@ import { toolState, type ConnectorSetupResponse, type ConnectorsOverviewResponse
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentMcpFilePaths, parseCodexToml, parseJsonMcp, readAgentMcpFiles } from '../adapters/agent-mcp-files.js';
-import { ghAccount, ghSignIn, parseGhAuthStatus, type GhSignIn } from '../adapters/gh-cli.js';
+import { ghAccount, ghSignIn, type GhSignIn } from '../adapters/gh-cli.js';
 import {
   CONNECTOR_CATALOG,
   ConnectorStore,
@@ -83,28 +83,19 @@ const agent = (name: 'Claude Code' | 'Codex' | 'Cursor' | 'Claude Desktop', ...s
 });
 
 describe('the GitHub CLI adapter', () => {
-  it('reads the active login from old and new output, and never asks for the token', async () => {
-    expect(parseGhAuthStatus('github.com\n  ✓ Logged in to github.com as octocat (oauth_token)\n')).toBe('octocat');
-    expect(
-      parseGhAuthStatus(
-        'github.com\n  ✓ Logged in to github.com account other (keyring)\n  - Active account: false\n' +
-          '  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n  - Token: gho_****\n'
-      )
-    ).toBe('octocat');
-    const run = vi.fn(async (_args: string[]) => ({ code: 0, stdout: '', stderr: 'Logged in to github.com account octocat (keyring)' }));
-    expect(await ghSignIn(run)).toEqual({ installed: true, login: 'octocat' });
-    expect(run.mock.calls[0][0]).not.toContain('--show-token');
-    expect(await ghSignIn(async () => null)).toEqual({ installed: false, login: null });
-    expect(await ghSignIn(async () => ({ code: 1, stdout: '', stderr: 'not logged in' }))).toEqual({ installed: true, login: null });
-    // A timeout or network error is not a sign-out, and a bad token on another account does not hide the login.
-    expect(await ghSignIn(async () => ({ code: -1, stdout: '', stderr: '' }))).toEqual({ installed: true, login: null, unknown: true });
-    expect(
-      await ghSignIn(async () => ({ code: 1, stdout: 'github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n', stderr: '' }))
-    ).toEqual({ installed: true, login: 'octocat' });
-    // Signed in by its own settings, and GitHub turns the token down.
-    expect(await ghSignIn(async () => ({ code: 1, stdout: '', stderr: 'X Failed to log in to github.com account octocat (keyring)' }))).toEqual({
-      installed: true, login: null, refused: true,
-    });
+  it('asks GitHub whose sign-in it is, and tells a refusal from no connection and from nobody signed in', async () => {
+    const run = vi.fn(async (_args: string[]) => ({ code: 0, stdout: 'octocat\n', stderr: '' }));
+    expect(await ghSignIn(run, {})).toEqual({ installed: true, login: 'octocat' });
+    expect(run.mock.calls).toEqual([[['api', 'user', '--hostname', 'github.com', '--jq', '.login']]]);
+    expect(await ghSignIn(async () => null, {})).toEqual({ installed: false, login: null });
+    const ends = (code: number, stderr: string, env = {}) => ghSignIn(async () => ({ code, stdout: '', stderr }), env);
+    expect(await ends(1, 'gh: Bad credentials (HTTP 401)')).toEqual({ installed: true, login: null, refused: true });
+    // The CLI takes a token from the environment first, so that is the one GitHub turned down.
+    expect(await ends(1, 'gh: Bad credentials (HTTP 401)', { GH_TOKEN: SECRET })).toEqual({ installed: true, login: null, refused: true, unnamed: true });
+    expect(await ends(4, 'To get started with GitHub CLI, please run:  gh auth login')).toEqual({ installed: true, login: null });
+    for (const [code, stderr] of [[1, 'dial tcp: lookup api.github.com: no such host'], [1, 'gh: Server Error (HTTP 502)'], [-1, '']] as const) {
+      expect(await ends(code, stderr)).toEqual({ installed: true, login: null, unknown: true });
+    }
   });
 
   it('reads whom the CLI is signed in as from its own settings, with one command that asks nobody', async () => {
@@ -119,6 +110,8 @@ describe('the GitHub CLI adapter', () => {
     expect(await ghAccount(async () => null, { GH_TOKEN: SECRET })).toEqual({ installed: false, login: null });
     // The CLI takes a token from the environment first, and its settings do not say whose that is.
     expect(await ghAccount(run, { GITHUB_TOKEN: SECRET })).toEqual({ installed: true, login: null, unnamed: true });
+    // What some versions note as the account of a pasted token.
+    expect(await ghAccount(answers(0, 'x-access-token\n'), {})).toEqual({ installed: true, login: null, unnamed: true });
   });
 });
 
@@ -201,6 +194,29 @@ describe('the list of tools and the scan', () => {
     expect([refused.statusCode, refused.json().error]).toEqual([
       409, 'GitHub no longer accepts the sign-in of the GitHub CLI. Run gh auth login in a terminal, then scan again. Or connect with a token.',
     ]);
+  });
+
+  it('offers a sign-in GitHub refused again only after a press on the button, as the settings go on naming it', async () => {
+    const { look, scan, list, connect, setGh } = setup({ ghAccount: async () => ({ installed: true, login: 'octocat' }) });
+    await scan();
+    setGh({ installed: true, login: null, refused: true });
+    await connect('github', { method: 'gh_cli' });
+    const refused = (body: ConnectorSetupResponse) => [toolState(tool(body, 'github')), tool(body, 'github').methods, body.lastCheck!.sources[0].summary];
+    const said = ['not_connected', ['api_key'], 'GitHub no longer accepts its sign-in'];
+    expect(refused(await list())).toEqual(said);
+    // The page scans again by itself when the list is opened later.
+    expect(refused((await look({})).json())).toEqual(said);
+    expect(refused(await scan())).toEqual(['found', ['gh_cli', 'api_key'], 'Signed in as octocat']);
+  });
+
+  it('says which token to change when the refused one comes from the environment', async () => {
+    const { scan, list, connect, setGh } = setup({ ghAccount: async () => ({ installed: true, login: null, unnamed: true }) });
+    await scan();
+    setGh({ installed: true, login: null, refused: true, unnamed: true });
+    expect((await connect('github', { method: 'gh_cli' })).json().error).toBe(
+      'GitHub no longer accepts the token in GH_TOKEN or GITHUB_TOKEN, which the GitHub CLI uses. Connect with another token.'
+    );
+    expect(toolState(tool(await list(), 'github'))).toBe('not_connected');
   });
 
   it('offers a sign-in whose account only GitHub can name', async () => {
@@ -433,7 +449,7 @@ describe('connecting on the spot', () => {
     expect(toolState(tool(await scan(), 'github'))).toBe('found');
     setGh({ installed: true, login: null, unknown: true });
     const unsure = await connect('github', { method: 'gh_cli' });
-    expect([unsure.statusCode, unsure.json().error]).toEqual([502, 'The GitHub CLI did not answer. Try again.']);
+    expect([unsure.statusCode, unsure.json().error]).toEqual([502, 'GitHub could not be asked about this sign-in. Check the internet connection, then try again.']);
     // No answer is not a sign-out, so the sign-in is still offered, also after another scan.
     expect(toolState(tool(await list(), 'github'))).toBe('found');
     expect(tool(await scan(), 'github')).toMatchObject({ methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' });
