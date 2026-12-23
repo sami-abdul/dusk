@@ -222,11 +222,22 @@ describe('what goes to a plan', () => {
     const asked = plan();
     chat('Poster team', ['@Dana Reyes: Who prints it?', '@Lee Park: I can ask.', '> Please do.', '@Ida Holm: Which size?'], { conversationKey: 'whatsapp-mac:4917-1@g.us', last: 1 });
     chat('Dana Reyes', ['Who prints it?', '@Lee Park: I can ask.', 'Which size?'], { last: 2 });
+    const marked = (item: CommsItem, external: (index: number) => boolean) =>
+      store.upsertCommsItem({ ...item, messages: item.messages!.map((message, index) => ({ ...message, external: external(index) })) });
+    marked(chat('Max Vogel', ['Where is the invoice?', '@Rosa Lind: I have it.', 'Can you send it?'], { channel: 'Missive', last: 3 }), (index) => index !== 1);
+    // A linked Slack account stores each message by itself.
+    for (const [index, text] of ['Is the budget ready?', 'And the plan?', 'I need both today.'].entries()) {
+      marked(chat('Rosa Lind', [text], { channel: 'Slack', conversationKey: 'D100', subject: 'Direct message', last: 9 - index }), () => false);
+    }
     await summarize();
     expect(asked[0].group).toBe(true);
     expect(asked[0].conversations[0].messages.map(({ by, name }) => [by, name])).toEqual([['them', 'Dana Reyes'], ['them', 'Lee Park'], ['you', undefined], ['them', 'Ida Holm']]);
-    expect(asked[1].group).toBe(false);
-    expect(asked[1].conversations[0].messages.map(({ by }) => by)).toEqual(['them', 'team', 'them']);
+    expect(asked.slice(1).map(({ group, conversations }) => [group, ...conversations.flatMap(({ messages }) => messages.map(({ by }) => by))])).toEqual([
+      [false, 'them', 'team', 'them'],
+      [false, 'them', 'team', 'them'],
+      // Among colleagues, the one who writes is the other side.
+      [false, 'them', 'them', 'them'],
+    ]);
   });
 
   it.each([

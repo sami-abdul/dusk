@@ -100,23 +100,28 @@ const oneLine = (text: string, max: number) => clipLine(text.replace(/\s*—\s*/
 /** The question to a plan about one person's messages, and what its answer has to look like. */
 export function questionAbout({ chats, isGroup, state }: Covered, team: string[]) {
   const isSomeoneElse = teamOrMachine(isGroup ? [] : teamBesides(team, chats.map(({ item }) => item.contact)));
+  const isOurs = ({ sender, external }: CommsMessage) => external === false || isSomeoneElse(sender);
   const numbered: { itemId: string; message: CommsMessage; by: Writer }[] = [];
-  const conversations = chats.map(({ item, subject, messages }) => ({
-    channel: item.channel,
-    ...(subject ? { subject: withoutLinksAndKeys(subject) } : {}),
-    messages: messages.map((message) => {
-      const { sender, isOperator, external, sentAt } = message;
-      const by: Writer = isOperator ? 'you' : external === false || isSomeoneElse(sender) ? 'team' : 'them';
-      const words = withoutLinksAndKeys(ownWords(message.text));
-      return {
-        number: numbered.push({ itemId: item.id, message, by }),
-        by,
-        ...(isOperator ? {} : { name: commsDisplayName(sender) }),
-        ...(ms(sentAt) ? { day: DAY_WORDS.format(ms(sentAt)) } : {}),
-        text: words.length > MESSAGE_CHARS ? `${words.slice(0, MESSAGE_CHARS)}…` : words,
-      };
-    }),
-  }));
+  const conversations = chats.map(({ item, subject, messages }) => {
+    // Among colleagues, such as in Slack, whoever writes is the other side.
+    const amongUs = messages.every((message) => message.isOperator || isOurs(message));
+    return {
+      channel: item.channel,
+      ...(subject ? { subject: withoutLinksAndKeys(subject) } : {}),
+      messages: messages.map((message) => {
+        const { sender, isOperator, sentAt } = message;
+        const by: Writer = isOperator ? 'you' : !amongUs && isOurs(message) ? 'team' : 'them';
+        const words = withoutLinksAndKeys(ownWords(message.text));
+        return {
+          number: numbered.push({ itemId: item.id, message, by }),
+          by,
+          ...(isOperator ? {} : { name: commsDisplayName(sender) }),
+          ...(ms(sentAt) ? { day: DAY_WORDS.format(ms(sentAt)) } : {}),
+          text: words.length > MESSAGE_CHARS ? `${words.slice(0, MESSAGE_CHARS)}…` : words,
+        };
+      }),
+    };
+  });
   const sent = spelled(conversations.flatMap(({ subject, messages }) => [subject ?? '', ...messages.map(({ text }) => text)]).join(' '));
   const isMadeUp = (text: string) => (text.match(EXACT_RE) ?? []).some((exact) => !sent.includes(spelled(exact)));
 
