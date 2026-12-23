@@ -197,6 +197,40 @@ describe('what goes to a plan', () => {
     expect(llm.runStructuredLlm).toHaveBeenCalled();
   });
 
+  it('names of the colleagues only those who are part of the conversation', async () => {
+    agree();
+    config.workspaces[0].teamMemberNames = ['Lee Park', 'Nora Quist'];
+    chat('Max Vogel', ['Can you look?', '@Lee Park: I did.', 'And the other one?', '@Lee Park: That too.']);
+    const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { resolvedIds: [] } });
+    await tidying.run('reconcile_comms');
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(asked.mock.calls[0][2]).split('\n').at(-1)!).team).toEqual(['Lee Park']);
+    expect(String(asked.mock.calls[0][2])).not.toContain('Nora Quist');
+  });
+
+  it('holds nothing of a context that is not in the settings any more, also when it goes meanwhile', async () => {
+    agree();
+    const answered = ['Can you look?', '@Lee Park: I did.', 'And the other one?', '@Lee Park: That too.'];
+    chat('Max Vogel', PRICE, { workspace: 'northwind', last: 1 });
+    chat('Dana Reyes', PRICE, { last: 2 });
+    chat('Ida Holm', PRICE, { last: 3 });
+    chat('Rosa Lind', answered, { workspace: 'northwind', last: 4 });
+    const both = config.workspaces;
+    // Right after a restart, before the first sync files its conversations somewhere else.
+    config.workspaces = [workspace('studio')];
+    const asked = plan(() => { config.workspaces = []; return {}; });
+    await summarize();
+    expect(asked).toHaveLength(1);
+    expect(asked[0].conversations[0].messages[0].name).toBe('Dana Reyes');
+    vi.mocked(llm.runStructuredLlm).mockClear();
+    config.workspaces = [workspace('studio')];
+    await tidying.run('reconcile_comms');
+    expect(JSON.stringify(vi.mocked(llm.runStructuredLlm).mock.calls)).not.toMatch(/Max Vogel|Rosa Lind/);
+    config.workspaces = both;
+    await tidying.run('reconcile_comms');
+    expect(JSON.stringify(vi.mocked(llm.runStructuredLlm).mock.calls)).toMatch(/Rosa Lind/);
+  });
+
   it('holds no ask of a thread in a context the person hid', async () => {
     agree();
     for (const [index, title] of ['Choose the new name', 'Decide the delivery date'].entries()) {
@@ -208,6 +242,11 @@ describe('what goes to a plan', () => {
     expect((await tidying.run('reconcile_cards')).run.summary).toBe('Closed 0 superseded or resolved cards.');
     expect(asked).not.toHaveBeenCalled();
     hidden = [];
+    const both = config.workspaces;
+    config.workspaces = [workspace('studio')];
+    await tidying.run('reconcile_cards');
+    expect(asked).not.toHaveBeenCalled();
+    config.workspaces = both;
     await tidying.run('reconcile_cards');
     expect(asked).toHaveBeenCalledTimes(1);
     // Hidden after the task looked, and before the program starts.
@@ -634,6 +673,10 @@ describe('how often a plan is asked', () => {
     for (let run = 0; run < 7; run++) await summarize();
     expect(asked).toHaveLength(40);
     expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'No new summary. No more for now: 40 a day is the limit.' });
+    // The limit is no news to someone who hid everybody who waits.
+    hidden = ['studio'];
+    expect((await summarize()).run.summary).toBe('No new summary.');
+    hidden = [];
     vi.setSystemTime(NOW + DAY - MINUTE);
     await summarize();
     expect(asked).toHaveLength(40);

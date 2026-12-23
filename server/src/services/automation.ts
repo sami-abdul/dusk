@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
-import { classifyStoredCommsItem, countsAsUserAnswer } from '../collectors/comms.js';
+import { classifyStoredCommsItem, countsAsUserAnswer, isOperatorSender } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
@@ -71,8 +71,8 @@ interface TaskContext {
   /** Why no model call may go out now, or null. Checked before each batch and right before it starts. */
   permit: SendCheck;
   comms?: CommsAccess;
-  /** Whether the person hid this workspace. The fixed rules read it all the same, a plan does not. */
-  isHidden: (workspace: string) => boolean;
+  /** The workspaces a plan may read of: those in the person's settings that they did not hide. The fixed rules read all. */
+  shown: () => ReadonlySet<string>;
 }
 
 type TaskResult = { summary: string; error?: string };
@@ -457,7 +457,7 @@ export class AutomationService {
     // How much is left is said only as T3 says it now: this card stays open for days.
     const room = !live || best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
-      summary + `\n\n${TIDYING_DISCLOSURE} Each message goes with its sender's name, its channel, the subject of a mail and the day it was written. ` +
+      summary + `\n\n${TIDYING_DISCLOSURE} ` +
       `${best.displayName} ${room}, so Settings offers it first. ` +
       `Open Settings, then ${SETTINGS_AUTOMATION_TAB}, to pick it or another plan.`,
       // The page offers a button to the plan picker in place of the health link and sign-in note.
@@ -551,7 +551,10 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), comms: this.comms,
-          isHidden: (workspace) => this.comms?.hiddenWorkspaces().includes(workspace) ?? false,
+          shown: () => {
+            const hidden = this.comms?.hiddenWorkspaces() ?? [];
+            return new Set(this.config.workspaces.map(({ id }) => id).filter((id) => !hidden.includes(id)));
+          },
         });
         record.status = result.error ? 'error' : 'ok';
         record.summary = result.summary;
@@ -613,7 +616,7 @@ function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, summary: string
   return { summary, error: result.ok ? 'Automation was interrupted.' : result.error };
 }
 
-async function reconcileOpenCards({ store, config, settings, signal, permit, isHidden }: TaskContext): Promise<TaskResult> {
+async function reconcileOpenCards({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
   let count = reconcileCards(store);
   const summary = () => 'Closed ' + count + ' superseded or resolved cards.';
   if (!configured(settings)) return { summary: summary() };
@@ -622,13 +625,13 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, isH
     card.kind !== 'auth_grant' && !card.metadata.answeredDecisions)).filter((group) => group.length > 1);
   for (const group of groups) {
     const { workspace } = group[0];
-    if (isHidden(workspace)) continue;
+    if (!shown().has(workspace)) continue;
     const byId = new Map(group.map((card) => [card.id, card]));
     const id = z.string().refine((value) => byId.has(value));
     const validator = z.object({
       duplicates: z.array(z.object({ olderId: id, newerId: id }).strict()).max(group.length),
     }).strict();
-    const allow = () => permit() ?? (!isHidden(workspace) && group.every((card) => currentCard(store, card)) ? null : STOPPED_GONE);
+    const allow = () => permit() ?? (shown().has(workspace) && group.every((card) => currentCard(store, card)) ? null : STOPPED_GONE);
     const before = allow();
     if (before) return { summary: summary() + ' ' + before };
     const result = await runStructuredLlm(config, settings,
@@ -788,7 +791,7 @@ function stillWaiting(store: Store, batch: readonly CommsItem[]): boolean {
   });
 }
 
-async function reconcileComms({ store, config, settings, signal, permit, isHidden }: TaskContext): Promise<TaskResult> {
+async function reconcileComms({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
   let count = 0;
   const summary = () => 'Cleared ' + count + ' conversations from the reply queue.';
   const pending = new Map<string, Array<{ item: CommsItem; evidence: ReconcileCommsEvidence }>>();
@@ -810,19 +813,22 @@ async function reconcileComms({ store, config, settings, signal, permit, isHidde
   }
   if (!configured(settings)) return { summary: summary() };
   for (const [workspace, entries] of pending) {
-    if (isHidden(workspace)) continue;
+    if (!shown().has(workspace)) continue;
     const team = config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
     for (let i = 0; i < entries.length; i += 12) {
       const batch = entries.slice(i, i + 12);
       const byId = new Map(batch.map((entry) => [entry.item.id, entry]));
       // Checked before each batch and again right before it starts: a chat removed, answered or
       // disconnected since the run began is never sent.
-      const allow = () => permit() ?? (!isHidden(workspace) && stillWaiting(store, batch.map((entry) => entry.item)) ? null : STOPPED_GONE);
+      const allow = () => permit() ?? (shown().has(workspace) && stillWaiting(store, batch.map((entry) => entry.item)) ? null : STOPPED_GONE);
       const before = allow();
       if (before) return { summary: summary() + ' ' + before };
+      // Of the colleagues in the settings, only those who are part of these conversations go along.
+      const isPart = (member: string) => batch.some(({ item }) =>
+        item.messages?.some(({ sender }) => isOperatorSender(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
       const result = await runStructuredLlm(config, settings,
         prompt('Return resolvedIds only when the operator or a teammate already answered every pending request publicly to the requester. Internal comments (visibility: "internal_comment") are private team notes NOT sent to the external contact and NEVER answer an external contact question. A question followed by thanks alone remains open.', {
-          team, conversations: batch.map(({ item, evidence }) => ({
+          team: team.filter(isPart), conversations: batch.map(({ item, evidence }) => ({
             id: item.id,
             channel: item.channel,
             messages: evidence.messages,
@@ -843,10 +849,10 @@ async function reconcileComms({ store, config, settings, signal, permit, isHidde
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
-async function summarizeComms({ config, settings, planName, signal, permit, comms }: TaskContext): Promise<TaskResult> {
+async function summarizeComms({ config, settings, planName, signal, permit, shown, comms }: TaskContext): Promise<TaskResult> {
   if (!comms || !configured(settings)) return { summary: 'Pick a plan to get summaries.' };
   return summarizeWhoWaits(comms, {
-    name: planName, permit, signal,
+    name: planName, permit, shown, signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
 }

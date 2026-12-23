@@ -299,6 +299,8 @@ export interface Plan {
   ask: <T>(prompt: string, schema: Record<string, unknown>, validator: z.ZodType<T>, allow: SendCheck) => Promise<LlmResult<T>>;
   /** Why nothing may go out now, or null. */
   permit: SendCheck;
+  /** The workspaces it may read of. */
+  shown: () => ReadonlySet<string>;
   signal: AbortSignal;
 }
 
@@ -306,8 +308,8 @@ export interface Plan {
  * Writes a summary for the people who wait and have none for their messages as they are now, the newest
  * first. Its result names nobody.
  */
-export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit, signal }: Plan): Promise<{ summary: string; error?: string }> {
-  const { store, people, summaries, linkedWork, hiddenWorkspaces } = comms;
+export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit, shown, signal }: Plan): Promise<{ summary: string; error?: string }> {
+  const { store, people, summaries, linkedWork } = comms;
   const start = Date.now();
   const itemOf = (itemId: string) => {
     const item = store.getCommsById(itemId);
@@ -320,19 +322,19 @@ export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit,
   };
   const waiting = people.list([], 0).flatMap(({ id }) => look(id) ?? []);
   summaries.keepOnly(waiting.map(({ covered }) => covered.state));
-  const hidden = hiddenWorkspaces();
+  const mayRead = shown();
   let calls = 0;
   let written = 0;
   const report = () => (written === 0 ? 'No new summary.' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
   for (const { details: { person }, covered } of waiting) {
-    if (hidden.includes(person.workspace) || !summaries.isDue(covered, start)) continue;
+    if (!mayRead.has(person.workspace) || !summaries.isDue(covered, start)) continue;
     if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
     const stop = permit();
     if (stop) return { summary: `${report()} ${stop}` };
     if (summaries.isDayFull(Date.now())) return { summary: `${report()} No more for now: ${CALLS_A_DAY} a day is the limit.` };
-    // Null once they wrote again, were answered, hidden or removed.
+    // Null once they wrote again, were answered, hidden or taken out.
     const asBefore = () => {
-      const now = hiddenWorkspaces().includes(person.workspace) ? null : look(person.id);
+      const now = shown().has(person.workspace) ? look(person.id) : null;
       return now?.covered.state === covered.state ? now.details : null;
     };
     const details = asBefore();
