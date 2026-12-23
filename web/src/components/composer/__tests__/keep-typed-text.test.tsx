@@ -151,6 +151,73 @@ describe('typed text survives a newer ask', () => {
     await page.close();
   });
 
+  it('keeps a kept reply stored when the card closes during the thread read', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
+    const page = await loadPage();
+    let answer!: (value: unknown) => void;
+    const read = vi.spyOn(page.api, 'getThreadMessages').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)) as never);
+    await page.show(cardB());
+    await page.show(other());
+    await act(page, () => answer({ messages: [] }));
+    read.mockResolvedValue({ messages: [] } as never);
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    await page.close();
+  });
+
+  it('keeps a kept reply stored through a reload during the thread read', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
+    const first = await loadPage();
+    vi.spyOn(first.api, 'getThreadMessages').mockReturnValue(new Promise(() => {}) as never);
+    await first.show(cardB());
+    await first.close();
+
+    vi.resetModules();
+    const page = await loadPage();
+    vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({ messages: [] } as never);
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    await page.close();
+  });
+
+  it('waits for an empty composer before putting a kept reply back', async () => {
+    const entries = installSessionStorage();
+    entries.set('ci.unconfirmed.card-1', JSON.stringify(keptReply));
+    entries.set('ci.draft.card-1', JSON.stringify({ askMessageId: askB, rows: {}, reopened: [], note: 'Typed under the newer ask.' }));
+    const page = await loadPage();
+    vi.spyOn(page.api, 'getThreadMessages').mockResolvedValue({ messages: [] } as never);
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Typed under the newer ask.');
+    await act(page, () => page.seen.reply!.setNote(''));
+    await page.show(other());
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    await page.close();
+  });
+
+  it('does not bring back a reply sent while its card was closed', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    let land!: (value: unknown) => void;
+    vi.spyOn(page.api, 'replyCard').mockReturnValue(new Promise((resolve) => (land = resolve)) as never);
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('First reply.'));
+    let sent!: Promise<boolean>;
+    await act(page, () => {
+      sent = page.seen.reply!.submit();
+    });
+    await page.show(other());
+    await act(page, async () => {
+      land({ snapshot: { cards: [] }, keptOpen: false });
+      await sent;
+    });
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('');
+    await page.close();
+  });
+
   it('clears a reply that went through after the ask moved, and keeps what was typed after it', async () => {
     installSessionStorage();
     const page = await loadPage();
@@ -185,6 +252,21 @@ describe('typed text survives a newer ask', () => {
     expect(page.seen.reply!.textFromEarlierAsk).toBe(true);
     expect(page.seen.reply!.nativeQuestionChanged).toBe(false);
     await page.show(withQuestion('questions-2'));
+    expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
+    await page.close();
+  });
+
+  it('still blocks a question that arrived after the text was kept, when the card opens again', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    const withQuestion = { ...cardB(), metadata: { t3RuntimeRequest: { kind: 'user_input_request', questionsHash: 'questions-1' } } };
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('Blue, and make it bold.'));
+    await page.show(cardB());
+    await page.show(withQuestion);
+    expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
+    await page.show(other());
+    await page.show(withQuestion);
     expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
     await page.close();
   });

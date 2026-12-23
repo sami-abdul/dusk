@@ -16,7 +16,9 @@ The decision draft for a card is stored per card with the ask it was written aga
 
 - **One mark.** A draft read for a newer ask keeps its note with `askChanged` set and drops rows, reopened items and the questions hash. Any edit of the note through the composer, sending, and clearing drop the mark. It replaces `carryNote`.
 - **The line.** The composer shows "The ask changed. Check your text before you send it." while the mark is set and the note is not empty. It is a compact warning `Banner`, like the native question notice, and it does not block Send: the person sees the text and decides. The native question notice does not also show for marked text, since the newer ask already says the question changed.
-- **Kept replies.** An unconfirmed reply marked by "Go back" that is dropped because its ask is older, whether at the change of ask, at a card switch or at a page load, puts its note in the composer when the composer is empty, with the mark. It is not sent.
+- **Kept replies.** An unconfirmed reply marked by "Go back" that is dropped, at a change of ask or question, a card switch or a page load, is stored apart under `ci.keptReply.<cardId>`. Its request ID no longer guards it, so the card reads the thread first: a first attempt that landed late is not put back. Otherwise its note goes into the composer with the mark once the composer is empty. A failed read, a composer with text in it, or a card closed during the read leaves it stored for the next time. It is never sent by itself.
+- **The send guard.** Text moved to a newer ask takes that ask's native question as its own, so a later change of question under the same ask still blocks the send, also after the card opens again.
+- **Sent text.** A reply that goes through after the ask moved, or while its card was closed, is taken out of the composer and out of the stored draft, so it does not come back marked as kept text.
 
 ## Risks / Trade-offs
 

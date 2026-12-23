@@ -26,10 +26,14 @@ import {
 
 function readStored(cardId: string, askMessageId: string | null, questionsHash: string | null = null): DecisionDraft {
   try {
-    const draft = parseStoredDraft(readCardDraft(draftStorageKey(cardId)), askMessageId);
-    // Text kept across a newer ask is checked against the question shown with that ask, so a
-    // later change of question under the same ask still blocks the send.
-    if (draft.askChanged && draft.baseQuestionsHash === undefined && questionsHash) draft.baseQuestionsHash = questionsHash;
+    const raw = readCardDraft(draftStorageKey(cardId));
+    const draft = parseStoredDraft(raw, askMessageId);
+    // Text moved to a newer ask in this read is checked against the question shown with that ask,
+    // so a later change of question under the same ask still blocks the send.
+    if (draft.askChanged && questionsHash && draft.baseQuestionsHash === undefined) {
+      const storedAsk = raw ? ((JSON.parse(raw) as { askMessageId?: string | null } | null)?.askMessageId ?? null) : askMessageId;
+      if (storedAsk !== askMessageId) draft.baseQuestionsHash = questionsHash;
+    }
     return draft;
   } catch {
     return emptyDraft(askMessageId);

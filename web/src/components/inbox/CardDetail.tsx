@@ -334,10 +334,14 @@ export function CardDetail({
         !opts?.replaceExisting && existing && existing !== text.trim()
           ? `${text}\n\n${existing}`
           : text;
+      // A bubble written for an older ask comes back marked; text added to kept text keeps its mark.
+      const fromOlderAsk =
+        opts?.expectedAskMessageId !== undefined && opts.expectedAskMessageId !== (liveCard.askMessageId ?? null);
+      const mark = fromOlderAsk ? { askChanged: true } : { keepAskChanged: merged !== text };
       if (opts?.expectedQuestionsHash !== undefined) {
-        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash, keepAskChanged: merged !== text });
+        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash, ...mark });
       } else {
-        liveDecision.setNote(merged, { keepAskChanged: merged !== text });
+        liveDecision.setNote(merged, mark);
       }
       if (Array.isArray(decisions) && decisions.length > 0) {
         liveDecision.restoreSelections(decisions, {
@@ -1670,7 +1674,10 @@ export function CardDetail({
                 onDontSend={() => {
                   // Nothing was sent. Put the typed text back in an empty composer so it is not lost,
                   // also when the next sync moves the card to the newer draft's ask.
-                  if (!reply.hasNote && laterQueueItem.text.trim()) reply.setNote(laterQueueItem.text);
+                  if (!reply.hasNote && laterQueueItem.text.trim()) {
+                    const fromOlderAsk = laterQueueItem.payload.expectedAskMessageId !== (card.askMessageId ?? null);
+                    reply.setNote(laterQueueItem.text, { askChanged: fromOlderAsk });
+                  }
                   messageQueue.cancelQueued(laterQueueItem.id);
                 }}
               />

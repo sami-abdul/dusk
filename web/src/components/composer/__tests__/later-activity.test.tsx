@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { LaterActivityNotice, laterActivityTitle } from '@/components/composer/LaterActivityNotice';
 import { createQueuedMessageItem, markQueueItemFailed, markQueueItemSending, resetFailedItemForRetry } from '@/components/composer/useMessageQueue';
-import { cardReplyFailureAction, textToRestoreAfterAskChange } from '@/components/composer/useCardReply';
+import { cardReplyFailureAction } from '@/components/composer/useCardReply';
 import { emptyDraft, parseStoredDraft, withNote } from '@/components/decision/logic';
 import {
   executeCommsRevisionRequest,
@@ -226,13 +226,6 @@ describe('text that Go back put back', () => {
     expect(withNote(underB, 'Make it much shorter.', undefined).askChanged).toBeUndefined();
     expect(withNote(underB, '', undefined, true).askChanged).toBeUndefined();
     expect(parseStoredDraft(stored(emptyDraft(askA)), askB)).toEqual(emptyDraft(askB));
-  });
-
-  it('a retried reply kept by Go back returns to an empty composer when a newer ask clears it', () => {
-    const record = { wentBack: true as const, note: 'Make it shorter.' };
-    expect(textToRestoreAfterAskChange(record, '')).toBe('Make it shorter.');
-    expect(textToRestoreAfterAskChange(record, 'Newer text.')).toBeNull();
-    expect(textToRestoreAfterAskChange({ note: 'Make it shorter.' }, '')).toBeNull();
   });
 
   it('an emptied revision box sends nothing, unless the question came from Retry revision', () => {
