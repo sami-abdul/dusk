@@ -36,7 +36,8 @@ vi.mock('../services/push.js', () => ({
  * A stand-in for the history reader and the `t3` command, over one database shaped like T3's. The
  * reader hides long links as the real one does. A send lands as a message of the user, unless
  * send.json says otherwise: `lost` lands and loses the answer, `never` loses the answer without
- * landing, `down` finds no T3, and `slow` waits for the file `go` between landing and answering.
+ * landing, `down` finds no T3, and `slow` waits for the file `go` between landing and answering. With
+ * the file `hold`, a sync waits before it reads the messages, and leaves the file `held`.
  */
 const fixtureCli = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -48,6 +49,10 @@ if (args[0] === 'sql') {
   if (fs.existsSync(file('fail-reads'))) {
     process.stderr.write('database is locked');
     process.exit(2);
+  }
+  while (/msg_updated_at/.test(args.at(-1)) && fs.existsSync(file('hold'))) {
+    fs.writeFileSync(file('held'), '');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
   const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
   const rows = db.prepare(args.at(-1)).all();
@@ -480,6 +485,22 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     await sync();
     expect([state(wa), state(em), cardOf(em).status]).toEqual(['approved', 'pending_review', 'open']);
     expect((await confirm(em)).json().laterActivity.reason).toBe('done');
+  });
+
+  it('leaves it too when a sync that began before the note reads the DONE', async () => {
+    say('m-both', 'assistant', `${DANA.split('\n\nNEEDS YOU')[0]}\n\n${MAIL}`);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    fs.writeFileSync(file('hold'), '');
+    const reading = sync();
+    await vi.waitFor(() => expect(fs.existsSync(file('held'))).toBe(true), { timeout: 20_000 });
+    expect((await confirm(em)).statusCode).toBe(200);
+    say('m-done', 'assistant', DONE, { at: new Date(Date.now() + 1000).toISOString() });
+    fs.rmSync(file('hold'));
+    await reading;
+    expect([state(wa), state(em)]).toEqual(['pending_review', 'approved']);
+    await sync();
+    expect([state(wa), cardOf(wa).status]).toEqual(['pending_review', 'open']);
   });
 
   it('finishes a draft that was sent back, once the agent says DONE to the confirm of its new version', async () => {

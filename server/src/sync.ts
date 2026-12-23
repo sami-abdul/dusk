@@ -997,6 +997,18 @@ export class SyncEngine {
     return refreshedEvalByThread;
   }
 
+  /**
+   * Closes the drafts a newer one replaced and those the agent finished. A DONE may answer a message
+   * this server sent after the pass took its list of them, so the next pass judges that thread by it.
+   */
+  private retireDrafts(t3Res: T3CollectionResult, initialDispatchIds: ReadonlySet<string>): void {
+    const doneAt = new Map(t3Res.latestDoneAtByThread);
+    for (const [threadId, sent] of this.store.getRecentDispatchedReplies(14)) {
+      if (sent.some((r) => !initialDispatchIds.has(r.id))) doneAt.delete(threadId);
+    }
+    this.store.retireSupersededThreadDrafts(t3Res.draftComms, doneAt, t3Res.finishedDraftIds);
+  }
+
   private reconcileSettlements(t3Res: T3CollectionResult): void {
     // collectFromT3 only includes unsettled projection rows, and lastActivityAt
     // is the thread's updated_at. A pass already reading at settle time cannot
@@ -1275,7 +1287,7 @@ export class SyncEngine {
         for (const c of t3Res.draftComms) {
           this.store.upsertCommsItem(c);
         }
-        this.store.retireSupersededThreadDrafts(t3Res.draftComms, t3Res.latestDoneAtByThread, t3Res.finishedDraftIds);
+        this.retireDrafts(t3Res, initialDispatchIds);
       }
 
       // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
@@ -2338,11 +2350,7 @@ export class SyncEngine {
       );
     }
     if (!t3Res.t3Error) {
-      this.store.retireSupersededThreadDrafts(
-        t3Res.draftComms,
-        t3Res.latestDoneAtByThread,
-        t3Res.finishedDraftIds
-      );
+      this.retireDrafts(t3Res, initialDispatchIds);
     }
 
     // Resolve stale connector alerts, skipping sources that failed to read. The trackers' triage
