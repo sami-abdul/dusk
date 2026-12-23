@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, Eye, ListChecks } from 'lucide-react';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
@@ -16,6 +17,7 @@ import {
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { DecisionRow } from './DecisionRow';
+import { PhoneSendRow } from './PhoneSendRow';
 import {
   canTakeAllDefaults,
   EMPTY_ROW,
@@ -49,6 +51,12 @@ export interface DecisionPanelProps {
   onSendSelections: (selections: DecisionSelection[]) => Promise<void>;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
+  /**
+   * On a phone the list stands in the conversation, under the question, at the size of a thumb.
+   * The row that sends goes into `sendSlot`, a place in the dock, so it is always in view.
+   */
+  phone?: boolean;
+  sendSlot?: HTMLElement | null;
 }
 
 /**
@@ -67,14 +75,17 @@ export function DecisionPanel({
   onSend,
   onSendSelections,
   keysEnabled,
+  phone = false,
+  sendSlot = null,
 }: DecisionPanelProps) {
   const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, reopen, closeReopened, reviewLatest, selectSafe } = state;
   const multi = rows.length > 1;
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const listId = useId();
-  // The list can fold away so the conversation gets the room, which matters most on a phone.
-  const [folded, setFolded] = useState(false);
+  // The list can fold away so the conversation gets the room. On a phone it is part of the conversation.
+  const [shut, setFolded] = useState(false);
+  const folded = shut && !phone;
   // Key hints are noise where there is no keyboard.
   const touch = useTouchPrimary();
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
@@ -211,6 +222,24 @@ export function DecisionPanel({
   const closes = selections.length > 0 && problems.length === 0 && willResolve(rows, selections);
   const left = remainingAfter(rows, selections);
   const sendLabel = sendSummary(selections.length, hasNote, fileCount);
+  const outcome = (() => {
+    if (staleRows.length > 0) {
+      const reasons = staleRows.map((row) =>
+        rowDraftStaleReason(row, draft.rows[String(row.index)], draft.reopened.includes(row.index))
+      );
+      const one = staleRows.length === 1;
+      const what = reasons.every((r) => r === 'default_changed')
+        ? 'default'
+        : reasons.every((r) => r === 'ask_changed')
+          ? 'question'
+          : null;
+      if (one) return what ? `The ${what} of item ${staleRows[0].number} changed. Review it first.` : `Item ${staleRows[0].number} changed in another tab. Review it first.`;
+      return what ? `${staleRows.length} ${what}s changed. Review them first.` : `${staleRows.length} items changed in another tab. Review them first.`;
+    }
+    if (problems.length > 0) return problems[0].message;
+    return closes ? 'Closes the card' : `${left} ${left === 1 ? 'item stays' : 'items stay'} open`;
+  })();
+  const canSend = !disabled && selections.length > 0 && problems.length === 0 && staleRows.length === 0;
   const takeAllSelections = (): DecisionSelection[] =>
     pending.map((row) => {
       const entry = draft.rows[String(row.index)];
@@ -238,6 +267,20 @@ export function DecisionPanel({
       };
     });
 
+  const name = (
+    <>
+      <ListChecks size={14} className="shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
+      <h3 className="text-[12.5px] leading-[18px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
+        {multi ? 'Decisions' : 'Decision'}
+      </h3>
+      {multi && (
+        <ToneBadge tone={pending.length > 0 ? 'brand' : 'ok'} numeric data-decision-count>
+          {pending.length > 0 ? `${pending.length} open` : 'All answered'}
+        </ToneBadge>
+      )}
+    </>
+  );
+
   return (
     <section
       data-decision-panel
@@ -251,34 +294,30 @@ export function DecisionPanel({
           folded ? 'pb-0.5' : 'pb-2'
         )}
       >
-        <button
-          type="button"
-          data-decision-fold
-          aria-expanded={!folded}
-          aria-controls={listId}
-          onClick={() => setFolded((value) => !value)}
-          className="-ml-1 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
-        >
-          <ListChecks size={14} className="shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
-          <h3 className="text-[12.5px] leading-[18px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
-            {multi ? 'Decisions' : 'Decision'}
-          </h3>
-          {multi && (
-            <ToneBadge tone={pending.length > 0 ? 'brand' : 'ok'} numeric data-decision-count>
-              {pending.length > 0 ? `${pending.length} open` : 'All answered'}
-            </ToneBadge>
-          )}
-          <ChevronDown
-            size={13}
-            aria-hidden
-            className={cn('shrink-0 text-[var(--ink-tertiary)] transition-transform duration-150', folded && '-rotate-90')}
-          />
-          <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
-        </button>
+        {phone ? (
+          <span className="flex min-w-0 items-center gap-2">{name}</span>
+        ) : (
+          <button
+            type="button"
+            data-decision-fold
+            aria-expanded={!folded}
+            aria-controls={listId}
+            onClick={() => setFolded((value) => !value)}
+            className="-ml-1 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+          >
+            {name}
+            <ChevronDown
+              size={13}
+              aria-hidden
+              className={cn('shrink-0 text-[var(--ink-tertiary)] transition-transform duration-150', folded && '-rotate-90')}
+            />
+            <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
+          </button>
+        )}
         {takeAll ? (
           <div className="ml-auto max-w-full shrink-0">
             <GlassActionButton
-              size="sm"
+              size={phone ? 'lg' : 'sm'}
               disabled={disabled || sending || staleRows.length > 0}
               resetKey={draft.askMessageId ?? 'none'}
               pendingLabel="Sending"
@@ -298,7 +337,10 @@ export function DecisionPanel({
               disabled={disabled || sending}
               aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
-              className="ml-auto h-auto min-h-7 max-w-full shrink-0 py-1 whitespace-normal sm:h-7 sm:py-0 sm:whitespace-nowrap"
+              className={cn(
+                'ml-auto h-auto max-w-full shrink-0 py-1 whitespace-normal',
+                phone ? 'min-h-11 px-3.5 text-[13px]' : 'min-h-7 sm:h-7 sm:py-0 sm:whitespace-nowrap'
+              )}
               onClick={selectSafe}
             >
               <span className="inline-flex flex-wrap items-center justify-center gap-1">
@@ -315,7 +357,9 @@ export function DecisionPanel({
         data-decision-rows
         hidden={folded}
         className={cn(
-          '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
+          phone
+            ? 'flex-col gap-2'
+            : '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
           folded ? 'hidden' : 'flex'
         )}
       >
@@ -338,6 +382,7 @@ export function DecisionPanel({
             stale={staleReason !== null}
             staleReason={staleReason}
             multi={multi}
+            roomy={phone}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
             sending={sending}
@@ -359,8 +404,22 @@ export function DecisionPanel({
         })}
       </div>
 
+      {phone && sendSlot && createPortal(
+        hasChoices && (
+          <PhoneSendRow
+            outcome={outcome}
+            sendLabel={sendLabel}
+            previewText={previewText}
+            canPreview={selections.length > 0}
+            canSend={canSend}
+            sending={sending}
+            onSend={onSend}
+          />
+        ),
+        sendSlot
+      )}
       <AnimatePresence initial={false}>
-        {hasChoices && (
+        {hasChoices && !phone && (
           <motion.div
             ref={footerRef}
             key="footer"
@@ -383,34 +442,7 @@ export function DecisionPanel({
                 <span data-send-summary>{sendLabel.replace(/^Send/, 'Sends')}</span>
               </button>
               <span data-decision-outcome className="text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
-                {staleRows.length > 0
-                  ? (() => {
-                      const reasons = staleRows.map((row) =>
-                        rowDraftStaleReason(
-                          row,
-                          draft.rows[String(row.index)],
-                          draft.reopened.includes(row.index)
-                        )
-                      );
-                      if (reasons.every((r) => r === 'default_changed')) {
-                        return staleRows.length === 1
-                          ? `Item ${staleRows[0].number}'s proposed default changed — review latest`
-                          : `${staleRows.length} items' proposed defaults changed — review latest`;
-                      }
-                      if (reasons.every((r) => r === 'ask_changed')) {
-                        return staleRows.length === 1
-                          ? `Item ${staleRows[0].number}'s question changed — review latest`
-                          : `${staleRows.length} items' questions changed — review latest`;
-                      }
-                      return staleRows.length === 1
-                        ? `Item ${staleRows[0].number} changed in another tab — review latest`
-                        : `${staleRows.length} items changed in another tab — review latest`;
-                    })()
-                  : problems.length > 0
-                    ? problems[0].message
-                    : closes
-                      ? 'Closes the card'
-                      : `${left} ${left === 1 ? 'item stays' : 'items stay'} open`}
+                {outcome}
               </span>
               <span className="flex-1" />
               <Button
@@ -418,7 +450,7 @@ export function DecisionPanel({
                 size="compact"
                 variant="primary"
                 data-send-decisions
-                disabled={disabled || selections.length === 0 || problems.length > 0 || staleRows.length > 0}
+                disabled={!canSend}
                 loading={sending}
                 shortcut={touch ? undefined : '⌘↵'}
                 onClick={onSend}
