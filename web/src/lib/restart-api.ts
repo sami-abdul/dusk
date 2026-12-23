@@ -9,8 +9,8 @@ const PRESS_TIMEOUT_MS = 10_000;
 
 export type RestartStep =
   | { phase: 'restarting' }
-  /** A new start answered. */
-  | { phase: 'back' }
+  /** A new start answered. `status` is that one's. */
+  | { phase: 'back'; status: RestartStatusResponse }
   /** No new start answered in time. The page keeps looking. */
   | { phase: 'away'; status: RestartStatusResponse }
   /** It cannot start itself again, and nothing was closed. */
@@ -50,7 +50,7 @@ export async function restartServer(onStep: (step: RestartStep) => void, signal?
     if (signal?.aborted) return;
     const now = await readStatus().catch(() => null);
     if (signal?.aborted) return;
-    if (now && now.bootId !== before.bootId) return onStep({ phase: 'back' });
+    if (now && now.bootId !== before.bootId) return onStep({ phase: 'back', status: now });
     if (Date.now() - pressedAt < RESTART_AWAY_MS) continue;
     // A restart closes the old start within seconds, so when that one still answers, the press got lost.
     if (now) return onStep({ phase: 'failed', problem: 'It is still running, and nothing was closed.' });
