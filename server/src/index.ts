@@ -82,7 +82,7 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { MaintenancePlanner } from './services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -99,8 +99,9 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
+import { OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleMatchesCard } from './services/preferences.js';
+import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
@@ -648,7 +649,21 @@ export async function createApp(opts?: {
   // Before any sync writes, so a database that already held live usage is recognised as existing.
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
   applyQuietHours(config, onboarding.committedPreferences());
-  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, onboarding);
+  const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
+  /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
+  const withToken: LetInAs | null = config.apiToken
+    ? { kind: 'token', value: crypto.scryptSync(config.apiToken, 'command-inbox-alerts-v1', 32).toString('hex') } : null;
+  /** Whether a browser that `letInAs` let in would still be. Null while Tailscale was not asked yet. */
+  const stillLetIn = ({ kind, value }: LetInAs): boolean | null => {
+    if (withToken) return kind === withToken.kind && value === withToken.value;
+    return kind === 'computer' || (kind === 'tailscale' && ownDevices.still(value));
+  };
+  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, {
+    still: stillLetIn,
+    recheck: async () => {
+      if (!config.apiToken) await ownDevices.recheck();
+    },
+  }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
@@ -1030,6 +1045,22 @@ export async function createApp(opts?: {
   }
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
   const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
+  const visitor = (req: FastifyRequest) => {
+    const asked = extractHostnameFromHostHeader(req.headers.host);
+    return ownDevices.visitor(req.headers, asked !== null && isLoopbackHost(asked));
+  };
+  /**
+   * Who a request is let in as, or null. With an access token that is whoever brings it, or the session
+   * it opened. Without one it is this computer and the owner's own devices.
+   */
+  const letInAs = async (req: FastifyRequest): Promise<LetInAs | null> => {
+    if (!config.apiToken) return (await visitor(req)).as;
+    const authHeader = req.headers.authorization ?? '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const session = parseCookieHeader(req.headers.cookie).command_inbox_session ?? '';
+    return timingSafeEquals(bearerToken, config.apiToken) || timingSafeEquals(session, computeSessionCookieValue(config.apiToken))
+      ? withToken : null;
+  };
 
   const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
   await app.register(cors, {
@@ -1095,30 +1126,20 @@ export async function createApp(opts?: {
     if (origin && !allowedOrigins.has(origin)) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
-    if (config.apiToken && !OPEN_ROUTES.has(`${req.method} ${route}`)) {
-      const authHeader = req.headers.authorization ?? '';
-      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-      const cookies = parseCookieHeader(req.headers.cookie);
-      const expectedCookie = computeSessionCookieValue(config.apiToken);
-      const bearerOk = Boolean(bearerToken) && timingSafeEquals(bearerToken, config.apiToken);
-      const cookieOk =
-        Boolean(cookies.command_inbox_session) &&
-        timingSafeEquals(cookies.command_inbox_session, expectedCookie);
-      // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
-      // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
-      // authenticated start route set for this exact pending state.
-      const { state } = req.query as { state?: unknown };
-      const correlated =
-        oauthCallbackId !== null &&
-        oauthCallbackCorrelated(
-          oauthCallbackId,
-          typeof state === 'string' ? state : undefined,
-          cookies[oauthCorrelationCookieName(oauthCallbackId)]
-        );
-      if (!bearerOk && !cookieOk && !correlated) {
-        return reply.code(401).send({ error: 'Unauthorized' });
-      }
-    }
+    if (OPEN_ROUTES.has(`${req.method} ${route}`)) return;
+    if (await letInAs(req)) return;
+    // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
+    // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
+    // authenticated start route set for this exact pending state.
+    const { state } = req.query as { state?: unknown };
+    const correlated =
+      oauthCallbackId !== null &&
+      oauthCallbackCorrelated(
+        oauthCallbackId,
+        typeof state === 'string' ? state : undefined,
+        parseCookieHeader(req.headers.cookie)[oauthCorrelationCookieName(oauthCallbackId)]
+      );
+    if (!correlated) return reply.code(401).send({ error: 'Unauthorized' });
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -1150,7 +1171,14 @@ export async function createApp(opts?: {
   });
 
   // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
-  const pages = new LivePages(() => sync.buildSnapshot());
+  const pages: LivePages = new LivePages(() => {
+    const state = sync.buildSnapshot();
+    // Settings shows how many browsers get alerts. While a page is open, that is found out again once it is old.
+    void push.recheck?.()
+      .then(() => { if (push.deviceCount !== state.pushStatus.subscriptionCount) pages.changed(); })
+      .catch(() => {});
+    return state;
+  });
   sync.subscribe(() => pages.changed());
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
@@ -1785,13 +1813,18 @@ export async function createApp(opts?: {
 
   // Health probe
   const build = readBuildId();
-  app.get('/api/health', async (): Promise<HealthResponse> => ({
-    ok: true,
-    syncedAt: sync.syncedAt,
-    authRequired: Boolean(config.apiToken),
-    capabilities: hostAdapters.capabilities(),
-    ...(build ? { build } : {}),
-  }));
+  app.get('/api/health', async (req): Promise<HealthResponse> => {
+    // For the page of somebody who is not let in. It names nobody but the visitor.
+    const login = config.apiToken ? null : (await visitor(req)).login;
+    return {
+      ok: true,
+      syncedAt: sync.syncedAt,
+      authRequired: Boolean(config.apiToken),
+      ...(login ? { tailscaleLogin: login } : {}),
+      capabilities: hostAdapters.capabilities(),
+      ...(build ? { build } : {}),
+    };
+  });
 
   app.get('/api/about', async (_req, reply): Promise<AboutResponse> => {
     reply.header('Cache-Control', 'private, no-store');
@@ -1885,6 +1918,19 @@ export async function createApp(opts?: {
   app.get('/api/automation/settings', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return { settings: automation.settings };
+  });
+
+  // The plans tidying can run on, best first, as setup's tidying step lists them. `fresh=1` asks T3 again.
+  app.get('/api/automation/plans', async (req, reply) => {
+    const { fresh } = z.object({ fresh: z.string().max(5).optional() }).parse(req.query);
+    reply.header('Cache-Control', 'private, no-store');
+    return {
+      plans: await listTidyingPlans(
+        maintenancePlanner,
+        { profile: () => t3ProfileOnDisk(config), inUse: () => automation.planInUse() },
+        { fresh: fresh === '1' }
+      ),
+    };
   });
 
   app.patch('/api/automation/settings', async (req, reply) => {
@@ -3123,7 +3169,7 @@ export async function createApp(opts?: {
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
       // Replace any prior boost/demote rule for this same target so the latest operator choice wins
-      store.deletePriorityRulesForTarget(matchField, matchValue);
+      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name);
       store.addRule({
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
@@ -4449,13 +4495,15 @@ export async function createApp(opts?: {
         .code(400)
         .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
     }
-    store.savePushSubscription({
+    const changed = store.savePushSubscription({
       endpoint: body.endpoint,
       p256dh: body.keys.p256dh,
       auth: body.keys.auth,
       userAgent: req.headers['user-agent'] ?? null,
+      letInAs: await letInAs(req),
     });
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    if (changed) sync.announce();
+    return { ok: true };
   });
 
   app.post('/api/push/test', async () => {

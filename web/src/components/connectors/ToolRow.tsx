@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, type KeyboardEvent, type ReactNode, type R
 import type { ConnectorSetupService } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { ConnectPanel } from './ConnectPanel';
-import { ServiceLogo } from './service-logos';
+import { ToolLogo } from '../logos/Logo';
 import { disconnectWords, panelMethods, toolWords, type ToolWords } from './tool-words';
 import './tool-rows.css';
 import type { ToolRowState, Tools } from './useTools';
@@ -28,7 +28,7 @@ export function ToolRow({
   return (
     <li ref={rowRef} tabIndex={-1} className="onb-svc" data-onb-service={id} data-status={status} data-state={state} onKeyDown={onKeyDown}>
       <div className="onb-svc-row">
-        <ServiceLogo id={id} name={name} />
+        <ToolLogo id={id} name={name} />
         <div className="onb-svc-text">
           <span className="tool-name">
             <strong>{name}</strong>

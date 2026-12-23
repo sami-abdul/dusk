@@ -137,11 +137,19 @@ Connecting a tool SHALL start a read of it at once. Until a read that began afte
 - **THEN** the row still says that Dusk is reading
 
 ### Requirement: Real Logo for Every Tool and Plan
-Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog falls back to letters.
+Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve.
 
 #### Scenario: A tool is added without a logo
 - **WHEN** a new tool enters the catalog and has no mark
 - **THEN** the test names it and fails
+
+#### Scenario: Picking a plan
+- **WHEN** the person opens the plan and model list and one plan is signed out
+- **THEN** every plan shows its logo and its full name, and the one that is signed out says so
+
+#### Scenario: Two plans of one company in a narrow reply box
+- **WHEN** a thread runs on the plan "Claude Work", there is also a plan "Claude Home", and the reply box is narrow
+- **THEN** the button of the plan shows the mark and "Work"
 
 ### Requirement: Outlook Is Its Own Tool
 Outlook SHALL have its own name and logo, and Zoho Mail SHALL NOT be offered until Dusk can read it. Connections, routes, dismissed hints, rules, messages and cards stored under the former shared entry SHALL keep working as Outlook.
@@ -149,3 +157,7 @@ Outlook SHALL have its own name and logo, and Zoho Mail SHALL NOT be offered unt
 #### Scenario: An older connection
 - **WHEN** an install holds a Microsoft connection made as "Outlook / Zoho Mail"
 - **THEN** after the upgrade it shows as Outlook, still connected, and its messages are read and answered as before
+
+#### Scenario: A sign-in card from before the change of name
+- **WHEN** the person was done with the card that asks to sign in to "Outlook / Zoho Mail", or gave it a priority
+- **THEN** the card stays done and keeps that priority after the update, under the name Outlook
