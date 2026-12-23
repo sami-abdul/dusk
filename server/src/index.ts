@@ -4509,9 +4509,12 @@ export async function createApp(opts?: {
       trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
     },
     // What waits in a tool comes in when it is connected, not at the next timed sync.
-    onConnected: () => {
+    onConnected: (connectorId) => {
       if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
       sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a connect failed'));
+      if (connectorId !== 'linear' && connectorId !== 'plane') return;
+      // The account may take over from another one, whose rows must not stay in open windows.
+      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker connect failed'));
     },
     setup: {
       read: (id) => toolReads.of(id),

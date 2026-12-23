@@ -320,7 +320,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         await api.revoke(service.id);
         if (!alive.current) return;
         change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
-        await refresh();
+        // Not waited for: the row is done, and a busy row that is not connected says "Connecting…".
+        void refresh();
       }),
     [api, change, refresh, work]
   );
