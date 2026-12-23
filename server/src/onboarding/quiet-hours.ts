@@ -6,9 +6,13 @@ const DAY_MINUTES = 24 * 60;
 
 const mod = (value: number, base: number) => ((value % base) + base) % base;
 
-/** Minutes the zone is ahead of UTC at `at`. */
-export function timeZoneOffsetMinutes(timeZone: string, at: Date): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
+/** The clock of each zone read so far. Making one takes ten times as long as reading it. */
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+function clockOf(timeZone: string): Intl.DateTimeFormat {
+  const kept = clocks.get(timeZone);
+  if (kept) return kept;
+  const clock = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: 'h23',
     year: 'numeric',
@@ -17,7 +21,14 @@ export function timeZoneOffsetMinutes(timeZone: string, at: Date): number {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-  }).formatToParts(at);
+  });
+  clocks.set(timeZone, clock);
+  return clock;
+}
+
+/** Minutes the zone is ahead of UTC at `at`. */
+export function timeZoneOffsetMinutes(timeZone: string, at: Date): number {
+  const parts = clockOf(timeZone).formatToParts(at);
   const get = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value ?? 0);
   const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
   const wholeSeconds = at.getTime() - at.getUTCMilliseconds();

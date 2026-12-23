@@ -70,11 +70,27 @@ A deadline SHALL come from the agent's default or from its ask. When both say wh
 - **THEN** the card is due on Friday at 10:00
 
 ### Requirement: Times Without A Zone Are The Person's Own
-A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved. A time with a zone SHALL keep it.
+A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved, by the clock that zone has at the moment of the deadline. A time with a zone SHALL keep it, whether an agent writes an offset, the name of a place or a short name in capitals. A short name that means the person's own zone where they live SHALL mean that one. When the person saves another zone, the open cards SHALL follow it.
 
 #### Scenario: A person in Berlin
 - **WHEN** the server runs in Berlin and an agent writes "by 18:00"
 - **THEN** the card is due at 18:00 in Berlin
+
+#### Scenario: The clocks change before the deadline
+- **WHEN** an agent writes "by Monday 18:00" on the Friday before the clocks change in Berlin
+- **THEN** the card is due at 18:00 on the new clock
+
+#### Scenario: A time with a zone
+- **WHEN** an agent writes "at 18:00 UTC+8", "at 18:00 (UTC)" or "at 5pm ET"
+- **THEN** the card is due at that moment, wherever the person lives
+
+#### Scenario: A span of time
+- **WHEN** an agent writes "today, 09:00-11:00"
+- **THEN** the card is due at 09:00 in the person's zone, and "-11:00" is not read as a zone
+
+#### Scenario: The person saves another zone
+- **WHEN** the person finishes setup in a browser on New York time while Dusk runs on a computer on UTC
+- **THEN** an open card that says "by 18:00" is due at 18:00 in New York from the next read on
 
 ### Requirement: The Reason To Wait Is Kept
 When an agent gives a reason for having no default, the card SHALL show it.

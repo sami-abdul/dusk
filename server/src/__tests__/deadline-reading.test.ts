@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { itemDeadline, parseClosingBlock } from '../collectors/t3.js';
+import { setPersonTimeZone } from '../person-time.js';
 
 // Wednesday 23 December 2026, 20:30 in Pakistan.
 const asked = '2026-12-23T15:30:00.000Z';
@@ -7,6 +8,7 @@ const none = { deadlinePkt: null, deadlineAt: null };
 const TONIGHT = '2026-12-23T17:00:00.000Z';
 const TOMORROW = '2026-12-24T17:00:00.000Z';
 const FRIDAY = '2026-12-25T05:00:00.000Z';
+beforeEach(() => setPersonTimeZone('Asia/Karachi'));
 const read = (ask: string, fallback: string | null = null) => itemDeadline(ask, fallback, asked);
 const block = (ask: string, fallback: string) =>
   parseClosingBlock(`NEEDS YOU\nNeeds operator: ${ask}\nDefault: ${fallback}`, asked)?.items[0];
@@ -221,5 +223,96 @@ describe('when both lines name a time, the earlier one counts', () => {
     ['Pay the hosting invoice for the shop today.', 'I pause the shop at 09:00 PKT.', '2026-12-23T18:59:00.000Z'],
   ])('%s / %s', (ask, fallback, due) => {
     expect(read(ask, fallback).deadlineAt).toBe(due);
+  });
+});
+
+describe('a time without a zone is the person\'s own', () => {
+  /** When the winter banner goes up for a person who lives in `zone`. */
+  const due = (zone: string | null, when: string, at = asked) => {
+    setPersonTimeZone(zone);
+    return itemDeadline('Which banner goes up?', `the winter one ${when}`, at).deadlineAt;
+  };
+
+  // Asked at 16:30 in Berlin, 10:30 in New York, 21:00 in Kolkata, and at 04:30 the next day in Auckland.
+  it.each([
+    ['Europe/Berlin', 'at 18:00', '2026-12-23T17:00:00.000Z'],
+    ['America/New_York', 'at 18:00', '2026-12-23T23:00:00.000Z'],
+    ['Asia/Kolkata', 'at 18:00', '2026-12-24T12:30:00.000Z'],
+    ['Pacific/Auckland', 'at 18:00', '2026-12-24T05:00:00.000Z'],
+    ['Pacific/Auckland', 'today', '2026-12-24T10:59:00.000Z'],
+    ['Pacific/Auckland', 'tomorrow at 9 am', '2026-12-24T20:00:00.000Z'],
+    ['Pacific/Auckland', 'on Friday', '2026-12-25T05:00:00.000Z'],
+    ['America/New_York', 'on 24 Dec at 08:00', '2026-12-24T13:00:00.000Z'],
+    ['America/New_York', 'by 2026-12-24T08:00', '2026-12-24T13:00:00.000Z'],
+  ])('%s: %s', (zone, when, expected) => {
+    expect(due(zone, when)).toBe(expected);
+  });
+
+  it('follows the clock of the day it is due, when the clocks change before that', () => {
+    expect(due('Europe/Berlin', 'by Monday 18:00', '2026-10-23T10:00:00.000Z')).toBe('2026-10-26T17:00:00.000Z');
+    expect(due('Europe/Berlin', 'by Monday 18:00', '2026-03-27T10:00:00.000Z')).toBe('2026-03-30T16:00:00.000Z');
+    expect(due('America/New_York', 'tomorrow at 09:00', '2026-10-31T15:00:00.000Z')).toBe('2026-11-01T14:00:00.000Z');
+  });
+
+  it('is the computer\'s own until a zone is saved, or when the saved one is unknown here', () => {
+    const own = new Date(2026, 11, 28, 18, 0).toISOString();
+    expect(due(null, 'on 28 Dec at 18:00')).toBe(own);
+    expect(due('Not/AZone', 'on 28 Dec at 18:00')).toBe(own);
+  });
+
+  it('reads the end of a span as a time, not as a zone', () => {
+    expect(due('Europe/Berlin', 'today, 17:00-19:00')).toBe('2026-12-23T16:00:00.000Z');
+    expect(due('Europe/Berlin', 'at 22:00-23:00')).toBe('2026-12-23T21:00:00.000Z');
+    expect(due('Europe/Berlin', 'on 24 Dec, 09:00-11:00')).toBe('2026-12-24T08:00:00.000Z');
+    expect(due('Europe/Berlin', 'on 24 Dec, 09:00 UTC-11:00 UTC')).toBe('2026-12-24T09:00:00.000Z');
+  });
+
+  it.each([
+    'at 18:00 est. 30 minutes', 'at 18:00 (est. 30 minutes)', 'at 18:00 +10 minutes', 'at 18:00 -10%', 'at 18:00, UTC is fine too',
+    'at 18:00 Europe/Nowhere', 'at 18:00 WAT',
+  ])('reads no zone in: %s', (when) => {
+    expect(due('Europe/Berlin', when)).toBe('2026-12-23T17:00:00.000Z');
+  });
+
+  // The person lives in Berlin, and each of these names a moment of its own.
+  it.each([
+    ['at 20:00 UTC', '20:00 UTC', '2026-12-23T20:00:00.000Z'],
+    ['at 20:00 (UTC)', '20:00 UTC', '2026-12-23T20:00:00.000Z'],
+    ['at 20:00 UTC+1', '20:00 UTC+1', '2026-12-23T19:00:00.000Z'],
+    ['at 20:00 UTC +8', '20:00 UTC +8', '2026-12-24T12:00:00.000Z'],
+    ['at 20:00 GMT-3:30', '20:00 GMT-3:30', '2026-12-23T23:30:00.000Z'],
+    ['at 20:00 -03', '20:00 -03', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 +0100', '20:00 +0100', '2026-12-23T19:00:00.000Z'],
+    ['at 20:00+01:00', '20:00+01:00', '2026-12-23T19:00:00.000Z'],
+    ['on 2026-12-26T18:00:00-05:00', '2026-12-26 18:00:00-05:00', '2026-12-26T23:00:00.000Z'],
+    ['on 2026-12-26 18:00:00-05:00', '2026-12-26 18:00:00-05:00', '2026-12-26T23:00:00.000Z'],
+    ['at 5pm ET', '5pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at 5 PM PT', '5 PM PT', '2026-12-24T01:00:00.000Z'],
+    ['at 20:00 America/Sao_Paulo', '20:00 America/Sao_Paulo', '2026-12-23T23:00:00.000Z'],
+    ['at 09:00 JST', '09:00 JST', '2026-12-24T00:00:00.000Z'],
+    ['at `22:00` **PKT**', '22:00 PKT', TONIGHT],
+  ])('keeps the zone it names: %s', (when, label, expected) => {
+    setPersonTimeZone('Europe/Berlin');
+    expect(itemDeadline('Which banner goes up?', `the winter one ${when}`, asked)).toEqual({ deadlinePkt: label, deadlineAt: expected });
+  });
+
+  it('takes the summer clock of a place in summer', () => {
+    expect(due('Europe/Berlin', 'at 5pm ET', '2026-07-01T12:00:00.000Z')).toBe('2026-07-01T21:00:00.000Z');
+    expect(due('Asia/Tokyo', 'at 18:00 Europe/Berlin', '2026-07-01T12:00:00.000Z')).toBe('2026-07-01T16:00:00.000Z');
+  });
+
+  it('takes a short name that means two zones as the person\'s own where they live', () => {
+    expect(due('Europe/Berlin', 'at 18:00 CST')).toBe('2026-12-24T00:00:00.000Z');
+    expect(due('Asia/Shanghai', 'at 18:00 CST')).toBe('2026-12-24T10:00:00.000Z');
+    expect(due('Europe/London', 'at 23:00 IST')).toBe('2026-12-23T17:30:00.000Z');
+    expect(due('Asia/Jerusalem', 'at 23:00 IST')).toBe('2026-12-23T21:00:00.000Z');
+  });
+
+  it('reads the zone of a computer once, not for every ask', () => {
+    setPersonTimeZone('Asia/Tokyo');
+    const made = vi.spyOn(Intl, 'DateTimeFormat');
+    for (let minute = 10; minute < 60; minute += 1) read('Which banner goes up?', `the winter one on Friday at 18:${minute}`);
+    expect(made.mock.calls.length).toBeLessThanOrEqual(1);
+    made.mockRestore();
   });
 });

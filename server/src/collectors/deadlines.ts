@@ -1,3 +1,5 @@
+import { timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
+import { momentOf, personOffsetMs, personTimeZone } from '../person-time.js';
 import type { NeedsOperatorItem } from '../types.js';
 
 const MONTH_INDEX: Record<string, number> = {
@@ -47,8 +49,6 @@ const WEEKDAY_INDEX: Record<string, number> = {
   saturday: 6,
 };
 
-const PKT_OFFSET_MS = 5 * 3600 * 1000;
-
 function isValidExplicitCalendarDate(year: number, month0: number, day: number): boolean {
   if (day < 1 || day > 31 || month0 < 0 || month0 > 11) return false;
   const dt = new Date(Date.UTC(year, month0, day));
@@ -56,11 +56,37 @@ function isValidExplicitCalendarDate(year: number, month0: number, day: number):
 }
 
 const DAY_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|today|tomorrow|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?=\b|T\d)/gi;
-const CLOCK_TOKEN = /(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*(?:am|pm)\b))(?:\s*(am|pm))?(?:[*_`]*\s*[*_`]*((?:GMT|UTC)?[+-]\d{2}:?\d{2}|PKT|UTC|GMT|Z|[EPCM][SD]T|BST|CET|CEST|AEST|AEDT|IST))?\b/gi;
+/** Short names of zones. One that is missing reads as the person's own zone, which most agents write in. */
 const ZONE_HOURS: Record<string, number> = {
   PKT: 5, UTC: 0, GMT: 0, Z: 0, EST: -5, EDT: -4, CST: -6, CDT: -5, MST: -7, MDT: -6,
-  PST: -8, PDT: -7, BST: 1, CET: 1, CEST: 2, AEST: 10, AEDT: 11, IST: 5.5,
+  PST: -8, PDT: -7, BST: 1, CET: 1, CEST: 2, EET: 2, EEST: 3, IST: 5.5, SGT: 8, HKT: 8,
+  AWST: 8, JST: 9, KST: 9, AEST: 10, AEDT: 11, NZST: 12, NZDT: 13,
 };
+/** Short names that hold in summer and in winter. */
+const ZONE_PLACES: Record<string, string> = {
+  ET: 'America/New_York', CT: 'America/Chicago', MT: 'America/Denver', PT: 'America/Los_Angeles',
+};
+/** Where a short name of the first list means the person's own zone. */
+const OWN_NAMES: Record<string, RegExp> = {
+  BST: /^Asia\/Dhaka$/, CST: /^(?:Asia\/(?:Shanghai|Taipei|Macau)|America\/Havana)$/,
+  IST: /^(?:Asia\/(?:Jerusalem|Tel_Aviv)|Europe\/Dublin)$/, PST: /^Asia\/Manila$/,
+};
+// "+1", "+01", "+0100" or "+01:00", but not "+10 minutes", nor the end of "10:00 UTC-11:00 UTC".
+const OFFSET = String.raw`(?:0?\d|1[0-4])(?::?[0-5]\d)?(?!:?\d|\s*(?:%|min|h(?:ours?)?\b|UTC|GMT))`;
+const ZONE = [
+  String.raw`(?:GMT|UTC)\s?[+-]${OFFSET}`,
+  String.raw`\+(?=\d\d)${OFFSET}`,
+  // In "09:00-11:00" the second time is an end. A minus is a zone after a space, or in a full "T09:00:00-05:00".
+  String.raw`(?<=\s|T\d\d:\d\d|:\d\d:\d\d(?:\.\d+)?)-(?=\d\d)${OFFSET}`,
+  String.raw`(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Etc|Europe|Indian|Pacific)(?:/[A-Z][\w-]+){1,2}`,
+  // In capitals only: "est." and "ist" are words.
+  ...Object.keys({ ...ZONE_HOURS, ...ZONE_PLACES }),
+].join('|');
+const CLOCK_TOKEN = new RegExp(
+  String.raw`(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*[AaPp][Mm]\b))(?:\s*([AaPp][Mm]))?` +
+    String.raw`(?:[*_\x60]*\s*[*_\x60(\[]*(${ZONE}))?\b`,
+  'g'
+);
 const STRONG_FINISH_CUE = /\b(?:by|before|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const UNTIL_FINISH_CUE = /\buntil\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const BACKGROUND_UNTIL_CUE = /\b(?:runs?|running|lasts?|lasting|continues?|continuing|stays?\s+open|scheduled|active|ongoing)\s+until\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
@@ -297,7 +323,7 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
       const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
       if (!finish && !at && !clock[4] && !day) continue;
       if (voice === 'offers' && !strongFinish) continue;
-      const cleanClock = clock[0].replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
+      const cleanClock = clock[0].replace(/[*`(\[]|_(?!\w)|(?<!\w)_/g, '').replace(/\s+/g, ' ').trim();
       const label = day ? day + ' ' + cleanClock : cleanClock;
       const rank = strongFinish
         ? 7
@@ -343,21 +369,27 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
   return best;
 }
 
-function clockOffsetMs(zone: string | undefined): number {
-  if (!zone) return PKT_OFFSET_MS;
-  const offset = zone.match(/([+-])(\d{2}):?(\d{2})$/);
-  if (!offset) return ZONE_HOURS[zone.toUpperCase()] * 3600_000;
-  const minutes = Number(offset[2]) * 60 + Number(offset[3]);
-  return (offset[1] === '-' ? -1 : 1) * minutes * 60_000;
+/** How far a clock in the zone an agent wrote is ahead of UTC at a moment. Without a zone it is the person's. */
+function clockOffsetMs(zone: string | undefined, at: number): number {
+  if (!zone) return personOffsetMs(at);
+  const offset = zone.match(/([+-])(\d{1,2}):?(\d{2})?$/);
+  if (offset) return (offset[1] === '-' ? -1 : 1) * (Number(offset[2]) * 60 + Number(offset[3] ?? 0)) * 60_000;
+  if (zone in ZONE_HOURS) return OWN_NAMES[zone]?.test(personTimeZone() ?? '') ? personOffsetMs(at) : ZONE_HOURS[zone] * 3600_000;
+  try {
+    return timeZoneOffsetMinutes(ZONE_PLACES[zone] ?? zone, new Date(at)) * 60_000;
+  } catch {
+    // Not the name of a place this runtime knows.
+    return personOffsetMs(at);
+  }
 }
 
 function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): string | null {
   // Immediate asks have a stable Now label, never an invented clock that turns overdue.
   if (!token || token.label === 'Now') return null;
   const { day, clock } = token;
-  const offset = clockOffsetMs(clock?.[4]);
+  const offsetAt = (at: number) => clockOffsetMs(clock?.[4], at);
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
-  const local = new Date(anchorMs + offset);
+  const local = new Date(anchorMs + offsetAt(anchorMs));
   let year = local.getUTCFullYear();
   let month = local.getUTCMonth();
   let date = local.getUTCDate();
@@ -369,7 +401,7 @@ function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): strin
     hour = hour % 12 + (clock[3].toLowerCase() === 'pm' ? 12 : 0);
   }
   if (hour > 23 || minute > 59) return null;
-  const instant = () => Date.UTC(year, month, date, hour, minute) - offset;
+  const instant = () => momentOf(Date.UTC(year, month, date, hour, minute), offsetAt);
   if (day && /^\d/.test(day)) {
     if (day.includes('-')) {
       const [y, m, d] = day.split('-').map(Number);
