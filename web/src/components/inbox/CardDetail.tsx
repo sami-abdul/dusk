@@ -37,7 +37,7 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { ApiError, api, formatLocalTime, tomorrowMorningIso, tomorrowLocalDate } from '@/lib/api';
+import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowMorningIso, tomorrowLocalDate } from '@/lib/api';
 import { cardSource, KIND_META, opensTidyingPlan, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
@@ -1426,12 +1426,16 @@ export function CardDetail({
               if (linkedTrackers.length > 0) {
                 blocks.push(
                   <div key="trackers" data-tracker-triage className="mt-3 border-t border-[var(--hairline)] pt-2.5">
-                    <p className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">Due items ready for one-tap triage</p>
+                    <p className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+                      {linkedTrackers.every((item) => item.readOnly) ? 'Due items. Open one to change it.' : 'Due items ready for one-tap triage'}
+                    </p>
                     <ul className="mt-1.5 space-y-1">
                       {linkedTrackers.map((item) => {
                         const tKey = `tracker:${item.id}`;
                         const busy = actions.busyAction(tKey);
                         const confirmed = actions.getConfirmation(tKey);
+                        const tracker = item.source === 'plane' ? 'Plane' : 'Linear';
+                        const openUrl = safeHttpUrl(item.url);
                         return (
                           <li key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
                             <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
@@ -1448,6 +1452,14 @@ export function CardDetail({
                               >
                                 {confirmed.label}
                               </ToneBadge>
+                            ) : item.readOnly ? (
+                              openUrl && (
+                                <Button asChild size="compact" variant="secondary" trailingIcon={ExternalLink}>
+                                  <a href={openUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open in ${tracker}, ${item.issueKey}`} data-tracker-open={item.id}>
+                                    Open in {tracker}
+                                  </a>
+                                </Button>
+                              )
                             ) : (
                               <>
                                 <Button

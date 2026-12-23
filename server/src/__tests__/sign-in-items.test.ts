@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { TrackerSnapshot } from '@dusk/shared/types';
+import type { DashboardSnapshot, TrackerSnapshot } from '@dusk/shared/types';
 import { signedInTracker } from '../collectors/signed-in-trackers.js';
 import type { SignIn } from '../connectors/sign-in/index.js';
 import type { SignInServiceId } from '../connectors/sign-in/services.js';
@@ -54,7 +54,9 @@ describe('an item is the same item, read with a key or with a sign-in', () => {
     await browser.signIn(id);
     dusk.keyed.length = 0;
     await sync();
-    expect({ items: items(id), cards: cards() }).toEqual(withKey);
+    // The rows say that they are only read, so the page offers no change that would be refused.
+    expect({ items: items(id), cards: cards() }).toEqual({ ...withKey, items: withKey.items.map((item) => ({ ...item, readOnly: true })) });
+    expect((await browser.ask<DashboardSnapshot>('GET', '/api/snapshot')).body.trackers.map((item) => item.readOnly)).toEqual(Array(6).fill(true));
     expect(dusk.keyed).toEqual([]);
 
     await browser.useKey(id);

@@ -198,7 +198,7 @@ describe('Disconnect', () => {
     });
     await browser.signIn('plane');
     expect((await browser.disconnect('plane')).body).toMatchObject({
-      remoteRevoked: false, note: 'Dusk deleted its copy of this sign-in, the only one there is. Plane has no page that lists sign-ins.',
+      remoteRevoked: false, note: 'Dusk deleted this sign-in. That was the only copy, so there is nothing to remove at Plane.',
     });
     expect((await browser.connector('plane')).status).toBe('disconnected');
   });

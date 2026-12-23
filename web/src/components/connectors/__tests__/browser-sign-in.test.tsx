@@ -152,6 +152,7 @@ describe('signing in on the computer Dusk runs on', () => {
     await panel.press();
     expect(hasAttr(panel.screen.view(), 'data-onb-sign-in-address')).toBe(false);
     await click(byAttr(panel.screen.view(), 'data-onb-no-return'));
+    expect(byAttr(panel.screen.view(), 'data-onb-sign-in-address').autoFocus).toBe(true);
     panel.now.status = says('connected', { account: 'Dana Reyes' });
     await panel.finish('https://studio.tail0000.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
     expect(panel.api.paste).toHaveBeenCalledWith('linear', 'attempt-1', 'https://studio.tail0000.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
@@ -166,7 +167,12 @@ describe('signing in from another device', () => {
     expect(panel.text()).toBe(`${steps} Sign in with Jira Pick your Jira site on the page that opens. Dusk only reads your issues. On the computer Dusk runs on, one press is enough.`);
     await panel.press();
     expect(panel.text()).toBe(`${steps} Open Atlassian again Address of the page that did not open Finish`);
-    expect(byAttr(panel.screen.view(), 'data-onb-finish-sign-in').disabled).toBe(true);
+    // Never `disabled`: a button that turns off while it works drops the keyboard.
+    expect(byAttr(panel.screen.view(), 'data-onb-finish-sign-in')).toMatchObject({ 'aria-disabled': true });
+    expect(byAttr(panel.screen.view(), 'data-onb-finish-sign-in').disabled).toBeUndefined();
+    await panel.finish('');
+    expect(panel.api.paste).not.toHaveBeenCalled();
+    expect(byAttr(panel.screen.view(), 'data-onb-sign-in-address').autoFocus).toBe(false);
 
     panel.api.paste.mockRejectedValueOnce(new ApiError('That is not the last page.', 400));
     await panel.finish('https://home.atlassian.com/');

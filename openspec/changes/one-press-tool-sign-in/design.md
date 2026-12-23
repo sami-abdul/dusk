@@ -53,6 +53,7 @@ Slack offers no registration address, so it keeps its key.
 - **One account per service.** A sign-in replaces a pasted key and a key replaces a sign-in, whose session is then ended. The items keep their IDs, so the cards and rows stay the same ones.
 - **Once a minute.** Dusk syncs every 30 seconds with a window open. A signed-in service is asked at most once a minute, and waits as long as it asks for when it is busy.
 - **Disconnect deletes first and then ends the session at the service** with the copy in memory, both of its tokens at the same time. A service that hangs or a restart in between can then not leave a live session on the disk. The person is told when the service has no way to end it or did not answer.
+- **An item knows how it was read.** Dusk stores with each item which account it was read with. An item from a sign-in says that it is only read, so the page shows a link to it and no button that would be refused. An item from a key keeps its buttons.
 - **Text is text.** Titles and names are stripped of control characters and cut to a length. A link is kept only when it is `https` on the service's own domain. Dusk calls a fixed list of reading tools and follows nothing a tool says.
 
 Rejected:

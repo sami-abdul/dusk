@@ -136,6 +136,14 @@ export function trackerAccountStamp(
   return prefix + accountPart(config, tracker, fileKey, linked, where, hash);
 }
 
+/** What the stamp of a browser sign-in says in place of `file` or `linked`. */
+const SIGN_IN_PART = 'sign-in';
+
+/** Whether a stamp names a browser sign-in, with which nothing can be changed. */
+export function stampOnlyReads(stamp: string | null | undefined): boolean {
+  return stamp?.split(':')[2] === SIGN_IN_PART;
+}
+
 function accountPart(
   config: Pick<RuntimeConfig, 'trackerDisconnects'>,
   tracker: 'linear' | 'plane',
@@ -145,6 +153,7 @@ function accountPart(
   hash: (value: unknown) => string
 ): string {
   if (fileKey) return `file:${config.trackerDisconnects?.(tracker) ?? 0}:${hash([fileKey, ...where])}`;
+  if (linked?.signedIn) return `${SIGN_IN_PART}:${linked.generation ?? 0}:${hash(where)}`;
   if (linked?.generation !== undefined) return `linked:${linked.generation}:${hash(where)}`;
   return `linked:${hash([linked?.authorization ?? linked?.headers ?? null, ...where])}`;
 }

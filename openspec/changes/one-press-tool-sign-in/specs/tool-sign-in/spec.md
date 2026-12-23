@@ -39,10 +39,14 @@ Dusk SHALL register itself with a service on the first press and SHALL use that 
 - **THEN** no request goes to the company
 
 ### Requirement: Least Access, Reading Only
-Dusk SHALL ask each service for the least access with which the person's items can be read, SHALL call only a fixed list of reading tools with fixed read actions, and SHALL never change anything with a sign-in. When the person changes a tracker item that was read with a sign-in, Dusk SHALL refuse in words that name the tool and say what to do.
+Dusk SHALL ask each service for the least access with which the person's items can be read, SHALL call only a fixed list of reading tools with fixed read actions, and SHALL never change anything with a sign-in. A card in Needs You SHALL show a link to such an item in place of the buttons that change it. A change that is asked for all the same SHALL be refused in words that name the tool and say what to do.
 
-#### Scenario: Change on a signed-in Linear issue
-- **WHEN** the person closes an issue in Dusk that was read with a sign-in
+#### Scenario: Due issue that was read with a sign-in
+- **WHEN** a Linear issue read with a sign-in is due and the person opens its card
+- **THEN** the card offers "Open in Linear", and neither "Close" nor "Tomorrow"
+
+#### Scenario: Change asked for before the page knew
+- **WHEN** the person closes an issue on a page that still shows the buttons from the time of a key
 - **THEN** nothing is sent and the message says that Dusk only reads Linear with this sign-in
 
 #### Scenario: More access than asked for

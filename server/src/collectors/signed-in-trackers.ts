@@ -61,7 +61,7 @@ const WAIT_MS = 12_000;
 
 export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: number): SignedInTracker {
   const issues = () => signIn.list(tracker, generation);
-  return {
+  const signedIn: SignedInTracker = {
     issues,
     async read(config, signal) {
       const reason = unsortable(config, tracker);
@@ -85,8 +85,9 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
         // A Plane row is named by its project too, which an odd one may not say.
         keepIds: tracker === 'linear' ? found.oddIds.map((id) => `linear:${id}`) : [],
         incomplete: found.incomplete || (tracker === 'plane' && found.oddIds.length > 0),
-        account: trackerAccountStamp(config, tracker, null, { generation }),
+        account: trackerAccountStamp(config, tracker, null, { generation, signedIn }),
       };
     },
   };
+  return signedIn;
 }

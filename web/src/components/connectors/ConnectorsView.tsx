@@ -647,7 +647,7 @@ export function ConnectorsView({
                   >
                     <Activity className="size-3" aria-hidden />
                     {connector.probe.ok
-                      ? `Live · ${connector.probe.latencyMs ?? 0}ms`
+                      ? connector.probe.latencyMs === null ? 'Live' : `Live · ${connector.probe.latencyMs}ms`
                       : 'Probe failed'}
                   </span>
                 )}

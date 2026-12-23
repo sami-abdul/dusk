@@ -1,11 +1,11 @@
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   byAttr, byType, call, click, findAll, hasAttr, key, mount, settle, stubWindow, unmountAll,
 } from '../../onboarding/__tests__/harness';
 import { ConnectPanel } from '../ConnectPanel';
-import { ServiceRow, ToolList } from '../ToolRow';
+import { ServiceRow, ToolList, ToolRow } from '../ToolRow';
 import { disconnectWords, signsInAtOnce, toolWords } from '../tool-words';
 import { useTools, type Tools, type ToolsApi } from '../useTools';
 
@@ -46,7 +46,7 @@ async function open(first: ConnectorSetupService, patch: Partial<ToolsApi> = {},
   await settle();
   const row = () => mount(() => ServiceRow(findAll(screen.view(), (el) => el.type === ServiceRow)[0].props as Parameters<typeof ServiceRow>[0]));
   return {
-    api, now, row, tools: () => tools,
+    row, now, view: () => screen.view(),
     press: async (button: string) => {
       await click(byAttr((await row()).view(), button, 'linear'));
       await settle();
@@ -89,19 +89,30 @@ describe('a row with a sign-in', () => {
     expect(html).toContain('As Dana Reyes, Northwind');
     expect(html).toContain('3 open issues are assigned to you, 1 is due');
     expect(html).not.toContain('data-onb-connect-panel');
-    // The panel is gone with the button that was pressed, so the row takes the keyboard.
-    expect(list.tools().row('linear').landed).toBeGreaterThan(0);
   });
 
-  it('leaves the keyboard where the person went on meanwhile', async () => {
-    const elsewhere = { closest: (selector: string) => (selector === '[data-onb-service="linear"]' ? null : {}) };
+  it.each([
+    ['takes the keyboard when the button that had it went with the panel', true],
+    ['leaves the keyboard where the person went on meanwhile', false],
+  ])('%s', async (_, gone) => {
     const list = await open(linear());
-    vi.stubGlobal('document', { activeElement: elsewhere, body: {}, querySelector: () => null, hidden: false });
-    list.now.service = signedIn();
-    await call(list.tools().signedIn, 'linear');
-    await settle();
-    expect((await list.row()).markup()).toContain('data-status="connected"');
-    expect(list.tools().row('linear').landed).toBe(0);
+    await list.press('data-onb-connect');
+    const props = findAll(list.view(), (el) => el.type === ServiceRow)[0].props as Parameters<typeof ServiceRow>[0];
+    const body = {};
+    vi.stubGlobal('document', { body, activeElement: {} });
+    // One row that stays while the list's own look says that the tool is connected.
+    let says!: (service: ConnectorSetupService) => void;
+    const row = await mount(() => {
+      const [service, set] = useState(props.service);
+      says = set;
+      return ServiceRow({ ...props, service });
+    });
+    const focus = vi.fn();
+    (byType(row.view(), ToolRow).rowRef as { current: unknown }).current = { focus };
+    if (gone) vi.stubGlobal('document', { body, activeElement: body });
+    await act(async () => says(signedIn()));
+    expect(row.markup()).toContain('data-status="connected"');
+    expect(focus).toHaveBeenCalledTimes(gone ? 1 : 0);
   });
 
   it('offers the sign-in at once when it ran out, with no button in the way', async () => {

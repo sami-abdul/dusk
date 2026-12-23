@@ -40,10 +40,9 @@ export function problemWords(id: SignInServiceId, problem: SignInProblem): strin
 export function disconnectNote(id: string): string | null {
   if (!isSignInServiceId(id)) return null;
   const { appsPlace } = SIGN_IN_SERVICES[id];
-  const deleted = `${BRAND.name} deleted its copy of this sign-in`;
   return appsPlace
-    ? `${deleted}, but ${companyName(id)} did not say that it ended it. To be sure, remove ${BRAND.name} ${appsPlace}.`
-    : `${deleted}, the only one there is. ${toolName(id)} has no page that lists sign-ins.`;
+    ? `${BRAND.name} deleted its copy of this sign-in, but ${companyName(id)} did not say that it ended it. To be sure, remove ${BRAND.name} ${appsPlace}.`
+    : `${BRAND.name} deleted this sign-in. That was the only copy, so there is nothing to remove at ${toolName(id)}.`;
 }
 
 /** The person has to sign in again. */

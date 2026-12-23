@@ -269,6 +269,8 @@ export interface TrackerItem {
   url: string | null;
   projectName: string | null;
   updatedAt: string;
+  /** Read with a sign-in that may only read, so the person changes it at the tracker. */
+  readOnly?: boolean;
 }
 
 export interface PreferenceRule {

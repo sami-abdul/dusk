@@ -72,8 +72,8 @@ export interface Tools {
   scan: () => Promise<void>;
   connect: (service: ConnectorSetupService, request: ConnectRequest) => Promise<void>;
   signIn: (service: ConnectorSetupService) => Promise<void>;
-  /** A sign-in on the company's page is done and stored, so the row changes now. */
-  signedIn: (id: string) => Promise<void>;
+  /** A sign-in on the company's page is done and stored, so its row changes now. */
+  signedIn: () => Promise<void>;
   disconnect: (service: ConnectorSetupService) => Promise<void>;
   /** Opens or closes the panel of a row. One panel is open at a time. */
   toggle: (id: string) => void;
@@ -323,18 +323,10 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     [api, work]
   );
 
-  const signedIn = useCallback(
-    async (id: string) => {
-      const page = globalThis.document;
-      const at = page?.activeElement;
-      const free = !at || at === page.body || at.closest(`[data-onb-service="${id}"]`) !== null;
-      changes.current += 1;
-      await refresh();
-      // The panel is gone from the row. Who went on to something else is left there.
-      if (alive.current && free) setLanded({ id, at: changes.current });
-    },
-    [refresh]
-  );
+  const signedIn = useCallback(async () => {
+    changes.current += 1;
+    await refresh();
+  }, [refresh]);
 
   const disconnect = useCallback(
     (service: ConnectorSetupService) =>

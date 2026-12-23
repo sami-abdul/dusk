@@ -100,13 +100,16 @@ export function BrowserSignIn({
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
+              // The button that opened this field is gone, so the field takes the keyboard.
+              autoFocus={lost}
               placeholder="http://127.0.0.1…"
               value={address}
               data-onb-sign-in-address
               onChange={(event) => setAddress(event.target.value)}
             />
           </label>
-          <button type="submit" className="onb-btn" data-size="xs" data-variant="ink" data-onb-finish-sign-in disabled={sending || !address.trim()}>
+          {/* Not `disabled`, which would take the keyboard away while the address is checked. */}
+          <button type="submit" className="onb-btn" data-size="xs" data-variant="ink" data-onb-finish-sign-in aria-disabled={sending || !address.trim() || undefined}>
             {sending ? 'Checking…' : 'Finish'}
           </button>
         </form>

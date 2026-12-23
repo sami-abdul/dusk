@@ -12,6 +12,7 @@ import {
 } from './collectors/comms.js';
 import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } from './collectors/t3.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
+import { stampOnlyReads } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import {
@@ -3427,6 +3428,7 @@ export class Store {
       url: r.url ? String(r.url) : null,
       projectName: r.project_name ? String(r.project_name) : null,
       updatedAt: String(r.updated_at),
+      ...(stampOnlyReads(r.read_account as string | null) ? { readOnly: true } : {}),
     };
   }
 

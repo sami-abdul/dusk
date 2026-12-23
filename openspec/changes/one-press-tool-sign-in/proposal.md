@@ -9,7 +9,7 @@ Linear, Jira, Plane and GitLab each ask a new user to make a key on the tool's w
 - The session renews quietly before it ends. When it cannot, the row says so and offers the sign-in again. Disconnect ends the session at the service and deletes it here.
 - It works when Dusk is open on its own computer, over Tailscale and on a phone. Where a service can only send the person back to the computer Dusk runs on, the panel says so first and takes the address of the last page instead.
 - Issues read this way land in the same cards, Trackers and Workstreams as those read with a key, under the same IDs, so a change from one way to the other makes no doubles.
-- Changing an issue from Dusk stays a feature of the key. With a sign-in the tool says that Dusk only reads.
+- Changing an issue from Dusk stays a feature of the key. A due issue read with a sign-in has a link to it on its card in place of "Close" and "Tomorrow".
 
 ## Capabilities
 
@@ -25,4 +25,5 @@ Linear, Jira, Plane and GitLab each ask a new user to make a key on the tool's w
 - Small hooks in `server/src/connectors/` (setup, routes, health, disconnect), `server/src/linked-accounts/`, `server/src/collectors/trackers.ts`, `server/src/workstreams/service.ts` and the request guard in `server/src/index.ts`.
 - `packages/shared/src/contracts/`: the sign-in's types, and `sign_in` as a way to connect.
 - `web/src/components/connectors/`: a new `BrowserSignIn` inside `ConnectPanel`, with small changes to the rows and to Settings, Connectors, that show it.
+- `web/src/components/inbox/CardDetail.tsx`: the link on a due item that is only read.
 - Tests run against a fake company server that follows the same standards. No real service is called.

@@ -81,6 +81,14 @@ export function ServiceRow({
     else if (asked.current && connected) openerRef.current?.focus();
     asked.current = asking;
   }, [asking, connected]);
+  const hadPanel = useRef(false);
+  useEffect(() => {
+    // The list can say that the tool is connected before the panel does, and the panel goes away with
+    // the button that had the keyboard. Who went on to something else is left there.
+    const page = globalThis.document;
+    if (hadPanel.current && connected && page && (page.activeElement ?? page.body) === page.body) rowRef.current?.focus({ preventScroll: true });
+    hadPanel.current = panelOpen;
+  }, [connected, panelOpen]);
 
   const press = () => {
     const what = words.main?.press;
@@ -188,7 +196,7 @@ export function ServiceRow({
               error={row.error}
               onConnect={(request) => void tools.connect(service, request)}
               onSignIn={() => void tools.signIn(service)}
-              onSignedIn={() => void tools.signedIn(id)}
+              onSignedIn={() => void tools.signedIn()}
             />
           )}
           {row.note && !connected && (
