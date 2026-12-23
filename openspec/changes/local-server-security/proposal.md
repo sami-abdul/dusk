@@ -16,6 +16,7 @@ One small pull request for each fault, worst first. Each has a test that fails w
 - `server/src/own-devices.ts` and `server/src/adapters/tailscale.ts`: whose device a request came from.
 - `web/src/App.tsx`: what somebody sees who is not let in.
 - `server/src/services/push.ts` and `server/src/db.ts`: which browsers an alert goes to.
+- `web/src/hooks/usePushNotifications.ts` and `web/src/components/AutomationSettingsView.tsx`: how a browser keeps its alerts, and what Settings says when they may not come.
 - A new setting `tailscaleUsers`, for people the owner lets in by their Tailscale login.
 - `server/src/services/automation-llm.ts`: how the subscription's program is started.
 - `server/src/services/provider-catalog.ts`: which folder T3's settings name for a subscription, if any.

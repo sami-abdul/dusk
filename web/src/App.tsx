@@ -366,7 +366,7 @@ export function App() {
 
   const letIn = Boolean(snapshot) && !authRequired;
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
-  useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
+  const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
@@ -1362,6 +1362,7 @@ export function App() {
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
+                    alerts={alerts}
                     onOpenHealth={() => setView('health')}
                     intro={
                       <OnboardingSettingsEntry

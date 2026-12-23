@@ -78,7 +78,7 @@ A copy without an access token listens on its own computer only, but another pro
 
 ### Requirement: Alerts go only where the page would open
 
-The server SHALL keep with a browser's alert subscription who the browser was let in as: its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in and each time its connection comes back, unless the subscription was made for another server.
+The server SHALL keep with a browser's alert subscription who the browser was let in as: its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in and each time its connection comes back. When that fails, it SHALL try again a few times with growing waits, and after that only when the page is seen again or the network is back. The page SHALL NOT give a subscription that was made for another key, because no alert reaches it. While alerts may not reach a browser that has them on, Settings SHALL say so there, with a button that turns them on again.
 
 #### Scenario: The owner's browsers
 
@@ -100,6 +100,18 @@ The server SHALL keep with a browser's alert subscription who the browser was le
 
 - **WHEN** the server lets an open page in as somebody else after a restart, such as after the access token was removed
 - **THEN** alerts keep reaching that browser with nothing to press
+
+#### Scenario: The subscription cannot be given again
+
+- **WHEN** the page's request fails, such as during an update, and its connection stays up
+- **THEN** the page tries again by itself, and the server has the browser once as soon as that works
+- **AND** when every try failed, Settings says that this browser may get no alerts, with a button
+
+#### Scenario: A subscription for an older key
+
+- **WHEN** a browser holds a subscription that was made for another key, such as after a fresh install at the same address
+- **THEN** Settings says that this browser may get no alerts, with a button
+- **AND** turning alerts on drops the old subscription and makes a new one
 
 #### Scenario: Tailscale comes up after the server
 

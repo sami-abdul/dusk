@@ -692,10 +692,11 @@ export const api = {
       method: 'DELETE',
     }).then(assertMutationResult),
 
-  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
+  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, signal?: AbortSignal) =>
     apiFetch<{ ok: boolean }>('/api/push/subscribe', {
       method: 'POST',
       body: JSON.stringify(sub),
+      signal,
     }),
 
   testPush: () =>
