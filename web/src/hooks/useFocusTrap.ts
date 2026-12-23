@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -32,9 +32,11 @@ export function useFocusTrap(
   opts: { autoFocus?: boolean } = {}
 ): void {
   const { autoFocus = true } = opts;
+  const opened = useRef(0);
 
   useIsoLayoutEffect(() => {
     if (!open || typeof document === 'undefined' || typeof window === 'undefined') return;
+    const opening = (opened.current += 1);
     const trapId = nextTrapId++;
     activeTrapStack.push(trapId);
     const activeAtOpen =
@@ -100,21 +102,29 @@ export function useFocusTrap(
       window.removeEventListener('keydown', handleTab, true);
       const idx = activeTrapStack.lastIndexOf(trapId);
       if (idx !== -1) activeTrapStack.splice(idx, 1);
-      const container = containerRef.current;
-      const current = document.activeElement;
-      const focusNeedsRestore =
-        !current ||
-        current === document.body ||
-        current === document.documentElement ||
-        (container !== null && container.contains(current));
-      if (
-        focusNeedsRestore &&
-        previouslyFocused &&
-        document.contains(previouslyFocused) &&
-        !previouslyFocused.closest('[inert]')
-      ) {
-        previouslyFocused.focus();
-      }
+      const handBack = () => {
+        const container = containerRef.current;
+        const current = document.activeElement;
+        const focusNeedsRestore =
+          !current ||
+          current === document.body ||
+          current === document.documentElement ||
+          (container !== null && container.contains(current));
+        if (
+          focusNeedsRestore &&
+          previouslyFocused &&
+          document.contains(previouslyFocused) &&
+          !previouslyFocused.closest('[inert]')
+        ) {
+          previouslyFocused.focus();
+        }
+      };
+      handBack();
+      // While a dialog leaves with a motion it is still in the page, and React ends its commit by
+      // putting the focus back into it. So it is handed back once more after that.
+      queueMicrotask(() => {
+        if (opened.current === opening) handBack();
+      });
     };
   }, [open, containerRef, autoFocus]);
 }
