@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  computeRailBadges, countWaitingOnOperator, getActionableHealthSummary, getNearestDueMs, getRemainingDecisionItems,
-  getUrgencyLevel, groupOpenCards, isSnapshotStale, sortBlockedWorkstreams, sortOpenCards,
-  type DashboardSnapshot, type HealthCheck, type InboxCard, type NeedsOperatorItem, type Workstream,
+  computeRailBadges, getActionableHealthSummary, getNearestDueMs, getRemainingDecisionItems, getUrgencyLevel,
+  groupOpenCards, isSnapshotStale, isWaitingOnOperator, sortBlockedWorkstreams, sortOpenCards,
+  type CommsPerson, type CommsPersonConversation, type DashboardSnapshot, type HealthCheck, type InboxCard,
+  type NeedsOperatorItem, type Workstream,
 } from '../index.js';
 
 const NOW = Date.parse('2026-12-20T12:00:00.000Z');
@@ -104,21 +105,33 @@ describe('navigation badges', () => {
     expect(computeRailBadges(data, 'b', NOW).workstreams.count).toBe(0);
   });
 
-  it('prefers the server count of waiting people over the rows in the snapshot', () => {
-    const counts = { ...snapshot().counts, commsActionableByWorkspace: { a: 3, b: 4 } };
-    expect(computeRailBadges(snapshot({ counts }), 'all', NOW).comms.count).toBe(7);
-    expect(computeRailBadges(snapshot({ counts }), 'a', NOW).comms.count).toBe(3);
+  it('counts people who wait, not their conversations, and only in the chosen workspace', () => {
+    const row = (itemId: string, next: CommsPersonConversation['next']): CommsPersonConversation => ({
+      itemId, kind: 'chat', channel: 'Email', channelGroup: 'Email', subject: null, account: null, lastActivityAt: at(-1), next,
+      canSend: 'read_only',
+    });
+    const person = (id: string, workspace: string, conversations: CommsPersonConversation[]): CommsPerson => ({
+      id, kind: 'person', name: id, workspace, conversations, lastActivityAt: at(-1), lastLine: null, next: 'none', waitingSince: null,
+    });
+    const people = [
+      person('dana', 'a', [row('mail', 'you'), row('chat', 'you'), row('draft', 'draft')]),
+      person('noor', 'a', [row('sent', 'them')]),
+      person('elif', 'b', [row('slack', 'you')]),
+    ];
+    // The rows of the snapshot and an older count per conversation say something else
+    const counts = { ...snapshot().counts, commsActionableByWorkspace: { a: 2, b: 1 } };
+    const badge = (workspace: string) => computeRailBadges(snapshot({ people, counts }), workspace, NOW).comms.count;
+    expect([badge('all'), badge('a'), badge('b'), badge('c')]).toEqual([2, 1, 1, 0]);
   });
 
   it('counts only people who wrote last as waiting', () => {
     const rows = [
-      { direction: 'inbound', state: 'needs_reply', workspace: 'a' },
-      { direction: 'inbound', state: 'waiting', workspace: 'a' },
-      { direction: 'outbound_draft', state: 'pending_review', workspace: 'a' },
-      { direction: 'inbound', state: 'needs_reply', workspace: 'b' },
+      { direction: 'inbound', state: 'needs_reply' },
+      { direction: 'inbound', state: 'waiting' },
+      { direction: 'outbound_draft', state: 'pending_review' },
+      { direction: 'waiting_external', state: 'needs_reply' },
     ] as const;
-    expect(countWaitingOnOperator([...rows], 'all')).toBe(2);
-    expect(countWaitingOnOperator([...rows], 'a')).toBe(1);
+    expect(rows.map(isWaitingOnOperator)).toEqual([true, false, false, false]);
   });
 
   it('raises Health for broken and unchecked connectors, never for host notes', () => {
