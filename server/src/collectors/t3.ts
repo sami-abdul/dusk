@@ -5,10 +5,11 @@ import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
+import { cardDeadline, extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
@@ -27,278 +28,14 @@ import type {
   Workstream,
 } from '../types.js';
 
+export { cardDeadline, extractDeadlineLabel, itemDeadline, parseDeadlineToIso } from './deadlines.js';
+
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
   hadExplicitAskLine: boolean;
-}
-
-const MONTH_INDEX: Record<string, number> = {
-  jan: 0,
-  january: 0,
-  feb: 1,
-  february: 1,
-  mar: 2,
-  march: 2,
-  apr: 3,
-  april: 3,
-  may: 4,
-  jun: 5,
-  june: 5,
-  jul: 6,
-  july: 6,
-  aug: 7,
-  august: 7,
-  sep: 8,
-  sept: 8,
-  september: 8,
-  oct: 9,
-  october: 9,
-  nov: 10,
-  november: 10,
-  dec: 11,
-  december: 11,
-};
-
-const WEEKDAY_INDEX: Record<string, number> = {
-  sun: 0,
-  sunday: 0,
-  mon: 1,
-  monday: 1,
-  tue: 2,
-  tues: 2,
-  tuesday: 2,
-  wed: 3,
-  wednesday: 3,
-  thu: 4,
-  thur: 4,
-  thurs: 4,
-  thursday: 4,
-  fri: 5,
-  friday: 5,
-  sat: 6,
-  saturday: 6,
-};
-
-const PKT_OFFSET_MS = 5 * 3600 * 1000;
-
-function isValidExplicitCalendarDate(year: number, month0: number, day: number): boolean {
-  if (day < 1 || day > 31 || month0 < 0 || month0 > 11) return false;
-  const dt = new Date(Date.UTC(year, month0, day));
-  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month0 && dt.getUTCDate() === day;
-}
-
-const DAY_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|today|tomorrow|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?=\b|T\d)/gi;
-const CLOCK_TOKEN = /(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*(?:am|pm)\b))(?:\s*(am|pm))?(?:[*_`]*\s*[*_`]*((?:GMT|UTC)?[+-]\d{2}:?\d{2}|PKT|UTC|GMT|Z|[EPCM][SD]T|BST|CET|CEST|AEST|AEDT|IST))?\b/gi;
-const ZONE_HOURS: Record<string, number> = {
-  PKT: 5, UTC: 0, GMT: 0, Z: 0, EST: -5, EDT: -4, CST: -6, CDT: -5, MST: -7, MDT: -6,
-  PST: -8, PDT: -7, BST: 1, CET: 1, CEST: 2, AEST: 10, AEDT: 11, IST: 5.5,
-};
-const STRONG_FINISH_CUE = /\b(?:by|before|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
-const UNTIL_FINISH_CUE = /\buntil\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
-const BACKGROUND_UNTIL_CUE = /\b(?:runs?|running|lasts?|lasting|continues?|continuing|stays?\s+open|scheduled|active|ongoing)\s+until\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
-const FINISH_CUE = /\b(?:by|before|until|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
-const START_CUE = /\b(?:from|since|starting|starts?|started|began|opened|merged|verified|shipped|deployed|published|created|ran|checked|landed|completed|finished|ended|stopped|arrived|occurred|happened|took\s+place|tested|last\s+update(?:d)?|updated|sent|posted|logged|recorded|captured|saved|built|generated|synced|exported|imported|fetched|no earlier than|not before|no sooner than)\s*(?:(?:was|were)\s+)?(?:yesterday\s+)?(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
-const PAST_EVENT_CUE = /\b(?:failed|crashed|broke|timed\s+out|expired|previous\s+deadline\s+was|deadline\s+was)\s*(?:yesterday\s+)?(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$|\byesterday\s*(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$/i;
-const CANCELLED_DEADLINE_SENTENCE_RE =
-  /\bdeadline(?:\s+(?:of|at|for|on)\s+[^,;.\n]{1,25})?\s+(?:was|is|has\s+been)\s+(?:cancelled|canceled|removed|dropped|lifted|waived|cleared|revoked)\b|\b(?:cancelled|canceled|removed|dropped|lifted|waived)\s+(?:the\s+)?(?:[\w: -]{0,20}\s+)?deadline\b/i;
-const NON_URGENT_NOW_SENTENCE_RE =
-  /\b(?:no\s+(?:deadline|rush|hurry|time\s+limit|need\s+to|action\s+(?:is\s+)?(?:needed|required))|(?:do|does|did)\s+not\s+(?:need|have)\s+to|don['’]?t\s+(?:need|have)\s+to|not\s+(?:needed|required)\s+(?:right\s+)?now|(?:is|are|was|were|seems?|looks?)\s+(?:ready|live|available|done|complete|completed|finished|open|closed|running|pending|active|green|healthy|working|fixed|resolved|clear|set|up)\s+(?:right\s+)?now)\b/i;
-const IMMEDIATE_DECISION_CUE =
-  /\b(?:(?:need(?:s|ed)?|require[sd]?|want(?:s)?)\s+(?:your\s+|an?\s+|operator\s+)?(?:decision|approval|answer|reply|response|confirmation|input|sign[- ]?off|choice|this|it)\s+(?:right\s+)?(?:now|immediately|asap)|(?:please\s+|kindly\s+)?(?:decide|approve|confirm|answer|reply|respond|choose|pick|select|grant|sign[- ]?in|log[- ]?in|authorize|review)(?:\s+(?:on\s+|for\s+)?(?:this|that|it|(?:the|this|that|my|our|your)\s+[\w-]+(?:\s+[\w-]+)?))?\s+(?:right\s+)?(?:now|immediately|asap)|(?:decision|approval|answer|reply|confirmation|input|sign[- ]?off)\s+(?:is\s+)?(?:needed|required)\s+(?:right\s+)?(?:now|immediately|asap))\b/i;
-const NON_DEADLINE_TODAY_PREFIX =
-  /(?:earlier|so\s+far|as\s+of|for|not|since|from)\s+[`"'*_(\[]*$|\b(?:started|failed|passed|merged|updated|created|opened|closed|happened|landed|ran|checked|received|completed|finished|occurred|broke|crashed|expired|timed\s+out|shipped|deployed|built|sent|published|released|fixed|reported|flagged|filed|was|were|did|had)\s+(?:[^.!?,;]{0,30}\s+)?[`"'*_(\[]*$/i;
-
-interface DeadlineToken {
-  label: string;
-  day?: string;
-  clock?: RegExpMatchArray;
-}
-
-/** Choose a single deadline before interpreting its date, AM/PM and time zone. */
-function selectDeadline(text: string): DeadlineToken | null {
-  let best: DeadlineToken | null = null;
-  let score = 0;
-  function consider(candidate: DeadlineToken, rank: number) {
-    if (rank > score) {
-      best = candidate;
-      score = rank;
-    }
-  }
-
-  // A weekday can scope a later clock in the same sentence, even across a comma.
-  // When a sentence mentions a cancelled deadline alongside a new deadline after a comma/semicolon
-  // (e.g. "The 12:00 PKT deadline was cancelled, please reply by 16:00 PKT today"), strip ONLY the
-  // cancelled clause so the replacement deadline is still captured.
-  for (const rawSentence of text.split(/[\r\n]+|(?<!\.)[.!?](?!\.)\s+/)) {
-    const sentenceParts = CANCELLED_DEADLINE_SENTENCE_RE.test(rawSentence)
-      ? rawSentence.split(/\s*[,;]\s*/).filter((part) => !CANCELLED_DEADLINE_SENTENCE_RE.test(part))
-      : [rawSentence];
-    for (const sentence of sentenceParts) {
-    if (!sentence.trim()) continue;
-    const days = [...sentence.matchAll(DAY_TOKEN)].filter(([word]) => {
-      // Short weekdays and month names are case sensitive to avoid "sat" and "3 may be 4".
-      if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
-      return !/^\d+\s+[a-z]/.test(word);
-    });
-    for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
-      const prefix = sentence.slice(0, clock.index);
-      if (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix)) continue;
-      const clockStrongFinish = STRONG_FINISH_CUE.test(prefix);
-      const clockBackgroundUntil = BACKGROUND_UNTIL_CUE.test(prefix);
-      const clockUntilFinish = !clockStrongFinish && !clockBackgroundUntil && UNTIL_FINISH_CUE.test(prefix);
-      const clockFinish = clockStrongFinish || clockUntilFinish || clockBackgroundUntil;
-      const trailingDate = days.find(
-        (day) =>
-          day.index >= clock.index + clock[0].length &&
-          /^[`"'*_)\]]*\s*(?:on\s+)?[`"'*_(\[]*$/i.test(
-            sentence.slice(clock.index + clock[0].length, day.index)
-          )
-      );
-      const precedingDate = days.findLast((day) => day.index < clock.index);
-      const rawDate = trailingDate ?? precedingDate;
-      const dateStarted = Boolean(
-        !trailingDate &&
-          rawDate &&
-          (START_CUE.test(sentence.slice(0, rawDate.index)) || PAST_EVENT_CUE.test(sentence.slice(0, rawDate.index)))
-      );
-      if (dateStarted && !clockFinish) continue;
-      const date = dateStarted ? undefined : rawDate;
-      const day = date?.[0];
-      const datePrefix = date ? sentence.slice(0, date.index) : '';
-      const byDayStrong = Boolean(date && STRONG_FINISH_CUE.test(datePrefix));
-      const byDayBgUntil = Boolean(date && BACKGROUND_UNTIL_CUE.test(datePrefix));
-      const byDayUntil = Boolean(date && !byDayStrong && !byDayBgUntil && UNTIL_FINISH_CUE.test(datePrefix));
-      const strongFinish = clockStrongFinish || byDayStrong;
-      const untilFinish = clockUntilFinish || byDayUntil;
-      const finish = strongFinish || untilFinish || clockBackgroundUntil || byDayBgUntil;
-      const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
-      if (!finish && !at && !clock[4] && !day) continue;
-      const cleanClock = clock[0].replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
-      const label = day ? day + ' ' + cleanClock : cleanClock;
-      const rank = strongFinish
-        ? 7
-        : untilFinish
-          ? 6
-          : clockBackgroundUntil || byDayBgUntil
-            ? 3
-            : day
-              ? 4
-              : at
-                ? 3
-                : 2;
-      consider({ day, clock, label }, rank);
-    }
-    for (const date of days) {
-      const prefix = sentence.slice(0, date.index);
-      const day = date[0];
-      if (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix)) continue;
-      const finish = FINISH_CUE.test(prefix);
-      const onDay = /\bon\s+[`"'*_(\[]*$/i.test(prefix) && WEEKDAY_INDEX[day.toLowerCase()] !== undefined;
-      const suffix = sentence.slice(date.index + day.length);
-      const explicitToday =
-        day.toLowerCase() === 'today' &&
-        !/^['’]s\b|^\s+(?:is|was|will|has|had|looks|seems)\b/i.test(suffix) &&
-        !NON_DEADLINE_TODAY_PREFIX.test(prefix);
-      if (finish || onDay || explicitToday || day === sentence.trim()) {
-        consider({ day, label: day }, finish ? 5 : explicitToday ? 3 : 1);
-      }
-    }
-    if (!NON_URGENT_NOW_SENTENCE_RE.test(sentence)) {
-      if (IMMEDIATE_DECISION_CUE.test(sentence)) {
-        consider({ label: 'Now' }, 8);
-      } else if (/\b(?:immediately|asap|(?<!for |not |from |until |as of )now(?!\s+that\b))\b/i.test(sentence)) {
-        consider({ label: 'Now' }, 3);
-      }
-    }
-    }
-  }
-  return best;
-}
-
-function clockOffsetMs(zone: string | undefined): number {
-  if (!zone) return PKT_OFFSET_MS;
-  const offset = zone.match(/([+-])(\d{2}):?(\d{2})$/);
-  if (!offset) return ZONE_HOURS[zone.toUpperCase()] * 3600_000;
-  const minutes = Number(offset[2]) * 60 + Number(offset[3]);
-  return (offset[1] === '-' ? -1 : 1) * minutes * 60_000;
-}
-
-function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): string | null {
-  // Immediate asks have a stable Now label, never an invented clock that turns overdue.
-  if (!token || token.label === 'Now') return null;
-  const { day, clock } = token;
-  const offset = clockOffsetMs(clock?.[4]);
-  const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
-  const local = new Date(anchorMs + offset);
-  let year = local.getUTCFullYear();
-  let month = local.getUTCMonth();
-  let date = local.getUTCDate();
-  const weekday = day ? WEEKDAY_INDEX[day.toLowerCase()] : undefined;
-  let hour = clock ? Number(clock[1]) : weekday === undefined ? 23 : 18;
-  const minute = clock ? Number(clock[2] ?? 0) : weekday === undefined ? 59 : 0;
-  if (clock?.[3]) {
-    if (hour < 1 || hour > 12) return null;
-    hour = hour % 12 + (clock[3].toLowerCase() === 'pm' ? 12 : 0);
-  }
-  if (hour > 23 || minute > 59) return null;
-  const instant = () => Date.UTC(year, month, date, hour, minute) - offset;
-  if (day && /^\d/.test(day)) {
-    if (day.includes('-')) {
-      const [y, m, d] = day.split('-').map(Number);
-      year = y;
-      month = m - 1;
-      date = d;
-    } else {
-      const [d, name, y] = day.split(/\s+/);
-      date = Number(d);
-      month = MONTH_INDEX[name.toLowerCase()];
-      if (y) year = Number(y);
-      else if (instant() < anchorMs - 180 * 86400_000) year++;
-    }
-    if (!isValidExplicitCalendarDate(year, month, date)) return null;
-  } else if (weekday !== undefined) {
-    date += (weekday - local.getUTCDay() + 7) % 7;
-    if (instant() < anchorMs - 30 * 60_000) date += 7;
-  } else if (day?.toLowerCase() === 'tomorrow') {
-    date++;
-  } else if (!day && instant() < anchorMs - 30 * 60_000) {
-    date++;
-  }
-  return new Date(instant()).toISOString();
-}
-
-export function extractDeadlineLabel(text: string): string | null {
-  return selectDeadline(text)?.label ?? null;
-}
-
-export function parseDeadlineToIso(text: string | null | undefined, anchorIso?: string): string | null {
-  return text ? deadlineInstant(selectDeadline(text), anchorIso) : null;
-}
-
-export function itemDeadline(ask: string, rawDefault: string | null, anchorIso?: string) {
-  const askToken = selectDeadline(ask);
-  if (askToken?.label === 'Now') {
-    return { deadlinePkt: 'Now', deadlineAt: null };
-  }
-  let token = selectDeadline(ask + '\n' + (rawDefault ?? ''));
-  if (rawDefault && token?.clock && !token.day) {
-    // The ask can name the day and leave its cutoff to the default.
-    const day = askToken?.day;
-    if (day) token = { ...token, day, label: day + ' ' + token.label };
-  }
-  return { deadlinePkt: token?.label ?? null, deadlineAt: deadlineInstant(token, anchorIso) };
-}
-
-export function cardDeadline(items: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>[]) {
-  const earliest = items.filter((item) => item.deadlineAt)
-    .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  return {
-    dueAt: earliest?.deadlineAt ?? null,
-    defaultDeadlinePkt: earliest?.deadlinePkt ?? items.find((item) => item.deadlinePkt)?.deadlinePkt ?? null,
-  };
 }
 
 export function classifyDefaultAction(
@@ -371,6 +108,11 @@ export function classifyDefaultAction(
   };
 }
 
+/** The default line as the agent wrote it, when it proposes no action but says more than "wait". */
+function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem, 'defaultNote'> {
+  return readDefaultNote(rawDef) ? { defaultNote: rawDef!.trim().slice(0, 500) } : {};
+}
+
 function splitInlineNumbered(text: string): string[] | null {
   const trimmed = text.trim();
   // Never split a single-choice question like "Pick (1) rollback or (2) forward fix"
@@ -408,6 +150,7 @@ function extractBodyNumberedDecisions(
   closingSummaryAsk: string | null,
   closingDeadlinePkt: string | null,
   closingDeadlineAt: string | null,
+  closingNote: string | null | undefined,
   anchorIso?: string
 ): NeedsOperatorItem[] | null {
   // Scan the last ~6000 chars before NEEDS YOU for top-level numbered decision sections (1. ..., 2. ...)
@@ -534,7 +277,7 @@ function extractBodyNumberedDecisions(
         filteredInformationalCount++;
         continue;
       }
-      const own = itemDeadline([askRaw, ...ctxParts].join(' '), rawDefault, anchorIso);
+      const own = itemDeadline([askRaw, ...ctxParts].join('\n'), rawDefault, anchorIso);
       const inherit = !own.deadlinePkt && defInfo.hasDefault;
 
       parsed.push({
@@ -543,6 +286,7 @@ function extractBodyNumberedDecisions(
         context: ctxParts.length > 0 ? ctxParts.join('\n').slice(0, 500) : null,
         defaultAction: defInfo.defaultAction,
         hasDefault: defInfo.hasDefault,
+        ...defaultNote(rawDefault ?? closingNote),
         reversible: defInfo.reversible,
         deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
         deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
@@ -2554,6 +2298,7 @@ export function parseClosingBlock(
       ask,
       defaultAction: defInfo.defaultAction,
       hasDefault: defInfo.hasDefault,
+      ...defaultNote(rawDef),
       reversible: defInfo.reversible,
       ...itemDeadline(ask, rawDef, anchorIso),
     });
@@ -2610,13 +2355,14 @@ export function parseClosingBlock(
     const closingDef = items[0]?.defaultAction ?? '';
     const closingDeadlinePkt = items[0]?.deadlinePkt ?? null;
     const closingDeadlineAt = items[0]?.deadlineAt ?? null;
+    const closingNote = items[0]?.defaultNote;
 
     // 1. Check inline numbered asks like "(1) ...; (2) ..."
     if (closingAsk) {
       const inlineAsks = splitInlineNumbered(closingAsk);
       if (inlineAsks && inlineAsks.length >= 2) {
         const inlineDefs = closingDef ? splitInlineNumbered(closingDef) : null;
-        const commonDeadline = !inlineDefs && !inlineAsks.some((line) => extractDeadlineLabel(line));
+        const commonDeadline = !inlineDefs && !inlineAsks.some((line) => itemDeadline(line, null).deadlinePkt);
         const expanded: NeedsOperatorItem[] = [];
         for (let i = 0; i < inlineAsks.length; i++) {
           const subAsk = inlineAsks[i];
@@ -2631,6 +2377,7 @@ export function parseClosingBlock(
             ask: subAsk,
             defaultAction: defInfo.defaultAction,
             hasDefault: defInfo.hasDefault,
+            ...defaultNote(subRawDef ?? closingNote),
             reversible: defInfo.reversible,
             deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
             deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
@@ -2650,6 +2397,7 @@ export function parseClosingBlock(
       closingAsk,
       closingDeadlinePkt,
       closingDeadlineAt,
+      closingNote,
       anchorIso
     );
     if (bodyDecisions && bodyDecisions.length >= 1) {

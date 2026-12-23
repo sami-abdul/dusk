@@ -24,6 +24,38 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
   return text;
 }
 
+// "Wait", "none", "I will hold", "do nothing": what follows is group 1.
+const WAITING =
+  /^(?:(?:please|kindly|just|simply|i|we|the|agent|will|shall|am|are|is|i'll|we'll|i'm|we're)\s+)*(?:wait|waits|waiting|await|awaiting|hold|holds|holding|pause|pausing|stop|stops|stopping|none|nothing|no default|n\s*\/\s*a|not applicable|no[- ]?op|tbd|undecided|do nothing|keep|leave|stay|remain|not|do not|don't|won't)(?![\w-])(.*)$/i;
+const ONLY_WAITS = /\b(?:you|your|operator|i hear|further notice|for now)\b/i;
+const NAMES_A_TIME = /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight|then)\b/i;
+const BEFORE_A_REASON = /[,.;:]\s+(?:(?:because|since|as)\s+)?|\s+[\u2013\u2014-]+\s+(?:because\s+)?|\s+\((?:because\s+)?|\s+(?:because|since)\s+/i;
+
+export interface DefaultNote {
+  /** True when `text` is why the agent waits. False when it is what the agent does by itself. */
+  waits: boolean;
+  text: string;
+}
+
+/**
+ * What a default line says when it proposes no action: the reason in "wait, because a sent message
+ * cannot be taken back", or the whole line when it is more than waiting ("wait until 18:00, then
+ * use the small plan"). Null for a proposal, and for a bare "wait" or "none".
+ */
+export function readDefaultNote(raw: string | null | undefined): DefaultNote | null {
+  const text = raw?.replace(/\s+/g, ' ').trim() ?? '';
+  if (!text || proposedDefaultAction(text)) return null;
+  const own = { waits: false, text };
+  const cut = text.match(BEFORE_A_REASON);
+  const after = text.slice(0, cut?.index).replace(/[\u2018\u2019]/g, "'").match(WAITING)?.[1].trim();
+  if (after === undefined || NAMES_A_TIME.test(after)) return own;
+  if (after.split(' ').length > 2 && !ONLY_WAITS.test(after)) return own;
+  if (!cut) return null;
+  const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /[\s.)]+$/ : /[\s.]+$/, '');
+  if (!reason) return null;
+  return /^(?:and|then|until|till|or|otherwise|unless)\b/i.test(reason) ? own : { waits: true, text: reason };
+}
+
 const SUBORDINATE_CONDITION_PREFIX =
   /^(?:(?:when(?!\s+(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b)|if|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
 
