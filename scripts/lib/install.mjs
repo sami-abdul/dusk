@@ -58,9 +58,8 @@ async function install(p, given) {
   const running = await howItRuns(p);
   if (running) {
     return say(`${APP} is already installed here and runs${running.url ? ` at ${running.url}` : ''}.`,
-      running.kind === 'terminal'
-        ? 'To start it at every login instead, stop it with Ctrl+C in its terminal and run this again.'
-        : 'Bring it to the newest version with: sh scripts/update.sh');
+      'Bring it to the newest version with: sh scripts/update.sh',
+      ...(running.kind === 'terminal' && (await canServe()) ? ['To start it at every login, stop it with Ctrl+C in its terminal and run this again.'] : []));
   }
   const other = servedFolder(NAME);
   if (other && other !== p.root) {
