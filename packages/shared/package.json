@@ -21,6 +21,10 @@
       "types": "./dist/schemas.d.ts",
       "default": "./dist/schemas.js"
     },
+    "./comms-people": {
+      "types": "./dist/comms-people.d.ts",
+      "default": "./dist/comms-people.js"
+    },
     "./sorting": {
       "types": "./dist/sorting.d.ts",
       "default": "./dist/sorting.js"
