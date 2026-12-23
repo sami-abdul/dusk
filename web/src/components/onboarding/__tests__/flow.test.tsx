@@ -1,7 +1,10 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeStorage } from '@/components/access/__tests__/browser';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { restartWithToast } from '@/components/restart/restart-toast';
+import { notifyLiveSnapshot } from '@/lib/live-events';
+import type { DashboardSnapshot } from '@/lib/types';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
@@ -1386,6 +1389,9 @@ describe('the setup flow', () => {
 
 describe('when setup opens', () => {
   let ctl: OnboardingController;
+  beforeEach(() => {
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
+  });
   const mountController = (enabled = true) =>
     mount(() => {
       ctl = useOnboardingController({ enabled });
@@ -1411,6 +1417,35 @@ describe('when setup opens', () => {
     await settle();
     expect(ctl.mode).toBeNull();
     expect(ctl.showPill).toBe(true);
+  });
+
+  it('stays shut in a browser that got in with a code, which was shown where setup is open', async () => {
+    vi.stubGlobal('localStorage', new FakeStorage({ 'ci.let-in-by-code': '1' }));
+    route({ 'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto() }) });
+    await mountController();
+    await settle();
+    expect(ctl.mode).toBeNull();
+  });
+
+  it('drops the reminder once a phone signed in, wherever its code was shown', async () => {
+    const reminded = (showPill: boolean) => stateDto({ status: 'completed', shouldAutoStart: false, mobile: { paired: !showPill, nudgeDismissed: false, showPill } });
+    let state = reminded(true);
+    route({ 'GET /api/onboarding/state': () => reply({ ok: true, state }) });
+    await mountController();
+    await settle();
+    const live = async (id: string) => {
+      await act(async () => notifyLiveSnapshot({ recentAudit: [{ id, targetType: 'sign_in' }] } as unknown as DashboardSnapshot));
+      await settle();
+    };
+    await live('audit-1');
+    expect(ctl.showPill).toBe(true);
+    state = reminded(false);
+    await live('audit-2');
+    expect(ctl.showPill).toBe(false);
+    // With nothing left to drop, later sign-ins ask for nothing.
+    const asked = http.mock.calls.length;
+    await live('audit-3');
+    expect(http.mock.calls.length).toBe(asked);
   });
 
   it('does not ask before the app is signed in', async () => {

@@ -27,12 +27,17 @@ The last screen of setup and Settings SHALL show a code that a phone's camera op
 
 ### Requirement: A code signs in once
 
-Each code SHALL work once, for ten minutes, and SHALL stop working when a newer one is made. A screen that opens SHALL show the code there is while it is unused and has at least two minutes left. The page SHALL take the code out of the address before it does anything else, and SHALL spend it only when the person presses the button. Signing in SHALL set a cookie that scripts cannot read, and SHALL NOT return the access token. When the answer to a sign-in is lost, the same page SHALL be able to ask again with the same code.
+Each code SHALL work once, for ten minutes, and SHALL stop working when a newer one is made. A screen that opens SHALL show the code there is while it is unused and has at least two minutes left. The page SHALL take the code out of the address before it does anything else, and SHALL spend it only when the person presses the button. Signing in SHALL set a cookie that scripts cannot read, and SHALL NOT return the access token. A browser that signed in with a code SHALL NOT open setup by itself. When the answer to a sign-in is lost, the same page SHALL be able to ask again with the same code.
 
 #### Scenario: First sign-in
 
 - **WHEN** the person scans a fresh code and presses the button
 - **THEN** the phone is signed in, and the screen on the computer says so
+
+#### Scenario: Setup is still open on the computer
+
+- **WHEN** a phone signs in with the code of setup's last screen before setup is finished
+- **THEN** the phone shows how to put Dusk on its Home Screen and then the inbox, and setup goes on where it is open
 
 #### Scenario: Used or old code
 
@@ -80,7 +85,7 @@ Settings SHALL list every signed-in phone and browser with a plain name, when it
 
 ### Requirement: Nothing stays on a phone that was signed out
 
-At the first refusal the page SHALL drop cards, conversations and typed text from its memory, from the browser's storage and caches, and SHALL take back the alerts that still stand on the device. It SHALL then show the sign-in. The browser SHALL be told to keep no answer of the server's API. When a refusal is not a signing out, because the server cannot find out now whose device it is, or because an update ended the older kind of sign-in, the page SHALL ask for a sign-in and SHALL keep typed text.
+At the first refusal the page SHALL drop cards, conversations and typed text from its memory, from the browser's storage and caches, and SHALL take back the alerts that still stand on the device. It SHALL then show the sign-in. The browser SHALL be told to keep no answer of the server's API. The server SHALL mark such a refusal, and the page SHALL NOT take any other 401 for one. When a refusal is not a signing out, because the server cannot find out now whose device it is, because an update ended the older kind of sign-in, or because a first access token was set on the computer that the browser runs on, the page SHALL ask for a sign-in and SHALL keep typed text. While the server cannot find out whose device it is, the page SHALL ask again by itself and SHALL open once it is let in.
 
 #### Scenario: The phone is opened after it was signed out
 
@@ -90,7 +95,12 @@ At the first refusal the page SHALL drop cards, conversations and typed text fro
 #### Scenario: Tailscale does not answer
 
 - **WHEN** the server refuses a device only because Tailscale does not answer
-- **THEN** the page keeps what was typed, and it is there again once the device is let in
+- **THEN** the page keeps what was typed, and it is there again once the device is let in, without a press
+
+#### Scenario: Something in front of Dusk refuses
+
+- **WHEN** a proxy between the browser and Dusk answers with a 401 of its own
+- **THEN** the page asks for a sign-in and keeps what was typed
 
 ### Requirement: The address asked for never lets anybody in
 

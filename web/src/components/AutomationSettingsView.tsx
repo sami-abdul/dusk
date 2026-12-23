@@ -26,6 +26,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { SignedInSection } from '@/components/settings/SignedInSection';
 import { TidyingPlanSection, type PlanChange } from '@/components/settings/TidyingPlanSection';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
@@ -686,6 +687,8 @@ export function AutomationSettingsView({
         {intro}
 
         <ContextsSection visibility={snapshot.contextVisibility} onSnapshot={onSnapshot} />
+
+        <SignedInSection />
 
         {notice && (
           <div

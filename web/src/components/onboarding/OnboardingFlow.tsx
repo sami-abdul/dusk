@@ -114,8 +114,6 @@ export interface OnboardingFlowProps {
    * screen and T3 was found here; a failure keeps the screen open once, with the reason.
    */
   onConnectLocal?: () => Promise<string | void>;
-  /** Where a phone can open this Dusk, or null when none is known. */
-  phoneAddress?: string | null;
 }
 
 const STAGE_VARIANTS = {
@@ -144,7 +142,6 @@ export function OnboardingFlow({
   thisDevice,
   profileMessage,
   onConnectLocal,
-  phoneAddress = null,
 }: OnboardingFlowProps) {
   const firstRun = mode === 'first-run';
   const touch = useTouchPrimary();
@@ -692,7 +689,6 @@ export function OnboardingFlow({
           touch={touch}
           finishing={flow.finishing}
           finishError={flow.finishError}
-          phoneAddress={phoneAddress}
           onFinish={() => void (flowRef.current.step === ONBOARDING_STEP_COUNT && finish())}
           onBack={() => back(6)}
         />

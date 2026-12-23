@@ -28,7 +28,7 @@ async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
-    if (res.status === 401) notifyUnauthorized();
+    if (res.status === 401) notifyUnauthorized(res);
     let message = `HTTP ${res.status}`;
     if (contentType.includes('application/json')) {
       try {

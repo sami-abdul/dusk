@@ -20,6 +20,9 @@ export function cameFrom(req: Pick<FastifyRequest, 'headers' | 'socket'>): strin
   return isIP(named) ? named : 'a proxy';
 }
 
+/** Whether somebody at the computer itself asks. */
+export const isHere = (req: Pick<FastifyRequest, 'headers' | 'socket'>): boolean => cameFrom(req) === HERE;
+
 /** Whether the browser came over https. This server speaks http, so only the proxy in front of it can say. */
 export function schemeOf(req: Pick<FastifyRequest, 'headers' | 'socket'>): { https: boolean; claimsHttps: boolean } {
   const claimsHttps = req.headers['x-forwarded-proto'] === 'https';

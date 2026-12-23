@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { PhoneCodeFate, SignIn } from '@dusk/shared/types';
 
 /** A code works this long. */
 const LASTS_MS = 10 * 60_000;
@@ -33,6 +34,8 @@ export interface Code {
  */
 export class PhoneCode {
   private code: Code | null = null;
+  /** What signed in with each code, for a screen that still shows an older one. */
+  private readonly used = new Map<string, PhoneCodeFate['usedBy']>();
 
   /** The code for a screen to show: the one there is while it is unused and lasts, or else a new one. */
   show(): Code {
@@ -45,9 +48,14 @@ export class PhoneCode {
     return this.code;
   }
 
-  /** The newest code, used or not. Null once it is too old. */
-  get newest(): Code | null {
-    return this.code && this.code.until > Date.now() ? this.code : null;
+  use(code: Code, { id, device, browser }: Pick<SignIn, 'id' | 'device' | 'browser'>): void {
+    code.usedBy = id;
+    this.used.set(code.id, { device, browser });
+  }
+
+  fate(id: string): PhoneCodeFate {
+    const code = this.newest;
+    return { works: code?.id === id && !code.usedBy, usedBy: this.used.get(id) ?? null };
   }
 
   /** The code somebody gives, used or not. Null when it is not the newest or too old. */
@@ -56,5 +64,10 @@ export class PhoneCode {
     if (!code) return null;
     const right = given.link !== undefined ? sameText(given.link, code.link) : sameText(plain(given.typed ?? ''), code.letters);
     return right ? code : null;
+  }
+
+  /** The newest code, used or not. Null once it is too old. */
+  private get newest(): Code | null {
+    return this.code && this.code.until > Date.now() ? this.code : null;
   }
 }

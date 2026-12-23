@@ -9,13 +9,13 @@
 
 ## 2. Pages
 
-- [ ] 2.1 The page of a link: takes the code out of the address, one press, then the home screen
-- [ ] 2.2 The sign-in page: one field, plain words, no "Reconnecting"
-- [ ] 2.3 Nothing stays on a phone that was signed out, and typed text survives a refusal that is none
-- [ ] 2.4 The last screen of setup, on a computer and on a phone
-- [ ] 2.5 Settings: signed-in phones and browsers, sign out, add a phone
-- [ ] 2.6 The reminder in the side bar opens the same
-- [ ] 2.7 README: how a phone gets in
+- [x] 2.1 The page of a link: takes the code out of the address, one press, then the home screen
+- [x] 2.2 The sign-in page: one field, plain words, no "Reconnecting"
+- [x] 2.3 Nothing stays on a phone that was signed out, and typed text survives a refusal that is none
+- [x] 2.4 The last screen of setup, on a computer and on a phone
+- [x] 2.5 Settings: signed-in phones and browsers, sign out, add a phone
+- [x] 2.6 The reminder in the side bar opens the same
+- [x] 2.7 README: how a phone gets in
 
 ## 3. Checks
 

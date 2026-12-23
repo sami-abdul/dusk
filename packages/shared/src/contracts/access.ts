@@ -61,8 +61,6 @@ export interface SignIn {
 export interface AccessState {
   /** The one that asks comes first, then the one used last. */
   signIns: SignIn[];
-  /** The newest code and the sign-in that used it, for the screen that shows it. Null once it is too old. */
-  code: { id: string; usedBy: string | null } | null;
   /** Devices of the owner's Tailscale account get in without a code. They are not in the list. */
   tailscaleOpens: boolean;
 }
@@ -96,3 +94,18 @@ export interface PhoneCodeResponse {
     command: string | null;
   } | null;
 }
+
+/** `GET /api/access/code/:id`: what became of a code, for the screen that shows it. */
+export interface PhoneCodeFate {
+  /** False once it was used, a newer one was made, it is too old or the server started again. */
+  works: boolean;
+  /** What signed in with it. */
+  usedBy: Pick<SignIn, 'device' | 'browser'> | null;
+}
+
+/**
+ * A header of a refusal that means this browser is not let in, or no more. The page then drops what
+ * it holds. A refusal without it keeps typed text: the server may not know now whose device it is, or
+ * something in front of the server refused.
+ */
+export const KEEP_NOTHING_HEADER = 'x-keep-nothing';

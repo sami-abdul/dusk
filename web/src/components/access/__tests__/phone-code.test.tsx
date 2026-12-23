@@ -1,0 +1,230 @@
+import { act } from 'react';
+import { readFileSync } from 'node:fs';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND, type PhoneAddressProblem, type PhoneCodeFate, type PhoneCodeResponse } from '@dusk/shared';
+import { byType, call, mount, settle, stubWindow, unmountAll, type Mounted } from '@/components/onboarding/__tests__/harness';
+import { notifyLiveSnapshot } from '@/lib/live-events';
+import type { DashboardSnapshot } from '@/lib/types';
+import { HomeScreenSteps, OnThisPhone } from '../HomeScreenSteps';
+import { PhoneCode } from '../PhoneCode';
+import { QrCode } from '../QrCode';
+import { onDevice, words } from './browser';
+
+const QR = ['1110111', '1010001', '0000000', '1111110'];
+const ready = (more: Partial<NonNullable<PhoneCodeResponse['code']>> = {}): PhoneCodeResponse => ({
+  code: { id: 'code-1', address: 'https://studio.example.ts.net', typed: 'ABCD-EFGH', secondsLeft: 581, qr: QR, ...more }, missing: null,
+});
+const missing = (problem: PhoneAddressProblem, command: string | null = null): PhoneCodeResponse => ({ code: null, missing: { problem, command } });
+
+let answers: { code: PhoneCodeResponse | 'nothing'; fate: PhoneCodeFate };
+const http = vi.fn<typeof fetch>(async (url) => {
+  const answer = url === '/api/access/code' ? answers.code : answers.fate;
+  if (answer === 'nothing') throw new TypeError('Failed to fetch');
+  return Response.json(answer);
+});
+const asked = (url: string) => http.mock.calls.filter(([to]) => to === url).length;
+let win: ReturnType<typeof stubWindow>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', http);
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
+  win = stubWindow({ location: { protocol: 'https:', href: 'https://studio.example.ts.net/' } });
+  onDevice('mac');
+  answers = { code: ready(), fate: { works: true, usedBy: null } };
+});
+afterEach(async () => {
+  await unmountAll();
+  http.mockClear();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const open = async () => {
+  const screen = await mount(() => PhoneCode());
+  await settle();
+  return screen;
+};
+const reads = (screen: Mounted) => words(screen.markup());
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const press = async (screen: Mounted, label: string) => {
+  const [, button] = [...screen.markup().matchAll(/<button[^>]*>(.*?)<\/button>/gs)].find(([, inner]) => words(inner) === label) ?? [];
+  if (!button) throw new Error(`No button ${label}`);
+  // The one button of these states is the last thing in them.
+  const again = (byType(screen.view(), 'div').children as unknown[]).flat().reverse().find((one) => (one as { props?: { onClick?: unknown } } | null)?.props?.onClick);
+  await call((again as { props: { onClick: () => void } }).props.onClick);
+  await settle();
+};
+/** The state of Dusk as it goes to every open page after somebody signed in or out. */
+const signedIn = async (id = 'audit-1') => {
+  await act(async () => notifyLiveSnapshot({
+    recentAudit: [{ id: `${id}-card`, targetType: 'card' }, { id, targetType: 'sign_in' }],
+  } as unknown as DashboardSnapshot));
+  await settle();
+};
+const comesBack = async () => {
+  await act(async () => { for (const back of win.listeners.get('focus') ?? []) back({}); });
+  await settle();
+};
+
+describe('The code for a phone', () => {
+  it('shows a code to scan, the address and the letters to type', async () => {
+    const screen = await open();
+    const text = reads(screen);
+    expect(text).toContain("Point your phone's camera at this code");
+    expect(text).toContain('https://studio.example.ts.net');
+    expect(text).toContain('ABCD-EFGH');
+    expect(text).toContain('Works once, for 9:41');
+    expect(text).toContain('The phone needs the Tailscale app');
+    expect(text).not.toContain('Alerts reach');
+    expect(asked('/api/access/code')).toBe(1);
+  });
+
+  it('draws the squares it was given, dark on white in both themes, with the edge a camera needs', () => {
+    const svg = renderToStaticMarkup(<QrCode rows={QR} label="A code" />);
+    const [, width] = /viewBox="0 0 (\d+) \1"/.exec(svg)!;
+    expect(Number(width)).toBe(QR.length + 8);
+    const squares = QR.map((row) => [...row].fill('0'));
+    for (const [, x, y, run] of svg.matchAll(/M(\d+) (\d+)h(\d+)v1h-\3z/g)) {
+      for (let i = 0; i < Number(run); i += 1) squares[Number(y) - 4][Number(x) - 4 + i] = '1';
+    }
+    expect(squares.map((row) => row.join(''))).toEqual(QR);
+    expect(svg).toContain('fill="#FFFFFF"');
+    expect(svg).toContain('fill="#12182A"');
+  });
+
+  it('says what a phone needs at another address', async () => {
+    answers.code = ready({ address: 'http://192.168.1.20:8470' });
+    const text = reads(await open());
+    expect(text).toContain('Alerts reach a phone only over an address that starts with https.');
+    expect(text).not.toContain('Tailscale');
+  });
+
+  it('says who signed in with it, once the live state tells of a sign-in', async () => {
+    const screen = await open();
+    await signedIn();
+    // Another phone may have signed in with a code of its own.
+    expect(reads(screen)).toContain('ABCD-EFGH');
+    answers.fate = { works: false, usedBy: { device: 'iphone', browser: 'safari' } };
+    await signedIn('audit-2');
+    expect(reads(screen)).toContain('iPhone, Safari is signed in.');
+    expect(reads(screen)).not.toContain('ABCD-EFGH');
+    expect(asked('/api/access/code/code-1')).toBe(2);
+    answers.code = ready({ id: 'code-2', typed: 'JKLM-NPQR' });
+    await press(screen, 'Add another');
+    expect(reads(screen)).toContain('JKLM-NPQR');
+  });
+
+  it('asks nothing while the rest of the inbox changes', async () => {
+    await open();
+    await signedIn();
+    const before = http.mock.calls.length;
+    await signedIn();
+    await signedIn();
+    expect(http.mock.calls.length).toBe(before);
+  });
+
+  it('is over at its time, and when a newer one was made', async () => {
+    const screen = await open();
+    await wait(580_000);
+    expect(reads(screen)).toContain('ABCD-EFGH');
+    await wait(1_500);
+    expect(reads(screen)).toContain('This code does not work any more.');
+    await press(screen, 'New code');
+    expect(reads(screen)).toContain('ABCD-EFGH');
+    answers.fate = { works: false, usedBy: null };
+    await comesBack();
+    expect(reads(screen)).toContain('This code does not work any more.');
+  });
+
+  it.each([
+    ['tailscale', null, 'Install it here and on the phone'],
+    ['connection', null, 'it is off or signed out'],
+    ['forward', 'tailscale serve --bg 8470', 'Run this command on the computer that runs'],
+    ['private', 'tailscale serve --bg 8470', 'to the whole internet'],
+  ] as const)('says what is missing and offers no code: %s', async (problem, command, sentence) => {
+    answers.code = missing(problem, command);
+    const screen = await open();
+    const text = reads(screen);
+    expect(text).toContain(sentence);
+    if (command) expect(text).toContain(command);
+    expect(screen.markup()).not.toContain('<svg viewBox="0 0 12');
+    expect(text).toContain('“Access from another machine”');
+    // Whoever set it up meanwhile finds the code as they come back.
+    answers.code = ready();
+    await comesBack();
+    expect(reads(screen)).toContain('ABCD-EFGH');
+  });
+
+  it('sends people to a heading that the README has', () => {
+    expect(readFileSync(new URL('../../../../../README.md', import.meta.url), 'utf8')).toMatch(/^#+ Access from another machine$/m);
+  });
+
+  it('says so when Dusk does not answer, and tries again', async () => {
+    answers.code = 'nothing';
+    const screen = await open();
+    expect(reads(screen)).toContain(`${BRAND.name} did not answer.`);
+    answers.code = ready();
+    await press(screen, 'Check again');
+    expect(reads(screen)).toContain('ABCD-EFGH');
+  });
+});
+
+describe('Dusk on the Home Screen', () => {
+  it('names the steps on an iPhone, and alerts', () => {
+    onDevice('iphone');
+    const text = words(renderToStaticMarkup(<HomeScreenSteps />));
+    expect(text).toContain("Press Share in the browser's bar.");
+    expect(text).toContain('Press Add to Home Screen, then Add.');
+    expect(text).toContain(`Open ${BRAND.name} from there and turn on alerts in Settings.`);
+  });
+
+  it('names them on Android, and promises no alerts without https', () => {
+    onDevice('android');
+    win.location = { protocol: 'http:', href: 'http://192.168.1.20:8470/' } as unknown as typeof win.location;
+    const text = words(renderToStaticMarkup(<HomeScreenSteps />));
+    expect(text).toContain("Open the browser's menu and press Add to Home screen or Install app.");
+    expect(text).toContain(`Open ${BRAND.name} from there.`);
+    expect(text).not.toMatch(/alerts|Share/);
+  });
+
+  it('has nothing more to say in the app that opened from there', () => {
+    onDevice('iphone', { home: true });
+    const text = words(renderToStaticMarkup(<OnThisPhone />));
+    expect(text).toContain(`You opened ${BRAND.name} from the Home Screen of this iPhone.`);
+    expect(text).not.toContain('Press Share');
+  });
+
+  /** The part under the steps, which has a state of its own. */
+  const codePart = async () => {
+    const steps = (HomeScreenSteps() as unknown as { props: { children: unknown[] } }).props.children;
+    const part = steps[1] as { type: () => React.ReactNode } | false;
+    if (!part) return null;
+    const screen = await mount(() => part.type());
+    await settle();
+    return screen;
+  };
+
+  it('has a code for an iPhone, whose Home Screen may not know the sign-in', async () => {
+    onDevice('iphone');
+    const screen = (await codePart())!;
+    expect(reads(screen)).toContain('If it asks for a code there, type this one: ABCD-EFGH');
+    answers.fate = { works: false, usedBy: { device: 'iphone', browser: 'home' } };
+    await signedIn();
+    expect(reads(screen)).toBe(`${BRAND.name} on your Home Screen is signed in.`);
+  });
+
+  it('has none on Android, where both are the same browser', async () => {
+    onDevice('android');
+    expect(await codePart()).toBeNull();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('says nothing where no code can be made', async () => {
+    onDevice('iphone');
+    answers.code = 'nothing';
+    expect(reads((await codePart())!)).toBe('');
+  });
+});

@@ -1,0 +1,143 @@
+import type { ReactNode } from 'react';
+import { CheckCircle2, ExternalLink, QrCode as QrIcon, RefreshCw } from 'lucide-react';
+import { BRAND, signInName, type PhoneAddressProblem, type PhoneCode as Code } from '@dusk/shared';
+import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { CopyAction } from '@/components/rich/CopyAction';
+import { Button } from '@/components/ui/button';
+import { QrCode } from './QrCode';
+import { TimeLeft, usePhoneCode } from './usePhoneCode';
+
+const FRAME = 'size-37 shrink-0 overflow-hidden rounded-xl';
+const ROW = 'flex flex-wrap items-start gap-x-4 gap-y-3';
+const TEXT = 'min-w-0 flex-[1_1_10rem] space-y-2';
+/** Easy to hit with a finger, and as high as the rest of the page's buttons with a mouse. */
+const TOUCH = 'pointer-coarse:h-11';
+
+const TAILSCALE = 'https://tailscale.com/download';
+
+/** A code that signs a phone in when its camera reads it, or what is missing before one can work. */
+export function PhoneCode() {
+  const { shown, make } = usePhoneCode();
+  return (
+    <div className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]" data-phone-code={shown.is}>
+      {shown.is === 'loading' && (
+        <div className={ROW} role="status" aria-label="Making a code">
+          <SkeletonBone className={FRAME} />
+          <div className={TEXT} aria-hidden>
+            {['90%', '75%', '40%'].map((width) => <SkeletonBone key={width} className="h-3" style={{ width }} />)}
+          </div>
+        </div>
+      )}
+      {shown.is === 'ready' && <Ready code={shown.code} until={shown.until} />}
+      {/* It is always there, so that a screen reader says what changes in it. */}
+      <div role="status">
+        {shown.is === 'used' && (
+          <p className="flex items-center gap-2 text-[13.5px] leading-[20px] text-[var(--ink)]">
+            <CheckCircle2 className="size-4 shrink-0 text-[var(--ok-ink)]" aria-hidden />
+            {signInName(shown.usedBy)} is signed in.
+          </p>
+        )}
+        {shown.is === 'over' && <p>This code does not work any more. Each one works once, and for ten minutes.</p>}
+        {shown.is === 'failed' && <p>{shown.message}</p>}
+        {shown.is === 'missing' && <Missing {...shown.missing} />}
+      </div>
+      {shown.is === 'used' && <Again label="Add another" onClick={make} />}
+      {shown.is === 'over' && <Again label="New code" onClick={make} />}
+      {(shown.is === 'failed' || shown.is === 'missing') && <Again label="Check again" onClick={make} />}
+    </div>
+  );
+}
+
+function Again({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      leadingIcon={label === 'Check again' ? RefreshCw : QrIcon}
+      onClick={onClick}
+      className={`mt-3 ${TOUCH}`}
+    >
+      {label}
+    </Button>
+  );
+}
+
+function Ready({ code, until }: { code: Code; until: number }) {
+  const { protocol, hostname, host } = new URL(code.address);
+  return (
+    <>
+      <div className={ROW}>
+        <div className={`${FRAME} border border-[var(--hairline)]`}>
+          <QrCode rows={code.qr} label={`A code that opens ${host} on a phone`} />
+        </div>
+        <div className={TEXT}>
+          <p>Point your phone&apos;s camera at this code and press the link that shows.</p>
+          {hostname.endsWith('.ts.net') && <p>The phone needs the Tailscale app, on and signed in to your account.</p>}
+          <p className="text-[var(--ink-tertiary)] tabular-nums">
+            Works once, for <TimeLeft until={until} />
+          </p>
+        </div>
+      </div>
+      <div className="mt-3 border-t border-[var(--hairline)] pt-2.5">
+        Without a camera, open this address in the phone&apos;s browser:
+        <Line text={code.address} />
+        Then type this code:
+        <Line text={code.typed} spaced />
+      </div>
+      {protocol === 'http:' && <p className="mt-2">Alerts reach a phone only over an address that starts with https.</p>}
+    </>
+  );
+}
+
+/** Something to copy or to type by hand. */
+function Line({ text, spaced = false }: { text: string; spaced?: boolean }) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-1">
+      <span className={`min-w-0 font-medium text-[var(--ink)] [overflow-wrap:anywhere] select-all ${spaced ? 'font-mono text-[14px] tracking-wide' : ''}`}>
+        {text}
+      </span>
+      <CopyAction label="Copy" getText={() => text} />
+    </span>
+  );
+}
+
+const MISSING: Record<PhoneAddressProblem, ReactNode> = {
+  tailscale: (
+    <>
+      <p>
+        A phone needs a way to this computer that nobody else has. Tailscale makes one. Install it here and on the phone, and sign
+        in to the same account on both.
+      </p>
+      <p>
+        <a
+          href={TAILSCALE}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] pointer-coarse:min-h-11"
+        >
+          Get Tailscale <ExternalLink className="size-3" aria-hidden />
+        </a>
+      </p>
+    </>
+  ),
+  connection: <p>Tailscale is on this computer, but it is off or signed out. Open it there and sign in.</p>,
+  forward: <p>Tailscale is ready. Run this command on the computer that runs {BRAND.name}, and it leads your phone here:</p>,
+  private: (
+    <p>
+      Tailscale opens this {BRAND.name} to the whole internet. Run this command on the computer that runs {BRAND.name}, and only
+      your own devices reach it:
+    </p>
+  ),
+};
+
+function Missing({ problem, command }: { problem: PhoneAddressProblem; command: string | null }) {
+  return (
+    <div className="space-y-2" data-phone-missing={problem}>
+      {MISSING[problem]}
+      {command && <Line text={command} spaced />}
+      <p className="text-[var(--ink-tertiary)]">
+        Another https address works too. The README says how, under “Access from another machine”.
+      </p>
+    </div>
+  );
+}

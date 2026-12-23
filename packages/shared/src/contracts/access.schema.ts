@@ -3,7 +3,8 @@
 import { z } from 'zod';
 import {
   BROWSER_NAMES, DEVICE_NAMES, PHONE_ADDRESS_PROBLEMS,
-  type AccessState, type BrowserKind, type DeviceKind, type PhoneCode, type PhoneCodeResponse, type SignIn, type SignInRequest,
+  type AccessState, type BrowserKind, type DeviceKind, type PhoneCode, type PhoneCodeFate, type PhoneCodeResponse, type SignIn,
+  type SignInRequest,
 } from './access.js';
 
 const words = <T extends string>(names: Record<T, string>) => z.enum(Object.keys(names) as [T, ...T[]]);
@@ -33,7 +34,6 @@ export const signInSchema = z.object({
 
 export const accessStateSchema = z.object({
   signIns: z.array(signInSchema),
-  code: z.object({ id: z.string(), usedBy: z.string().nullable() }).nullable(),
   tailscaleOpens: z.boolean(),
 }) satisfies z.ZodType<AccessState>;
 
@@ -49,3 +49,8 @@ export const phoneCodeResponseSchema = z.object({
   code: phoneCodeSchema.nullable(),
   missing: z.object({ problem: z.enum(PHONE_ADDRESS_PROBLEMS), command: z.string().nullable() }).nullable(),
 }) satisfies z.ZodType<PhoneCodeResponse>;
+
+export const phoneCodeFateSchema = z.object({
+  works: z.boolean(),
+  usedBy: z.object({ device, browser }).nullable(),
+}) satisfies z.ZodType<PhoneCodeFate>;

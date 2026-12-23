@@ -219,7 +219,7 @@ The first folder that has the file wins, so adding the second folder never chang
 
 ### Access from another machine
 
-There are two ways: Tailscale Serve, which needs no token, or an access token.
+There are two ways: Tailscale Serve, which needs no token, or an access token. With both, a phone or another browser can sign in with a code.
 
 **With Tailscale Serve.** Dusk keeps listening on `127.0.0.1`, and Tailscale on the same computer publishes it to your tailnet:
 
@@ -227,15 +227,19 @@ There are two ways: Tailscale Serve, which needs no token, or an access token.
 tailscale serve --bg 8470
 ```
 
-Set `tailscaleUrl` to the address that command prints, such as `https://laptop.example.ts.net`, and restart Dusk. It then opens on your own devices, the ones signed in to Tailscale as you, with nothing else to set up. Everybody else on the tailnet, and anyone who comes through Tailscale Funnel or another proxy, sees a page that says this Dusk is private.
+Dusk finds the address on its own, with nothing to set and no restart. It opens on your own devices, the ones signed in to Tailscale as you. Nobody else gets in without a code, neither other people on the tailnet nor anyone who comes through Tailscale Funnel or another proxy.
 
-- To let somebody else in, name their Tailscale login in `workspaces.json`: `"tailscaleUsers": ["sam@example.com"]`. They can then do everything you can.
+- To let somebody else in, show them a code, or name their Tailscale login in `workspaces.json`: `"tailscaleUsers": ["sam@example.com"]`. They can then do everything you can.
 - A computer that carries a Tailscale tag, such as a server, belongs to nobody. It lets you in by itself only on a tailnet that carries your login as its name and has nobody else on it. Otherwise name your own login the same way.
 - Use the command above, not its `--tcp` form. That form passes on bare connections, and Dusk cannot tell them from your own computer. The same is true for a proxy that adds no headers. Set an access token if you use either.
 
-**With an access token.** Dusk requires one to listen beyond this machine, and then asks for it on every device.
+**With an access token.** Dusk requires one to listen beyond this machine. Every browser then signs in once, with the token or with a code.
 
-Alerts follow the same rule either way. A browser that would not be let in gets none. That goes for a phone you removed from your tailnet, and for every device after you change the token. A browser that is let in again gets its alerts back when it opens Dusk.
+**With a code.** In Settings, under **Phones and browsers**, press **Add a phone** and point the phone's camera at the code. The last screen of setup shows one too. Without a camera, open the address beside it and type the letters. Each code works once, and for ten minutes. The phone then shows how to put Dusk on its Home Screen, which an iPhone needs for alerts.
+
+A browser that signed in stays signed in until you press **Sign out** in the same place, until nobody has used it for 90 days, or until the access token changes. After you sign it out, it gets no more alerts, and it drops everything it holds as soon as it reaches Dusk again. Sign out a lost phone there, also when you remove it from your tailnet. Taking somebody off `tailscaleUsers` does not end a sign-in they made with a code.
+
+Alerts follow the same rule: a browser that would not be let in gets none. One that is let in again gets its alerts back when it opens Dusk.
 
 For `pnpm start`, you can export `COMMAND_INBOX_API_TOKEN` in the same terminal. On macOS and Linux, the login service saves only `PATH` from that terminal. Put `apiToken` in `~/.config/command-inbox/workspaces.json` before you install or update the service.
 
@@ -255,7 +259,7 @@ Add `apiToken` at the top level in an editor. Put your own long, random token be
 { "apiToken": "" }
 ```
 
-Keep your listening address and port in `host` and `port` if you set them in Terminal. If the address you open in a browser differs from the listening address, set `tailscaleUrl` to the browser address, including the scheme and port. For example, if Dusk listens on `0.0.0.0` and you open `https://dusk.example.test`, use that URL for `tailscaleUrl`. Otherwise Dusk can reject the browser with “Host not allowed”.
+Keep your listening address and port in `host` and `port` if you set them in Terminal. If you open another address in a browser than the listening one, and it is not the one of Tailscale Serve, set `tailscaleUrl` to it, including the scheme and port. For example, if Dusk listens on `0.0.0.0` and you open `https://dusk.example.test`, use that URL for `tailscaleUrl`. Otherwise Dusk can reject the browser with “Host not allowed”.
 
 ### Contexts
 

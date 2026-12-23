@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
-import { consentFor, type ReplyFailure } from '@dusk/shared/types';
+import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
   batchCardStatusRequestSchema,
@@ -103,7 +103,7 @@ import { OwnAddress } from './access/own-address.js';
 import { sameText } from './access/phone-code.js';
 import { registerAccessRoutes } from './access/routes.js';
 import { parseCookieHeader, SignIns } from './access/sign-ins.js';
-import { cameFrom, schemeOf, WrongTries } from './access/wrong-tries.js';
+import { cameFrom, isHere, schemeOf, WrongTries } from './access/wrong-tries.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
@@ -1031,12 +1031,17 @@ export async function createApp(opts?: {
     return null;
   };
   /**
-   * Whether a refusal is no signing out, so that the page keeps what was typed: Tailscale does not
-   * answer, or the browser was signed in before there were sign-ins.
+   * What a refusal says besides. Most tell the page to drop what it holds. It keeps typed text when
+   * nobody signed it out: Tailscale does not answer now, the browser was signed in before there were
+   * sign-ins, or it is on this computer and got in without one until an access token was set.
    */
-  const refusedForNow = async (req: FastifyRequest): Promise<boolean> => {
-    if (signIns.brought(req.headers.cookie)) return false;
-    return config.apiToken ? bringsOldCookie(req.headers.cookie, config.apiToken) : Boolean((await visitor(req)).unsure);
+  const refusalHeader = async (req: FastifyRequest): Promise<[name: string, value: string] | null> => {
+    if (!signIns.brought(req.headers.cookie)) {
+      if (config.apiToken) {
+        if (isHere(req) || bringsOldCookie(req.headers.cookie, config.apiToken)) return null;
+      } else if ((await visitor(req)).unsure) return ['Retry-After', '5'];
+    }
+    return [KEEP_NOTHING_HEADER, '1'];
   };
 
   const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
@@ -1130,7 +1135,8 @@ export async function createApp(opts?: {
         parseCookieHeader(req.headers.cookie)[oauthCorrelationCookieName(oauthCallbackId)]
       );
     if (!correlated) {
-      if (await refusedForNow(req)) reply.header('Retry-After', '5');
+      const header = await refusalHeader(req);
+      if (header) reply.header(...header);
       return reply.code(401).send({ error: 'Not signed in' });
     }
   });

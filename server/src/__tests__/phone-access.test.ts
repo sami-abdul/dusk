@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
-import type { AccessState, PhoneCodeResponse, SignInRequest } from '@dusk/shared/types';
+import { KEEP_NOTHING_HEADER, type AccessState, type PhoneCodeFate, type PhoneCodeResponse, type SignInRequest } from '@dusk/shared/types';
 import { createApp } from '../index.js';
 import { readQr } from './qr-reader.js';
 
@@ -78,6 +78,8 @@ const withToken = { ...HERE, authorization: `Bearer ${TOKEN}` };
 
 const code = async (headers: Headers = HERE) => (await post('/api/access/code', {}, headers)).json() as PhoneCodeResponse;
 const state = async (headers: Headers = HERE) => (await get('/api/access', headers)).json() as AccessState;
+/** What became of a code, as the screen that shows it asks. */
+const fate = async (id: string, headers: Headers = HERE) => (await get(`/api/access/code/${id}`, headers)).json() as PhoneCodeFate;
 /** The link's code, as a phone's camera reads it. The page takes it from the address it was opened with. */
 const linkOf = async (headers: Headers = HERE) => {
   const { code: made } = await code(headers);
@@ -128,15 +130,18 @@ describe('A code signs in once', () => {
   it('signs a phone in with the code of the link, and says so on the computer', async () => {
     await start({ apiToken: TOKEN });
     expect(await opens(COLLEAGUES_PHONE)).toBe(401);
+    const { id } = (await code(withToken)).code!;
+    expect(await fate(id, withToken)).toEqual({ works: true, usedBy: null });
     const res = await signIn({ link: await linkOf(withToken), device: 'iphone', browser: 'safari' });
     expect(res.statusCode).toBe(200);
     expect(res.body).not.toContain(TOKEN);
     const phone = { ...COLLEAGUES_PHONE, cookie: kept(res).cookie };
     expect(await opens(phone)).toBe(200);
-    const { signIns, code } = await state(withToken);
-    expect(signIns).toMatchObject([{ device: 'iphone', browser: 'safari', current: false }]);
-    expect(code!.usedBy).toBe(signIns[0].id);
+    expect((await state(withToken)).signIns).toMatchObject([{ device: 'iphone', browser: 'safari', current: false }]);
     expect((await state(phone)).signIns[0].current).toBe(true);
+    // Also when the phone shows a code of its own by then, for its copy on the Home Screen.
+    expect((await code(phone)).code!.id).not.toBe(id);
+    expect(await fate(id, withToken)).toEqual({ works: false, usedBy: { device: 'iphone', browser: 'safari' } });
   });
 
   it('works without an access token, for somebody who does not own the computer', async () => {
@@ -162,13 +167,16 @@ describe('A code signs in once', () => {
     expect(kept(again).cookie).toBe('');
 
     const old = await linkOf();
+    const ids = [(await code()).code!.id];
     now += 9 * MINUTE;
     const newer = await linkOf();
+    ids.push((await code()).code!.id);
     expect(newer).not.toBe(old);
     expect((await signIn({ link: old })).statusCode).toBe(401);
+    expect((await fate(ids[1])).works).toBe(true);
     now += 10 * MINUTE;
     expect((await signIn({ link: newer })).statusCode).toBe(401);
-    expect((await state()).code).toBeNull();
+    for (const id of ids) expect(await fate(id)).toEqual({ works: false, usedBy: null });
     expect((await state()).signIns).toHaveLength(1);
   });
 
@@ -312,8 +320,8 @@ describe('The cookie', () => {
     const before = { ...COLLEAGUES_PHONE, cookie: `command_inbox_session=${old}` };
     const refused = await get('/api/snapshot', before);
     expect(refused.statusCode).toBe(401);
-    expect(refused.headers['retry-after']).toBeDefined();
-    expect((await get('/api/snapshot', { ...before, cookie: 'command_inbox_session=wrong' })).headers['retry-after']).toBeUndefined();
+    expect(refused.headers).not.toHaveProperty(KEEP_NOTHING_HEADER);
+    expect((await get('/api/snapshot', { ...before, cookie: 'command_inbox_session=wrong' })).headers).toHaveProperty(KEEP_NOTHING_HEADER);
     expect(kept(await signIn({ typed: TOKEN }, before)).all.join('\n')).toMatch(/command_inbox_session=;.*Max-Age=0/);
   });
 });
@@ -405,7 +413,7 @@ const signOut = async (headers: Headers = HERE, which = 0) => {
 };
 
 describe('Signing out', () => {
-  it('refuses the phone at once and tells its page that this is no accident', async () => {
+  it('refuses the phone at once and tells its page to keep nothing', async () => {
     await start({ apiToken: TOKEN });
     const phone = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
     const res = await signOut(withToken);
@@ -413,7 +421,7 @@ describe('Signing out', () => {
     expect((res.json() as AccessState).signIns).toEqual([]);
     const refused = await get('/api/snapshot', phone);
     expect(refused.statusCode).toBe(401);
-    expect(refused.headers['retry-after']).toBeUndefined();
+    expect(refused.headers).toHaveProperty(KEEP_NOTHING_HEADER);
   });
 
   it('ends the live updates of that phone and of no other', async () => {
@@ -485,20 +493,35 @@ describe('Signing out', () => {
   });
 });
 
-describe('Who is refused only for now', () => {
-  it('says so when Tailscale does not answer, and not when somebody is a stranger', async () => {
+describe('Who is refused and keeps what was typed', () => {
+  const told = async (headers: Headers) => {
+    const refused = await get('/api/snapshot', headers);
+    expect(refused.statusCode).toBe(401);
+    return refused.headers[KEEP_NOTHING_HEADER] ? 'to keep nothing' : refused.headers['retry-after'] ? 'to ask again' : 'to sign in';
+  };
+
+  it('is a device nobody knows now because Tailscale does not answer, and never a stranger', async () => {
     const tailscaleUrl = `https://${NAME}`;
     await start({ tailscaleUrl });
-    expect((await get('/api/snapshot', COLLEAGUES_PHONE)).headers['retry-after']).toBeUndefined();
+    expect(await told(COLLEAGUES_PHONE)).toBe('to keep nothing');
     fs.rmSync(at('status.json'));
     await start({ tailscaleUrl });
-    const refused = await get('/api/snapshot', OWNERS_PHONE);
-    expect(refused.statusCode).toBe(401);
-    expect(refused.headers['retry-after']).toBeDefined();
-    // A phone that was signed out is not, whatever Tailscale would say.
+    expect(await told(OWNERS_PHONE)).toBe('to ask again');
+    // A phone that was signed out keeps nothing, whatever Tailscale would say.
     const phone = await phoneIn(OWNERS_PHONE);
     await signOut();
-    expect((await get('/api/snapshot', phone)).headers['retry-after']).toBeUndefined();
+    expect(await told(phone)).toBe('to keep nothing');
+  });
+
+  it('is a browser on this computer that got in without a sign-in until an access token was set', async () => {
+    await start();
+    expect(await opens(HERE)).toBe(200);
+    await start({ apiToken: TOKEN });
+    expect(await told(HERE)).toBe('to sign in');
+    expect(await told({ ...HERE, 'x-forwarded-for': '127.0.0.1' })).toBe('to keep nothing');
+    const cookie = kept(await signIn({ typed: TOKEN }, HERE)).cookie;
+    await signOut(withToken);
+    expect(await told({ ...HERE, cookie })).toBe('to keep nothing');
   });
 
   it('tells the browser to keep no answer', async () => {
@@ -636,7 +659,6 @@ describe('The address a phone can open', () => {
     set();
     await start();
     expect(await code()).toEqual({ code: null, missing });
-    expect((await state()).code).toBeNull();
   });
 
   it('answers to an address typed by hand on a phone, with no setting and no restart', async () => {

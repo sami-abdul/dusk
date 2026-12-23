@@ -1,4 +1,4 @@
-import { isPhone, signInName, type AccessState, type PhoneCodeResponse } from '@dusk/shared/types';
+import { isPhone, signInName, type AccessState, type PhoneCodeFate, type PhoneCodeResponse } from '@dusk/shared/types';
 import { signInRequestSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { tailscaleBin } from '../adapters/tailscale.js';
@@ -30,14 +30,10 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
   const code = new PhoneCode();
   const wrong = new WrongTries(true);
 
-  const state = (req: FastifyRequest): AccessState => {
-    const newest = code.newest;
-    return {
-      signIns: signIns.list(signIns.accepts(req.headers.cookie)),
-      code: newest && { id: newest.id, usedBy: newest.usedBy },
-      tailscaleOpens: !apiToken && tailscaleBin() !== null,
-    };
-  };
+  const state = (req: FastifyRequest): AccessState => ({
+    signIns: signIns.list(signIns.accepts(req.headers.cookie)),
+    tailscaleOpens: !apiToken && tailscaleBin() !== null,
+  });
 
   // The one route besides the health route that answers somebody who is not let in.
   app.post('/api/auth/session', async (req, reply) => {
@@ -68,7 +64,7 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
       device, browser, tryId: body.tryId, instead: signIns.accepts(req.headers.cookie),
       tailscaleDevice: as?.kind === 'tailscale' ? as.value : null,
     });
-    if (usable) usable.usedBy = made.id;
+    if (usable) code.use(usable, { id: made.id, device, browser });
     if (usable && isPhone(device)) onboarding.phoneSignedIn();
     if (made.isNew) {
       store.recordAudit({
@@ -103,6 +99,8 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
       missing: null,
     };
   });
+
+  app.get('/api/access/code/:id', async (req): Promise<PhoneCodeFate> => code.fate((req.params as { id: string }).id));
 
   app.delete('/api/access/sign-ins/:id', async (req) => {
     const { id } = req.params as { id: string };

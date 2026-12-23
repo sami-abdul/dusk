@@ -27,6 +27,9 @@ A page or an alert that a sign-in left behind carries the same mark, so there is
 - A fingerprint of the access token is part of every sign-in. A start with another token, with one where there was none, or with none where there was one ends them all.
 - The name in the list is chosen from fixed words by the page. The browser's own text is not stored.
 - A sign-in made with a code lasts until it is signed out here, also when its person is later left out of the Tailscale list. The owner showed them the code. Settings says so.
+- The page of a link stands before the app and asks the server nothing until the press. On a phone it goes on with the steps for the Home Screen, on a computer with the app.
+- A browser that got in with a code does not open setup by itself. The code comes from the last screen of setup, which is still open on the computer, and two of them would refuse each other's answers.
+- The screen with a code asks what became of its own code. The newest code is another one as soon as the phone makes one for its Home Screen.
 
 ## The cookie
 
@@ -52,7 +55,16 @@ On a copy without an access token the owner's Tailscale devices need no code. A 
 
 At the first refusal the page forgets what it holds: the storage of the tab and of the browser except the choice of light or dark, every cache, and the alerts that still stand on the phone. Then it loads itself again, which is the one sure way to empty its memory, and shows the sign-in. Answers of the API are marked `no-store`, media too, so the browser keeps none either.
 
-Two refusals are no signing out, and typed text has to survive them. Tailscale did not answer, so nobody knows whose device it is. Or the browser still brings the cookie from before this update. The server marks both with `Retry-After`. The page then asks for the sign-in and keeps the text.
+The page does this only when the server says so, with `x-keep-nothing` on its 401. Four refusals carry no such mark, because they are no signing out, and typed text has to survive them:
+
+- Tailscale did not answer, so nobody knows whose device it is. This 401 carries `Retry-After`. The page asks again by itself and opens as soon as it is let in.
+- The browser still brings the cookie from before this update.
+- The browser is on the computer that Dusk runs on, which was let in without a sign-in until an access token was set.
+- Another proxy in front of Dusk answered in its place.
+
+The page then asks for the sign-in and keeps the text.
+
+A phone that is off or away from the network learns of its sign-out only when it reaches Dusk again. Until then it can still show what was open. Settings says that too, before the person signs it out.
 
 ## One press for Tailscale
 
