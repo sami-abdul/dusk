@@ -388,20 +388,20 @@ const CANNOT_SERVE: Partial<Record<ProviderCatalogStatus, string>> = { limited: 
 
 /**
  * What tells a plan from the others of its company where there is little room: "Work" of "Claude Work"
- * beside "Claude Home". The logo says the rest.
+ * beside "Claude Home". The logo says the rest. Words that another plan has too do not stand alone.
  */
 export function shortPlanName(name: string, others: string[]): string {
-  const words = (text: string) => text.match(/[^\s_-]+[\s_-]*/g) ?? [];
-  const same = (a: string | undefined, b: string) => a?.replace(/[\s_-]+$/, '').toLowerCase() === b.replace(/[\s_-]+$/, '').toLowerCase();
-  const own = words(name);
-  let alike = others.map(words);
-  let from = 0;
-  while (from < own.length - 1) {
-    alike = alike.filter((other) => same(other[from], own[from]));
-    if (alike.length === 0) break;
-    from += 1;
+  // An id such as "claude-slot-2" has no spaces to cut at.
+  const words = name.match(/^[\w-]+$/.test(name) ? /[^_-]+[_-]*/g : /\S+\s*/g) ?? [];
+  const plans = others.map((other) => other.toLowerCase());
+  const count = (text: string, brackets: RegExp) => text.match(brackets)?.length ?? 0;
+  for (let from = words.length - 1; from > 0; from -= 1) {
+    const start = words.slice(0, from).join('').toLowerCase();
+    const end = words.slice(from).join('');
+    const whole = end.length > 2 && count(end, /[([]/g) === count(end, /[)\]]/g);
+    if (whole && plans.some((plan) => plan.startsWith(start)) && !plans.some((plan) => plan.includes(end.toLowerCase()))) return end;
   }
-  return from ? own.slice(from).join('') : name;
+  return name;
 }
 
 /** In a full row this chip gives way before the lane beside it, so neither slides under the send button. */

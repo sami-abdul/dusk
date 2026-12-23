@@ -68,12 +68,23 @@ describe('the button that opens the list', () => {
     const html = show({ entries: two, providerId: 'a', model: 'a-model' });
     expect(html).toMatch(/<span class="truncate @max-\[36rem\]\/composer:hidden">Claude Work<\/span><span class="truncate @min-\[36rem\]\/composer:hidden">Work<\/span>/);
     expect(html).toContain('title="Claude Work · Claude Work Model · High"');
-    expect(shortPlanName('claude-slot-2', ['claude-slot-1', 'Home'])).toBe('2');
-    expect(shortPlanName('Claude Max (Work)', ['Claude Pro', 'Claude Max (Home)'])).toBe('(Work)');
-    // Nothing is left out where the first word already differs, or where nothing else would be left.
-    expect(shortPlanName('Studio Claude', ['Home Claude'])).toBe('Studio Claude');
-    expect(shortPlanName('Claude', ['Claude Work'])).toBe('Claude');
-    expect(shortPlanName('Claude', ['Claude'])).toBe('Claude');
+  });
+
+  it.each([
+    ['claude-slot-2', ['claude-slot-1', 'Home'], 'slot-2'],
+    ['Claude Max (US East)', ['Claude Pro', 'Claude Max (US West)'], '(US East)'],
+    ['Claude dana-work@northwind.example', ['Claude dana-home@northwind.example'], 'dana-work@northwind.example'],
+    // Words that also stand in the name of another plan are not enough by themselves.
+    ['Claude Max Work', ['Claude Max Home', 'Claude Pro Work'], 'Max Work'],
+    ['Claude Work', ['Claude Home', 'Work'], 'Claude Work'],
+    ['Claude Code', ['Claude Code 2'], 'Claude Code'],
+    ['Claude Code 2', ['Claude Code'], 'Code 2'],
+    // Nothing is left out where the first word differs, or where nothing else would be left.
+    ['Studio Claude', ['Home Claude'], 'Studio Claude'],
+    ['Claude', ['Claude Work'], 'Claude'],
+    ['Claude', ['Claude'], 'Claude'],
+  ])('shortens %s beside %j to %s', (name, others, short) => {
+    expect(shortPlanName(name, others)).toBe(short);
   });
 
   it('shows no plan while a new thread uses the choice of its project', () => {

@@ -18,6 +18,8 @@ function asAnOlderVersionStoredIt() {
   db.exec(`
     UPDATE cards SET ${['title', 'summary', 'body', 'sender', 'items_json'].map(former).join(', ')} WHERE fingerprint = '${ALERT}';
     UPDATE connectors SET ${['account_label', 'last_probe_error'].map(former).join(', ')} WHERE id = 'outlook-zoho';
+    UPDATE connector_health_events SET ${former('summary')} WHERE connector_id = 'outlook-zoho';
+    UPDATE health_checks SET ${['name', 'summary'].map(former).join(', ')} WHERE id = 'linked:outlook-zoho';
   `);
 }
 const alert = () => bench.store.getCardByFingerprint(ALERT)!;
@@ -38,6 +40,8 @@ describe('an Outlook sign-in that an older version called "Outlook / Zoho Mail"'
     await signedOut();
     bench.store.updateCardStatus(alert().id, 'done', { resolutionNote: 'marked_done_in_inbox' });
     await bench.restart();
+    // The old name is gone before anything is read again.
+    expect([alert().title, bench.health('linked:outlook-zoho')?.name]).toEqual(['Sign in to Outlook account', 'Outlook account']);
     await bench.tick();
     expect(alert()).toMatchObject({ status: 'done', title: 'Sign in to Outlook account' });
     expect(bench.openCards()).toEqual([]);
