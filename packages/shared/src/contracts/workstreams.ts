@@ -78,8 +78,8 @@ export interface WorkstreamsUpdatedEvent {
   /** When the trackers were last read, as `GET /api/workstreams/tracker` reports it. */
   syncedAt: string | null;
   /**
-   * True after a tracker was disconnected: open windows read again even when `syncedAt` is the same,
-   * as it is when the tracker left and the one still shown could not be read.
+   * True after a tracker was disconnected, or began to wait for a new sign-in or key: open windows read
+   * again even when `syncedAt` is the same, as it is when nothing newer could be read.
    */
   reload?: boolean;
   /** The trackers the person disconnected. Open windows take their rows off at once. */

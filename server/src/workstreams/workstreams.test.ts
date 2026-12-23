@@ -623,6 +623,33 @@ describe('Workstreams live updates', () => {
       vi.useRealTimers();
     }
   });
+
+  it('asks open windows once to read again when a tracker begins to wait for a new sign-in', async () => {
+    vi.useFakeTimers();
+    let waiting = false;
+    const broadcast = vi.fn();
+    const app = Fastify();
+    registerTrackerWorkstreamsRoutes(app, {
+      config, request: linearFetch, runGh: async () => noPrs(), broadcast, listening: () => true, refreshMs: 60_000,
+      now: () => Date.parse(timestamp), readKey: () => null, warn: () => undefined,
+      linkedAccess: () => ({ linear: waiting ? { waiting, generation: 3 } : { authorization: readKey(), generation: 3 }, plane: null }),
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: placed },
+    });
+    try {
+      const syncedAt = new Date(Date.parse(timestamp)).toISOString();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt });
+      waiting = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt, reload: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(broadcast).toHaveBeenCalledTimes(3);
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt });
+    } finally {
+      await app.close();
+      vi.useRealTimers();
+    }
+  });
 });
 
 const planeOnly: TrackerConfig = { ...config, workspaces: [config.workspaces[0]] };
