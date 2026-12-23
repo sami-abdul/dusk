@@ -95,6 +95,22 @@ export class Scene {
     for (const route of ROUTES) await (routes.includes(route) ? this.rig.restore(name, route) : this.rig.cut(name, route));
   }
 
+  /**
+   * Waits until the T3 of Laptop reaches a machine it is linked to over the routes left. That is T3's
+   * own search and takes it a while, and until then it gives nobody a pairing code. Returns the seconds.
+   */
+  async t3Reaches(name, within = 60) {
+    const client = await this.rig.client('laptop');
+    const from = Date.now();
+    let said;
+    do {
+      said = await client.call('peerLinks.pairClient', { environmentId: this.ids[name] });
+      if (said.type === 'credential') return seconds(from);
+      await sleep(300);
+    } while (seconds(from) < within);
+    throw new Error(`After ${within} s T3 itself does not reach ${label(name)}: ${said.reason}`);
+  }
+
   /** Stops Dusk, or T3 on a machine. */
   async stop(who) {
     if (who !== 'dusk') {

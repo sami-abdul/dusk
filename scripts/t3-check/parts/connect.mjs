@@ -38,7 +38,8 @@ export async function run({ report, rig, scene }) {
   const anew = (name, routes, work) => report.point(name, async () => {
     if (await scene.machine('studio')) await scene.forget('studio');
     await scene.only('studio', routes());
-    return work();
+    const t3 = await scene.t3Reaches('studio');
+    return `${await work()}. T3 itself had needed ${t3.toFixed(1)} s to reach it`;
   });
   let first;
 

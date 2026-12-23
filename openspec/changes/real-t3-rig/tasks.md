@@ -10,10 +10,10 @@
 
 ## 2. The check
 
-- [ ] 2.1 The rig downloads T3 from its maker, shows Dusk's alerts, and has a small history reader of its own
-- [ ] 2.2 The parts: connecting, restarts, ten minutes of use, an update from an older version
-- [ ] 2.3 On GitHub's machines, on demand with one command and every night for a new `main`, with a status of its own
-- [ ] 2.4 `pnpm test:real-t3` on a person's computer, skipped with one clear line without a T3 program
+- [x] 2.1 The rig downloads T3 from its maker, shows Dusk's alerts, and has a small history reader of its own
+- [x] 2.2 The parts: connecting, restarts, ten minutes of use, an update from an older version
+- [x] 2.3 On GitHub's machines, on demand with one command and every night for a new `main`, with a status of its own
+- [x] 2.4 `pnpm test:real-t3` on a person's computer, skipped with one clear line without a T3 program
 
 ## 3. The strict stand-in
 
