@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, EyeOff, RotateCcw, Send, SlidersHorizontal } from 'lucide-react';
 import { REPLY_MAX_CHARS } from '@dusk/shared';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
@@ -141,6 +141,12 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   const [failure, setFailure] = useState<ReplyFailure | null>(null);
   const reviewing = reviewed === ask;
   const state = reply?.ask === ask ? reply.state : 'editing';
+  // The buttons below the text come and go, so with each change the focus stays with the text and Tab leads on.
+  const box = useRef<HTMLTextAreaElement>(null);
+  const review = (of: string | null) => {
+    setReviewed(of);
+    box.current?.focus({ preventScroll: true });
+  };
   const send = async () => {
     if (!reviewing || state === 'sending') return;
     setReply({ ask, state: 'sending' });
@@ -161,6 +167,9 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     } catch (e) {
       setReply(null);
       setFailure(replyFailure(e));
+      // The button that was pressed took the focus with it, unless the person has gone on to something else.
+      const at = box.current;
+      if (at && at.ownerDocument.activeElement === at.ownerDocument.body) at.focus({ preventScroll: true });
     }
   };
   return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
@@ -182,7 +191,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
           {draft.askChanged && <AskChangedLine mark={draft.askChanged} />}
           {failure && <NotSent failure={failure} />}
           <label className="block font-medium">Reply to {source.environmentName}
-            <textarea className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
+            <textarea ref={box} className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
               rows={5} value={text} readOnly={reviewing} aria-invalid={over > 0}
               onChange={(e) => {
                 replaceDraft(withTypedText(draft, e.target.value));
@@ -195,11 +204,11 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
           </p>}
           <div className="flex justify-end gap-2">
             {reviewing ? <>
-              <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => setReviewed(null)}>Edit</Button>
+              <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => review(null)}>Edit</Button>
               <Button type="button" leadingIcon={Send} loading={state === 'sending'} onClick={send}>
                 {failure ? 'Send again' : 'Confirm and send'}
               </Button>
-            </> : <Button type="button" disabled={!answer || over > 0} onClick={() => setReviewed(ask)}>Review reply</Button>}
+            </> : <Button type="button" disabled={!answer || over > 0} onClick={() => review(ask)}>Review reply</Button>}
           </div>
         </div>}
     </>}
