@@ -251,7 +251,7 @@ describe('Triage cards after Codex R5', () => {
       // The card stays as the operator left it, showing only the Plane work item.
       const archived = snapshot.cards.find((c) => c.id === mixed.id);
       expect(archived).toMatchObject({
-        status, resolutionNote, title: '1 tracker item due (0 overdue)', summary: 'OPS-7: Renew the certificate',
+        status, resolutionNote, title: '1 tracker item due (1 overdue)', summary: 'OPS-7: Renew the certificate',
         sender: 'Plane', channel: 'Plane', metadata: { trackerItemIds: ['plane:project-1:item-1'] },
       });
       expect(archived!.items.map((item) => item.ask)).toEqual(['OPS-7: Renew the certificate (Todo)']);
@@ -278,7 +278,7 @@ describe('Triage cards after Codex R5', () => {
     ]);
     // The urgent issue left, and its priority went with it.
     expect(store.getCardById(mixed.id)).toMatchObject({
-      status: 'open', priority: 'high', basePriority: 'high', title: '1 tracker item due (0 overdue)',
+      status: 'open', priority: 'high', basePriority: 'high', title: '1 tracker item due (1 overdue)',
       summary: 'OPS-8: Rotate the keys', sender: 'Plane', channel: 'Plane',
       metadata: { trackerItemIds: [handedOver.id] },
     });

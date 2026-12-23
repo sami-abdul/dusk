@@ -296,7 +296,7 @@ describe('Triage cards while a sync waits on T3, after Codex R6', () => {
     return server;
   }
 
-  /** Holds the next sync at its T3 reconciliation, the first await after the trackers were read. */
+  /** Holds the next sync at its T3 reconciliation. The trackers file what they read on their own meanwhile. */
   function holdAtT3Reconciliation(sync: object) {
     const engine = sync as { reconcileT3AnsweredAndDrafts: (...args: unknown[]) => Promise<unknown> };
     const original = engine.reconcileT3AnsweredAndDrafts.bind(sync);
@@ -340,8 +340,8 @@ describe('Triage cards while a sync waits on T3, after Codex R6', () => {
         const { held, release } = holdAtT3Reconciliation(sync);
         const pass = sync.syncNow(false);
         await held;
-        // Mid-sync, the store already files the issue under the hidden workspace. No card shows it.
-        expect(store.getTrackerItemById(issue.id)?.workspace).toBe('hidden');
+        // Mid-sync, as soon as the store files the issue under the hidden workspace, no card shows it.
+        await vi.waitFor(() => expect(store.getTrackerItemById(issue.id)?.workspace).toBe('hidden'), { interval: 1 });
         const mid = (await app.inject({ method: 'GET', url: '/api/snapshot' })).json() as { cards: InboxCard[]; trackers: unknown[] };
         expect(leaks(mid.cards)).toEqual([]);
         expect(JSON.stringify(mid.trackers)).not.toContain('WEB-1');

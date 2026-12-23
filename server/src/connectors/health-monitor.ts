@@ -317,6 +317,14 @@ export class ConnectorHealthMonitor {
     return { status: 'connected', alertCard: null };
   }
 
+  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none. */
+  scanConnector(connectorId: string): 'connected' | 'disconnected' | 'expired' | null {
+    const state = this.connectorStore.getConnector(connectorId);
+    const hasToken = this.tokenStore.hasToken(connectorId);
+    if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) return null;
+    return this.checkTokenExpiration(connectorId).status;
+  }
+
   scanAllConnectors(): {
     checkedCount: number;
     expiredConnectorIds: string[];
@@ -326,16 +334,10 @@ export class ConnectorHealthMonitor {
     const expiredConnectorIds: string[] = [];
 
     for (const entry of CONNECTOR_CATALOG) {
-      const state = this.connectorStore.getConnector(entry.id);
-      const hasToken = this.tokenStore.hasToken(entry.id);
-      if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) {
-        continue;
-      }
+      const status = this.scanConnector(entry.id);
+      if (!status) continue;
       checkedCount++;
-      const res = this.checkTokenExpiration(entry.id);
-      if (res.status === 'expired') {
-        expiredConnectorIds.push(entry.id);
-      }
+      if (status === 'expired') expiredConnectorIds.push(entry.id);
     }
 
     return {
