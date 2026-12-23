@@ -100,11 +100,13 @@ function asNewAsThis(file: string): boolean {
 const quote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);
 
 /** Whether a build is going on there or was cut off. Its first step says so in the stamp, and its last one replaces that. */
-function isHalfBuilt(folder: string): boolean {
+function isHalfBuilt(startFile: string): boolean {
   try {
-    return (JSON.parse(fs.readFileSync(path.join(folder, 'build.json'), 'utf8')) as { unfinished?: boolean }).unfinished === true;
+    // The start file that an update puts there runs a version of its own, whatever a build by hand left.
+    if (fs.readFileSync(startFile, 'utf8').startsWith('// launcher:')) return false;
+    return (JSON.parse(fs.readFileSync(path.join(path.dirname(startFile), 'build.json'), 'utf8')) as { unfinished?: boolean }).unfinished === true;
   } catch {
-    // The start file that an update puts there has no stamp, and neither has an old build.
+    // An old build has no stamp.
     return false;
   }
 }
@@ -139,7 +141,7 @@ export function createRestarter(options: RestarterOptions): Restarter {
   const startFile = isVersion ? path.join(root, path.relative(code, startedFrom)) : startedFrom;
   // Only a start file of this copy. A script that embeds the server must not be run again.
   const ours = realPath(startFile).startsWith(path.join(realPath(root), 'server') + path.sep);
-  const isBuilt = () => fs.existsSync(startFile) && !isHalfBuilt(path.dirname(startFile));
+  const isBuilt = () => fs.existsSync(startFile) && !isHalfBuilt(startFile);
   let running: Promise<void> | null = null;
 
   /** The Node.js that runs this copy, or one on PATH that can when an update removed it. */

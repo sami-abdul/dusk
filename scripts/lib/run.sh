@@ -24,4 +24,6 @@ code=$root
 if [ -e "$root/.versions/replacing-files" ] && [ -e "$root/.versions/current/scripts/$script" ]; then
   code=$root/.versions/current
 fi
-NODE_USE_ENV_PROXY=1 exec node "$code/scripts/$script" "$@"
+# For what the commands fetch. The server talks to T3 on this computer, which no proxy can reach.
+[ "$script" = start.mjs ] || export NODE_USE_ENV_PROXY=1
+exec node "$code/scripts/$script" "$@"

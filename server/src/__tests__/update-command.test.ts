@@ -81,6 +81,15 @@ describe('Installing', () => {
     expect(JSON.parse(read(settings))).toEqual({ theme: 'mine', port: product.port });
   });
 
+  it('keeps the version in place when its trial fails on a second install', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    fs.writeFileSync(path.join(folder, 'data/command-inbox.sqlite'), 'not an inbox');
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('This version does not work here, so nothing was changed.') });
+    expect(versions(folder)).toEqual([fs.readlinkSync(path.join(folder, '.versions/current'))]);
+  });
+
   it('starts it in the terminal, with what to do, when the login service cannot be set up', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
@@ -100,6 +109,11 @@ describe('Updating under a login service', () => {
   it('installs a checkout, updates it, and goes back, with the inbox that belongs to each', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('git');
+    // A proxy cannot reach this computer, and a service that only names the folder is not one of ours.
+    product.terminal.HTTP_PROXY = 'http://127.0.0.1:9';
+    const backup = path.join(product.home, '.config/systemd/user/backup.service');
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    fs.writeFileSync(backup, `[Service]\nExecStart=/bin/true "${folder}/data"\n`);
     const installed = await product.run(folder, 'install', '--yes');
     expect(installed.out).toContain(`Small runs at http://127.0.0.1:${product.port}`);
     expect(installed.code).toBe(0);
@@ -265,6 +279,8 @@ describe('Updating in a terminal', () => {
     expect(refused).toMatchObject({ code: 1, out: expect.stringContaining('Small runs, but not in a way this command can stop and start.') });
     own.kill('SIGTERM');
     await new Promise((resolve) => own.once('exit', resolve));
+    // After a power cut the numbers in the note can belong to other programs.
+    fs.writeFileSync(path.join(folder, 'data/running.json'), JSON.stringify({ pid: process.pid, parent: process.pid, url: `http://127.0.0.1:${product.port}` }));
 
     const updated = await product.run(folder, 'update', '--yes');
     expect(updated).toMatchObject({ code: 0, out: expect.stringContaining('Start it with: sh scripts/start.sh') });
@@ -309,6 +325,17 @@ describe('What a person changed', () => {
     git(folder, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'Mine');
     product.release(3);
     expect(await product.run(folder, 'update', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('has 1 commit of your own') });
+  });
+
+  it('names a build by hand that did not finish', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.run(folder, 'install', '--yes');
+    fs.writeFileSync(path.join(folder, 'server/dist/start.js'), '');
+    fs.writeFileSync(path.join(folder, 'server/dist/build.json'), '{ "unfinished": true }');
+    expect(await product.run(folder, 'update', '--yes')).toEqual({
+      code: 1, out: `The last build in ${folder} did not finish. Run pnpm build there again, then run this again.\n`,
+    });
   });
 
   it('changes nothing without a terminal to ask in, and refuses an older version', async (t) => {
@@ -376,6 +403,25 @@ describe('An update that is cut off', () => {
       expect(versions(folder)).toHaveLength(2);
     });
   }
+
+  it('ends a cut off return to the version before, and installs nothing over it', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.run(folder, 'install', '--yes');
+    product.release(2);
+    await product.run(folder, 'update', '--yes');
+    const file = path.join(folder, '.versions/state.json');
+    const { previous } = JSON.parse(read(file));
+    const to = fs.readlinkSync(path.join(folder, '.versions/current'));
+    // What a power cut leaves before the version before is in place again.
+    fs.writeFileSync(file, JSON.stringify({ previous, pending: { from: previous.version, to, copy: previous.copy, runner: null, reason: 'before-going-back' } }));
+    expect(await product.run(folder, 'install', '--yes')).toEqual({ code: 1, out: 'The last update was cut off. End it first, with: sh scripts/update.sh\n' });
+    const ended = await product.run(folder, 'update', '--yes');
+    expect(ended).toMatchObject({ code: 0, out: expect.stringContaining('already the newest version') });
+    expect(ended.out).not.toContain('this went wrong');
+    expect(JSON.parse(read(file))).toEqual({ previous, pending: null });
+    expect(versions(folder)).toHaveLength(2);
+  });
 
   it('deletes half a version when a person stops it with Ctrl+C', async (t) => {
     const product = await begin(t);

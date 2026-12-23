@@ -12,7 +12,7 @@ import { address, savePort } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
-import { alone, buildOf, currentVersion, folderOf, places, pointTo, removeOthers, writeState } from './versions.mjs';
+import { alone, buildOf, currentVersion, folderOf, places, pointTo, readState, removeOthers, writeState } from './versions.mjs';
 
 /** What `keep-running.sh` calls the login service, and writes in its file. */
 const NAME = 'command-inbox';
@@ -61,6 +61,10 @@ async function install(p, given) {
       'Bring it to the newest version with: sh scripts/update.sh',
       ...(running.kind === 'terminal' && (await canServe()) ? ['To start it at every login, stop it with Ctrl+C in its terminal and run this again.'] : []));
   }
+  // The files here can still be the old ones, and an old version must not open an inbox that a newer one changed.
+  if (readState(p).pending && buildOf(folderOf(p, currentVersion(p) ?? ''))) {
+    throw new Stop('The last update was cut off. End it first, with: sh scripts/update.sh');
+  }
   const other = servedFolder(NAME);
   if (other && other !== p.root) {
     throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${other}"`);
@@ -89,7 +93,7 @@ async function install(p, given) {
     const before = currentVersion(p);
     if (fs.existsSync(p.inbox)) await keepCopy(p, nameCopy('before-update'));
     await pointTo(p, next.name);
-    if (before !== next.name) writeState(p, { previous: null });
+    writeState(p, { pending: null, ...(before !== next.name && { previous: null }) });
     removeOthers(p, [next.name]);
     if (problem) throw new Stop(`${APP} is built and cannot start yet. ${problem}`);
     if (!service) return null;

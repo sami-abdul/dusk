@@ -69,13 +69,17 @@ export function currentVersion(p) {
 
 export const folderOf = (p, version) => path.join(p.versions, version);
 
-const stampOf = (folder) => readJson(path.join(folder, 'server', 'dist', 'build.json'));
+const stampFile = (folder) => path.join(folder, 'server', 'dist', 'build.json');
+const stampOf = (folder) => readJson(stampFile(folder));
 
 /** What a whole build says about itself, or null. While a build runs its stamp says that it is not done. */
 export const buildOf = (folder) => {
   const stamp = stampOf(folder);
   return stamp?.unfinished ? null : stamp;
 };
+
+/** Whether a build by hand in the folder was cut off or failed after it wrote over the launcher. */
+export const hasHalfABuild = (p) => !isLauncher(p.root) && Boolean(stampOf(p.root)?.unfinished);
 
 /** Whether the folder holds a whole build made in it by hand, which then is what runs. Older ones have no stamp. */
 export const hasOwnBuild = (p) => !isLauncher(p.root) && !stampOf(p.root)?.unfinished
@@ -89,6 +93,8 @@ export async function pointTo(p, version) {
   fs.symlinkSync(version, `${p.current}.new`);
   fs.renameSync(`${p.current}.new`, p.current);
   for (const name of ENTRIES) writeWhole(entryOf(p.root, name), fs.readFileSync(LAUNCHER, 'utf8'));
+  // It was about the build that was there, and one that failed would stop a restart from the page.
+  fs.rmSync(stampFile(p.root), { force: true });
 }
 
 /** The inbox and the voice packages stay in the folder a person knows. Every version uses those. */
@@ -116,7 +122,7 @@ export async function adoptOwnBuild(p) {
   }
   linkShared(folder);
   // From here on it counts as whole, also when its build is from before the stamp.
-  if (!buildOf(folder)) writeWhole(path.join(folder, 'server', 'dist', 'build.json'), JSON.stringify({ id: null }));
+  if (!buildOf(folder)) writeWhole(stampFile(folder), JSON.stringify({ id: null }));
   return version;
 }
 

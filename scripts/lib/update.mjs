@@ -13,7 +13,7 @@ import { tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
 import {
-  adoptOwnBuild, alone, buildOf, currentVersion, folderOf, hasOwnBuild, places, pointTo, readState, removeFolder, removeOthers, writeState,
+  adoptOwnBuild, alone, buildOf, currentVersion, folderOf, hasHalfABuild, hasOwnBuild, places, pointTo, readState, removeFolder, removeOthers, writeState,
 } from './versions.mjs';
 
 /** What the command ends with when the old version could not be brought back either. */
@@ -115,6 +115,11 @@ async function goBack(p, pending, seconds) {
     });
   } catch (err) {
     if (err instanceof Stop) throw err;
+    // The version a person wanted to leave still works, and it may open either inbox.
+    if (runner && reason === 'before-going-back' && currentVersion(p) === to) {
+      const still = await start(p, runner).then(() => wait(p, runner, to ?? '', seconds)).catch(() => null);
+      if (still) throw new Stop(`\nGoing back did not work, so ${APP} goes on as it was. This went wrong:\n${tail(err.output ?? err.message)}`);
+    }
     throw new Stop(`\n${APP} does not run now. ${err.message} The last lines were:\n${runner && !err.output ? await lastWords(runner) : tail(err.output)}\n` +
       `Your inbox from before is in ${path.join(p.backups, copy)}. To try once more, run: sh scripts/update.sh`, DOWN);
   }
@@ -136,7 +141,7 @@ async function tidyUp(p, { from, to, copy, gone, dropped }) {
   } catch (err) {
     say(`The new version is in use. The files in ${p.root} are still the old ones, because this went wrong:\n${err.message}`);
   }
-  removeOthers(p, [to, from]);
+  removeOthers(p, [to, from, currentVersion(p)]);
   removeOldCopies(p, [copy]);
 }
 
@@ -150,14 +155,17 @@ async function finishTheLast(p) {
   if (pending.onlyFiles) return tidyUp(p, pending);
   say('The last change of the version was cut off. Ending it first.');
   await toTheEnd(async () => {
-    const runner = pending.runner && canStart(pending.runner) ? pending.runner : null;
+    // A terminal starts what is in place by itself. When nothing runs, its number belongs to another program now.
+    const there = pending.runner && canStart(pending.runner) && (pending.runner.kind !== 'terminal' || await howItRuns(p));
+    const runner = there ? pending.runner : null;
     const now = currentVersion(p) === pending.to ? pending.to : pending.from;
     if (runner) {
       if (!(await howItRuns(p))) await start(p, runner);
       const at = await step(`Starting ${APP}`, () => wait(p, runner, now, 60)).catch(() => null);
       if (!at && now === pending.to) return goBack(p, { ...pending, reason: 'before-going-back' }, 45);
     }
-    if (now === pending.to) await tidyUp(p, pending);
+    // Going back leaves the files here alone, so there is nothing to tidy when that was cut off.
+    if (now === pending.to && pending.gone) await tidyUp(p, pending);
     else writeState(p, { pending: null });
   });
 }
@@ -169,6 +177,7 @@ const list = (files) => [...files.slice(0, 12).map((name) => `  ${name}`), ...(f
 async function update(p, given) {
   const here = currentVersion(p);
   const ran = here ? folderOf(p, here) : p.root;
+  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again.`);
   if (!(here ? buildOf(ran) : hasOwnBuild(p))) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: sh scripts/install.sh`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
@@ -237,7 +246,7 @@ await main(async () => {
   const root = given.folder ? path.resolve(given.folder) : ROOT;
   if (!fs.existsSync(path.join(root, 'server'))) throw new Stop(`There is no copy of ${APP} in ${root}.`);
   const p = places(fs.realpathSync(root));
-  const problem = systemProblem() ?? userProblem() ?? placeProblem(p);
+  const problem = systemProblem() ?? userProblem() ?? placeProblem(p, given.back);
   if (problem) throw new Stop(problem);
   await alone(p, async () => {
     // Notes to a terminal from an update that was cut off would count as said now.

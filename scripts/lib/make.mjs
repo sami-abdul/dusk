@@ -36,15 +36,15 @@ async function findPnpm(env) {
 
 const megabytes = (bytes) => `${Math.ceil(bytes / 1e6)} MB`;
 
-/** What stands in the way of making a version here, as one line, or null. */
-export function placeProblem(p) {
+/** What stands in the way of making a version here, or of going back to one that is `made`, as one line, or null. */
+export function placeProblem(p, made = false) {
   try {
     fs.accessSync(p.root, fs.constants.W_OK);
   } catch {
     return `You cannot write to ${p.root}. If another user owns it, run: sudo chown -R "$(id -un)" "${p.root}"`;
   }
   // The version, the packages pnpm keeps for the next one, and two copies of the inbox.
-  const needed = 700e6 + 2 * sizeOf(p.data);
+  const needed = (made ? 0 : 700e6) + 2 * sizeOf(p.data);
   const { bavail, bsize } = fs.statfsSync(p.root);
   return bavail * bsize < needed ? `The disk is almost full: ${megabytes(bavail * bsize)} free, and this needs ${megabytes(needed)}. Make room, then run this again.` : null;
 }

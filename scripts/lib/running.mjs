@@ -37,7 +37,13 @@ const plain = (text) => MAC
   ? text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
   : text.replace(/%h/g, HOME).replace(/%%/g, '%').replace(/\$\$/g, '$').replace(/\\(["\\])/g, '$1');
 
-/** The login services that name this folder, whoever wrote them. */
+/** The folder that a login service works in, when it is still there. */
+function workingFolder(text) {
+  const folder = (MAC ? /<key>WorkingDirectory<\/key>\s*<string>([^<]*)</ : /^WorkingDirectory=(.*)$/m).exec(text)?.[1];
+  return folder && fs.existsSync(folder) ? fs.realpathSync(folder) : null;
+}
+
+/** The login services that start the server of this folder, whoever wrote them. A backup of the inbox only names the folder. */
 export function servicesOf(root) {
   const folder = serviceFolder();
   const found = [];
@@ -50,20 +56,18 @@ export function servicesOf(root) {
     } catch {
       continue;
     }
-    // The folder itself or something in it, and not one whose name only begins the same.
-    if (!text.split(root).slice(1).some((rest) => /^($|[/"'<\s])/.test(rest))) continue;
+    const starts = [`${root}/server/dist/`, `${root}/scripts/start`].some((program) => text.includes(program));
+    if (!starts && workingFolder(text) !== root) continue;
     const label = MAC ? /<key>Label<\/key>\s*<string>([^<]*)</.exec(text)?.[1] : name.slice(0, -EXTENSION.length);
     if (label) found.push({ kind: MAC ? 'launchd' : 'systemd', name: label, file });
   }
   return found;
 }
 
-/** The folder a login service works in, when it is still there. */
+/** The folder that the login service of this name works in. */
 export function servedFolder(name) {
   const file = path.join(serviceFolder(), `${name}${EXTENSION}`);
-  const text = fs.existsSync(file) ? plain(fs.readFileSync(file, 'utf8')) : '';
-  const folder = (MAC ? /<key>WorkingDirectory<\/key>\s*<string>([^<]*)</ : /^WorkingDirectory=(.*)$/m).exec(text)?.[1];
-  return folder && fs.existsSync(folder) ? fs.realpathSync(folder) : null;
+  return fs.existsSync(file) ? workingFolder(plain(fs.readFileSync(file, 'utf8'))) : null;
 }
 
 /** Whether launchd knows the service, and the process it runs now. */
@@ -105,7 +109,7 @@ async function inboxInUse(p) {
     inbox.exec('PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;');
     return false;
   } catch (err) {
-    return err.errcode === 5;
+    return (err.errcode & 0xff) === 5;
   } finally {
     inbox.close();
   }
@@ -121,12 +125,21 @@ async function parentOf(pid) {
   }
 }
 
+/** The server that a terminal runs, also before it said where it listens, or 0. */
+async function childOf(parent) {
+  const list = `/proc/${parent}/task/${parent}/children`;
+  const out = fs.existsSync(list) ? fs.readFileSync(list, 'utf8') : await run('pgrep', ['-P', String(parent)]).catch(() => '');
+  return parseInt(out, 10) || 0;
+}
+
 /**
  * How the server runs now: under a login service, or in a terminal through `scripts/start.mjs`. Null
  * when it does not run. Ends the command when it runs in a way that nothing here can stop and start.
  */
 export async function howItRuns(p) {
-  const note = readNote(p);
+  const inUse = await inboxInUse(p);
+  // After a power cut the numbers in the note can belong to other programs. The server always has its inbox open.
+  const note = inUse ? readNote(p) : null;
   const line = [];
   for (let pid = note?.pid ?? 0; pid > 1 && line.length < 20; pid = await parentOf(pid)) line.push(pid);
   for (const service of servicesOf(p.root)) {
@@ -135,7 +148,7 @@ export async function howItRuns(p) {
     if (pid && (!note || line.includes(pid))) return { ...service, url: note?.url ?? null };
   }
   if (note?.parent && isAlive(note.parent)) return { kind: 'terminal', parent: note.parent, url: note.url };
-  if (!note && !(await inboxInUse(p))) return null;
+  if (!inUse) return null;
   throw new Stop(`${APP} runs, but not in a way this command can stop and start. Stop it first, with Ctrl+C in its terminal ` +
     'or in the program that started it. Then run this again.');
 }
@@ -159,7 +172,7 @@ export async function stop(p, runner) {
   }
   if (runner.kind === 'terminal') {
     writeWhole(p.hold, JSON.stringify({ pid: process.pid, run: readJson(p.hold)?.run ?? 0 }));
-    const pid = readNote(p)?.pid;
+    const pid = readNote(p)?.pid ?? await childOf(runner.parent);
     if (pid) process.kill(pid, 'SIGTERM');
     if (pid && !(await until(() => !isAlive(pid), WAIT)) && isAlive(pid)) process.kill(pid, 'SIGKILL');
   }
@@ -197,6 +210,8 @@ function get(url, file) {
     const { hostname, port } = new URL(url);
     const request = http.get({
       host: hostname.replace(/^\[|\]$/g, ''), port, path: file, signal: AbortSignal.timeout(5000),
+      // Without the proxy that this shell may name, which cannot reach this computer.
+      agent: false,
       // The server answers to this name whatever address it listens on.
       headers: { host: `127.0.0.1:${port}` },
     }, (response) => {
