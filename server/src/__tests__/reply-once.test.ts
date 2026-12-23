@@ -37,14 +37,15 @@ async function fakeT3(id: string, ask: string) {
   const messages: Said[] = [];
   const runs: { id: string; status: string; startedAt: string; userMessageId: string | null }[] = [];
   const taken = new Map<string, number>();
+  let finish = () => {};
   let minute = 0;
   const state = {
     /**
      * What becomes of the next command. `answer lost`: T3 takes it, and the connection breaks before
      * it says so. `no answer`: T3 takes it and says nothing. `command lost`: the connection breaks
-     * before T3 has it.
+     * before T3 has it. `slow`: the connection breaks while T3 works on it, and `finish()` writes it.
      */
-    next: 'taken' as 'taken' | 'answer lost' | 'no answer' | 'command lost' | 'refused',
+    next: 'taken' as 'taken' | 'answer lost' | 'no answer' | 'command lost' | 'refused' | 'slow',
     /** T3 does not show the thread any more. */
     gone: false,
     /** Every command that reached T3, also the ones it knew already. */
@@ -108,10 +109,13 @@ async function fakeT3(id: string, ask: string) {
       if (what === 'command lost') return socket.terminate();
       state.commands.push(payload);
       if (what === 'refused') return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2CommandError' } } });
-      if (!taken.has(payload.commandId)) {
+      const write = () => {
+        if (taken.has(payload.commandId)) return;
         say('user', payload.text, payload.messageId);
         taken.set(payload.commandId, taken.size + 1);
-      }
+      };
+      if (what === 'slow') { finish = write; return socket.terminate(); }
+      write();
       if (what === 'answer lost') return socket.terminate();
       if (what === 'no answer') return;
       exit({ _tag: 'Success', value: { sequence: taken.get(payload.commandId) } });
@@ -127,7 +131,7 @@ async function fakeT3(id: string, ask: string) {
   };
   cleanup.push(async () => { sockets.close(); await stop(); });
   return {
-    id, askId, state, stop, start: () => listen(port), origin: 'http://127.0.0.1:' + port,
+    id, askId, state, stop, start: () => listen(port), finish: () => finish(), origin: 'http://127.0.0.1:' + port,
     session: { token, scopes: ['orchestration:read', 'orchestration:operate'], expiresAt: Date.now() + 3_600_000 },
     /** The agent writes, and the thread list says that the thread changed. */
     agent(text: string) { const messageId = say('assistant', text); update(); return messageId; },
@@ -158,8 +162,9 @@ function command(script: string) {
 /**
  * Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine.
  * `history`: this device also reads T3's history, which it goes on doing while the connection is away.
+ * `scopes`: what the code it was paired with allows.
  */
-async function dusk(t3: FakeT3, { own = false, history = false, dbPath = '', cli = 'missing-cli' } = {}) {
+async function dusk(t3: FakeT3, { own = false, history = false, dbPath = '', cli = 'missing-cli', scopes = t3.session.scopes } = {}) {
   if (!dbPath) {
     const dir = folder();
     dbPath = path.join(dir, 'inbox.sqlite');
@@ -169,7 +174,7 @@ async function dusk(t3: FakeT3, { own = false, history = false, dbPath = '', cli
       linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
       routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
     };
-    new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', t3.session);
+    new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
     seed.close();
   }
   const none = path.join(path.dirname(dbPath), 'none');
@@ -264,7 +269,7 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(t3.answers()).toEqual(['Use blue']);
   });
 
-  it('sends it when T3 never got it, and says it did not arrive when the ask moved on before it could go out', async () => {
+  it('sends it when T3 never got it, and says that it may have arrived when the ask moved on before that', async () => {
     const { t3, inbox } = await studio();
     const requestId = randomUUID();
     t3.state.next = 'command lost';
@@ -282,8 +287,24 @@ describe('An answer to another machine is one message in its T3', () => {
     t3.agent(NEEDS('Pick a font'));
     await vi.waitFor(async () => expect(await inbox.linked()).toEqual(['Pick a font']), { timeout: 5000 });
     const moved = await answer(t3, inbox, 'Large', second, next);
-    expect(moved).toMatchObject({ status: 409 });
-    expect([moved.repeat, moved.mayHaveArrived]).toEqual([undefined, undefined]);
+    expect(moved).toMatchObject({ status: 409, mayHaveArrived: true });
+    expect(moved.repeat).toBeUndefined();
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it('is left to the person once the machine is turned off in Connections, until it is turned on again', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    await answer(t3, inbox, 'Use blue', requestId);
+    const turn = (enabled: boolean) => inbox.app.inject({ method: 'PATCH', url: '/api/environments/studio', payload: { enabled } });
+    expect((await turn(false)).statusCode).toBe(200);
+    const left = await answer(t3, inbox, 'Use blue', requestId);
+    expect(left).toMatchObject({ status: 409, mayHaveArrived: true });
+    expect(left.repeat).toBeUndefined();
+    await turn(true);
+    await inbox.online();
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
   });
 
@@ -355,7 +376,7 @@ const filed = (t3: FakeT3, over: Partial<InboxCard> = {}): never => ({
 const item = (ask: string, defaultAction: string) => ({ ask, defaultAction, hasDefault: true, reversible: true, deadlinePkt: null });
 
 describe('An answer to a card of this device is one message in T3', () => {
-  async function laptop(over: Partial<InboxCard> = {}, options: { history?: boolean; cli?: string } = {}) {
+  async function laptop(over: Partial<InboxCard> = {}, options: { history?: boolean; cli?: string; scopes?: string[] } = {}) {
     const t3 = await fakeT3('laptop', 'Pick a colour');
     const inbox = await dusk(t3, { own: true, ...options });
     const { card } = inbox.store.upsertCard(filed(t3, over));
@@ -443,6 +464,41 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect([t3.answers(), sent()]).toEqual([[], ['Use blue']]);
   });
 
+  it('goes through the t3 command when this device was paired with a code that only reads', async () => {
+    const { cli, sent } = command('echo \'{"messageId":"named-by-t3"}\'');
+    const { t3, reply, decide, status } = await laptop({ items: [item('Pick a colour', 'use blue')] }, { cli, scopes: ['orchestration:read'] });
+    expect(await reply('Why blue?', 'r-1', { markDone: false })).toMatchObject({ status: 200, ok: true });
+    expect(await decide(0, 'd-1')).toMatchObject({ status: 200, ok: true });
+    expect(sent()).toHaveLength(2);
+    expect([t3.answers(), status()]).toEqual([[], 'done']);
+  });
+
+  it('leaves the card open when the same ask shows other items than the ones that were answered', async () => {
+    const seen = item('Pick a colour', 'use blue');
+    const changed = [seen, item('Pick a size', 'use large')];
+    const first = await laptop({ items: [seen] });
+    const answered = { expectedItems: [{ ask: seen.ask, defaultAction: seen.defaultAction }] };
+    first.t3.state.next = 'answer lost';
+    await first.reply('Use blue', 'r-1', answered);
+    await first.inbox.online();
+    first.inbox.store.upsertCard(filed(first.t3, { items: changed }));
+    expect(await first.reply('Use blue', 'r-1', answered)).toMatchObject({ status: 200, ok: true, keptOpen: true, askSuperseded: true });
+    // The reader finds the answer in T3 a little later. That does not close the card either.
+    const [receipt] = first.inbox.store.getRecentDispatchedReplies(null, 'thread-1').get('thread-1')!;
+    first.inbox.store.resolveDispatchedReply(receipt.id);
+    expect(first.status()).toBe('open');
+
+    // A decision is for the item it was made on.
+    const second = await laptop({ items: [seen] });
+    second.t3.state.next = 'answer lost';
+    await second.decide(0, 'd-1');
+    await second.inbox.online();
+    second.inbox.store.upsertCard(filed(second.t3, { items: [item('Pick a font', 'use sans')] }));
+    expect(await second.decide(0, 'd-1')).toMatchObject({ status: 200, ok: true, keptOpen: true });
+    expect(second.status()).toBe('open');
+    expect([first.t3.answers(), second.t3.answers()].map((said) => said.length)).toEqual([1, 1]);
+  });
+
   it('looks for the first try of a decision when T3 has asked something of its own since', async () => {
     const { t3, inbox, card, decide } = await laptop({ items: [item('Pick a colour', 'use blue')] });
     t3.state.next = 'answer lost';
@@ -457,10 +513,12 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(t3.answers()).toHaveLength(1);
   });
 
-  it('writes down what a confirmed draft is called in T3 before it goes out', async () => {
+  it('writes down what a confirmed draft is called in T3 before it goes out, and leaves it to the person when no answer comes', async () => {
     const { t3, inbox, reply } = await laptop();
     t3.state.next = 'answer lost';
-    expect(await reply('Confirmed sent.', 'c-1', { confirmSent: true })).toMatchObject({ status: 503, mayHaveArrived: true });
+    const unclear = await reply('Confirmed sent.', 'c-1', { confirmSent: true });
+    expect(unclear).toMatchObject({ status: 504, mayHaveArrived: true });
+    expect(unclear.repeat).toBeUndefined();
     const [receipt] = inbox.store.getRecentDispatchedReplies(null, 'thread-1').get('thread-1')!;
     expect([receipt.messageId]).toEqual(t3.answerIds());
   });
@@ -490,17 +548,19 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(later.store.getCardById(card.id)?.status).toBe('done');
   });
 
-  it('says that it did not arrive when the ask moved on before it could go out', async () => {
+  it('says that it may have arrived when the ask moved on before it could go out again, because a slow T3 can still write it', async () => {
     const { t3, inbox, card, reply } = await laptop();
-    t3.state.next = 'command lost';
+    t3.state.next = 'slow';
     await reply('Use blue', 'r-1');
     await inbox.online();
     const again = t3.agent(NEEDS('Pick a colour'));
     inbox.store.upsertCard(filed(t3, { askMessageId: again, fingerprint: card.fingerprint, askCreatedAt: at(9) }));
     const moved = await reply('Use blue', 'r-1');
-    expect(moved).toMatchObject({ status: 409 });
-    expect([moved.repeat, moved.mayHaveArrived]).toEqual([undefined, undefined]);
+    expect(moved).toMatchObject({ status: 409, mayHaveArrived: true });
+    expect(moved.repeat).toBeUndefined();
     expect(t3.answers()).toEqual([]);
+    t3.finish();
+    expect(t3.answers()).toEqual(['Use blue']);
   });
 
   it('asks for the same answer again while T3 is off, and does not know yet whether an earlier try arrived', async () => {

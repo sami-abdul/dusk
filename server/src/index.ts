@@ -1249,7 +1249,7 @@ export async function createApp(opts?: {
     else recordOutcome(key, 'uncertain');
   }
 
-  /** Requests with an earlier try that may be in T3 and that nothing has looked up yet. */
+  /** Requests with an earlier try that T3 may have, or may still write when it is slow. */
   const unclearTries = new WeakSet<FastifyRequest>();
 
   /** Adds to a failed reply or decision what its sender can do with it. */
@@ -1269,8 +1269,10 @@ export async function createApp(opts?: {
   /**
    * Looks up an earlier try of this very reply or decision. It comes before every check of the card,
    * because the agent may have answered it since. 'recorded': its sender only missed the answer.
-   * 'arrived' and 'absent' are what T3 says now. Null: there was no earlier try, or one that only the
-   * person can look for, such as one through the `t3` command, which T3 has under an ID of its own.
+   * 'arrived' and 'absent' are what T3 says now. An absent one can go out again under the same ID, but
+   * a slow T3 may still write it, so a refusal after it says that it may have arrived. Null: there was no
+   * earlier try, or one that only the person can look for, such as one through the `t3` command, which T3
+   * has under an ID of its own.
    */
   async function earlierTry(req: FastifyRequest, reply: FastifyReply, attempt: Attempt): Promise<
     { state: 'recorded'; sent: SentReply | null } | { state: 'arrived' | 'absent'; sent: SentReply } | null | 'answered'
@@ -1292,15 +1294,19 @@ export async function createApp(opts?: {
       reply.code(error.status).send({ error: error.message });
       return 'answered';
     }
-    if (held === null) return null;
-    unclearTries.delete(req);
-    return { state: held ? 'arrived' : 'absent', sent };
+    return held === null ? null : { state: held ? 'arrived' : 'absent', sent };
   }
 
-  /** The answer for a reply or a decision that T3 has from an earlier try. */
-  function alreadySent({ kind, cardId, clientRequestId, messageId }: Attempt, sent: SentReply | null, message: string) {
+  /** The answer for a reply or a decision that T3 has from an earlier try, which may close its card or not. */
+  function alreadySent(
+    { kind, cardId, clientRequestId, messageId }: Attempt, sent: SentReply | null, message: string,
+    { closes = false, itemsChanged = false } = {}
+  ) {
     const key = clientRequestKey(clientRequestId, kind, cardId);
-    if (sent) store.resolveDispatchedReply(sent.id);
+    if (sent) {
+      store.finalizeDispatchedReply(sent.id, null, closes);
+      store.resolveDispatchedReply(sent.id);
+    }
     const card = store.getCardById(cardId);
     const keptOpen = card?.status === 'open';
     if (!wentOut(key) && reserveRequest(key, { retryUncertain: true })) {
@@ -1317,7 +1323,7 @@ export async function createApp(opts?: {
       ok: true,
       keptOpen,
       allResolved: !keptOpen,
-      askSuperseded: Boolean(card && sent && (card.askMessageId ?? null) !== sent.askMessageId),
+      askSuperseded: Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId)),
       dispatchedMessage: message,
       messageId: sent?.messageId ?? messageId,
       snapshot: sync.emitSnapshot(),
@@ -1341,6 +1347,11 @@ export async function createApp(opts?: {
       ? isAuthFollowUp(message) || !isExplicitAuthCompletion(message)
       : isGeneralFollowUp(message));
   }
+
+  /** Whether a card still shows the items its sender saw. A sync can change them under the same ask ID. */
+  const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
+    (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
+    (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
 
   /** Whether a reply that turns up in T3 later closes its card, in place of the send that did not hear of it. */
   const closesOnEcho = (card: InboxCard, body: CardReply) =>
@@ -2036,14 +2047,14 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (earlier && earlier.state !== 'absent') {
-        // The try that brought it to T3 never heard of it, so the card is closed here, for that ask alone.
-        if (earlier.state === 'arrived' && card && closesOnEcho(card, body)) store.finalizeDispatchedReply(earlier.sent.id, null, true);
-        return alreadySent(attempt, earlier.sent, body.message);
+        const itemsChanged = card !== null && !showsSameItems(card, body);
+        // The try that brought it to T3 never heard of it, so the card is closed here, for what it answered alone.
+        const closes = earlier.state === 'arrived' && card !== null && !itemsChanged && closesOnEcho(card, body);
+        return alreadySent(attempt, earlier.sent, body.message, { closes, itemsChanged });
       }
 
       // A sync can replace a draft, proposal or prompt in place without changing
       // the ask message ID. Check the client's version again after each read.
-      const clientItems = body.expectedItems?.map(hashDecisionItem);
       const clientHash = body.expectedQuestionsHash?.toLowerCase() ?? null;
       const originalPrompt = nativeInputRequest(card);
       const checkRecipient = body.expectedDraftId !== undefined || body.expectedDraftContact !== undefined ||
@@ -2075,8 +2086,7 @@ export async function createApp(opts?: {
           });
           return true;
         }
-        if (current && ((clientItems && !cardItemsMatch(current, clientItems)) ||
-            (body.expectedItemHashes && !cardItemsMatch(current, body.expectedItemHashes)))) {
+        if (current && !showsSameItems(current, body)) {
           reply.code(409).send({
             error: 'The ask or proposed action changed. Refresh and review before replying.',
             dispatchFailedBeforeDelivery: true,
@@ -2427,8 +2437,10 @@ export async function createApp(opts?: {
               clearInMemoryConfirmReceipts(confirmReceiptKeys);
             }
           }
+          // The receipts of a confirmed draft refuse a repeat once it may have arrived. The person looks then.
+          const repeat = res.repeat && (preDelivery || !body.confirmSent);
           return reply
-            .code(res.repeat ? 503 : res.timedOut ? 504 : 502)
+            .code(repeat ? 503 : res.repeat || res.timedOut ? 504 : 502)
             .send({
               error: res.stderr || 'Failed to dispatch to T3 thread',
               messageId,

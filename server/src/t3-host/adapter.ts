@@ -220,9 +220,10 @@ export class T3HostAdapter {
     return this.host.enabled && this.host.routes.some((r) => r.mode === 'rpc' && r.health !== 'unauthorized');
   }
 
-  /** Whether a reply goes over the connection: it is there, or went away less than a minute ago. */
+  /** Whether a reply goes over the connection: it may write, and is there or went away less than a minute ago. */
   get takesReplies() {
-    return this.paired && (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
+    return this.paired && this.client?.canReply !== false &&
+      (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
   }
 
   /** The shared `EnvironmentView`: the stored environment, its status and nothing secret. */

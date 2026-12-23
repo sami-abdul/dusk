@@ -30,6 +30,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **WHEN** T3 takes longer to answer than Dusk waits
 - **THEN** the message says that T3 has not answered yet, is sent again on its own, and arrives once
 
+#### Scenario: The ask moves while T3 is slow
+- **WHEN** a try got no answer, T3 does not show the message, and the ask moves before it can go out again
+- **THEN** the message stops, and says that it may have arrived and to check the thread
+
 #### Scenario: The same words typed in T3
 - **WHEN** a person types in T3 the words of a message that Dusk sent without an answer
 - **THEN** Dusk does not mark the typed message as its own

@@ -82,6 +82,8 @@ export class RpcClient {
 
   constructor(private readonly options: Options) {}
   get ready() { return this.shellReady && this.configReady && this.socket?.readyState === WebSocket.OPEN; }
+  /** Whether the session may write messages. A person can pair with a code that only reads. */
+  get canReply() { return this.options.session.scopes.includes('orchestration:operate'); }
 
   start() {
     if (!this.stopped) return;
@@ -328,7 +330,7 @@ export class RpcClient {
   async check() {
     const info = z.object({ environment: z.object({ environmentId: z.string() }) }).parse(await this.call('server.getConfig', {}));
     if (info.environment.environmentId !== this.options.environmentId) throw offline();
-    return this.options.session.scopes.includes('orchestration:operate');
+    return this.canReply;
   }
 
   /** Each provider's health and quota, read fresh from `server.getConfig`. */
@@ -377,7 +379,7 @@ export class RpcClient {
   /** Writes a message. An error without an answer from T3 is an `UnknownOutcome`. */
   async dispatch(input: Dispatch, busy: boolean, messageId: string = randomUUID()) {
     const data = dispatchPayload.parse(input);
-    if (data.environmentId !== this.options.environmentId || !this.options.session.scopes.includes('orchestration:operate')) {
+    if (data.environmentId !== this.options.environmentId || !this.canReply) {
       throw new HostError('This session cannot reply to that thread.', 403);
     }
     if (!this.ready) throw offline();

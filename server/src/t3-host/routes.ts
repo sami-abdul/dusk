@@ -170,9 +170,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   /**
    * Whether T3 has the message an earlier try of a reply may have brought it. It fails with a 503 while
-   * T3 cannot be asked, and with a 502 when T3 does not show the thread, which asking again won't change.
+   * T3 cannot be asked. Asking again won't help when T3 does not show the thread, or when the machine was
+   * turned off or signed out, so those fail with another status.
    */
   async function holds(adapter: T3HostAdapter, id: string, messageId: string): Promise<boolean> {
+    if (!adapter.paired) {
+      throw new UnknownOutcome('This machine is not connected, so it is not known whether your message arrived. Look in T3.', 409);
+    }
     try {
       return await adapter.holds(id, messageId);
     } catch (error) {
@@ -669,10 +673,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         // The stored ask names its run in its content alone, never through its own ID.
         return sent(await adapter.dispatch({ ...data, requestId: commandId }, messageId, ask));
       } catch (error) {
-        // Only a try that went out has to be looked for.
-        if (triedBefore || error instanceof UnknownOutcome) deps.store.finishClientRequest(reservation, 'uncertain');
+        // Only a try that went out has to be looked for. T3 may still write one that it did not show.
+        const wentOut = triedBefore || error instanceof UnknownOutcome;
+        if (wentOut) deps.store.finishClientRequest(reservation, 'uncertain');
         else deps.store.releaseClientRequest(reservation);
-        throw error;
+        throw wentOut && error instanceof HostError ? new UnknownOutcome(error.message, error.status) : error;
       } finally {
         sending.delete(key);
       }
