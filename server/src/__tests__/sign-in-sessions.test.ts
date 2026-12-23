@@ -58,6 +58,28 @@ describe('a session is renewed without anyone noticing', () => {
     expect(signInCards()).toEqual([]);
   });
 
+  it('also while it closes: the new session is stored first, because the old one is gone', async () => {
+    await start({ keep: true });
+    await new Browser(dusk).signIn('plane');
+    const { plane } = dusk.companies;
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => { answer = resolve; });
+    plane.odd = { wait: (part) => (part === 'token' ? slow : undefined) };
+    dusk.pass(61 * MINUTE);
+    void dusk.sync.syncNow(false);
+    await vi.waitFor(() => expect(plane.count('POST /token')).toBe(2));
+    const restarted = dusk.restart();
+    setTimeout(answer, 200);
+    await restarted;
+    plane.odd = {};
+    plane.issues.pop();
+    dusk.pass(2 * MINUTE);
+    await sync();
+    expect(rows('plane')).toEqual(['WEB-1']);
+    expect(plane.count('POST /token')).toBe(2);
+    expect(signInCards()).toEqual([]);
+  });
+
   it('a service that does not answer for a while loses nothing and asks for nothing', async () => {
     await start();
     const browser = new Browser(dusk);

@@ -4595,6 +4595,7 @@ export async function createApp(opts?: {
     automation.close();
     await scheduledRun;
     await sync.close();
+    await connectorRuntime.signIn.sessions.close();
     voice.close();
     await mcpClient.close();
     store.close();

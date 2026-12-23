@@ -34,8 +34,8 @@ export class SignInSessions {
   private readonly clients = new Map<SignInServiceId, { accessToken: string; client: ToolsClient }>();
   private readonly renewals = new Map<string, Promise<SignInToken>>();
   private readonly pauses = new Map<SignInServiceId, { key: string; until: number; error: ServiceError }>();
-
   private readonly endings = new Map<string, Promise<boolean>>();
+  private closed = false;
 
   constructor(private readonly deps: SignInSessionsDeps) {
     // Whatever takes the place of a sign-in, and a Disconnect, ends its session at the service. A
@@ -96,8 +96,14 @@ export class SignInSessions {
     return ending;
   }
 
+  /** Ends all reading. Settles once a renewal under way is stored: the service has ended the session before it. */
+  async close(): Promise<void> {
+    this.closed = true;
+    await Promise.allSettled(this.renewals.values());
+  }
+
   private current(id: SignInServiceId, generation: number): SignInToken {
-    const token = this.deps.connectorStore.getGeneration(id) === generation ? this.deps.tokenStore.getToken(id) : null;
+    const token = !this.closed && this.deps.connectorStore.getGeneration(id) === generation ? this.deps.tokenStore.getToken(id) : null;
     if (!isSignInToken(token)) throw new ServiceError('gone');
     // A session is sent to the address it was made for and to no other.
     if (token.signIn.resource !== this.deps.services[id].resource) throw new ServiceError('signed_out');
