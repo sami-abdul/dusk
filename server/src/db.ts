@@ -2881,7 +2881,7 @@ export class Store {
       return null;
     });
     const shown = ['workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json',
-      'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json'];
+      'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json', 'source_file'];
     const all = (row: string) => shown.map((column) => `${row}.${column}`).join(', ');
     this.db.exec(`
       CREATE TEMP TRIGGER comms_added AFTER INSERT ON main.comms_items BEGIN SELECT comms_changed(NEW.id); END;
@@ -2900,6 +2900,12 @@ export class Store {
     if (version === this.commsDataVersion) return changed;
     this.commsDataVersion = version;
     return 'all';
+  }
+
+  /** Changes with every write to the database, from here or from another process. */
+  writeMark(): string {
+    const { here, elsewhere } = this.db.prepare('SELECT total_changes() AS here, data_version AS elsewhere FROM pragma_data_version').get() as { here: number; elsewhere: number };
+    return `${here}/${elsewhere}`;
   }
 
   /** Each conversation with its place in the order they were stored, which no later write changes. */
@@ -3053,6 +3059,8 @@ export class Store {
         eventKey,
         item.linkedReply ? JSON.stringify({
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
+          // They wrote again, so the answer from here is no longer the last word.
+          answer: changed ? undefined : existing?.linkedReply?.answer,
         }) : null
       );
   }
@@ -3079,6 +3087,13 @@ export class Store {
     // A draft is not a sent reply. Keep the original ask and prevent duplicate drafts.
     this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.draftSaved', json('true'))
       WHERE id = ? AND linked_reply_json IS NOT NULL`).run(id);
+  }
+
+  /** Closes a conversation that was answered from here, and keeps the answer: it is the last word now. */
+  markReplySent(id: string, text: string, at = new Date().toISOString()): void {
+    this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.answer', json(?))
+      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(JSON.stringify({ text, at }), id);
+    this.updateCommsState(id, 'archived');
   }
 
   private closeLinkedCommsCard(id: string): void {

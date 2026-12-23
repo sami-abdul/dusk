@@ -56,7 +56,21 @@ function latestRun(state: Thread): RunRef {
   const { row } = state;
   return resolveRun({ id: row.latestRunId || null, startedAt: row.latestRunStartedAt || null }, runList(state));
 }
+/** What a thread shows as. It waits on the person while a card of it is on the list. */
+function statusOf({ row, queue }: Thread, waits: boolean): Workstream['status'] {
+  if (waits) return 'needs_you';
+  if ((row.activeRunId && active.has(row.status)) || queue.size || row.status === 'queued') return 'running';
+  return row.status === 'failed' ? 'failed' : 'idle';
+}
 type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
+/** A machine's thread, for a page that only links to it. */
+export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
+  nativeThreadId: string;
+  /** The machine's name while it is not connected: what is known of its threads can be old. */
+  offline: string | null;
+  /** This device's own T3, whose threads the store also lists when something reads its history. */
+  isThisDevice: boolean;
+};
 /** One machine's threads, as setup's import preview reads them. */
 export interface MachineThreadList {
   environmentId: string;
@@ -346,6 +360,11 @@ export class EnvironmentAggregator {
     return this.store.listCards('open').filter(linkedSource);
   }
 
+  /** Those of them that are on the list now. */
+  private onList(): InboxCard[] {
+    return this.open().filter((card) => this.shows(card));
+  }
+
   private rememberRemoved(environmentId: string, state?: Thread) {
     if (!state) return;
     const key = scoped(environmentId, state.row.id);
@@ -629,8 +648,28 @@ export class EnvironmentAggregator {
       metadata: { ...card.metadata, environment: { ...source, ...info, signIn: false } } };
   }
 
+  /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
+  liveThreads(passes: (thread: { id: string; title: string }) => boolean): LiveThread[] {
+    const waiting = new Set(this.onList().map((card) => {
+      const { environmentId, threadId } = linkedSource(card)!;
+      return scoped(environmentId, threadId);
+    }));
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).flatMap(({ adapter, threads }) => {
+      const { environmentId, environmentName, stale } = tags(adapter);
+      return [...threads.values()].filter(({ row }) => passes(row)).map((state) => {
+        const { row } = state;
+        const threadId = scoped(environmentId, row.id);
+        return {
+          threadId, nativeThreadId: row.id, title: row.title, workspace: classifyWorkspace(this.config, row.title),
+          status: statusOf(state, waiting.has(threadId)), threadLink: link(environmentId, row.id), lastActivityAt: row.updatedAt,
+          offline: stale ? environmentName : null, isThisDevice: environmentId === this.config.t3EnvironmentId,
+        };
+      });
+    });
+  }
+
   feed() {
-    const cards = this.open().filter((card) => this.shows(card)).map((card) => this.tagged(card));
+    const cards = this.onList().map((card) => this.tagged(card));
     const byThread = new Map<string, InboxCard[]>();
     for (const card of cards) byThread.set(card.threadId!, [...(byThread.get(card.threadId!) ?? []), card]);
     const workstreams: Workstream[] = [];
@@ -655,8 +694,7 @@ export class EnvironmentAggregator {
         if (activeRun) activeRunsByThread[threadId] = activeRun;
         workstreams.push({
           ...source, id: threadId, threadId, title: row.title, workspace: classifyWorkspace(this.config, row.title),
-          status: open.length ? 'needs_you' : activeRun || state.queue.size || row.status === 'queued' ? 'running'
-            : row.status === 'failed' ? 'failed' : 'idle',
+          status: statusOf(state, open.length > 0),
           activeProvider: row.providerInstanceId, activeModel: row.modelSelection.model, lane: 'unknown',
           blockedOnMeCount: open.length, blockedOnMeSummary: open.map((card) => card.summary),
           waitingOnOthersCount: 0, waitingOnOthersSummary: [], runningSummary: state.queue.size ? [state.queue.size + ' queued'] : [],

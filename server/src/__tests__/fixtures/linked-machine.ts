@@ -210,7 +210,7 @@ process.exitCode = rows.length ? 0 : 1;
 
 /**
  * This computer's own T3 history, and the reader the kit installs for it. The reader can stop working
- * and work again. Call `readFixturesInProcess` first, so no read starts a process.
+ * and work again.
  */
 export function ownHistory(id = 'studio') {
   const dir = folder('own-history-');

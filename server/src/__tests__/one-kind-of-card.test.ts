@@ -1,12 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InboxCard } from '../types.js';
-import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 import {
   anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, listed, NEEDS, ownHistory, pair, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
-beforeEach(readFixturesInProcess);
 afterEach(cleanUp);
 
 type Dusk = Awaited<ReturnType<typeof dusk>>;
@@ -96,8 +94,12 @@ describe('A card of a paired machine', () => {
       expect(cards.Snoozed).toMatchObject({ id: before.Snoozed.id, status: 'snoozed', snoozedUntil: until });
       expect(cards.Hidden).toMatchObject({ id: before.Hidden.id, status: 'hidden' });
       expect(cards.Raised).toMatchObject({ id: before.Raised.id, status: 'open', priority: 'urgent' });
-      expect((await now.call('GET', '/snapshot')).body.counts).toMatchObject({ needsYou: 1, urgent: 1 });
+      const { counts, workstreams } = (await now.call('GET', '/snapshot')).body;
+      expect(counts).toMatchObject({ needsYou: 1, urgent: 1 });
       expect(await now.cards()).toEqual(['raised']);
+      // The list of threads and a person's page in Comms name only that one as waiting, too.
+      const waits = (threads: { status: string; title: string }[]) => threads.filter((t) => t.status === 'needs_you').map((t) => t.title);
+      expect([waits(workstreams), waits(now.environments.liveThreads(() => true))]).toEqual([['Raised'], ['Raised']]);
     };
     await kept(d);
     // The agent goes on without closing lines, so the ask stands and only its card's count changes.
