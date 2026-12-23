@@ -169,7 +169,9 @@ describe('the machines of a scan', () => {
     expect(waitsForThreads(scan([{ ...laptop, state: 'sending' }, machine('Studio', 'read', 2)]), true)).toBe(true);
     // No thread at all is here yet: both screens wait, whichever machine it is.
     expect(waitsForThreads(scan([machine('Studio', 'offline')], {}, true), true)).toBe(true);
-    for (const state of ['read', 'offline', 'signed_out', 'off'] as const) expect(waitsForThreads(scan([laptop, machine('Studio', state)])), state).toBe(false);
+    // T3 connects to a machine that is offline again by itself.
+    expect(waitsForThreads(scan([laptop, machine('Studio', 'offline')]))).toBe(true);
+    for (const state of ['read', 'signed_out', 'off'] as const) expect(waitsForThreads(scan([laptop, machine('Studio', state)])), state).toBe(false);
     expect(waitsForThreads(scan(sending, { waited: true }))).toBe(false);
     for (const status of ['idle', 'loading', 'error'] as const) expect(waitsForThreads(scan(sending, { status })), status).toBe(false);
   });

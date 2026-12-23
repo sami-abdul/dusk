@@ -378,9 +378,10 @@ export function OnboardingFlow({
   loadScanRef.current = loadScan;
   /** "Scan again" and "Check again": the person wants to see what is in T3 now, plans included. */
   const readAgain = useCallback(() => void loadScan(true, false, true), [loadScan]);
-  // A paired machine is still sending its threads. Only while the import or the tidying screen is open
-  // and waiting, setup reads again quietly, each read a second after the last answer, for one minute of
-  // waiting. Then the import screen says so and offers the scan, and what was read so far stands. The
+  // A paired machine is still sending its threads, or is offline and may be back. Only while the import
+  // or the tidying screen is open and waiting, setup reads again quietly, each read a second after the
+  // last answer, for one minute of waiting. The server answers from its last read while no machine
+  // changed. Then the import screen says so and offers the scan, and what was read so far stands. The
   // plans come from this computer's T3, so the tidying screen does not wait for another machine.
   // Leaving the two screens cancels the next read, and coming back to a scan still waiting starts a
   // new minute.
@@ -396,7 +397,7 @@ export function OnboardingFlow({
       dispatch(flow.scan.result?.connecting ? { type: 'scan-failed', error: CONNECTING_GAVE_UP, threadsOnly: true } : { type: 'scan-waited' });
       return;
     }
-    const timer = setTimeout(() => void loadScanRef.current(true, true), CONNECTING_RESCAN_MS);
+    const timer = setTimeout(() => void loadScanRef.current(false, true), CONNECTING_RESCAN_MS);
     return () => clearTimeout(timer);
   }, [waitingScan, flow.scan]);
 

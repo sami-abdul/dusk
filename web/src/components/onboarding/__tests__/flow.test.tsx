@@ -1242,7 +1242,8 @@ describe('the setup flow', () => {
     expect(flow.markup()).not.toContain('You opened');
 
     await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS));
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
+    // The server reads T3 again as long as a machine is sending, so nothing has to ask it to.
+    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: false }]);
     // The read is quiet: the screen keeps the line until the answer comes.
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
     second.release(reply({ ok: true, preview: scanResult() }));
@@ -1380,6 +1381,20 @@ describe('the setup flow', () => {
       expect(html).not.toContain('Payments API');
       // Everything is here, so nothing more is read.
       await wait(CONNECTING_RESCAN_MS * 5);
+      expect(scans()).toBe(4);
+    });
+
+    it('waits on when the connection drops for a moment', async () => {
+      const dropped = scanResult({ machines: [machine('Laptop', 15), machine('Studio', 0, 'offline')] });
+      const flow = await mountImport([
+        () => reply({ ok: true, preview: early }), () => reply({ ok: true, preview: dropped }), () => reply({ ok: true, preview: early }),
+      ], () => reply({ ok: true, preview: both }));
+      await wait(CONNECTING_RESCAN_MS);
+      expect(flow.markup()).toContain('The threads of Studio come in once it is back online.');
+      await wait(CONNECTING_RESCAN_MS);
+      expect(flow.markup()).toContain('Still sending its threads');
+      await wait(CONNECTING_RESCAN_MS);
+      expect(flow.markup()).toContain('4 threads');
       expect(scans()).toBe(4);
     });
 

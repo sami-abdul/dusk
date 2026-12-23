@@ -14,19 +14,20 @@ export interface ScanState {
   error: string | null;
   /** The last read failed, so `result` is what the one before it found, if there was one. */
   stale?: boolean;
-  /** Setup read again for a minute and a machine is still sending. Only the person scans again now. */
+  /** Setup read again for a minute and threads are still missing. Only the person scans again now. */
   waited?: boolean;
 }
 
 export const idleScan: ScanState = { status: 'idle', result: null, error: null };
 
 /**
- * Whether threads are on their way, so the open screen reads T3 again by itself. With `ownOnly` those of
- * another machine do not count while there are threads to show.
+ * Whether threads may come any moment, so the open screen reads T3 again by itself: a machine is sending
+ * them, or it is offline, where the connection is tried again and again. With `ownOnly` another machine
+ * does not count while there are threads to show.
  */
 export function waitsForThreads({ status, result, waited }: ScanState, ownOnly = false): boolean {
   if (status !== 'ready' || waited || !result) return false;
-  return Boolean(result.connecting) || result.machines.some((machine) => machine.state === 'sending' && (!ownOnly || machine.thisDevice));
+  return Boolean(result.connecting) || result.machines.some(({ state, thisDevice }) => (state === 'sending' || state === 'offline') && (!ownOnly || thisDevice));
 }
 
 /** One machine that was read needs no list: every thread on the screen is its own. */
