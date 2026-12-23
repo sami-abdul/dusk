@@ -28,14 +28,15 @@ export class Terminal {
   static async open({ log, home = os.homedir(), folder = home }) {
     const window = new Terminal();
     window.screen = '';
-    window.events = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-terminal-')), 'events');
+    window.events = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-terminal-')), 'events');
     fs.writeFileSync(window.events, '');
     fs.mkdirSync(path.dirname(log), { recursive: true });
     window.log = log;
     window.child = spawn('/usr/bin/python3', [HELPER, home, folder], { stdio: ['pipe', 'pipe', 'inherit'] });
     window.closed = new Promise((resolve) => window.child.once('close', resolve));
-    window.child.stdout.on('data', (chunk) => {
-      window.screen += chunk.toString('utf8');
+    window.child.stdout.setEncoding('utf8');
+    window.child.stdout.on('data', (text) => {
+      window.screen += text;
       fs.writeFileSync(log, plain(window.screen));
     });
     await sleep(1500);

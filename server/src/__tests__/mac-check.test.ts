@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BRAND } from '@dusk/shared/brand';
 import { describe, expect, it } from 'vitest';
 
 /* What scripts/mac-check can get wrong without a Mac: the README it follows, its parts and its answer. */
@@ -79,8 +80,9 @@ describe('the answer of the Mac check', () => {
   });
 
   it('speaks for the commit as a whole only after every part', () => {
-    expect(statusName(PARTS)).toBe('dusk/mac');
-    expect(statusName(['tests'])).toBe('dusk/mac (tests)');
+    const name = `${BRAND.name.toLowerCase()}/mac`;
+    expect(statusName(PARTS)).toBe(name);
+    expect(statusName(['tests'])).toBe(`${name} (tests)`);
   });
 });
 

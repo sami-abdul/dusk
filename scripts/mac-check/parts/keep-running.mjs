@@ -5,7 +5,7 @@ import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, answers, api, BASE, buildApp, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite, NVM_VERSION } from '../lib/node.mjs';
-import { check, Skip } from '../lib/report.mjs';
+import { check } from '../lib/report.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = `Keep ${APP} running`;
@@ -182,8 +182,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: BUILT });
 
   const restarts = async () => {
-    const before = await api('/api/restart').catch(() => null);
-    if (!before) throw new Skip('This copy has no restart of its own yet.');
+    const before = await api('/api/restart');
     const pid = listener();
     await api('/api/restart', { method: 'POST', body: {} });
     const from = Date.now();
@@ -223,21 +222,20 @@ export default async function run(report, { repo, out, home, temp }) {
     const service = await capabilities();
     await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
     let window;
-    let restarted = '';
+    let restarted;
     let ended;
-    const started = await terminal.start('pnpm start', ADDRESS);
+    // What `pnpm start` runs. This Mac has no pnpm of its own.
+    const started = await terminal.start('node scripts/start.mjs', ADDRESS);
     try {
       check(started.ready, started.output);
       window = await capabilities();
-      restarted = `\nRestart from its own page, in Terminal: ${await restarts()}`;
-    } catch (err) {
-      if (!(err instanceof Skip)) throw err;
+      restarted = await restarts();
     } finally {
       ended = await terminal.interrupt();
     }
     check(ended !== null && !(await answers()), 'Ctrl+C does not end it.');
     check(service === window, `in the background: ${service}\nin Terminal: ${window}`);
-    return `${service}${restarted}`;
+    return `${service}\nRestart from its own page, in Terminal: ${restarted}`;
   }, { needs: 'Remove and install right away, ten times' });
 
   await report.point('A folder with a space in its name', async () => {

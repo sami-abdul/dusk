@@ -20,9 +20,9 @@ while (true) {
     if (macs.length > 0 && waiting.length === 0) break;
     if (seconds > LIMIT_SECONDS) {
       console.log(`No Mac for ${waiting.map((job) => job.name).join(', ')}. This run is cancelled.`);
-      const { ok, status } = await ask(`${run}/cancel`, 'POST');
-      if (!ok) throw new Error(`GitHub refused to cancel the run: ${status}`);
-      break;
+      const { ok, status } = await ask(`${run}/cancel`, 'POST').catch((err) => ({ ok: false, status: err.message }));
+      if (ok) break;
+      console.log(`GitHub did not cancel it: ${status}. Trying again.`);
     }
   }
   await new Promise((resolve) => setTimeout(resolve, 20_000));

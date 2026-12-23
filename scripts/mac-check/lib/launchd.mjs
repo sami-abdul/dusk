@@ -8,7 +8,7 @@ const xml = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;
 
 /** Returns what it printed and how it ended. `status` is null when it still runs after `seconds`. */
 export async function fromLaunchd(command, { temp, env = {}, seconds = 30 }) {
-  const label = `dusk-mac-check-${process.hrtime.bigint()}`;
+  const label = `mac-check-${process.hrtime.bigint()}`;
   const file = path.join(temp, `${label}.plist`);
   const printed = path.join(temp, `${label}.txt`);
   const list = (items) => items.map((item) => `<string>${xml(item)}</string>`).join('');

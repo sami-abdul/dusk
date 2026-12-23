@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { APP } from '../../lib/product.mjs';
 import { PARTS } from './machines.mjs';
 
 /**
@@ -36,7 +37,8 @@ export function readResults(folder, expected = []) {
 
 /** The status a run of these parts has. Only a run of every part speaks for the commit as a whole. */
 export function statusName(parts) {
-  return PARTS.every((part) => parts.includes(part)) ? 'dusk/mac' : `dusk/mac (${parts.join(', ')})`;
+  const name = `${APP.toLowerCase()}/mac`;
+  return PARTS.every((part) => parts.includes(part)) ? name : `${name} (${parts.join(', ')})`;
 }
 
 /** Puts the outcome on the commit. */

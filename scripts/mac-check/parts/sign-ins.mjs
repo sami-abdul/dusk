@@ -90,13 +90,13 @@ for a in "$@"; do [ "$prev" = "-s" ] && name=$a; prev=$a; done
 [ -n "$name" ] && printf '%s\\n' "$name" >> '${asked}'
 exec /usr/bin/security "$@"
 `, { mode: 0o755 });
-    const first = security('add-generic-password', '-U', '-a', user, '-s', 'dusk-mac-check', '-w', 'made-up');
+    const first = security('add-generic-password', '-U', '-a', user, '-s', 'mac-check', '-w', 'made-up');
     if (first.status === 0) return `the login keychain: ${security('default-keychain').stdout.trim()}`;
-    const file = path.join(home, 'Library', 'Keychains', 'dusk-check.keychain-db');
+    const file = path.join(home, 'Library', 'Keychains', 'mac-check.keychain-db');
     for (const args of [
       ['create-keychain', '-p', 'made-up', file], ['unlock-keychain', '-p', 'made-up', file], ['set-keychain-settings', file],
       ['list-keychains', '-d', 'user', '-s', file], ['default-keychain', '-d', 'user', '-s', file],
-      ['add-generic-password', '-U', '-a', user, '-s', 'dusk-mac-check', '-w', 'made-up'],
+      ['add-generic-password', '-U', '-a', user, '-s', 'mac-check', '-w', 'made-up'],
     ]) {
       const { status: code, stderr } = security(...args);
       check(code === 0, `security ${args[0]}: ${stderr.trim()}`);
