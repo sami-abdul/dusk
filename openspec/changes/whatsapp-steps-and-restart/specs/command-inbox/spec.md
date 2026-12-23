@@ -19,6 +19,10 @@
 - **WHEN** no new start answers within 30 seconds
 - **THEN** the page gives the command, keeps looking, and carries on when Dusk answers
 
+#### Scenario: The press never arrived
+- **WHEN** the same start still answers after 30 seconds
+- **THEN** the page says that Dusk is still running and nothing was closed, and offers to try again
+
 ### Requirement: A Stop Ends Dusk
 When Dusk is told to stop, it SHALL close in order and end, also while the system holds a file it was opening.
 

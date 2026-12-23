@@ -46,8 +46,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ENTRY="$ROOT/server/dist/start.js"
 
 # The product name, from the built brand file, so a rename reaches this script too.
-APP="$(node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.stdout.write(m.BRAND.name))' \
-  "$ROOT/packages/shared/dist/brand.js" 2>/dev/null || true)"
+BRAND_FILE="$ROOT/packages/shared/dist/brand.js"
+APP=""
+if [ -f "$BRAND_FILE" ]; then
+  APP="$(node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.stdout.write(m.BRAND.name))' \
+    "$BRAND_FILE" 2>/dev/null || true)"
+fi
 [ -n "$APP" ] || APP="The app"
 
 usage() {
