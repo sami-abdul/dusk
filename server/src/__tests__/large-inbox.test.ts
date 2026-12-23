@@ -171,7 +171,7 @@ describe('the work a large inbox takes', () => {
   it('stays small for a pass that finds nothing new', async () => {
     expect(server.store.listCards('open').length).toBeGreaterThan(20);
     expectWithin('A pass that finds nothing new', await quietPass(), {
-      historyReads: 1, statements: 700, rowsRead: 2100, rowsWritten: 30, lettersParsed: 1_600_000, filesRead: 75, statesBuilt: 0,
+      historyReads: 0, statements: 700, rowsRead: 2100, rowsWritten: 30, lettersParsed: 1_600_000, filesRead: 75, statesBuilt: 0,
     });
   });
 
