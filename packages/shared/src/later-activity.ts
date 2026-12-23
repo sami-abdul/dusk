@@ -39,7 +39,7 @@ export interface DraftCheckAnswer {
   /**
    * `clear`: a confirm would go out. `later`: a confirm would ask about `laterActivity`. `gone`: T3 no
    * longer holds the draft as written. `sent`: the agent already knows that it was sent. `unknown`:
-   * T3 could not be read.
+   * T3 could not be read, or nobody knows yet whether an earlier confirm arrived.
    */
   state: 'clear' | 'later' | 'gone' | 'sent' | 'unknown';
   laterActivity: DraftLaterActivity | null;

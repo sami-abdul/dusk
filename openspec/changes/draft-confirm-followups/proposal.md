@@ -23,7 +23,7 @@ An agent writes a draft, the operator sends it by hand and confirms it in Dusk, 
 - Drafts are taken from finished messages only. A message the operator wrote while the agent was still writing the draft does not bury it.
 - A draft stored without its source message is matched to T3 word for word, and then gets the normal check.
 - T3 IDs of any length T3 writes are accepted.
-- `GET /api/comms/:id/later-activity` runs the check without sending, for the screen to ask before Copy.
+- `GET /api/comms/:id/later-activity` runs the check without sending, for the screen to ask before Copy. The screen says when the question stands there, so that no sync closes the draft before it is answered.
 
 This replaces one rule of `draft-later-activity-question`: a draft that a sync or the operator archived is no longer refused.
 
@@ -38,4 +38,5 @@ This replaces one rule of `draft-later-activity-question`: a draft that a sync o
 
 - `server/src/index.ts`, `server/src/db.ts`, `server/src/sync.ts`, `server/src/collectors/t3.ts`, `server/src/actions/t3-dispatch.ts`, `server/src/t3-host/routes.ts`, `server/src/t3-host/adapter.ts`.
 - `packages/shared/src/reply-context.ts`, `packages/shared/src/later-activity.ts`, `packages/shared/src/schemas.ts`.
-- Three new columns on `dispatched_replies`. No change to the screens.
+- `web/src/lib/comms-api.ts`, `web/src/components/comms/useDraftActions.ts`: one request when the question before Copy shows. Nothing looks different.
+- Three new columns on `dispatched_replies`.

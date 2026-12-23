@@ -2857,15 +2857,16 @@ async function findDraftSource(config: RuntimeConfig, draft: CheckedDraft): Prom
  * A note this server sent or tried, looked up in T3: by the ID it was given, and by its exact words since
  * the first try while T3 has not said that it went out, because the `t3` command gives it another ID.
  * `words` is what would go out now. T3 compares those itself, because the reader masks what looks like a
- * secret, such as a long link, and the hash of masked text fits nothing. `live` is false for a message
- * that was rolled back or deleted. Null: T3 does not have it. Undefined: T3 cannot say.
+ * secret, such as a long link, and the hash of masked text fits nothing. The answer has the words T3
+ * holds. `live` is false for a message that was rolled back or deleted. Null: T3 does not have it.
+ * Undefined: T3 cannot say.
  */
 export async function findOwnT3Message(
   config: RuntimeConfig,
   threadId: string,
   note: { messageId: string | null; replyId: string | null; messageHash: string; createdAt: string; toldAt: string | null },
   words: string
-): Promise<{ id: string; live: boolean } | null | undefined> {
+): Promise<{ id: string; live: boolean; words: string } | null | undefined> {
   const ids = watchedIdList([note.messageId, note.replyId].filter((id) => id !== null));
   const byWords = !note.toldAt || !note.messageId;
   const since = Date.parse(note.createdAt);
@@ -2888,7 +2889,9 @@ export async function findOwnT3Message(
   if (error || rows.length === 0) return undefined;
   const found = rows.find((r) => r.id && (Number(r.known) === 1 || (byWords &&
     (Number(r.same) === 1 || hashReplyText(String(r.text ?? '')) === note.messageHash))));
-  return found ? { id: found.id!, live: Number(found.live) === 1 } : null;
+  return found
+    ? { id: found.id!, live: Number(found.live) === 1, words: Number(found.same) === 1 ? words : String(found.text ?? '') }
+    : null;
 }
 
 /**

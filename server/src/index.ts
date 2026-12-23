@@ -838,11 +838,12 @@ export async function createApp(opts?: {
 
   /**
    * An earlier note about a draft, from Comms or from its card. `sent`: T3 has it, so another one
-   * would be a repeat, and `told` says whether the operator heard that it went out. `missing`: a try
-   * ended without an answer and T3 does not have it. Null: none was tried, or T3 rolled it back.
+   * would be a repeat, `words` is what it says, and `told` whether the operator heard that it went out.
+   * `missing`: a try ended without an answer and T3 does not have it. Null: none was tried, or T3 rolled
+   * it back.
    */
   type EarlierNote =
-    | { state: 'sent'; id: string; messageId: string; told: boolean }
+    | { state: 'sent'; id: string; messageId: string; words: string; told: boolean }
     | { state: 'missing'; open: NoteTry }
     | { state: 'unreadable' };
 
@@ -850,7 +851,7 @@ export async function createApp(opts?: {
     let open: NoteTry | null = null;
     for (const row of store.draftNotes(note)) {
       const found = await findOwnT3Message(config, threadId, row, words);
-      if (found?.live) return { state: 'sent', id: row.id, messageId: found.id, told: row.toldAt !== null };
+      if (found?.live) return { state: 'sent', id: row.id, messageId: found.id, words: found.words, told: row.toldAt !== null };
       // Without a history reader nothing can be looked up, so the operator is asked to check the thread.
       if (found === undefined && t3HistoryAvailable(config)) return { state: 'unreadable' };
       if (!found && !row.toldAt) open = row;
@@ -871,8 +872,8 @@ export async function createApp(opts?: {
     }
   }
 
-  /** What became of a send. While an earlier try of it may still arrive, that stays open. */
-  function outcomeOf(res: T3Dispatch, open: NoteTry | null = null) {
+  /** What became of a send. While an earlier try of it may still arrive, that stays open. `words` are those of one found in T3. */
+  function outcomeOf(res: T3Dispatch & { words?: string }, open: NoteTry | null = null) {
     const messageId = extractDispatchedMessageId(res.stdout);
     const sentNothing = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
     return { ...res, messageId, sentNothing, preDelivery: sentNothing && !open };
@@ -903,7 +904,8 @@ export async function createApp(opts?: {
       if (await environments.hangs()) return notYet('T3 does not answer');
       const landed = open && await findOwnT3Message(config, threadId, open, words);
       if (landed === undefined && t3HistoryAvailable(config)) return notYet('Could not read T3');
-      return landed?.live ? outcomeOf({ ok: true, stdout: JSON.stringify({ messageId: landed.id }), stderr: '' }) : null;
+      return landed?.live
+        ? outcomeOf({ ok: true, stdout: JSON.stringify({ messageId: landed.id }), stderr: '', words: landed.words }) : null;
     };
     try {
       if (environments.namesReplies()) {
@@ -2393,6 +2395,7 @@ export async function createApp(opts?: {
       let hadPriorUncertainReceipt = false;
       if (prior?.state === 'sent') {
         keepNote(prior);
+        finalMessage = prior.words;
         confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.now() };
       } else if (prior || confirmReceiptInfo?.status === 'uncertain') {
         // Generic draft text also needs the existing sibling and draft-version checks.
@@ -2571,6 +2574,7 @@ export async function createApp(opts?: {
           ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
         messageId = res.messageId;
+        finalMessage = res.words ?? finalMessage;
         const { preDelivery } = res;
         if (res.ok && aboutSent) keepNote({ id: dispatchId, messageId });
         try {
@@ -4324,6 +4328,7 @@ export async function createApp(opts?: {
       let hadPriorUncertainReceipt = false;
       if (prior?.state === 'sent') {
         keepNote(prior);
+        words = prior.words;
         confirmReceiptInfo = { status: 'confirmed', createdAtMs: Date.now() };
       } else if (prior || confirmReceiptInfo?.status === 'uncertain') {
         if (body.confirmNotDelivered || safeToRepeat(prior)) {
@@ -4424,8 +4429,10 @@ export async function createApp(opts?: {
         const reserved = reserveRequest(commsRequestKey, {
           retryUncertain: body.confirmNotDelivered || Boolean(landed) || safeToRepeat(asked),
         });
-        if (landed) keepNote(landed);
-        else {
+        if (landed) {
+          keepNote(landed);
+          words = landed.words;
+        } else {
           if (!reserved) return reply.code(409).send(alreadyDispatched);
           const res = await postDraftNote(draft.threadId, words, aboutChange, openTry(asked), body.clientRequestId);
           if (!res.ok) {
@@ -4436,6 +4443,7 @@ export async function createApp(opts?: {
               dispatchFailedBeforeDelivery: res.preDelivery,
             });
           }
+          words = res.words ?? words;
         }
         recordOutcome(commsRequestKey, 'confirmed');
         store.releaseDraft(item.id);
@@ -4524,6 +4532,7 @@ export async function createApp(opts?: {
             dispatchFailedBeforeDelivery: preDelivery,
           });
         }
+        words = res.words ?? words;
         if (confirmReceiptKeys.length > 0) {
           confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
         }
@@ -4583,9 +4592,14 @@ export async function createApp(opts?: {
   app.post('/api/comms/:id/confirm', handleCommsAction);
   app.post('/api/comms/:id/action', handleCommsAction);
 
-  /** The check a confirm makes, for the screen to ask before the person copies the draft. Sends nothing. */
+  /**
+   * The check a confirm makes, for the screen to ask before the person copies the draft. Sends nothing.
+   * The screen looks again with every sync, so a look alone does not keep a draft the agent has finished.
+   * `asked` says that the question now stands in front of the person, who gets the same time to answer.
+   */
   app.get('/api/comms/:id/later-activity', async (req, reply): Promise<DraftCheckAnswer | FastifyReply> => {
     const { id } = req.params as { id: string };
+    const { asked } = req.query as { asked?: string };
     const item = store.getCommsById(id);
     if (!item) return reply.code(404).send({ error: 'Comms item not found' });
     if (item.state === 'approved') return { state: 'sent', laterActivity: null };
@@ -4598,10 +4612,12 @@ export async function createApp(opts?: {
     if (earlier?.state === 'sent') return { state: 'sent', laterActivity: null };
     const check = earlier?.state === 'unreadable' ? { verdict: 'unreadable' as const } : await checkDraft(draft);
     if (check.verdict === 'ask') {
-      store.holdDraft(id);
+      if (asked) store.holdDraft(id);
       return { state: 'later', laterActivity: check.later };
     }
-    const state = { send: 'clear', refuse: 'gone', unreadable: 'unknown' } as const;
+    // After a try through the `t3` command that got no answer, a confirm asks to look in the thread first.
+    const free = !earlier || safeToRepeat(earlier) ? 'clear' : 'unknown';
+    const state = { send: free, refuse: 'gone', unreadable: 'unknown' } as const;
     return { state: state[check.verdict], laterActivity: null };
   });
 

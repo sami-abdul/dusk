@@ -137,8 +137,8 @@ const act = (id: string, payload: Record<string, unknown>) => post(`/api/comms/$
 const confirm = (id: string, extra: Record<string, unknown> = {}) => act(id, { action: 'approved_sent', ...extra });
 const revise = (id: string, revisionNote: string, extra: Record<string, unknown> = {}) =>
   act(id, { action: 'request_revision', revisionNote, ...extra });
-const check = async (id: string) => {
-  const res = await server.app.inject(`/api/comms/${encodeURIComponent(id)}/later-activity`);
+const check = async (id: string, query = '') => {
+  const res = await server.app.inject(`/api/comms/${encodeURIComponent(id)}/later-activity${query}`);
   return { status: res.statusCode, ...res.json() };
 };
 const drafts = (state = 'pending_review') => server.store.listComms().filter((c) => c.direction === 'outbound_draft' && c.state === state);
@@ -513,14 +513,17 @@ describe('a note reaches T3 once', { timeout: 60_000 }, () => {
     expect((await confirm(draft.id, { ...again, sendAnyway: messageId })).statusCode).toBe(502);
     expect(inT3()).toEqual([expect.stringContaining('not the newest one')]);
     sendMode('ok');
-    expect((await confirm(draft.id)).statusCode).toBe(200);
-    expect(inT3()).toHaveLength(1);
+    const found = await confirm(draft.id);
+    expect(found.statusCode).toBe(200);
+    // The answer has the words that are there, not the ones that would go out now.
+    expect(inT3()).toEqual([found.json().dispatchedMessage]);
   });
 
   it('leaves nothing behind when the record of a note cannot be made, so the next press sends it', async () => {
     say('m-wa', 'assistant', DANA);
     say('m-em', 'assistant', MAIL);
     await start();
+    vi.spyOn(console, 'warn').mockReturnValue();
     for (const [send, id] of [[confirm, draftBy('WhatsApp').id], [NOTES[1][1], draftBy('Email').id]] as const) {
       vi.spyOn(server.store, 'recordDispatchedReply').mockImplementationOnce(() => { throw new Error('disk full'); });
       const failed = await send(id, { clientRequestId: 'try-1' });
@@ -646,6 +649,17 @@ describe('a person always gets to answer', { timeout: 60_000 }, () => {
     expect((await confirm(draft.id, { sendAnyway: asked.json().laterActivity.messageId })).statusCode).toBe(200);
     expect(inT3()).toHaveLength(1);
     expect([state(draft.id), cardOf(draft.id).status]).toEqual(['approved', 'done']);
+  });
+
+  it('keeps a draft once the question before Copy stands on the screen, and not for a look alone', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    say('m-done', 'assistant', DONE);
+    expect([(await check(wa)).state, (await check(em, '?asked=1')).state]).toEqual(['later', 'later']);
+    await sync();
+    expect([state(wa), state(em)]).toEqual(['archived', 'pending_review']);
   });
 
   it('keeps an older draft next to the newer one after it asked, for half an hour', async () => {
@@ -923,6 +937,14 @@ describe('what the screens call', { timeout: 60_000 }, () => {
     expect((await confirm(draft.id, { sendAnyway: shaped('m-hold') })).statusCode).toBe(200);
     expect(await check(draft.id)).toEqual({ status: 200, state: 'sent', laterActivity: null });
     expect((await check('no-such-draft')).status).toBe(404);
+  });
+
+  it('does not call a draft clear while a confirm through the command may still arrive', async () => {
+    say('m-wa', 'assistant', DANA);
+    const [draft] = await start();
+    sendMode('never');
+    expect((await confirm(draft.id)).statusCode).toBe(502);
+    expect(await check(draft.id)).toEqual({ status: 200, state: 'unknown', laterActivity: null });
   });
 
   it('answers sent for a confirm that landed without an answer, gone for a deleted draft and 403 for a private thread', async () => {

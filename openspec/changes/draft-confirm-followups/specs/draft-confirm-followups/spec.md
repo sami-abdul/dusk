@@ -124,11 +124,19 @@ For a stored draft without a source message, the server SHALL use the newest mes
 - **THEN** the server asks about the DONE
 
 ### Requirement: The Check Can Be Asked Alone
-`GET /api/comms/:id/later-activity` SHALL answer with a state and the later activity, and SHALL send nothing: `clear` when a confirm would send, `later` with the same activity a confirm would ask about, `gone` when T3 no longer holds the draft as written, `sent` when the agent was already told, and `unknown` when T3 cannot be read. An unknown ID SHALL answer 404, and a draft of an excluded thread 403.
+`GET /api/comms/:id/later-activity` SHALL answer with a state and the later activity, and SHALL send nothing: `clear` when a confirm would send, `later` with the same activity a confirm would ask about, `gone` when T3 no longer holds the draft as written, `sent` when the agent was already told, and `unknown` when T3 cannot be read or nobody knows yet whether an earlier confirm arrived. An unknown ID SHALL answer 404, and a draft of an excluded thread 403. A look alone SHALL NOT keep a draft that the agent has finished. When the screen says that the question now stands in front of the operator, the draft SHALL stay as it does after a confirm asked.
 
 #### Scenario: Before Copy
 - **WHEN** the screen asks for a draft after which the agent wrote DONE
 - **THEN** the state is `later` with reason `done`, and T3 has no new message
+
+#### Scenario: Only open on a screen
+- **WHEN** a draft is open on a screen, which looks again with every sync, and the agent writes DONE
+- **THEN** the draft closes with the next sync
+
+#### Scenario: The question before Copy
+- **WHEN** the operator presses Copy, is asked about that DONE, and a sync then runs
+- **THEN** the draft is still there and the question can be answered
 
 ### Requirement: Long IDs Fit
 Every request field that carries a T3 ID SHALL accept IDs of up to 4096 characters.
