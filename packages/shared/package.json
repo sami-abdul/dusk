@@ -52,6 +52,10 @@
     "./later-activity": {
       "types": "./dist/later-activity.d.ts",
       "default": "./dist/later-activity.js"
+    },
+    "./about": {
+      "types": "./dist/about.d.ts",
+      "default": "./dist/about.js"
     }
   },
   "scripts": {
