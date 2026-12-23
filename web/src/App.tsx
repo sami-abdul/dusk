@@ -1312,7 +1312,6 @@ export function App() {
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     snapshot={snapshot}
-                    providerCatalog={providerCatalog}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}

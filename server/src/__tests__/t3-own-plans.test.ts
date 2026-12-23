@@ -246,6 +246,26 @@ describe('a first setup with a T3 that nobody changed', () => {
     }
   });
 
+  it('gives Settings the same list, and asks T3 again only for Check again', async () => {
+    const { app, environments, plansOnScreen } = await setup(t3Says(codex, { ...claude, ...notFound }), true);
+    try {
+      const read = async (query = '') => {
+        const res = await app.inject({ method: 'GET', url: `/api/automation/plans${query}` });
+        expect(res.headers['cache-control']).toBe('private, no-store');
+        return res.json().plans;
+      };
+      const asked = vi.mocked(environments.localProviderLimits).mock.calls;
+      const inSetup = await plansOnScreen();
+      expect(inSetup.candidates).toHaveLength(1);
+      expect(await read()).toEqual(inSetup);
+      expect(asked).toHaveLength(1);
+      await read('?fresh=1');
+      expect(asked).toHaveLength(2);
+    } finally {
+      await app.close();
+    }
+  });
+
   const screens = async (cases: readonly (readonly [T3ProviderLimits[] | null, boolean, string[]])[], ids: string[]) => {
     for (const [answer, connected, notes] of cases) {
       const { app, plansOnScreen } = await setup(answer, connected);

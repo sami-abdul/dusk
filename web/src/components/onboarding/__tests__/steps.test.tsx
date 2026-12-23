@@ -317,7 +317,7 @@ describe('screen 4: the plan for tidying', () => {
   it('is no dead end without a plan: it says what to do, and the person can go on', async () => {
     const { screen } = await mountTidying({ scan: plans({ candidates: [] }) });
     const html = screen.markup();
-    expect(byAttr(screen.view(), 'data-onb-no-plan')['data-onb-no-plan']).toBe('none');
+    expect(screen.markup()).toContain('data-no-plan="none"');
     expect(html).toContain('No plan to pick yet');
     expect(html).toContain('Add one or sign in to one there, then press Check again.');
     expect(html).toContain('asks you in Needs You as soon as there is a plan.');
@@ -337,7 +337,7 @@ describe('screen 4: the plan for tidying', () => {
     expect(screen.markup()).toContain('Pick a plan later');
     const told = await mountTidying({ scan: plans({ candidates: [], notes: ['T3 did not send its list of plans.'] }) });
     expect(told.screen.markup()).toContain('T3 did not send its list of plans.');
-    expect(byAttr(told.screen.view(), 'data-onb-no-plan')['data-onb-no-plan']).toBe('unread');
+    expect(told.screen.markup()).toContain('data-no-plan="unread"');
   });
 
   it('keeps a plan agreed to before while the list cannot be read', async () => {

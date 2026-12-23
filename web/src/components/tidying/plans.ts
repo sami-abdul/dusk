@@ -14,14 +14,29 @@ import { formatLocalTime } from '@/lib/api';
 /** Below this much room a plan still runs, but shows as low. Matches the server's planner. */
 export const LOW_ROOM_PCT = 25;
 
+/** What there is to pick from, or why there is nothing. */
+export type PlanOffer =
+  | { kind: 'plans'; plans: TidyingPlans }
+  /** T3 answered, and has no plan that can run tidying. */
+  | { kind: 'none' }
+  /** The plans could not be read. `why` is the server's own word on it, when it gave one. */
+  | { kind: 'unread'; why: string | null };
+
+export function planOffer(plans: TidyingPlans): PlanOffer {
+  if (plans.candidates.length) return { kind: 'plans', plans };
+  return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none' };
+}
+
 /**
- * The pick as this plan offers it now: the same model, with a thinking level that model takes. Null
- * when the pick names another plan, or a model this one no longer has.
+ * The pick as this plan offers it now: the same model, with a thinking level that model takes. A pick
+ * without a level leaves it to the plan's own program, which any model allows. Null when the pick
+ * names another plan, or a model this one no longer has.
  */
 export function fitPick(plan: MaintenanceModelCandidate, pick: MaintenanceModelConfig): MaintenanceModelConfig | null {
   const model = plan.providerInstanceId === pick.providerInstanceId && plan.models.find((m) => m.id === pick.model);
   if (!model) return null;
-  return { ...pick, effort: model.efforts.some((e) => e.value === pick.effort) ? pick.effort : model.recommendedEffort };
+  const taken = pick.effort === null || model.efforts.some((e) => e.value === pick.effort);
+  return { ...pick, effort: taken ? pick.effort : model.recommendedEffort };
 }
 
 /** What a card stands for before the person changes its model: the plan as it runs now, or its lightest model. */
@@ -36,7 +51,9 @@ export function cardPick(plan: MaintenanceModelCandidate, inUse: MaintenanceMode
 /** The model and thinking level in words, such as "Claude Haiku 5.5 · Low effort". */
 export function pickModelText(plan: MaintenanceModelCandidate, pick: MaintenanceModelConfig): string {
   const model = plan.models.find((m) => m.id === pick.model);
-  const effort = pick.effort && (model?.efforts.find((e) => e.value === pick.effort)?.label ?? pick.effort);
+  const effort = pick.effort
+    ? model?.efforts.find((e) => e.value === pick.effort)?.label ?? pick.effort
+    : model?.efforts.length ? 'Default' : null;
   return [model?.label ?? pick.model, effort && `${effort} effort`].filter(Boolean).join(' · ');
 }
 

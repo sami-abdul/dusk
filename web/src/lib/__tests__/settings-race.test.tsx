@@ -10,7 +10,7 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { pr11Api } from '@/lib/pr11-api';
-import type { AutomationSettingsState, ProviderCatalogEntry } from '@/lib/pr11-types';
+import type { AutomationSettingsState } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
 
 const snapshot: DashboardSnapshot = {
@@ -26,9 +26,6 @@ const snapshot: DashboardSnapshot = {
   },
   voiceStatus: { available: false, model: '' },
 };
-const providerCatalog: ProviderCatalogEntry[] = [{
-  providerId: 'slot', provider: 'other', label: 'Slot', status: 'ok', accentColor: '#aaaaaa', models: [],
-}];
 const initial: AutomationSettingsState = {
   enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local',
   tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
@@ -78,7 +75,7 @@ async function mount(response: Response | Error = Response.json({ settings: init
   if (response instanceof Error) http.mockRejectedValueOnce(response);
   else http.mockResolvedValueOnce(response);
   function Capture() {
-    view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot });
+    view = AutomationSettingsView({ snapshot, onSnapshot });
     return null;
   }
   root = createRoot({
@@ -441,7 +438,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     // Remount with initial GET also held
     const releaseRemountGet = holdResponse();
     function Capture() {
-      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot });
+      view = AutomationSettingsView({ snapshot, onSnapshot });
       return null;
     }
     root = createRoot({
@@ -482,7 +479,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     vi.useFakeTimers();
     const releaseSlowGet = holdResponse();
     function Capture() {
-      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot });
+      view = AutomationSettingsView({ snapshot, onSnapshot });
       return null;
     }
     root = createRoot({
@@ -513,7 +510,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     vi.useFakeTimers();
     const releaseSlowInitialGet = holdResponse();
     function Capture() {
-      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot });
+      view = AutomationSettingsView({ snapshot, onSnapshot });
       return null;
     }
     root = createRoot({
@@ -554,60 +551,30 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
   });
 });
 
-describe('tidying plan offered while none is picked', () => {
-  const suggested = {
-    ...initial, providerNote: 'Tidying waits for you to pick a plan.',
-    suggestedPlan: { provider: 'codex-main', model: 'gpt-mini', effort: null, displayName: 'Codex', profile: 'local' },
-  };
-
-  it('says what tidying sends and saves the offered plan only when the person taps it', async () => {
-    await mount(Response.json({ settings: suggested }));
-    const html = markup();
-    expect(html).toContain('Tidying sends the text of waiting messages to the plan you pick');
-    expect(html).toContain('Use Codex');
-    expect(http.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET']);
+describe('the plan the Settings page saves', () => {
+  it('saves a pick with the T3 profile its list was read under, and says so', async () => {
+    await mount();
+    const section = () => control('focus', false)!;
+    expect(section().saved).toBeUndefined();
     http.mockResolvedValueOnce(Response.json(saved({ ...initial, provider: 'codex-main', model: 'gpt-mini' })));
-    await press('data-use-suggested-plan', true);
-    const [, init] = http.mock.calls[1];
-    expect(init?.method).toBe('PATCH');
-    // The pick names the T3 profile the offer was made under.
-    expect(JSON.parse(String(init?.body))).toMatchObject({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' });
-    expect(markup()).not.toContain('Use Codex');
+    await act(async () => (section().onSave as (change: unknown) => void)({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' }));
+    const [url, init] = http.mock.calls[1];
+    expect([url, init?.method]).toEqual(['/api/automation/settings', 'PATCH']);
+    expect(JSON.parse(String(init?.body))).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' });
+    expect(section()).toMatchObject({ saved: 'Plan saved', saving: false, settings: { provider: 'codex-main', model: 'gpt-mini' } });
   });
 
-  it('drops a plan list from another T3 profile and reads the settings and lists again', async () => {
+  it('reads the settings again, and asks for the list of providers again, when the two name different T3 profiles', async () => {
     const refresh = vi.fn();
-    const props = { providerCatalogProfile: 'B', onRefreshCatalog: refresh };
-    http.mockResolvedValueOnce(Response.json({ settings: { ...initial, profile: 'A' } }));
-    http.mockResolvedValue(Response.json({ settings: { ...initial, profile: 'A' } }));
+    http.mockImplementation(async () => Response.json({ settings: { ...initial, profile: 'A' } }));
     function Capture() {
-      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot, ...props });
+      view = AutomationSettingsView({ snapshot, onSnapshot, providerCatalogProfile: 'B', onRefreshCatalog: refresh });
       return null;
     }
     root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
     await act(async () => root!.render(<Capture />));
-    // The list was read under B and these settings under A: nothing is offered from it.
-    expect(control('triggerVariant', 'field')?.entries).toEqual([]);
-    expect(refresh).toHaveBeenCalledWith(true);
-    expect(methods().filter((m) => m === 'GET').length).toBeGreaterThan(1);
-    // Once the settings name B too, B's list is shown.
-    http.mockResolvedValue(Response.json({ settings: { ...initial, profile: 'B' } }));
-    props.onRefreshCatalog = vi.fn();
-    await act(async () => root!.render(<Capture />));
-    expect((control('triggerVariant', 'field')?.entries as unknown[]).length).toBe(providerCatalog.length);
-  });
-
-  it('does not show an offer that does not name its T3 profile', async () => {
-    const { profile: _dropped, ...unnamed } = suggested.suggestedPlan;
-    await mount(Response.json({ settings: { ...suggested, suggestedPlan: unnamed } }));
-    expect(markup()).not.toContain('Use Codex');
-  });
-});
-
-describe('what tidying sends, beside the plan picker', () => {
-  it('says it with a plan picked too, including the move to another plan', async () => {
-    await mount(Response.json({ settings: { ...initial, provider: 'slot', model: 'm' } }));
-    expect(markup()).toContain("Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.");
-    expect(markup()).not.toContain('One subscription powers every task below');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(true);
+    // Once each: a server that goes on naming A is not asked over and over.
+    expect(methods()).toEqual(['GET', 'GET']);
   });
 });
