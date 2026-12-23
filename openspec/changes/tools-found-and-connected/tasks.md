@@ -1,0 +1,23 @@
+## 1. Rows and states, merged first
+
+- [ ] 1.1 Remove the T3 source from the check, the contract, the wiring and the T3 client, with its text and tests
+- [ ] 1.2 Shared rule for a tool's state, and a test for every state
+- [ ] 1.3 The scan names each app it looked at, says what failed, and the answer names the computer Dusk runs on
+- [ ] 1.4 A key in Dusk's settings file that is in use counts as connected
+- [ ] 1.5 Connecting starts a sync, and each connected tool says what came in, that it is reading, or that the read failed
+- [ ] 1.6 One shared row with its words, one-press connect, Disconnect that asks once, and errors under the row
+- [ ] 1.7 The tools step: scan on open, what was found by name, order that holds still, tools without a way in left out
+- [ ] 1.8 Browser checks at 1440x900, 1100x760 and 390x844, light and dark, keyboard only, slow and failing answers
+
+## 2. Outlook, and real logos
+
+- [ ] 2.1 Outlook under the old id with its own name, no Zoho Mail, and stored connections, rules and cards that keep working
+- [ ] 2.2 Real artwork for every tool and plan, with source and terms in one file next to it
+- [ ] 2.3 A test that fails when a tool in the catalog or a plan Dusk knows falls back to letters
+- [ ] 2.4 Look at every logo large and at its real size, in light and dark
+
+## 3. Settings
+
+- [ ] 3.1 The same rows, states and logos in Settings, Connectors
+- [ ] 3.2 Only true and plain words on that page
+- [ ] 3.3 Browser checks as in 1.8

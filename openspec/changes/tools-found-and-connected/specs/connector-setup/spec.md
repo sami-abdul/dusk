@@ -1,0 +1,143 @@
+## REMOVED Requirements
+
+### Requirement: Machine Check the User Starts
+**Reason**: The check waited for a press and asked T3 for a list that T3 never gives to Dusk.
+**Migration**: "Scan for Tools on This Computer" replaces it. The scan runs when the tools step or Settings, Connectors opens, and keeps the same limits on what is read and kept.
+
+## MODIFIED Requirements
+
+### Requirement: Connect Methods in Order
+Each service SHALL offer, in this order, the ways it can be connected on this host: the GitHub CLI's sign-in for GitHub, a key already in Dusk's own settings file for Linear and Plane, an API key the user pastes for GitHub, GitLab, Linear, Plane, Jira, Missive and Slack, and the service's OAuth sign-in only when this install has its client ID. A pasted key SHALL be checked with one read request to the service before it is stored, SHALL be stored encrypted like an OAuth token, and SHALL never be returned, logged or included in an error. A service with no way to connect on this install SHALL NOT be listed, unless a connection to it is already stored. A key in Dusk's own settings file SHALL count as a connection while Dusk reads with it. Addresses the user types SHALL use `https`, or `http` on a loopback address.
+
+#### Scenario: Reuse the GitHub CLI
+- **WHEN** the user connects GitHub with the GitHub CLI's sign-in
+- **THEN** GitHub shows as connected with the CLI's login, and no token is stored
+
+#### Scenario: Wrong key
+- **WHEN** the service refuses a pasted key
+- **THEN** nothing is stored, the service stays disconnected, and the message names the service without echoing the key
+
+#### Scenario: Good key
+- **WHEN** the service accepts a pasted key
+- **THEN** the key is stored encrypted, the service shows as connected with the account the service reported, and health checks use the key from then on
+
+#### Scenario: No method on this host
+- **WHEN** a service has no key path, this install has no OAuth client ID for it, and no connection to it is stored
+- **THEN** it is not on the list, also when an agent app uses it
+
+#### Scenario: Settings file already in use
+- **WHEN** `linear.env` holds a key and the person never disconnected Linear
+- **THEN** Linear shows as connected with that file, before any scan
+
+#### Scenario: Settings file after a Disconnect
+- **WHEN** the person disconnects Linear and `linear.env` still holds a key
+- **THEN** Linear shows as found with that file and connects again in one press
+
+#### Scenario: Disconnect
+- **WHEN** the user disconnects a service connected by key or by the GitHub CLI
+- **THEN** the stored key is wiped, nothing is sent to the provider, and the GitHub CLI's own sign-in is left as it was
+
+## ADDED Requirements
+
+### Requirement: Scan for Tools on This Computer
+Dusk SHALL look for tools on the computer it runs on when the person opens the tools step or Settings, Connectors, unless it looked in the last five minutes, and when the person presses "Scan again". It SHALL NOT scan at start-up, in the background or from another screen. The screen SHALL say what the scan reads. The scan SHALL read only the GitHub CLI's sign-in status and the MCP settings files of Claude Code, Codex, Cursor and Claude Desktop at fixed paths. It SHALL NOT ask T3 which tools the agents use, list folders or open any other file. It SHALL keep only names, account logins and the service each entry points at, SHALL NOT read the GitHub CLI's token, and SHALL NOT read, keep, return or log any value from an entry's environment, headers or secret-looking arguments. The result SHALL be kept in memory only.
+
+#### Scenario: The step opens
+- **WHEN** the person opens the tools step for the first time
+- **THEN** the scan runs without a press, and the step says what it reads and then which tools it found by name
+
+#### Scenario: Scan again
+- **WHEN** the person presses "Scan again"
+- **THEN** the same places are read again and the list shows the new result
+
+#### Scenario: Dusk starts
+- **WHEN** Dusk starts and nobody opens the tools step or Settings, Connectors
+- **THEN** no file of another app is opened and the GitHub CLI is not run for the scan
+
+#### Scenario: Request without the scan flag
+- **WHEN** the scan is requested without the flag the page sends
+- **THEN** it is refused and nothing is read
+
+#### Scenario: MCP entry with a token
+- **WHEN** an agent app's MCP entry for Linear carries a token in its environment
+- **THEN** the finding says the app uses Linear, and the token appears nowhere in the response, the logs or the database
+
+#### Scenario: GitHub CLI signed in
+- **WHEN** `gh auth status` shows a login
+- **THEN** the finding holds that login and no token
+
+#### Scenario: Something could not be read
+- **WHEN** the GitHub CLI does not answer or an app's settings file is not valid
+- **THEN** the step says which one could not be read, and the other findings still show
+
+#### Scenario: Missing tools
+- **WHEN** a host has no `gh` command and none of the agent app files
+- **THEN** the step says that nothing was found, with no error
+
+#### Scenario: Nothing about T3
+- **WHEN** T3 is not paired, is offline or refuses a request
+- **THEN** no row of the tools step mentions it
+
+### Requirement: One State for Each Tool
+Every listed tool SHALL be in exactly one state, with its own words and one main button. Connected: as whom, what it brings, and a quiet Disconnect. Sign in again: what stopped working, and a button that connects it again. Found: where it was found, and one press that connects it when Dusk can use what it found, or else one line that says what Dusk still needs. Not connected: what the tool brings, and Connect. Setup and Settings SHALL take the state from the same rule. Connected tools SHALL come first, then found ones, then the rest, and a row SHALL keep its place while the person looks at the list.
+
+#### Scenario: GitHub signed in on this computer
+- **WHEN** the scan finds the GitHub CLI signed in as `dana-reyes`
+- **THEN** GitHub's row says it was found and signed in as `dana-reyes`, and one press connects it with no key and no second screen
+
+#### Scenario: Another account
+- **WHEN** the person wants another GitHub account than the one found
+- **THEN** the row offers a second, quiet way that opens the key form
+
+#### Scenario: Only an agent uses it
+- **WHEN** Linear is in the settings of Claude Code and Dusk has no way in
+- **THEN** Linear's row says that Claude Code uses it and that Dusk needs a key of its own
+
+#### Scenario: Connected in place
+- **WHEN** the person connects a tool in the middle of the list
+- **THEN** that row turns connected where it stands and no other row moves
+
+#### Scenario: The sign-in stopped working
+- **WHEN** a connected account's sign-in ran out or was refused
+- **THEN** its row says so and offers to connect it again, and never shows as connected
+
+#### Scenario: Disconnect
+- **WHEN** the person presses Disconnect in a row
+- **THEN** the row asks once, and only a second press disconnects
+
+#### Scenario: One press that fails
+- **WHEN** the GitHub CLI signed out after the scan and the person presses "Use this sign-in"
+- **THEN** the row says so, and stops offering the sign-in that is gone
+
+### Requirement: What Came In After Connecting
+Connecting a tool SHALL start a read of it at once. Until a read that began after the connect has stored its items, the row SHALL say that Dusk is reading. Then it SHALL say how much waits on the person there, counted from what the inbox holds, or that nothing waits. A read that failed SHALL say so and SHALL NOT show a count.
+
+#### Scenario: Pull requests wait
+- **WHEN** GitHub is connected and four pull requests wait on the person
+- **THEN** within one sync pass the row says "4 pull requests wait on you"
+
+#### Scenario: Nothing waits
+- **WHEN** a tool is connected and nothing there waits on the person
+- **THEN** the row says that nothing waits
+
+#### Scenario: The service does not answer
+- **WHEN** the first read fails
+- **THEN** the row says that Dusk could not read the tool yet and tries again by itself, with no count
+
+#### Scenario: A read from before the connect
+- **WHEN** a pass that began before the connect ends after it
+- **THEN** the row still says that Dusk is reading
+
+### Requirement: Real Logo for Every Tool and Plan
+Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog falls back to letters.
+
+#### Scenario: A tool is added without a logo
+- **WHEN** a new tool enters the catalog and has no mark
+- **THEN** the test names it and fails
+
+### Requirement: Outlook Is Its Own Tool
+Outlook SHALL have its own name and logo, and Zoho Mail SHALL NOT be offered until Dusk can read it. Connections, routes, dismissed hints, rules, messages and cards stored under the former shared entry SHALL keep working as Outlook.
+
+#### Scenario: An older connection
+- **WHEN** an install holds a Microsoft connection made as "Outlook / Zoho Mail"
+- **THEN** after the upgrade it shows as Outlook, still connected, and its messages are read and answered as before
