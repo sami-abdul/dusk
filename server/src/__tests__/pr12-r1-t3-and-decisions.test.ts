@@ -3449,77 +3449,7 @@ if (args[0] === 'sql') {
     });
   });
 
-  describe('R5-1. Event-loop perf (500-msg 8KB benchmark) & multi-thread responsiveness', () => {
-    it('evaluates a synthetic 500-message thread with 8KB user messages in < 100ms without event-loop freeze', () => {
-      const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
-      const plain8KB =
-        'Checking the backend refactor, reviewing migration logs and inspecting test output across multiple services right now. '.repeat(
-          75
-        );
-      const realisticMsgs: ThreadEvalMessage[] = [];
-      for (let i = 0; i < 499; i++) {
-        realisticMsgs.push({
-          message_id: `r-m-${i}`,
-          role: i % 2 === 0 ? 'user' : 'assistant',
-          created_by: i % 2 === 0 ? 'user' : 'agent',
-          created_at: new Date(baseMs + i * 1000).toISOString(),
-          text: i % 2 === 0 ? plain8KB : `Completed step ${i}.\n\nRUNNING\n`,
-        });
-      }
-      realisticMsgs.push({
-        message_id: 'r-ask-last',
-        role: 'assistant',
-        created_by: 'agent',
-        created_at: new Date(baseMs + 500_000).toISOString(),
-        text: 'NEEDS YOU\nNeeds operator: Pick PostgreSQL or SQLite for the event store?\nDefault: Wait.\n',
-      });
-
-      // Warm JIT once, then assert fast execution on both realistic and worst-case deferral threads
-      evaluateT3ThreadAsks({ threadId: 'th-perf-warm', messages: realisticMsgs, dispatches: new Map() });
-      const t0 = performance.now();
-      const resReal = evaluateT3ThreadAsks({
-        threadId: 'th-perf-real',
-        messages: realisticMsgs,
-        dispatches: new Map(),
-      });
-      const elapsedReal = performance.now() - t0;
-      expect(resReal.unresolvedAsks.map((a) => a.messageId)).toEqual(['r-ask-last']);
-      expect(elapsedReal).toBeLessThan(100);
-
-      // Worst-case thread: ask at index 0 followed by 250 unique 8KB deferral user messages
-      const deferMsgs: ThreadEvalMessage[] = [
-        {
-          message_id: 'd-ask-0',
-          role: 'assistant',
-          created_by: 'agent',
-          created_at: new Date(baseMs).toISOString(),
-          text: 'NEEDS YOU\nNeeds operator: Pick PostgreSQL or SQLite for the event store?\nDefault: Wait.\n',
-        },
-      ];
-      for (let i = 1; i < 500; i++) {
-        const body =
-          i % 2 === 1
-            ? `${plain8KB}\nAny update on the migration? Hold off for now, let us review tomorrow.`
-            : `Working on step ${i}.\n\nRUNNING\n`;
-        deferMsgs.push({
-          message_id: `d-m-${i}`,
-          role: i % 2 === 1 ? 'user' : 'assistant',
-          created_by: i % 2 === 1 ? 'user' : 'agent',
-          created_at: new Date(baseMs + i * 1000).toISOString(),
-          text: body,
-        });
-      }
-      const t1 = performance.now();
-      const resDefer = evaluateT3ThreadAsks({
-        threadId: 'th-perf-defer',
-        messages: deferMsgs,
-        dispatches: new Map(),
-      });
-      const elapsedDefer = performance.now() - t1;
-      expect(resDefer.unresolvedAsks.map((a) => a.messageId)).toEqual(['d-ask-0']);
-      expect(elapsedDefer).toBeLessThan(200);
-    });
-
+  describe('A long thread does not hold up the page', () => {
     it('yields to the Node event loop between threads during collectFromT3 and syncNow', async () => {
       const h = createHarness();
       cleanups.push(h.cleanup);

@@ -39,6 +39,8 @@ Counting `expect(` in the source would miss a check lost from a loop or a helper
 
 Each one counts what its fault did too often: reads, comparisons, or steps between two turns of the event loop. Each is tried with the old fault put back.
 
+For a long thread that is the characters Dusk's patterns go through, set against the length of the thread. `textRead()` counts them where every pattern passes, in `RegExp.prototype.exec`. The result is the same on every computer, and it does not grow with the thread. Node runs patterns slower for the rest of a process after that, so these tests have a file of their own.
+
 ### Order of work
 
 One pull request per file or two, merged at once, because others add tests to the same files. The files with the most seconds come first.
