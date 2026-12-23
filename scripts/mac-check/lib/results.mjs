@@ -44,11 +44,11 @@ export function statusName(parts) {
 }
 
 const cell = (text) => text.replace(/\|/g, '\\|').replace(/[<>]/g, (c) => (c === '<' ? '&lt;' : '&gt;')).replace(/\n/g, '<br>');
-const mark = { ok: '✅', failed: '❌', skipped: '➖', 'not reached': '⬜' };
+export const mark = { ok: '✅', failed: '❌', skipped: '➖', 'not reached': '⬜' };
 
-/** The page of a run: what failed, then every point of every part. */
-export function page(where, { results, failed, line }) {
-  const lines = [`# ${where}. ${line}`, '', ...failed.map(({ part, title }) => `- ❌ ${part}: ${cell(title)}`), ''];
+/** The page of a run: what failed, or the lines in `top`, then every point of every part. */
+export function page(where, { results, failed, line }, top = failed.map(({ part, title }) => `- ❌ ${part}: ${cell(title)}`)) {
+  const lines = [`# ${where}. ${line}`, '', ...top, ''];
   for (const [name, { part, points }] of results) {
     lines.push(`## ${part ?? name}`, '');
     if (points.length > 0) lines.push('| | Point | What was seen | Time |', '|---|---|---|---|');

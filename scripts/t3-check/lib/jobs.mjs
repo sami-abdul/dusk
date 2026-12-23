@@ -18,14 +18,29 @@ const PARTS = ['connect', 'restarts', 'stay', 'update'];
 
 export const JOBS = setups.flatMap((setup) => PARTS.map((part) => ({ name: `${setup}, ${part}`, setup, args: [part, ...SETUPS[setup]].join(' ') })));
 
-/** Every point once, with its state in each setup. One that several jobs tried counts as failed when one of them failed. */
+/**
+ * Every point once, with its state in each setup. One that several jobs tried counts as failed when one
+ * of them failed. A job that left nothing, or broke off, is a failed point of its own.
+ */
 export function lines(results) {
   const points = new Map();
+  const add = (title, setup, state) => {
+    if (!points.has(title)) points.set(title, {});
+    if (points.get(title)[setup] !== 'failed') points.get(title)[setup] = state;
+  };
   for (const { name, setup } of JOBS) {
-    for (const { title, state } of results.get(name)?.points ?? []) {
-      if (!points.has(title)) points.set(title, {});
-      if (points.get(title)[setup] !== 'failed') points.get(title)[setup] = state;
-    }
+    const { points: tried = [], finished } = results.get(name) ?? {};
+    for (const { title, state } of tried) add(title, setup, state);
+    if (!finished) add(`"${name}" ran to its end`, setup, 'failed');
   }
   return points;
+}
+
+/** How many of those points hold, in one line. */
+export function verdict(results) {
+  const states = [...lines(results).values()].map((one) => Object.values(one));
+  const failed = states.filter((one) => one.includes('failed')).length;
+  const ok = states.filter((one) => one.includes('ok')).length;
+  if (failed) return `${failed} of ${states.length} points failed`;
+  return ok < states.length ? `${ok} points are ok, ${states.length - ok} could not be tried` : `All ${ok} points are ok`;
 }

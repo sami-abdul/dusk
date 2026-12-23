@@ -207,7 +207,9 @@ export class Scene {
   async put(title, status) {
     const { id } = await this.cardOf(title);
     const body = { status, ...(status === 'snoozed' && { snoozedUntil: new Date(Date.now() + 24 * 3_600_000).toISOString() }) };
-    await this.rig.dusk(`/api/cards/${encodeURIComponent(id)}/status`, { method: 'POST', body });
+    await this.rig.dusk(`/api/cards/${encodeURIComponent(id)}/status`, { method: 'POST', body }).catch((error) => {
+      throw Object.assign(new Error(`${APP} did not take "${status}" for the card of "${title}": ${error.data?.error ?? error.message}`), { status: error.status });
+    });
     return this.shows(title, 'thread', 10);
   }
 

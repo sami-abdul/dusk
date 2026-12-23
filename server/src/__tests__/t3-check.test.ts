@@ -13,7 +13,7 @@ const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 const load = (file: string) => import(new URL(`../../../scripts/${file}`, import.meta.url).href);
 const { Scene } = await load('t3-check/lib/scene.mjs');
 const { Watch } = await load('t3-check/lib/watch.mjs');
-const { JOBS, lines, setups } = await load('t3-check/lib/jobs.mjs');
+const { JOBS, lines, setups, verdict } = await load('t3-check/lib/jobs.mjs');
 const { openAlert, subscription } = await load('t3-rig/lib/alerts.mjs');
 
 /** A rig with one thread, "Paint the door" on Studio, that Dusk shows as `shown` says. */
@@ -142,12 +142,28 @@ describe('a run at GitHub', () => {
     }
   });
 
+  /** What each job left: one point, "It connects", which holds unless `states` says otherwise for that job. */
+  const run = (states: Record<string, string> = {}) => new Map(JOBS.map(({ name }: { name: string }) => (
+    [name, { finished: true, points: [{ title: 'It connects', state: states[name] ?? 'ok' }] }])));
+  const [here, there] = setups.map((setup: string) => JOBS.filter((job: { setup: string }) => job.setup === setup).map(({ name }: { name: string }) => name));
+
   it('has one line for a point, with the answer of each setup, and one failure is enough', () => {
-    const jobs = (setup: string) => JOBS.filter((job: { setup: string }) => job.setup === setup).map(({ name }: { name: string }) => name);
-    const [[here, more], [there]] = setups.map(jobs);
-    const point = (state: string) => ({ points: [{ title: 'It connects', state }] });
-    expect([...lines(new Map([[here, point('ok')], [there, point('failed')]]))]).toEqual([['It connects', { [setups[0]]: 'ok', [setups[1]]: 'failed' }]]);
-    expect([...lines(new Map([[here, point('failed')], [more, point('ok')]]))]).toEqual([['It connects', { [setups[0]]: 'failed' }]]);
+    expect([...lines(run())]).toEqual([['It connects', { [setups[0]]: 'ok', [setups[1]]: 'ok' }]]);
+    expect(verdict(run())).toBe('All 1 points are ok');
+    // Whichever of a setup's jobs saw it.
+    for (const name of [there[0], there.at(-1)]) {
+      expect([...lines(run({ [name]: 'failed' }))]).toEqual([['It connects', { [setups[0]]: 'ok', [setups[1]]: 'failed' }]]);
+      expect(verdict(run({ [name]: 'failed' }))).toBe('1 of 1 points failed');
+    }
+    expect(verdict(run(Object.fromEntries([...here, ...there].map((name) => [name, 'skipped']))))).toBe('0 points are ok, 1 could not be tried');
+  });
+
+  it('counts a job that left nothing, or broke off, as failed', () => {
+    const results = run();
+    results.delete(here[0]);
+    results.get(there[1])!.finished = false;
+    expect([...lines(results).keys()]).toEqual([`"${here[0]}" ran to its end`, 'It connects', `"${there[1]}" ran to its end`]);
+    expect(verdict(results)).toBe('2 of 3 points failed');
   });
 
   it('refuses a commit that is no full name', () => {

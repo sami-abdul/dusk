@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { readResults } from '../mac-check/lib/results.mjs';
-import { JOBS, lines, setups } from './lib/jobs.mjs';
+import { JOBS, lines, setups, verdict } from './lib/jobs.mjs';
 
 /** GitHub may not answer for this long before the command gives up. */
 const PATIENCE = 300_000;
@@ -67,10 +67,16 @@ for (let tries = 3; run('gh', ['run', 'download', id, '--dir', folder, '--patter
   if (--tries === 0) stop(`The results did not reach this computer. They are at the end of ${url}`);
 }
 
-const { results, failed, line } = readResults(folder, JOBS.map(({ name }) => name));
+const { results, failed } = readResults(folder, JOBS.map(({ name }) => name));
 const word = (state) => ({ ok: 'ok', failed: 'FAILED', undefined: '' }[state] ?? state).padEnd(13);
 console.log(`\n${setups.map((setup) => setup.padEnd(13)).join('  ')}`);
 for (const [title, states] of lines(results)) console.log(`${setups.map((setup) => word(states[setup])).join('  ')}  ${title}`);
-for (const { part, title, saw } of failed) console.log(`\nFAILED  ${part}: ${title}\n${saw.split('\n').map((text) => `        ${text}`).join('\n')}`);
-console.log(`\n${line.replace(/: .*/s, '')}. Every point: ${url}\nLogs and pictures: ${folder}`);
+// What several jobs saw alike is told once.
+const faults = new Map();
+for (const { part, title, saw } of failed) {
+  const fault = `${title}\n${saw.split('\n').map((text) => `        ${text}`).join('\n')}`;
+  faults.set(fault, [...(faults.get(fault) ?? []), part]);
+}
+for (const [fault, parts] of faults) console.log(`\nFAILED  ${fault}\n        In ${parts.join('; ')}`);
+console.log(`\n${verdict(results)}. Every point: ${url}\nLogs and pictures: ${folder}`);
 process.exit(failed.length > 0 ? 1 : 0);
