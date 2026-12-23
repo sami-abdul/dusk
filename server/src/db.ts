@@ -2436,7 +2436,7 @@ export class Store {
     if (!card) return;
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
     const count = `${keep.length} tracker item${keep.length === 1 ? '' : 's'} due`;
-    const content = rows.length > 0 ? trackerTriageContent(rows, new Date().toISOString()) : null;
+    const content = rows.length > 0 ? trackerTriageContent(rows) : null;
     const shown = {
       title: content?.title ?? count,
       summary: content?.summary ?? count,
