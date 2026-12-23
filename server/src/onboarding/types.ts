@@ -141,7 +141,7 @@ export const workspaceOverridesSchema = z
     }
   });
 
-/** What the person agreed to on the import step: the plan on screen and the T3 profile it was read under. */
+/** What the person agreed to on the tidying step: the plan on its button and the T3 profile it was read under. */
 export const maintenanceConsentSchema = z
   .object({ plan: maintenanceModelConfigSchema, profile: z.string().trim().min(1).max(200) })
   .strict() satisfies z.ZodType<MaintenanceConsent>;

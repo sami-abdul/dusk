@@ -19,7 +19,6 @@ import {
   applyClusterOverrides,
   assertReadOnlySql,
   buildMaintenanceCandidates,
-  chooseSmartDefault,
   clusterIdFor,
   OnboardingScanner,
   syntheticClusters,
@@ -169,6 +168,60 @@ describe('onboarding store: install detection', () => {
     restarted.close();
   });
 
+  describe('a setup an earlier build saved in five steps', () => {
+    const plan = { providerInstanceId: 'studio', model: 'small-haiku', effort: 'low' };
+    /** A database as that build left it: its own step number, the plan it had picked, and no marker. */
+    const earlier = (name: string, save: (onboarding: OnboardingStore) => void, step: number) => {
+      const dbPath = file(name);
+      const store = new Store(dbPath);
+      save(new OnboardingStore(store));
+      store.db.prepare('UPDATE onboarding_state SET current_step = ? WHERE id = 1').run(step);
+      store.deleteMeta('onboarding_tidying_step');
+      store.close();
+      return dbPath;
+    };
+    const progress = (onboarding: OnboardingStore) => void onboarding.patch({
+      currentStep: 3, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' },
+      quietHours: { start: '23:15' }, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }],
+    });
+
+    it.each([4, 5])('resumes on the tidying step once when it was left on screen %i, without the plan nobody picked', (step) => {
+      const dbPath = earlier('left.sqlite', progress, step);
+      const store = new Store(dbPath);
+      const onboarding = new OnboardingStore(store);
+      const resumed = onboarding.read();
+      expect(resumed).toMatchObject({ status: 'in_progress', currentStep: 4 });
+      expect(resumed.preferences).toMatchObject({
+        maintenanceModel: null, maintenanceConsent: null,
+        quietHours: { start: '23:15' }, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }],
+      });
+      // Only once: a choice made on this build and the step it reached stay after a restart.
+      onboarding.patch({ currentStep: 6, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' }, expectedVersion: resumed.version });
+      store.close();
+      const restarted = new Store(dbPath);
+      expect(new OnboardingStore(restarted).read()).toMatchObject({ currentStep: 6, preferences: { maintenanceConsent: { plan, profile: 'A' } } });
+      restarted.close();
+    });
+
+    it('stays on an earlier screen, where the plan was not agreed to either', () => {
+      const store = new Store(earlier('early.sqlite', progress, 2));
+      expect(new OnboardingStore(store).read()).toMatchObject({ currentStep: 2, preferences: { maintenanceModel: null, maintenanceConsent: null } });
+      store.close();
+    });
+
+    it.each(['completed', 'skipped'] as const)('never opens a %s setup again', (status) => {
+      const store = new Store(earlier(`${status}.sqlite`, (onboarding) => {
+        progress(onboarding);
+        onboarding.complete({ skipped: status === 'skipped', expectedVersion: onboarding.read().version });
+      }, status === 'completed' ? 5 : 4));
+      const record = new OnboardingStore(store).read();
+      expect(record).toMatchObject({ status, currentStep: status === 'completed' ? 6 : 5, autoStart: false });
+      expect(toStateDto(record, { localT3Detected: true, hostLabel: 'x' }).shouldAutoStart).toBe(false);
+      if (status === 'completed') expect(record.committedPreferences?.maintenanceConsent).toEqual({ plan, profile: 'A' });
+      store.close();
+    });
+  });
+
   it('leaves a fresh install\'s choices without a zone', () => {
     const store = new Store(':memory:');
     const onboarding = new OnboardingStore(store);
@@ -255,15 +308,17 @@ describe('onboarding store: draft, commit, replay', () => {
     const draft = onboarding.patch({ maintenanceModel: plan });
     const done = onboarding.complete({ preferences: { alerts: { humanBlockingAsks: false } }, expectedVersion: draft.version });
     expect(done.committedChanged).toBe(true);
-    expect(done.record).toMatchObject({ status: 'completed', autoStart: false, currentStep: 5 });
+    expect(done.record).toMatchObject({ status: 'completed', autoStart: false, currentStep: 6 });
     expect(done.committed?.maintenanceModel).toEqual(plan);
     expect(done.committed?.alerts.humanBlockingAsks).toBe(false);
     expect(done.record.completedAt).toBe(NOW.toISOString());
 
     const replay = onboarding.reset();
     expect(replay).toMatchObject({ status: 'not_started', currentStep: 1, autoStart: true, completedAt: null });
-    // The replay starts from what is in force, which stays in force until completion.
-    expect(replay.preferences).toEqual(done.committed);
+    // The replay starts from what is in force, which stays in force until completion. The tidying plan
+    // alone is left out, so the person picks one again on its screen.
+    expect(replay.preferences).toEqual({ ...done.committed, maintenanceModel: null, maintenanceConsent: null });
+    expect(replay.committedPreferences).toEqual(done.committed);
     onboarding.patch({ alerts: { humanBlockingAsks: true }, expectedVersion: replay.version });
     const skipped = onboarding.complete({ skipped: true });
     expect(skipped.committedChanged).toBe(false);
@@ -319,7 +374,7 @@ describe('onboarding store: draft, commit, replay', () => {
     const bad = [
       { quietHours: { start: '24:00' } },
       { quietHours: { timezone: 'Mars/Olympus' } },
-      { currentStep: 6 },
+      { currentStep: 7 },
       { workspaceOverrides: [{ clusterId: 'ws:a', label: '   ' }] },
       { workspaceOverrides: [{ clusterId: 'ws:a', label: 'x'.repeat(41) }] },
       { workspaceOverrides: [{ clusterId: 'ws:a', label: 'bad\u0007name' }] },
@@ -776,9 +831,10 @@ describe('onboarding scan preview', () => {
     expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true });
     expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
     expect(sample.totals.userThreads).toBe(15);
-    expect(sample.maintenance.smartDefault).toBeNull();
-    expect(sample.maintenance.reason).toMatch(/No T3 subscription on this machine can tidy yet/);
+    // What went wrong with the plans is said on the tidying step, not among the threads.
+    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: ['T3 did not send its list of plans.'] });
     expect(sample.notes.join(' ')).toMatch(/sample/);
+    expect(sample.notes.join(' ')).not.toMatch(/plan/);
   });
 
   it('previews the paired machines\' live threads when t3-history cannot answer', async () => {
@@ -1051,7 +1107,7 @@ function subscription(providerId: string, fiveHourPct: number | null, sevenDayPc
   } as SubscriptionStatus;
 }
 
-describe('maintenance model smart default', () => {
+describe('the plans tidying can run on', () => {
   const providers = [
     provider('busy', 'claudeAgent', ['big-model', 'small-haiku']),
     provider('roomy', 'codex', ['gpt-large', 'gpt-mini']),
@@ -1111,12 +1167,40 @@ describe('maintenance model smart default', () => {
   it('never calls a plan out of room when nobody has its numbers', () => {
     const candidates = build(null, []);
     expect(candidates.filter((c) => c.quota.healthy).map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty']);
-    expect(candidates[0].quota.note).toBe('Pair T3 to see room');
-    const { smartDefault, reason } = chooseSmartDefault(candidates);
-    expect(smartDefault).toEqual({ providerInstanceId: 'busy', model: 'small-haiku', effort: 'low' });
-    expect(reason).not.toMatch(/no subscription|healthy quota/i);
-    expect(reason).toMatch(/cannot see its room yet/);
+    expect(candidates[0].quota).toMatchObject({ headroomPct: null, exhausted: false, note: 'Pair T3 to see room' });
     expect(build([], [])[0].quota.note).toBe('No usage reading yet');
+    // A paired T3 that is only offline is never asked to be paired.
+    const offline = buildMaintenanceCandidates({ providers, t3: null, paired: true, subscriptions: [], canRun });
+    expect(offline[0].quota.note).toBe('No usage reading yet');
+  });
+
+  it('lists the thinking levels of each model, with the lightest one recommended', () => {
+    const [plan] = buildMaintenanceCandidates({
+      providers: [provider('mixed', 'claudeAgent', ['big-model', 'small-haiku'], { models: [
+        { id: 'big-model', label: 'Big', options: [{ id: 'effort', label: 'Effort', defaultValue: 'high', values: [
+          { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] }] },
+        { id: 'small-haiku', label: 'Small', options: [] },
+      ] })],
+      t3: null, subscriptions: [], canRun: () => true,
+    });
+    expect(plan).toMatchObject({ recommendedModel: 'small-haiku', recommendedEffort: null, effortChoices: [] });
+    expect(plan.models).toEqual([
+      { id: 'big-model', label: 'Big', efforts: [{ value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }], recommendedEffort: 'medium' },
+      { id: 'small-haiku', label: 'Small', efforts: [], recommendedEffort: null },
+    ]);
+  });
+
+  it('says when a plan that is out of room has room again, once every full window says so', () => {
+    const at = (kind: 'session' | 'weekly', usedPercent: number, resetsAt: string | null) => ({ kind, label: kind, usedPercent, resetsAt });
+    const resets = (...windows: ReturnType<typeof at>[]) => build([{
+      instanceId: 'busy', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated',
+      limits: { windows, needsUsageAccess: false, unavailable: null },
+    }], [])[0].quota.resetsAt;
+    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 100, '2026-08-04T10:00:00.000Z'))).toBe('2026-08-04T10:00:00.000Z');
+    // A window with room left does not hold it back, and one that does not say when leaves it unknown.
+    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 60, '2026-08-04T10:00:00.000Z'))).toBe('2026-08-01T10:00:00.000Z');
+    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 100, null))).toBeNull();
+    expect(resets(at('session', 40, '2026-08-01T10:00:00.000Z'))).toBeNull();
   });
 
   it('ranks known room first, then unknown room, then low room, then plans that cannot serve', () => {
@@ -1125,26 +1209,6 @@ describe('maintenance model smart default', () => {
     ];
     const ranked = rankPlans(build(t3, [subscription('busy', 80, 40), subscription('empty', 5, 5)]));
     expect(ranked.map((c) => c.providerInstanceId)).toEqual(['empty', 'roomy', 'busy', 'gone']);
-  });
-
-  it('picks the plan with the most room, keeps a working current choice, and always picks one', () => {
-    const candidates = build();
-    expect(chooseSmartDefault(candidates).smartDefault).toEqual({
-      providerInstanceId: 'roomy',
-      model: 'gpt-mini',
-      effort: 'low',
-    });
-    expect(chooseSmartDefault(candidates).reason).toMatch(/most room left \(70%\)/);
-    expect(chooseSmartDefault(candidates, { provider: 'busy', model: 'big-model', effort: 'high' })).toMatchObject({
-      smartDefault: { providerInstanceId: 'busy', model: 'big-model', effort: 'high' },
-      reason: expect.stringMatching(/plan you already use/),
-    });
-    // A current choice that cannot serve is not kept.
-    expect(chooseSmartDefault(candidates, { provider: 'empty', model: 'x-model', effort: null }).smartDefault?.providerInstanceId).toBe('roomy');
-    const unhealthy = candidates.filter((c) => !c.quota.healthy);
-    expect(chooseSmartDefault(unhealthy).smartDefault?.providerInstanceId).toBe('empty');
-    expect(chooseSmartDefault(unhealthy).reason).toMatch(/No plan can tidy right now/);
-    expect(chooseSmartDefault([])).toMatchObject({ smartDefault: null, reason: expect.stringMatching(/No T3 subscription on this machine/) });
   });
 });
 

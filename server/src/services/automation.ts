@@ -9,7 +9,10 @@ import type {
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
 import { BRAND } from '@dusk/shared/brand';
-import { SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE, type AutomationSuggestedPlan, type MaintenanceModelCandidate } from '@dusk/shared/types';
+import {
+  SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
+  type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig,
+} from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { EFFORT_PATTERN, runStructuredLlm, type LlmResult, type SendCheck } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
@@ -188,6 +191,12 @@ export class AutomationService {
    * profile on disk. Nothing falls back to the disk, so a plan listed under one profile is never saved
    * under another, and a refused change leaves the saved pick as it was.
    */
+  /** The plan tidying runs on, or null while no pick of the person's holds for the T3 profile on disk. */
+  planInUse(): MaintenanceModelConfig | null {
+    const { provider, model, effort } = this.settings;
+    return provider && model ? { providerInstanceId: provider, model, effort } : null;
+  }
+
   update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string } = {}) {
     const { tasks: enabled, ...options } = patch;
     if (touchesPlan(options)) {
