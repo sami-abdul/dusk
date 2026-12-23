@@ -1198,6 +1198,7 @@ describe('Final QA hardening regressions', () => {
       expect(inst2.store.getCommsById(commsId)?.state).toBe('pending_review');
       expect(inst2.store.getCardById(card.id)?.status).toBe('open');
       await inst2.app.close();
+      const told = new Date().toISOString();
 
       const realNow = Date.now();
       vi.spyOn(Date, 'now').mockReturnValue(realNow + 4 * 3600_000);
@@ -1210,6 +1211,8 @@ describe('Final QA hardening regressions', () => {
       expect(c2.statusCode).toBe(200);
       expect(dispatchCount).toBe(1);
       expect(inst2.store.getCardById(card.id)?.status).toBe('done');
+      // Closed as of when T3 was told, so a draft the agent wrote since then is a new one.
+      expect(inst2.store.getCardById(card.id)!.resolvedAt! <= told).toBe(true);
       expect(inst2.store.getCommsById(commsId)?.state).toBe('approved');
     } finally {
       await inst2.app.close();
