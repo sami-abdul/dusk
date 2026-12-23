@@ -4,8 +4,13 @@
  * measure how busy the computer is.
  *
  * `test`, `replace`, `match` and `split` with a pattern all call its `exec`, so counting there
- * counts them all. Two things it does not see: a pattern that goes back and forth inside one call
- * counts as one pass, and work without a pattern, such as `includes` or a loop, counts as nothing.
+ * counts them all. Three things it does not see: a pattern that goes back and forth inside one call
+ * counts as one pass, one tied to the start that fails after a long run, such as `^[^]*x`, counts as
+ * one character, and work without a pattern, such as `includes` or a loop, counts as nothing.
+ *
+ * Give its tests a file of their own. Node runs `replace` and `split` many times slower once `exec`
+ * has been replaced, and putting `exec` back does not undo that. The runner gives each file a
+ * process of its own, so other files are not slowed.
  */
 export function textRead<T>(work: () => T): { result: T; characters: number } {
   const exec = RegExp.prototype.exec;
@@ -15,8 +20,9 @@ export function textRead<T>(work: () => T): { result: T; characters: number } {
     const match = exec.call(this, text);
     if (match) characters += match.index + match[0].length - from;
     // A split tries its pattern at each character in turn, and one that can only match at the start
-    // gives up there. Any other failure has gone through the rest of the text.
-    else characters += this.sticky || matchesOnlyAtStart(this) ? 1 : String(text).length - from;
+    // gives up there. Any other failure has gone through the rest of the text, which is nothing when
+    // a replace has stepped past the end after an empty match.
+    else characters += this.sticky || matchesOnlyAtStart(this) ? 1 : Math.max(0, String(text).length - from);
     return match;
   };
   try {
