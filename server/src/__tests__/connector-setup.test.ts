@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { toolState, type ConnectorSetupResponse, type ToolIntake } from '@dusk/shared/types';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentMcpFilePaths, parseCodexToml, parseJsonMcp, readAgentMcpFiles } from '../adapters/agent-mcp-files.js';
@@ -12,6 +13,7 @@ import {
   readApiKeyValues,
   registerConnectorRoutes,
   type HealthProbeTransport,
+  type OAuthHttpTransport,
 } from '../connectors/index.js';
 
 const SECRET = 'lin_api_SECRET_SHOULD_NEVER_LEAVE_1234567890';
@@ -30,29 +32,47 @@ function setup(opts: {
   gh?: { installed: boolean; login: string | null; unknown?: boolean };
   files?: () => ReturnType<typeof readAgentMcpFiles>;
   settings?: (id: 'linear' | 'plane') => boolean;
-  t3?: { state: 'ok'; servers: { name: string; host: string | null; agents: string[] }[] } | { state: 'unpaired' };
+  read?: (id: string) => ToolIntake | 'refused' | null;
+  env?: NodeJS.ProcessEnv;
+  oauth?: OAuthHttpTransport['postForm'];
+  now?: () => number;
 } = {}) {
   const store = new ConnectorStore(':memory:');
   const probe = vi.fn(opts.probe ?? (async () => ({ status: 200, ok: true, body: '{"data":{"viewer":{"email":"me@example.test"}}}' })));
   let gh = opts.gh ?? { installed: true, login: 'octocat' };
+  const onConnected = vi.fn();
   const runtime = createConnectorRuntime({
+    onConnected,
+    now: opts.now,
     db: store.db,
     vaultDir: null,
     allowedOrigins: new Set(['http://127.0.0.1:8471']),
     defaultOrigin: 'http://127.0.0.1:8471',
-    env: {},
+    env: opts.env ?? {},
     probeTransport: { probe },
+    oauthTransport: opts.oauth && { postForm: opts.oauth },
     setup: {
       ghSignIn: async () => gh,
       readAgentFiles: opts.files ?? (() => []),
       settingsFileHasKey: opts.settings ?? (() => false),
-      t3: { agentMcpServers: async () => opts.t3 ?? { state: 'unpaired' }, online: () => opts.t3?.state === 'ok' },
+      read: opts.read,
+      computer: () => ({ name: 'Studio', mac: true }),
     },
   });
   const app = Fastify();
   registerConnectorRoutes(app, runtime);
-  return { app, runtime, probe, setGh: (next: typeof gh) => (gh = next) };
+  const list = async (): Promise<ConnectorSetupResponse> => (await app.inject({ method: 'GET', url: '/api/connectors/setup' })).json();
+  const scan = async (): Promise<ConnectorSetupResponse> =>
+    (await app.inject({ method: 'POST', url: '/api/connectors/machine-check', payload: { consent: true } })).json();
+  const connect = (id: string, payload: Record<string, unknown>) => app.inject({ method: 'POST', url: `/api/connectors/${id}/connect`, payload });
+  return { app, runtime, probe, onConnected, list, scan, connect, setGh: (next: typeof gh) => (gh = next) };
 }
+
+const ids = (body: ConnectorSetupResponse) => body.services.map((s) => s.id);
+const tool = (body: ConnectorSetupResponse, id: string) => body.services.find((s) => s.id === id)!;
+const agent = (name: 'Claude Code' | 'Codex' | 'Cursor' | 'Claude Desktop', ...servers: string[]) => ({
+  agent: name, state: 'found' as const, servers: servers.map((server) => ({ name: server, host: null, hints: [] })),
+});
 
 describe('the GitHub CLI adapter', () => {
   it('reads the active login from old and new output, and never asks for the token', async () => {
@@ -119,44 +139,133 @@ command = "ignored"
   });
 });
 
-describe('setup tools list and machine check', () => {
-  it('lists every setup service but Gmail and the WhatsApp bridge, and plans the check without running it', async () => {
+describe('the list of tools and the scan', () => {
+  it('lists every tool that can be connected here, and reads no other app until a page asks for the scan', async () => {
     const files = vi.fn(() => []);
-    const { app } = setup({ files });
-    const res = await app.inject({ method: 'GET', url: '/api/connectors/setup' });
-    const body = res.json();
-    expect(body.services.map((s: { id: string }) => s.id)).toEqual(['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'missive', 'outlook-zoho']);
-    expect(body.plan.map((p: { source: string }) => p.source)).toEqual(['gh_cli', 't3', 'agent_files', 'settings_files']);
-    expect(body.lastCheck).toBeNull();
-    expect(body.t3Reachable).toBe(false);
-    expect(body.services.find((s: { id: string }) => s.id === 'outlook-zoho').methods).toEqual([]);
+    const { list } = setup({ files });
+    const body = await list();
+    // Gmail is deferred, WhatsApp has a row of its own, and Outlook has no way in without a client ID.
+    expect(ids(body)).toEqual(['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'missive']);
+    expect(body.services.map(toolState)).toEqual(Array(7).fill('not_connected'));
+    expect(body).toMatchObject({ lastCheck: null, scanDue: true, computer: { name: 'Studio', mac: true } });
     expect(files).not.toHaveBeenCalled();
   });
 
-  it('refuses the check without consent, and with it finds what the machine has without secrets', async () => {
-    const files = vi.fn(() => [{ agent: 'Codex' as const, state: 'found' as const, servers: [{ name: 'linear', host: 'mcp.linear.app', hints: [] }] }]);
-    const { app } = setup({ files, settings: (id) => id === 'plane', t3: { state: 'ok', servers: [{ name: 'GitLab tools', host: null, agents: ['Claude Code'] }] } });
+  it('refuses the scan without the flag, and with it finds what the computer has, without secrets', async () => {
+    const files = vi.fn(() => [agent('Codex', 'linear'), agent('Claude Code', 'GitLab tools', 'linear')]);
+    const { app, scan } = setup({ files });
     expect((await app.inject({ method: 'POST', url: '/api/connectors/machine-check', payload: {} })).statusCode).toBe(400);
     expect(files).not.toHaveBeenCalled();
-    const res = await app.inject({ method: 'POST', url: '/api/connectors/machine-check', payload: { consent: true } });
-    const body = res.json();
-    expect(body.lastCheck.ghLogin).toBe('octocat');
-    expect(body.lastCheck.settingsFileServices).toEqual(['plane']);
-    const byId = Object.fromEntries(body.services.map((s: { id: string }) => [s.id, s]));
-    expect(byId.github.methods).toEqual(['gh_cli', 'api_key']);
-    expect(byId.plane.methods).toEqual(['settings_file', 'api_key']);
-    expect(byId.linear.usedBy).toEqual(['Codex']);
-    expect(byId.gitlab.usedBy).toEqual(['Claude Code']);
-    // Found services come first.
-    expect(body.services.slice(0, 4).map((s: { id: string }) => s.id).sort()).toEqual(['github', 'gitlab', 'linear', 'plane']);
+    const body = await scan();
+    expect(body.scanDue).toBe(false);
+    expect(tool(body, 'github')).toMatchObject({ methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' });
+    expect(tool(body, 'linear')).toMatchObject({ usedBy: ['Codex', 'Claude Code'], methods: ['api_key'] });
+    // Found tools come before the rest, both in their usual order.
+    expect(body.services.map((s) => [s.id, toolState(s)])).toEqual([
+      ['github', 'found'], ['linear', 'found'], ['gitlab', 'found'],
+      ['plane', 'not_connected'], ['jira', 'not_connected'], ['slack', 'not_connected'], ['missive', 'not_connected'],
+    ]);
+    expect(Object.keys(body.lastCheck!).sort()).toEqual(['checkedAt', 'sources']);
   });
 
-  it('says it could not ask T3 when this device is not paired', async () => {
-    const { app } = setup();
-    const body = (await app.inject({ method: 'POST', url: '/api/connectors/machine-check', payload: { consent: true } })).json();
-    const t3 = body.lastCheck.sources.find((s: { source: string }) => s.source === 't3');
-    expect(t3.state).toBe('unavailable');
-    expect(t3.summary).toContain('is not paired with T3 on this machine yet');
+  it('says for each place what it found, that there was nothing, or that it could not be read', async () => {
+    const { scan, setGh } = setup({
+      files: () => [
+        agent('Claude Code', 'github', 'linear', 'plane', 'browser', 'notes'),
+        agent('Codex', 'browser'),
+        { agent: 'Cursor', state: 'unreadable', servers: [] },
+        { agent: 'Claude Desktop', state: 'missing', servers: [] },
+      ],
+    });
+    expect((await scan()).lastCheck!.sources).toEqual([
+      { source: 'gh_cli', label: 'GitHub CLI', state: 'found', summary: 'Signed in as octocat' },
+      { source: 'agent_app', label: 'Claude Code', state: 'found', summary: 'Uses GitHub, Linear, Plane and 2 more' },
+      { source: 'agent_app', label: 'Codex', state: 'none', summary: 'Uses 1 tool Dusk does not connect to' },
+      { source: 'agent_app', label: 'Cursor', state: 'failed', summary: 'Its settings could not be read' },
+      { source: 'agent_app', label: 'Claude Desktop', state: 'none', summary: 'No tools set up' },
+    ]);
+    const gh = async (answer: { installed: boolean; login: string | null; unknown?: boolean }) => {
+      setGh(answer);
+      const body = await scan();
+      return [body.lastCheck!.sources[0].state, body.lastCheck!.sources[0].summary, toolState(tool(body, 'github'))];
+    };
+    // GitHub stays found here, because Claude Code uses it.
+    expect(await gh({ installed: true, login: null, unknown: true })).toEqual(['failed', 'Did not answer', 'found']);
+    expect(await gh({ installed: true, login: null })).toEqual(['none', 'Not signed in', 'found']);
+    expect(await gh({ installed: false, login: null })).toEqual(['none', 'Not installed', 'found']);
+  });
+
+  it('says nothing about T3', async () => {
+    const { list, scan } = setup();
+    for (const body of [await list(), await scan()]) expect(JSON.stringify(body)).not.toMatch(/\bT3\b/i);
+  });
+
+  it('lists a tool without a way in only when a connection to it is stored', async () => {
+    const files = () => [agent('Claude Code', 'outlook')];
+    const without = setup({ files });
+    const body = await without.scan();
+    expect(ids(body)).not.toContain('outlook-zoho');
+    expect(body.lastCheck!.sources[1]).toMatchObject({ state: 'none', summary: 'Uses 1 tool Dusk does not connect to' });
+    without.runtime.connectorStore.upsertConnector({ id: 'outlook-zoho', tier: 'tier_b', status: 'expired', authMode: 'oauth_pkce' });
+    expect(toolState(tool(await without.list(), 'outlook-zoho'))).toBe('sign_in_again');
+    const configured = setup({ files, env: { DUSK_OAUTH_OUTLOOK_ZOHO_CLIENT_ID: 'client' } });
+    expect(tool(await configured.scan(), 'outlook-zoho')).toMatchObject({ methods: ['oauth'], usedBy: ['Claude Code'] });
+  });
+
+  it('shares one scan between pages that ask together, and is due again after five minutes', async () => {
+    let now = Date.parse('2026-12-23T09:00:00.000Z');
+    const files = vi.fn(() => []);
+    const { runtime, list } = setup({ files, now: () => now });
+    await Promise.all([runtime.setup.scan(), runtime.setup.scan()]);
+    expect(files).toHaveBeenCalledTimes(1);
+    now += 4 * 60_000;
+    expect((await list()).scanDue).toBe(false);
+    now += 2 * 60_000;
+    expect((await list()).scanDue).toBe(true);
+    await runtime.setup.scan();
+    expect(files).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('what came in from a connected tool', () => {
+  it('is shown only for a connected tool, and a refused key asks for a new sign-in', async () => {
+    const read = vi.fn((id: string): ToolIntake | 'refused' | null =>
+      id === 'plane' ? 'refused' : id === 'github' ? { state: 'read', line: '4 pull requests wait on you' } : null);
+    const { list, connect } = setup({ read, settings: (id) => id === 'plane' });
+    expect(tool(await list(), 'github').intake).toBeNull();
+    expect(read).not.toHaveBeenCalledWith('github');
+    await connect('github', { method: 'gh_cli' });
+    const body = await list();
+    expect(tool(body, 'github').intake).toEqual({ state: 'read', line: '4 pull requests wait on you' });
+    expect(tool(body, 'plane')).toMatchObject({ status: 'expired', authMode: 'settings_file', intake: null });
+  });
+
+  it('starts a read after a sign-in, and not when that sign-in is renewed later', async () => {
+    const { app, runtime, list, onConnected } = setup({
+      settings: (id) => id === 'linear',
+      env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'linear-client' },
+      oauth: async () => ({ status: 200, body: JSON.stringify({ access_token: SECRET, refresh_token: `${SECRET}-refresh`, scope: 'read', expires_in: 3600 }) }),
+    });
+    const { state } = (await app.inject({ method: 'POST', url: '/api/connectors/linear/oauth/start', payload: {} })).json();
+    expect(onConnected).not.toHaveBeenCalled();
+    const back = await app.inject({ method: 'GET', url: `/api/connectors/linear/oauth/callback?code=c&state=${encodeURIComponent(state)}&format=json` });
+    expect([back.statusCode, onConnected.mock.calls]).toEqual([200, [['linear']]]);
+    // Linear named no account, so the row names none. The chosen account is read, not the settings file.
+    expect(tool(await list(), 'linear')).toMatchObject({ status: 'connected', authMode: 'oauth_pkce', accountLabel: null });
+    expect(runtime.connectorStore.isFileKeyIgnored('linear')).toBe(true);
+    await runtime.oauthManager.refreshToken('linear');
+    expect(onConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts a read once an account is stored, and not when a key is refused', async () => {
+    let status = 401;
+    const { connect, onConnected } = setup({ probe: async () => ({ status, ok: status === 200, body: '{"data":{"viewer":{"name":"Me"}}}' }) });
+    await connect('linear', { method: 'api_key', values: { apiKey: SECRET } });
+    expect(onConnected).not.toHaveBeenCalled();
+    status = 200;
+    await connect('linear', { method: 'api_key', values: { apiKey: SECRET } });
+    await connect('github', { method: 'gh_cli' });
+    expect(onConnected.mock.calls).toEqual([['linear'], ['github']]);
   });
 });
 
@@ -214,24 +323,58 @@ describe('connecting on the spot', () => {
     expect((await app.inject({ method: 'GET', url: '/api/connectors/setup' })).json().services[0].status).toBe('disconnected');
   });
 
-  it('refuses the GitHub CLI when it is not signed in, and a settings file without a key', async () => {
-    const { app } = setup({ gh: { installed: true, login: null } });
-    const gh = await app.inject({ method: 'POST', url: '/api/connectors/github/connect', payload: { method: 'gh_cli' } });
-    expect(gh.statusCode).toBe(409);
-    expect(gh.json().error).toContain('gh auth login');
-    const file = await app.inject({ method: 'POST', url: '/api/connectors/linear/connect', payload: { method: 'settings_file' } });
-    expect(file.statusCode).toBe(409);
+  it('stops offering the GitHub CLI once it is signed out, and refuses a settings file without a key', async () => {
+    const { list, scan, connect, setGh } = setup();
+    expect(toolState(tool(await scan(), 'github'))).toBe('found');
+    setGh({ installed: true, login: null, unknown: true });
+    const unsure = await connect('github', { method: 'gh_cli' });
+    expect([unsure.statusCode, unsure.json().error]).toEqual([502, 'The GitHub CLI did not answer. Try again.']);
+    // No answer is not a sign-out, so the sign-in is still offered, also after another scan.
+    expect(toolState(tool(await list(), 'github'))).toBe('found');
+    expect(tool(await scan(), 'github')).toMatchObject({ methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' });
+    setGh({ installed: true, login: null });
+    const gone = await connect('github', { method: 'gh_cli' });
+    expect(gone.statusCode).toBe(409);
+    expect(gone.json().error).toContain('gh auth login');
+    const body = await list();
+    expect(tool(body, 'github')).toMatchObject({ methods: ['api_key'], ghLogin: null });
+    expect(body.lastCheck!.sources[0]).toMatchObject({ state: 'none', summary: 'Not signed in' });
+    expect((await connect('linear', { method: 'settings_file' })).statusCode).toBe(409);
   });
 
-  it('does not read the settings files before the check the user starts', async () => {
-    const settings = vi.fn(() => true);
-    const { app } = setup({ settings });
-    const before = (await app.inject({ method: 'GET', url: '/api/connectors/setup' })).json();
-    expect(settings).not.toHaveBeenCalled();
-    expect(before.services.find((s: { id: string }) => s.id === 'linear').methods).not.toContain('settings_file');
-    await app.inject({ method: 'POST', url: '/api/connectors/machine-check', payload: { consent: true } });
-    const after = (await app.inject({ method: 'GET', url: '/api/connectors/setup' })).json();
-    expect(after.services.find((s: { id: string }) => s.id === 'linear').methods).toContain('settings_file');
+  it('counts a key in the settings file as connected while Dusk reads with it, before any scan', async () => {
+    const { app, list, connect } = setup({ settings: (id) => id === 'linear' });
+    const before = await list();
+    expect(ids(before)[0]).toBe('linear');
+    expect(tool(before, 'linear')).toMatchObject({ status: 'connected', authMode: 'settings_file', accountLabel: 'linear.env' });
+    // Disconnect leaves the file alone and stops reading it, so the key is found and one press takes it again.
+    await app.inject({ method: 'POST', url: '/api/connectors/linear/revoke' });
+    const off = tool(await list(), 'linear');
+    expect([toolState(off), off.methods]).toEqual(['found', ['settings_file', 'api_key']]);
+    expect((await connect('linear', { method: 'settings_file' })).json().service).toMatchObject({ status: 'connected', authMode: 'settings_file' });
+  });
+
+  it('reads with the key the person pasted, not with the one in the settings file', async () => {
+    const { runtime, connect, list } = setup({ settings: () => true });
+    await connect('linear', { method: 'api_key', values: { apiKey: SECRET } });
+    expect(tool(await list(), 'linear')).toMatchObject({ status: 'connected', authMode: 'api_key', accountLabel: 'me@example.test' });
+    expect(runtime.connectorStore.isFileKeyIgnored('linear')).toBe(true);
+    // The other tracker's file is still in use.
+    expect(tool(await list(), 'plane')).toMatchObject({ status: 'connected', authMode: 'settings_file' });
+  });
+
+  it('goes on reading with the settings file when the pasted key cannot be stored', async () => {
+    const { runtime, connect, list } = setup({ settings: (id) => id === 'linear' });
+    vi.spyOn(runtime.tokenStore, 'setToken').mockImplementation(() => { throw new Error('disk full'); });
+    expect((await connect('linear', { method: 'api_key', values: { apiKey: SECRET } })).statusCode).toBe(500);
+    expect(runtime.connectorStore.isFileKeyIgnored('linear')).toBe(false);
+    expect(tool(await list(), 'linear')).toMatchObject({ status: 'connected', authMode: 'settings_file' });
+  });
+
+  it('notes nothing about a settings file that holds no key, since that would read as a Disconnect', async () => {
+    const { runtime, connect } = setup();
+    await connect('linear', { method: 'api_key', values: { apiKey: SECRET } });
+    expect(runtime.connectorStore.isFileKeyIgnored('linear')).toBe(false);
   });
 
   it('keeps the settings file path for Linear and Plane, and alerts when the key goes', async () => {

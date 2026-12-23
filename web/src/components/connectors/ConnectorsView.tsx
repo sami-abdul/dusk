@@ -315,14 +315,13 @@ export function ConnectorsView({
     };
   }, [refreshOverview]);
 
-  const codeAndTrackers = useMemo(
-    () => (overview?.connectors ?? []).filter((c) => c.category === 'code_and_trackers'),
-    [overview]
-  );
-  const clientAndTeamComms = useMemo(
-    () => (overview?.connectors ?? []).filter((c) => c.category === 'client_and_team_comms'),
-    [overview]
-  );
+  // A tool with no way in on this install is left out: its Connect could only make a stand-in.
+  const offered = useMemo(() => {
+    const known = Object.keys(setupServices).length > 0;
+    return (overview?.connectors ?? []).filter((c) => !known || c.status !== 'disconnected' || c.oauthConfigured || setupServices[c.id]);
+  }, [overview, setupServices]);
+  const codeAndTrackers = useMemo(() => offered.filter((c) => c.category === 'code_and_trackers'), [offered]);
+  const clientAndTeamComms = useMemo(() => offered.filter((c) => c.category === 'client_and_team_comms'), [offered]);
 
   const handleConnect = useCallback(
     async (connector: Pick<ConnectorPublicItem, 'id' | 'name'>) => {

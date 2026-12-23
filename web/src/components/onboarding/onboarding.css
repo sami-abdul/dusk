@@ -864,28 +864,8 @@
 .onb-tidy-none p { margin: 0 0 6px; color: var(--ink-secondary); text-wrap: pretty; }
 .onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
 
-/* Screen 5: connectors */
-.onb-check {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-width: 380px;
-  padding: 12px 13px;
-  border-radius: 14px;
-  border: 1px solid var(--hairline);
-  background: var(--surface-raised);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.onb-check-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
-.onb-check-head svg { width: 15px; height: 15px; color: var(--brand-ink); }
-.onb-check-intro { color: var(--ink-secondary); margin: 0; }
-.onb-check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.onb-check-list li { display: grid; gap: 1px; color: var(--ink-secondary); }
-.onb-check-list li[data-state="found"] { color: var(--ok-ink); }
-.onb-check-label { font-weight: 620; color: var(--ink); }
-.onb-check-note { margin: 0; padding: 7px 9px; border-radius: 10px; background: var(--u-high-soft); color: var(--u-high-ink); }
-.onb-check .onb-btn { align-self: flex-start; }
+/* Screen 5: connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
+.onb-float.tools-float { max-width: 452px; }
 .onb-svc-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .onb-svc {
   border: 1px solid var(--hairline);
@@ -893,12 +873,10 @@
   border-radius: 12px;
   padding: 8px 9px;
 }
-.onb-svc[data-status="connected"] { border-color: var(--ok-edge); }
 .onb-svc-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .onb-svc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .onb-svc-text strong { font-size: 12.5px; line-height: 1.2; }
 .onb-svc-sub { font-size: 11px; color: var(--ink-tertiary); margin: 1px 0 0; }
-.onb-svc-hint { font-size: 10.5px; color: var(--brand-ink); margin-top: 1px; }
 .onb-svc-panel { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
 .onb-svc-form { display: flex; flex-direction: column; gap: 6px; width: 100%; }
 .onb-svc-field { display: grid; gap: 3px; font-size: 11px; font-weight: 600; color: var(--ink-secondary); }

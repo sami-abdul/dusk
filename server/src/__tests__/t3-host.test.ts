@@ -608,15 +608,16 @@ describe('Authenticated RPC and environment routes', () => {
     expect(environments.localConnected()).toBe(false);
     expect(await why()).toEqual([T3_NOT_CONNECTED.none]);
     await call('PATCH', '/' + host.id, { enabled: true });
-    await vi.waitFor(() => expect(environments.localOnline()).toBe(true));
+    const status = async () => (await call('GET')).body.environments[0].status;
+    await vi.waitFor(async () => expect(await status()).toBe('online'));
     vi.spyOn(environments, 'localProviderLimits').mockResolvedValue(null);
     host.drop();
-    await vi.waitFor(() => expect(environments.localOnline()).toBe(false));
+    await vi.waitFor(async () => expect(await status()).not.toBe('online'));
     expect(environments.localConnected()).toBe(true);
     expect(await why()).toEqual([T3_NO_ANSWER.none]);
     host.state.reject = true;
     await call('POST', '/probe-all');
-    expect((await call('GET')).body.environments[0].status).toBe('sign_in');
+    expect(await status()).toBe('sign_in');
     expect(environments.localConnected()).toBe(false);
   });
 

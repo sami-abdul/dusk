@@ -112,14 +112,9 @@ async function main() {
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
     await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '5'`, 'setup step 5');
+    // The scan runs by itself. The picture holds what it found.
+    await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');
     await shot('setup-tools-light');
-    // After the machine check, with GitHub's ways to connect open
-    if (await cdp.evalJs(`Boolean(document.querySelector('[data-onb-run-check]'))`)) {
-      await cdp.click('[data-onb-run-check]', 'check this machine');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'check result');
-      await cdp.click('[data-onb-connect="github"]', 'connect GitHub');
-      await shot('setup-tools-checked-light');
-    }
     await cdp.click('[data-onb-close]', 'close the replay');
 
     // Phone: the queue, then the same urgent card

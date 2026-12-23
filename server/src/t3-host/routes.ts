@@ -1,4 +1,3 @@
-import type { AgentMcpServer } from './rpc-client.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
@@ -659,24 +658,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },
-    /**
-     * The MCP servers this device's T3 lists from the user's agent apps, or why it cannot be asked:
-     * `unpaired` when this device is not in Connections, `offline` when it is not connected.
-     */
-    async localAgentMcpServers(): Promise<{ state: 'ok'; servers: AgentMcpServer[] } | { state: 'unpaired' | 'offline' | 'refused' }> {
-      const adapter = hosts.get(config.t3EnvironmentId);
-      if (!adapter) return { state: 'unpaired' };
-      if (adapter.status !== 'online') return { state: 'offline' };
-      try {
-        return { state: 'ok', servers: await adapter.agentMcpServers() };
-      } catch {
-        return { state: 'refused' };
-      }
-    },
     /** Whether this device's T3 is paired, turned on and lets this server in, so it answers once it can be reached. */
     localConnected: () => ['online', 'connecting', 'degraded'].includes(hosts.get(config.t3EnvironmentId)?.status ?? ''),
-    /** Whether this device is paired and online, so its T3 can be asked. */
-    localOnline: () => hosts.get(config.t3EnvironmentId)?.status === 'online',
     /** This device's T3 providers with their health and quota, or null when it is not connected over RPC. */
     async localProviderLimits() {
       try {
