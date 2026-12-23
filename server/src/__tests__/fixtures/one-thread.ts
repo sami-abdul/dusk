@@ -46,6 +46,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
      * before T3 has it. `slow`: the connection breaks while T3 works on it, and `finish()` writes it.
      */
     next: 'taken' as 'taken' | 'answer lost' | 'no answer' | 'command lost' | 'refused' | 'slow',
+    /** Whether the list tells of a message before the one who sent it goes on. T3 tells of it a moment later. */
+    tellsAtOnce: false,
     /** T3 does not show the thread any more. */
     gone: false,
     /** Every command that reached T3, also the ones it knew already. */
@@ -127,7 +129,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
       if (what === 'answer lost') return socket.terminate();
       if (what === 'no answer') return;
       exit({ _tag: 'Success', value: { sequence: taken.get(payload.commandId) } });
-      update();
+      if (state.tellsAtOnce) update();
+      else setTimeout(update, 40);
     });
   });
   const listen = (port = 0) => new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));

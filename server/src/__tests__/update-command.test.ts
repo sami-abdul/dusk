@@ -188,6 +188,7 @@ describe('Updating under a login service', () => {
 
     const updated = await product.run(folder, 'update', '--yes');
     expect(updated.out).toContain('What is new:\n  Version 2\n');
+    expect(updated.out).toContain(` runs at http://127.0.0.1:${product.port}\nIf its page is open in your browser, reload it.`);
     expect(updated.code).toBe(0);
     expect(product.used(folder)).toEqual([1, 2]);
     expect(await product.answers()).toBe(true);
@@ -202,6 +203,8 @@ describe('Updating under a login service', () => {
 
     const back = await product.run(folder, 'update', '--back', '--yes');
     expect(back.code).toBe(0);
+    // A page that stayed open still has the buttons of the version that was left.
+    expect(back.out).toContain(`The version before runs again at http://127.0.0.1:${product.port}\nIf its page is open in your browser, reload it.`);
     expect(product.used(folder)).toEqual([1, 1]);
     expect(copies(folder)).toEqual([copy, expect.stringMatching(/-before-going-back$/)]);
     // Each copy names the version that used it last.
