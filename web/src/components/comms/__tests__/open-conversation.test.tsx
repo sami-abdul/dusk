@@ -175,6 +175,20 @@ describe('a conversation that a card or a link names', () => {
     await act(async () => view.now().askFor('dana', 'dana-m1'));
     expect(view.onFound).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'dana', messageId: 'dana-m1', from: 'panel' }));
   });
+
+  it('opens a closed one for a point about the person, because it is read there', async () => {
+    const view = await asking({ directory: directoryOf([dana, closed(mira)]) });
+    await act(async () => view.now().askFor('mira', 'mira-m1'));
+    expect(view.onFound).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'mira', from: 'panel' }));
+    expect(view.onPointLost).not.toHaveBeenCalled();
+  });
+
+  it('says that a card is over because the operator answered', async () => {
+    const answer = { text: 'Yes.', at: ago(1) };
+    const linkedReply = { connectorId: 'slack' as const, generation: 1, recipient: 'Dana Reyes', subject: 'x', answer };
+    const view = await asking({ jumpRequest: jumpTo('dana'), directory: directoryOf([{ ...closed(dana), linkedReply }]) });
+    expect(view.now().lost).toMatchObject({ why: 'answered' });
+  });
 });
 
 describe('send, then the next person', () => {

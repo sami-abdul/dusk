@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  answeredFromHereAt,
+  buildCommsChat,
   buildThreads,
   composerChoices,
   countChannels,
   countTabs,
+  firstShown,
   itemsToArchive,
   listPeople,
   lostConversation,
@@ -221,6 +224,50 @@ describe('a reply that went out from here', () => {
     const reported = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[HOUR, 'me', 'Ok'], [30, 'them', 'Thursday?'], [5, 'me', 'Ok']] });
     expect(withSentReplies(messagesOf(reported), [reply, second]).map(({ text }) => text)).toEqual(['Ok', 'Thursday?', 'Ok', 'And Friday is free.']);
   });
+
+  const linkedReply = { connectorId: 'slack' as const, generation: 1, recipient: 'Mira Holt', subject: 'x' };
+  const slack = (id: string, minutesAgo: number, answer?: { text: string; at: string }) => chat({
+    id, contact: 'Mira Holt', channel: 'Slack', conversationKey: 'D1', lines: [[minutesAgo, 'them', `Question ${id}`, { external: false }]],
+    linkedReply: { ...linkedReply, ...(answer && { answer }) }, ...(answer && { state: 'archived' as const }),
+  });
+  const threadOf = (...items: ReturnType<typeof chat>[]) => {
+    const directory = directoryOf(items);
+    return buildThreads(only(directory.everyone), directory.items)[0]!;
+  };
+
+  it('is kept by the server, so it stands there once, also after a reload', () => {
+    const answered = slack('a', HOUR, { text: 'Yes, today.', at: ago(5) });
+    const said = threadMessages(threadOf(answered));
+    expect(said.map(({ side, text }) => `${side}: ${text}`)).toEqual(['in: Question a', 'out: Yes, today.']);
+    const kept: KeptReply = { itemId: 'a', text: 'Yes, today.', at: ago(4), before: new Set() };
+    expect(withSentReplies(said, [kept])).toBe(said);
+    // On the page it is the same message before and after the server's word
+    expect(withSentReplies(threadMessages(threadOf(slack('a', HOUR))), [kept]).at(-1)!.id).toBe(said.at(-1)!.id);
+    // A point that names only the conversation leads to the answer
+    expect(firstShown(answered)).toBe(said.at(-1)!.id);
+    expect(firstShown(slack('a', HOUR))).toBe('a-m1');
+  });
+
+  it('is where things stand while nothing else waits and nobody wrote since', () => {
+    const answer = { text: 'Yes, today.', at: ago(5) };
+    expect(answeredFromHereAt(threadOf(slack('a', HOUR, answer)), [])).toBe(answer.at);
+    // The page knows it before the server's data does
+    expect(answeredFromHereAt(threadOf(slack('a', HOUR)), [{ itemId: 'a', text: 'Yes', at: ago(1) }])).toBe(ago(1));
+    // An older question is still open, or a new one came
+    expect(answeredFromHereAt(threadOf(slack('a', HOUR, answer), slack('b', 2 * HOUR)), [])).toBeNull();
+    expect(answeredFromHereAt(threadOf(slack('a', HOUR, answer), slack('b', 1)), [])).toBeNull();
+    expect(answeredFromHereAt(threadOf(slack('a', HOUR)), [])).toBeNull();
+  });
+});
+
+describe('a comment of a teammate', () => {
+  it('is one in a shared inbox, and never a message in Slack', () => {
+    const variantsOn = (channel: string) =>
+      buildCommsChat(chat({ id: 'talk', contact: 'Dana Reyes', channel, lines: [[HOUR, 'them', 'Thursday?', { external: true }], [30, 'Tom Becker', 'I checked it.', { external: false }]] }))
+        .map(({ variant }) => variant ?? 'message');
+    expect(variantsOn('Missive')).toEqual(['message', 'note']);
+    expect(variantsOn('Slack')).toEqual(['message', 'message']);
+  });
 });
 
 describe('a conversation that was asked for', () => {
@@ -231,6 +278,8 @@ describe('a conversation that was asked for', () => {
     const directory = directoryOf([talk, closedMail, draft({ id: 'sent', contact: 'Tom Becker', state: 'approved' })]);
     expect(lostConversation(directory, 'talk')).toBeNull();
     expect(lostConversation(directory, 'mail')).toMatchObject({ why: 'archived', person: { name: 'Dana Reyes' } });
+    // To be read, it opens although it is closed
+    expect(lostConversation(directory, 'mail', { closedToo: true })).toBeNull();
     expect(lostConversation(directory, 'nobody-knows')).toEqual({ itemId: 'nobody-knows', person: null, why: 'asking' });
   });
 

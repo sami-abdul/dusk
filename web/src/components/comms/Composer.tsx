@@ -52,7 +52,7 @@ export interface ComposerProps {
   status: OpenView['status'];
   /** A draft or a message the operator came for, from a card, a link or the panel. */
   wanted: { itemId: string; nonce: number } | null;
-  /** When a reply went out from here, and nobody wrote since. */
+  /** When an answer went out from here, if nothing else waits and nobody wrote since. */
   answeredAt: string | null;
   offline: boolean;
   nowMs: number;

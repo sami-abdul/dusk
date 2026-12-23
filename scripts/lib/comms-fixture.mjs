@@ -1,7 +1,7 @@
 /**
- * Made-up people for the Comms screen, one for every case it has to show: a draft an agent wrote,
- * a reply in a linked account, WhatsApp on the Mac, and a conversation one can only read. Every
- * name, address and sentence is invented.
+ * Made-up people for the pictures of Comms, one for every case it has to show: a draft an agent
+ * wrote, a reply in a linked account, WhatsApp on the Mac, and a conversation one can only read.
+ * Every name, address and sentence is invented.
  */
 
 const MINUTE = 60 * 1000;
@@ -46,8 +46,42 @@ function conversation(nowMs, spec) {
     threadId: null,
     threadLink: null,
     ...(spec.linkedReply ? { linkedReply: spec.linkedReply } : {}),
+    ...(spec.answer ? { answer: spec.answer } : {}),
     createdAt: messages[0].sentAt,
     updatedAt: last.sentAt,
+  };
+}
+
+/** What a linked Slack account stores: one conversation per message, all of them marked as internal. */
+function slackMessage(nowMs, { agoMs, text, ...spec }) {
+  return conversation(nowMs, { ...spec, channel: 'Slack', waiting: true, rows: [[agoMs, 'them', text, { external: false }]] });
+}
+
+/** The record of a call: a title that names whoever was there, a text, and the day in the name of its file. */
+function call(nowMs, { id, workspace, title, daysAgo, text }) {
+  const at = new Date(nowMs - daysAgo * DAY).toISOString();
+  const day = at.slice(0, 10);
+  return {
+    id,
+    workspace,
+    channel: 'Calls',
+    direction: 'inbound',
+    state: 'waiting',
+    waitReason: 'call',
+    conversationKey: null,
+    sourceMessageId: null,
+    lastInboundAt: null,
+    lastActivityAt: null,
+    contact: title,
+    subject: `${title} · ${day}`,
+    preview: text.split('\n')[0],
+    fullText: text,
+    messages: [{ id: `${id}-m1`, sender: 'Call summary', isOperator: false, sentAt: null, text }],
+    sourceFile: `${day}-${title.toLowerCase().replaceAll(' ', '-')}.md`,
+    threadId: null,
+    threadLink: null,
+    createdAt: at,
+    updatedAt: at,
   };
 }
 
@@ -72,13 +106,29 @@ function draft(nowMs, spec) {
   };
 }
 
-export const DANA_DRAFT = [
+const DANA_DRAFT = [
   'Hi Dana, Thursday works for us. We will move the launch to Thursday at 10:00 and keep Friday free as a buffer.',
   '',
   'The export button is back on the invoices page. Could you check it once more before Wednesday evening?',
 ].join('\n');
 
-/** The people of the main pictures, in the shape the server stores. */
+const LAUNCH_ROOM = {
+  workspace: 'ws-alpha',
+  contact: 'Mira Solberg',
+  subject: '#launch-room',
+  conversationKey: 'C0FIXTURE1',
+  linkedReply: { connectorId: 'slack', generation: 1, recipient: '#launch-room', subject: '#launch-room', from: 'Northwind workspace' },
+};
+
+/** Stores the people, and closes what was answered from here as the server does. */
+export function storeCommsPeople(store, nowMs) {
+  for (const { answer, ...item } of commsPeople(nowMs)) {
+    store.upsertCommsItem(item);
+    if (answer) store.markReplySent(item.id, answer.text, answer.at);
+  }
+}
+
+/** The people, in the shape the server stores. */
 export function commsPeople(nowMs) {
   return [
     // Three channels, waiting, and an agent already wrote an answer
@@ -112,17 +162,12 @@ export function commsPeople(nowMs) {
         [5 * DAY + 20 * HOUR, 'me', 'Thank you, Dana. We suggest Tuesday at 10:00. Please send us the final logo files by Friday.'],
       ],
     }),
-    conversation(nowMs, {
+    call(nowMs, {
       id: 'comm_dana_call',
       workspace: 'ws-alpha',
-      channel: 'Calls',
-      contact: 'Dana Reyes',
-      subject: 'Weekly call with Northwind',
-      waitReason: 'call',
-      direction: 'inbound',
-      rows: [
-        [8 * DAY, 'them', 'Agreed on the invoice page and the order of the launch. Dana sends the logo files. We send a date for the launch.'],
-      ],
+      title: 'Weekly with Dana Reyes',
+      daysAgo: 8,
+      text: 'Agreed on the invoice page and the order of the launch.\n\n- Dana sends the logo files.\n- We send a date for the launch.',
     }),
     draft(nowMs, {
       id: 'draft_dana',
@@ -133,20 +178,19 @@ export function commsPeople(nowMs) {
       agoMs: 2 * HOUR + 20 * MINUTE,
       text: DANA_DRAFT,
     }),
-    // A linked account: the answer goes out from here
-    conversation(nowMs, {
+    // A linked account: the first message was answered from here, the second waits
+    slackMessage(nowMs, {
+      ...LAUNCH_ROOM,
+      id: 'comm_mira_1',
+      agoMs: 4 * HOUR,
+      text: 'Is the banner text ready? The printer asks for it.',
+      answer: { text: 'It is ready. Do you want it in two languages?', at: new Date(nowMs - 4 * HOUR + 6 * MINUTE).toISOString() },
+    }),
+    slackMessage(nowMs, {
+      ...LAUNCH_ROOM,
       id: 'comm_mira',
-      workspace: 'ws-alpha',
-      channel: 'Slack',
-      contact: 'Mira Solberg',
-      subject: '#launch-room',
-      waiting: true,
-      conversationKey: 'C0FIXTURE1',
-      linkedReply: { connectorId: 'slack', generation: 1, recipient: '#launch-room', subject: '#launch-room', from: 'Northwind workspace' },
-      rows: [
-        [4 * HOUR, 'me', 'The banner text is ready. Do you want it in two languages?'],
-        [55 * MINUTE, 'them', 'Yes please, English and German. Can you send both before five?'],
-      ],
+      agoMs: 55 * MINUTE,
+      text: 'Yes please, English and German. Can you send both before five?',
     }),
     // Outlook keeps a draft, the person sends it there
     conversation(nowMs, {
@@ -269,51 +313,4 @@ export function commsPeople(nowMs) {
       ],
     }),
   ];
-}
-
-const FIRST = ['Ada', 'Bruno', 'Chiara', 'Dmitri', 'Esra', 'Farid', 'Greta', 'Hugo', 'Ivana', 'Joao', 'Keiko', 'Luca', 'Marta', 'Nils', 'Olga', 'Pablo', 'Quinn', 'Rosa', 'Sven', 'Tara'];
-const LAST = ['Andersen', 'Bauer', 'Castro', 'Dietrich', 'Eriksen', 'Ferrari', 'Gomes', 'Haddad', 'Ito', 'Jansen', 'Kowalski', 'Lindgren', 'Moreau', 'Novak', 'Okafor'];
-const LINES = [
-  'Can you send me the latest version?',
-  'We need the new date by Friday.',
-  'The second invoice has the wrong address.',
-  'Who should I ask about the training?',
-  'Is the meeting still at three?',
-];
-
-/** Up to 300 people with a short conversation each. Every third one waits. */
-export function manyPeople(nowMs, count) {
-  return Array.from({ length: count }, (_, i) => {
-    const contact = `${FIRST[i % FIRST.length]} ${LAST[Math.floor(i / FIRST.length) % LAST.length]}`;
-    const agoMs = (i + 1) * 17 * MINUTE;
-    const waiting = i % 3 === 0;
-    return conversation(nowMs, {
-      id: `comm_many_${i}`,
-      workspace: i % 2 === 0 ? 'ws-alpha' : 'ws-beta',
-      channel: ['WhatsApp', 'Email', 'Slack', 'Missive'][i % 4],
-      contact,
-      waiting,
-      rows: waiting
-        ? [[agoMs + HOUR, 'me', 'Tell me if you need anything else.'], [agoMs, 'them', LINES[i % LINES.length]]]
-        : [[agoMs + HOUR, 'them', LINES[i % LINES.length]], [agoMs, 'me', 'I sent it just now.']],
-    });
-  });
-}
-
-/** One conversation of `count` messages over many days, the newest from the person. */
-export function longConversation(nowMs, count) {
-  const rows = Array.from({ length: count }, (_, i) => {
-    const agoMs = (count - i) * 47 * MINUTE;
-    const who = i === count - 1 || i % 3 === 0 ? 'them' : 'me';
-    const text = i === count - 1 ? 'Which of the two dates do you prefer?' : `Message ${i + 1}. ${LINES[i % LINES.length]}`;
-    return [agoMs, who, text];
-  });
-  return conversation(nowMs, {
-    id: 'comm_long',
-    workspace: 'ws-alpha',
-    channel: 'WhatsApp',
-    contact: 'Lina Berg',
-    waiting: true,
-    rows,
-  });
 }

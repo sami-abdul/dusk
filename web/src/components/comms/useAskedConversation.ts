@@ -55,7 +55,9 @@ export function useAskedConversation({ jumpRequest, onJumpHandled, directory, as
       if (asked.from === 'panel') onPointLost();
       else setLost(result);
     };
-    const here = lostConversation(directory, asked.itemId);
+    // What a point stands for can be over. It is read where it was said
+    const closedToo = asked.from === 'panel';
+    const here = lostConversation(directory, asked.itemId, { closedToo });
     if (!here) {
       waitsFor.current = null;
       setAsked(null);
@@ -74,7 +76,7 @@ export function useAskedConversation({ jumpRequest, onJumpHandled, directory, as
       const { item, person } = answer;
       const listed = person?.conversations.some(({ itemId }) => itemId === asked.itemId);
       // Listed and open: the directory has it with the next render, and this effect runs again
-      if (!listed || item.state === 'archived') finish({ itemId: asked.itemId, person, why: whyClosed(item) });
+      if (!listed || (item.state === 'archived' && !closedToo)) finish({ itemId: asked.itemId, person, why: whyClosed(item) });
     });
   }, [asked, directory, ask, onFound, onPointLost]);
 

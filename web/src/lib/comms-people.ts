@@ -11,7 +11,7 @@ import {
 } from '@dusk/shared';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
-import type { CommsItem, DashboardSnapshot } from './types';
+import type { CommsItem, CommsMessage, DashboardSnapshot } from './types';
 
 /**
  * What the Comms screen shows, worked out from the snapshot and nothing else: who is listed, in
@@ -382,22 +382,34 @@ export function threadItemId(thread: CommsThread, tab: PeopleTab = 'all'): strin
   return (waiting ?? thread.entries.at(-1) ?? thread.drafts[0] ?? thread.sent!).conversation.itemId;
 }
 
+/** A teammate's comment in a shared inbox, which the person never saw. Slack marks all its messages like one. */
+export const isComment = (item: Pick<CommsItem, 'channel'>, message: Pick<CommsMessage, 'external'>) =>
+  message.external === false && normalizeChannelGroup(item.channel) === 'Missive';
+
+const isOwn = (message: ChatMessage) => message.side === 'out' && message.variant !== 'note';
+
+/** How far the account's clock and this one may differ. */
+const CLOCK_SLACK_MS = 2 * 60_000;
+
+/** The message that shows what was answered from here. The server takes one answer per conversation it stores. */
+const answerId = (itemId: string) => `answer:${itemId}`;
+
 /**
  * A conversation as chat messages. The reader keeps the recent messages of a conversation. A row
  * that has none, such as an email digest or a call record, reads as one message. A draft that waits
- * is not a message: it stands in the composer.
+ * is not a message: it stands in the composer. An answer from here shows until the account reports it.
  */
 export function buildCommsChat(item: CommsItem): ChatMessage[] {
   const out: ChatMessage[] = (item.messages ?? []).map((m) => {
-    const isInternal = m.external === false;
+    const comment = isComment(item, m);
     return {
       id: m.id,
       side: m.isOperator ? 'out' : 'in',
       sender: m.isOperator ? 'You' : m.sender,
       sentAt: m.sentAt,
       text: m.text,
-      variant: isInternal ? 'note' : undefined,
-      delivery: m.isOperator && !isInternal ? 'read' : undefined,
+      variant: comment ? 'note' : undefined,
+      delivery: m.isOperator && !comment ? 'read' : undefined,
     };
   });
   if (isPendingDraft(item)) return [];
@@ -412,7 +424,23 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
       delivery: outbound ? 'sent' : undefined,
     });
   }
+  const answer = item.linkedReply?.answer;
+  if (answer && !out.some((message) => isOwn(message) && timeOf(message.sentAt) >= timeOf(answer.at) - CLOCK_SLACK_MS)) {
+    placeByTime(out, { id: answerId(item.id), side: 'out', sender: 'You', sentAt: answer.at, text: answer.text, delivery: 'sent' });
+  }
   return out;
+}
+
+/** Puts a message before the first one that is newer. */
+function placeByTime(messages: ChatMessage[], message: ChatMessage): void {
+  const later = messages.findIndex(({ sentAt }) => timeOf(sentAt) > timeOf(message.sentAt));
+  messages.splice(later < 0 ? messages.length : later, 0, message);
+}
+
+/** The message a point leads to when it names only the conversation: what was answered there, or else its first one. */
+export function firstShown(item: CommsItem): string | null {
+  const said = buildCommsChat(item);
+  return (item.linkedReply?.answer ? said.findLast(isOwn) : said[0])?.id ?? null;
 }
 
 /** Every message of the open conversation, oldest first. A sent draft shows until its own message arrives. */
@@ -433,8 +461,7 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
     const arrived = messages.some((m) => m.side === 'out' && m.variant !== 'note' && timeOf(m.sentAt) >= at);
     if (!arrived) {
       const [body] = buildCommsChat(sent);
-      const index = messages.findIndex((m) => timeOf(m.sentAt) > at);
-      if (body) messages.splice(index < 0 ? messages.length : index, 0, body);
+      if (body) placeByTime(messages, body);
     }
   }
   return messages;
@@ -453,13 +480,8 @@ export interface KeptReply extends SentReply {
   before: ReadonlySet<string>;
 }
 
-const isOwn = (message: ChatMessage) => message.side === 'out' && message.variant !== 'note';
-
 export const ownMessageIds = (messages: readonly ChatMessage[]): ReadonlySet<string> =>
   new Set(messages.filter(isOwn).map((message) => message.id));
-
-/** How far the account's clock and this one may differ. */
-const CLOCK_SLACK_MS = 2 * 60_000;
 
 /** Adds replies that went out from here, each until the account reports a message that was not there before. */
 export function withSentReplies(messages: ChatMessage[], replies: readonly KeptReply[]): ChatMessage[] {
@@ -473,18 +495,27 @@ export function withSentReplies(messages: ChatMessage[], replies: readonly KeptR
   });
   if (missing.length === 0) return messages;
   const all = [...messages];
-  for (const reply of missing) {
-    const later = all.findIndex((message) => timeOf(message.sentAt) > timeOf(reply.at));
-    all.splice(later < 0 ? all.length : later, 0, {
-      id: `sent:${reply.itemId}:${reply.at}`,
-      side: 'out',
-      sender: 'You',
-      sentAt: reply.at,
-      text: reply.text,
-      delivery: 'sent',
-    });
+  for (const { itemId, at, text } of missing) {
+    placeByTime(all, { id: answerId(itemId), side: 'out', sender: 'You', sentAt: at, text, delivery: 'sent' });
   }
   return all;
+}
+
+/**
+ * When the operator last answered from here, if that is where things stand: nothing else in the
+ * conversation waits, and nobody wrote since.
+ */
+export function answeredFromHereAt(thread: CommsThread, replies: readonly SentReply[]): string | null {
+  const at = new Map(replies.map((reply) => [reply.itemId, reply.at]));
+  let lastInbound = 0;
+  for (const { conversation, item } of thread.entries) {
+    const answer = item?.linkedReply?.answer;
+    if (answer) at.set(conversation.itemId, answer.at);
+    else if (conversation.next === 'you' && !at.has(conversation.itemId)) return null;
+    lastInbound = Math.max(lastInbound, timeOf(item?.lastInboundAt));
+  }
+  const last = [...at.values()].sort((a, b) => timeOf(a) - timeOf(b)).at(-1);
+  return last && timeOf(last) >= lastInbound ? last : null;
 }
 
 /** What Archive puts away: the open messages of a conversation, and the drafts that wait in it. */
@@ -497,7 +528,7 @@ export function itemsToArchive(thread: CommsThread): { messages: CommsItem[]; dr
 /** When the oldest message without an answer came. */
 export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;
-  const messages = (item.messages ?? []).filter((message) => message.external !== false);
+  const messages = (item.messages ?? []).filter((message) => !isComment(item, message));
   let since: string | null = null;
   for (let i = messages.length - 1; i >= 0 && !messages[i].isOperator; i -= 1) since = messages[i].sentAt ?? since;
   return since ?? item.lastInboundAt ?? item.lastActivityAt ?? item.updatedAt;
@@ -540,7 +571,7 @@ export function findThread(
  * Why a conversation that was asked for does not open. `asking`: the page does not know it, so the
  * server is asked. `unread`: the server did not answer.
  */
-export type LostReason = 'asking' | 'archived' | 'replaced' | 'sent' | 'gone' | 'unread';
+export type LostReason = 'asking' | 'archived' | 'answered' | 'replaced' | 'sent' | 'gone' | 'unread';
 
 /** A conversation that was asked for and cannot be opened, with its person when they have others here. */
 export interface LostConversation {
@@ -549,15 +580,19 @@ export interface LostConversation {
   why: LostReason;
 }
 
-/** What closed a conversation: Archive, or for a draft that it was sent, replaced or dropped. */
-export const whyClosed = (item: Pick<CommsItem, 'direction' | 'state'>): LostReason =>
-  item.direction !== 'outbound_draft' ? 'archived' : item.state === 'approved' ? 'sent' : 'replaced';
+/** What closed a conversation: an answer from here or Archive, or for a draft that it was sent, replaced or dropped. */
+export function whyClosed(item: Pick<CommsItem, 'direction' | 'state' | 'linkedReply'>): LostReason {
+  if (item.direction === 'outbound_draft') return item.state === 'approved' ? 'sent' : 'replaced';
+  return item.linkedReply?.answer ? 'answered' : 'archived';
+}
 
-/** Null when the ID leads to a conversation that can be opened. */
-export function lostConversation({ everyone, items }: PeopleDirectory, itemId: string): LostConversation | null {
+/** Null when the ID leads to a conversation that can be opened. `closedToo`: to read there, also one that is closed. */
+export function lostConversation(
+  { everyone, items }: PeopleDirectory, itemId: string, { closedToo = false }: { closedToo?: boolean } = {}
+): LostConversation | null {
   const found = findCommsPerson(everyone, itemId);
   if (!found) return { itemId, person: null, why: 'asking' };
-  if (!found.conversation || !isArchived(found.conversation, items)) return null;
+  if (closedToo || !found.conversation || !isArchived(found.conversation, items)) return null;
   const others = found.person.conversations.some((conversation) => !isArchived(conversation, items));
   const item = items.get(itemId);
   return { itemId, person: others ? found.person : null, why: item ? whyClosed(item) : 'archived' };

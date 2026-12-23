@@ -141,7 +141,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
 
       {about.facts.length > 0 && (
         <dl className="flex flex-col gap-1 px-2 pt-3">
-          {about.facts.map((fact: CommsAbout['facts'][number] & { at?: string }) => {
+          {about.facts.map((fact) => {
             const href = safeAboutLink(fact.href);
             const text = factWords(fact, nowMs);
             // An address or a link is one word: it stays on one line, cut with dots. Copying it gives all of it.

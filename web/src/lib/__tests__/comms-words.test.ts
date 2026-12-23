@@ -36,6 +36,18 @@ describe('whose turn it is, in one line', () => {
   it('says that the other side has the next move', () => {
     expect(lineFor([chat({ id: 'mine', contact: 'Mira Holt', lines: [[DAY, 'me', 'Sent.']] })])).toMatch(/^Their turn\. You wrote yesterday at \d\d:\d\d\. No answer yet\.$/);
     expect(lineFor([asked], { answeredAt: ago(0) })).toBe('Their turn. You answered just now.');
+    expect(lineFor([asked], { answeredAt: ago(3 * HOUR), status: 'archived' })).toBe('Their turn. You answered 3 hours ago.');
+  });
+
+  it('claims no turn in a channel, where an answer shows only when it names the operator', () => {
+    const channel = chat({ id: 'room', contact: 'Mira Holt', channel: 'Slack', conversationKey: 'C1', subject: '#launch-room', lines: [[HOUR, 'them', 'Both languages?', { external: false }]] });
+    expect(lineFor([channel])).toBe('Your turn. Mira wrote 1 hour ago. No answer yet.');
+    expect(lineFor([channel], { answeredAt: ago(0) })).toBe('Answered. You answered just now.');
+  });
+
+  it('names a draft that is left after the operator answered', () => {
+    const left = [asked, draft({ id: 'answer', contact: 'Dana Reyes' })];
+    expect(lineFor(left, { answeredAt: ago(1) })).toBe('Draft to check. You answered 1 minute ago. The draft below was not sent.');
   });
 
   it('says why a conversation needs no answer, for every reason the reader knows', () => {

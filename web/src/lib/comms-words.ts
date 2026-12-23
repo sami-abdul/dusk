@@ -1,6 +1,6 @@
-import { BRAND, type CommsAbout, type CommsPerson } from '@dusk/shared';
+import { BRAND, isSlackChannel, type CommsAbout, type CommsFact, type CommsPerson } from '@dusk/shared';
 import { localClock, localDayKey } from '@/components/chat/grouping';
-import { timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
+import { isComment, timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
 import type { CommsItem } from './types';
 
 /** The sentences of the Comms screen. One place, so the list, the conversation and the panel agree. */
@@ -83,7 +83,7 @@ export function plannedWords(iso: string | null | undefined, nowMs: number): str
 }
 
 /** What the panel says for a fact, with the time that belongs to it: "WhatsApp, 3 hours ago". */
-export function factWords({ label, value, at }: { label: string; value: string; at?: string }, nowMs: number): string {
+export function factWords({ label, value, at }: CommsFact, nowMs: number): string {
   const ms = timeOf(at);
   if (ms === null) return value;
   // After "since" stands a day
@@ -194,7 +194,7 @@ function restingLine(item: CommsItem | null, name: string, nowMs: number): strin
 /** What the page knows about a conversation beyond its data. */
 export interface StandingContext {
   status?: 'open' | 'archived' | 'gone';
-  /** When a reply went out from this page, and nobody wrote since. */
+  /** When an answer went out from here, if nothing else waits and nobody wrote since. */
   answeredAt?: string | null;
 }
 
@@ -216,7 +216,13 @@ export function standingOf(
 ): Standing {
   const name = shortName(person);
   const newest = [...thread.entries].reverse();
-  if (answeredAt) return { turn: 'them', lead: 'Their turn', detail: `You answered ${whenWords(answeredAt, nowMs)}.` };
+  if (answeredAt) {
+    const answered = `You answered ${whenWords(answeredAt, nowMs)}.`;
+    if (status === 'open' && thread.drafts.length > 0) return { turn: 'draft', lead: 'Draft to check', detail: `${answered} The draft below was not sent.` };
+    // Whether somebody answers in a channel is known only when they mention the operator
+    const inChannel = newest.some(({ item }) => item && isSlackChannel(item));
+    return inChannel ? { turn: 'none', lead: 'Answered', detail: answered } : { turn: 'them', lead: 'Their turn', detail: answered };
+  }
   if (status === 'gone') return { turn: 'none', lead: 'Closed', detail: 'This is how it last looked.' };
   if (status === 'archived') {
     const at = newest[0]?.item?.updatedAt ?? thread.drafts[0]?.item?.updatedAt ?? thread.sent?.item?.updatedAt;
@@ -224,7 +230,7 @@ export function standingOf(
   }
   if (thread.next === 'you') {
     const waiting = newest.find(({ conversation }) => conversation.next === 'you');
-    const last = waiting?.item?.messages?.filter((message) => !message.isOperator && message.external !== false).at(-1);
+    const last = waiting?.item?.messages?.filter((message) => !message.isOperator && !isComment(waiting.item!, message)).at(-1);
     const wroteAt = last?.sentAt ?? waiting?.item?.lastInboundAt ?? waiting?.conversation.lastActivityAt ?? thread.lastActivityAt;
     const who = person.kind === 'group' && last ? shortName({ kind: 'person', name: last.sender }) : name;
     const since = waitStart(person, thread);

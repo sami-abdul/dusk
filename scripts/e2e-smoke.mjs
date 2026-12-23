@@ -42,8 +42,8 @@ const ONE_LINE_STREAM_TITLES = `(() => {
 /** The Linear workstream of the tracker fixtures, which belongs to Alpha until it is moved. */
 const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
 
-/** Two reads of Comms that a server may not know yet. The page then shows what it knows itself. */
-const NOT_ANSWERED_YET = /status of 404.*\/api\/comms\/(?:people\/[^/]+\/about|[^/]+\/later-activity)\)$/;
+/** A question of Comms that this server does not know yet. The page then goes on without the answer. */
+const NOT_ANSWERED_YET = /status of 404.*\/api\/comms\/[^/]+\/later-activity\)$/;
 
 async function main() {
   const synthetic = await bootSyntheticApp();
@@ -312,6 +312,7 @@ async function main() {
       check((await text('[data-comms-dock]')).includes('in WhatsApp'), 'and the line below it says where to answer');
 
       // The panel names what is open, and a point leads to its message.
+      await until(`Boolean(document.querySelector('[data-about-column] [data-about-state="ready"]'))`, 'the server answers for the panel');
       check((await text('[data-about-column]')).includes('About Contact'), 'the panel says who it is about');
       const point = await js(`(() => {
         const row = document.querySelector('[data-about-column] [data-about-point="you"]');

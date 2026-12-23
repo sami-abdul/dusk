@@ -202,6 +202,7 @@ export function NoRows({ query, filter, tab, onClearQuery, onClearFilter, onTab 
 
 const LOST: Record<Exclude<LostReason, 'asking'>, { title: string; line: string }> = {
   archived: { title: 'This conversation is archived', line: 'It comes back with the next message.' },
+  answered: { title: 'You answered already', line: 'The conversation comes back with the next message.' },
   replaced: { title: 'This draft is not here any more', line: 'The agent wrote a newer one, or it was put away.' },
   sent: { title: 'This draft was sent already', line: 'It was marked as sent, so there is nothing left to check.' },
   gone: { title: 'This conversation is not stored here any more', line: 'No other conversation was opened in its place.' },
@@ -223,7 +224,7 @@ export function LostConversationPane({ lost, name, onOpenPerson, onEveryone, onT
   return (
     <State
       data-comms-missing={lost.why}
-      icon={lost.why === 'archived' ? Archive : lost.why === 'sent' ? CheckCheck : AlertCircle}
+      icon={lost.why === 'archived' ? Archive : lost.why === 'sent' || lost.why === 'answered' ? CheckCheck : AlertCircle}
       tone={unread || lost.why === 'gone' ? 'care' : 'quiet'}
       title={title}
       line={name ? `${line} ${name} has other conversations here.` : line}

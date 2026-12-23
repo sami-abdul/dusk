@@ -3,9 +3,9 @@ import { ArrowRight } from 'lucide-react';
 import { SteadyBox } from '@/components/SteadyBox';
 import { Button } from '@/components/ui/button';
 import {
+  answeredFromHereAt,
   ownMessageIds,
   threadMessages,
-  timeOf,
   withSentReplies,
   type CommsPerson,
   type CommsThread,
@@ -81,10 +81,7 @@ export function ConversationColumn({
     };
   }, [thread]);
 
-  // A reply from here answers everything that came before it
-  const lastReply = replies.at(-1)?.at ?? null;
-  const lastInbound = Math.max(0, ...thread.entries.map(({ item }) => timeOf(item?.lastInboundAt)));
-  const answeredAt = lastReply && timeOf(lastReply) >= lastInbound ? lastReply : null;
+  const answeredAt = useMemo(() => answeredFromHereAt(thread, replies), [thread, replies]);
   const standing = standingOf(person, thread, nowMs, { status, answeredAt });
   const elsewhere = standing.turn === 'you' ? undefined : threads.find((other) => other.key !== thread.key && other.next === 'you');
   const action = elsewhere ? (

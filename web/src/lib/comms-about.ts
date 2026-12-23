@@ -1,7 +1,7 @@
 import { commsDisplayName, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
-import { buildCommsChat, CHANNEL_ORDER, timeOf, type CommsPerson, type CommsThread } from './comms-people';
+import { buildCommsChat, CHANNEL_ORDER, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
 import { plainLine } from './comms-words';
-import type { CommsMessage } from './types';
+import type { CommsItem, CommsMessage } from './types';
 
 /**
  * What the page itself knows about a person. It fills the panel until the server's answer is here,
@@ -16,13 +16,11 @@ function line(text: string): string {
   return chars.length > LINE_CHARS ? `${chars.slice(0, LINE_CHARS - 1).join('').trimEnd()}…` : flat;
 }
 
-const said = (message: CommsMessage) => message.external !== false && message.text.trim() !== '';
-
 /** The messages at the end of a conversation that one side wrote and the other did not answer. */
-function openEnd(messages: readonly CommsMessage[], fromOperator: boolean): CommsMessage[] {
+function openEnd(item: CommsItem, fromOperator: boolean): CommsMessage[] {
   const open: CommsMessage[] = [];
-  for (const message of [...messages].reverse()) {
-    if (!said(message)) continue;
+  for (const message of [...(item.messages ?? [])].reverse()) {
+    if (isComment(item, message) || !message.text.trim()) continue;
     if (message.isOperator !== fromOperator) break;
     open.unshift(message);
   }
@@ -39,8 +37,8 @@ export function aboutFromPage(person: CommsPerson, threads: readonly CommsThread
   for (const thread of threads) {
     for (const { conversation, item } of thread.entries) {
       if (!item?.messages) continue;
-      if (conversation.next === 'you') waitingOnYou.push(...openEnd(item.messages, false).map((message) => point(item.id, message)));
-      else if (thread.next === 'them') waitingOnThem.push(...openEnd(item.messages, true).slice(-1).map((message) => point(item.id, message)));
+      if (conversation.next === 'you') waitingOnYou.push(...openEnd(item, false).map((message) => point(item.id, message)));
+      else if (thread.next === 'them') waitingOnThem.push(...openEnd(item, true).slice(-1).map((message) => point(item.id, message)));
     }
     // A draft that was sent waits for their answer until the conversation shows it as a message
     const sent = thread.next === 'them' ? thread.sent?.item : null;

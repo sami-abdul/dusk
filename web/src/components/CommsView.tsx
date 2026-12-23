@@ -23,9 +23,9 @@ import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { isPendingDraft } from '@/lib/comms';
 import { settleReplies } from '@/lib/comms-begun-replies';
 import {
-  buildCommsChat,
   countChannels,
   countTabs,
+  firstShown,
   listPeople,
   lostConversation,
   PEOPLE_TABS,
@@ -246,13 +246,13 @@ export function CommsView({
   const states = view ? [whole.stateOf(view.person), stored.stateOf(shown.map(({ itemId }) => itemId))] : [];
   const readState = states.includes('failed') ? 'failed' : states.includes('loading') ? 'loading' : 'ready';
 
-  /** The message to show: the one that was named, or the first of the conversation once it is read. */
+  /** The message to show: the one that was named, or the one the conversation stands for once it is read. */
   const target = useMemo(() => {
     if (!aim) return null;
     if (aim.messageId) return { messageId: aim.messageId, nonce: aim.nonce };
     const item = stored.items.get(aim.itemId);
-    const first = item && !isPendingDraft(item) ? buildCommsChat(item)[0] : undefined;
-    return first ? { messageId: first.id, nonce: aim.nonce } : null;
+    const messageId = item && !isPendingDraft(item) ? firstShown(item) : null;
+    return messageId ? { messageId, nonce: aim.nonce } : null;
   }, [aim, stored.items]);
   const targetDone = useCallback((found: boolean) => {
     setAim(null);
