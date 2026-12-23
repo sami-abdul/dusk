@@ -236,8 +236,11 @@ export function standingOf(
     const since = waitStart(person, thread);
     const long = momentOf(wroteAt) - momentOf(since) >= WAIT_APART_MS && since ? ` ${sinceWords(since, nowMs)}` : '';
     const drafted = thread.drafts.length > 0;
-    const answer = long
-      ? drafted ? `No answer${long}, one is drafted below.` : `No answer${long}.`
+    // A draft that was older than their message went out after it, or an answer left something open
+    const yours = waiting?.item?.messages?.filter((message) => message.isOperator && !isComment(waiting.item!, message)).at(-1);
+    const wroteSince = Math.max(momentOf(yours?.sentAt), momentOf(thread.sent?.conversation.lastActivityAt)) > momentOf(wroteAt);
+    const answer = wroteSince ? `You wrote since, ${drafted ? 'and an answer is drafted below' : 'but this is still open'}.`
+      : long ? `No answer${long}${drafted ? ', one is drafted below' : ''}.`
       : drafted ? 'An answer is drafted below.' : 'No answer yet.';
     return { turn: 'you', lead: 'Your turn', detail: `${who} wrote ${whenWords(wroteAt, nowMs)}. ${answer}` };
   }

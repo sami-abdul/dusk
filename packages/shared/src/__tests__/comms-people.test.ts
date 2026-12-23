@@ -336,23 +336,25 @@ describe('a person', () => {
 
   it('does not wait any more once a draft for that chat was sent', () => {
     const asked = item({ contact: 'Dana Reyes', ...waiting, ...chat('491700000001@s.whatsapp.net'), lastActivityAt: at(3) });
-    const sent = (day: number, patch: Partial<CommsItem> = {}) =>
-      item({ contact: 'Dana Reyes', ...draft, state: 'approved', updatedAt: at(day), fullText: 'Thursday works.', ...patch });
-    const [answered] = groupCommsPeople([asked, sent(4)]);
-    expect(answered).toMatchObject({ next: 'them', waitingSince: at(4), lastLine: { fromYou: true, text: 'Thursday works.' } });
+    const sent = (patch: Partial<CommsItem> = {}) => item({
+      contact: 'Dana Reyes', ...draft, state: 'approved', createdAt: at(4), updatedAt: at(6), fullText: 'Thursday works.', ...patch,
+    });
+    const [answered] = groupCommsPeople([asked, sent()]);
+    expect(answered).toMatchObject({ next: 'them', waitingSince: at(6), lastLine: { fromYou: true, text: 'Thursday works.' } });
     expect(answered!.conversations.map(({ next }) => next)).toEqual(['them', 'them']);
     expect(countCommsPeople([answered!]).waiting).toBe(0);
-    // They wrote again, or the draft went out on another channel, or was never sent
-    expect(groupCommsPeople([{ ...asked, lastActivityAt: at(5) }, sent(4)])[0]!.next).toBe('you');
-    expect(groupCommsPeople([asked, sent(4, { channel: 'Email' })])[0]!.next).toBe('you');
-    expect(groupCommsPeople([asked, sent(4, { state: 'pending_review' })])[0]!.next).toBe('you');
+    // They wrote again, also when that was before you sent it, or the draft went out on another channel, or never
+    expect(groupCommsPeople([{ ...asked, lastActivityAt: at(7) }, sent()])[0]!.next).toBe('you');
+    expect(groupCommsPeople([{ ...asked, lastActivityAt: at(5) }, sent()])[0]!.next).toBe('you');
+    expect(groupCommsPeople([asked, sent({ channel: 'Email' })])[0]!.next).toBe('you');
+    expect(groupCommsPeople([asked, sent({ state: 'pending_review' })])[0]!.next).toBe('you');
   });
 
   it('still waits when nothing says which of two mails a sent draft answers', () => {
     const [person] = groupCommsPeople([
       item({ contact: 'Dana Reyes', ...waiting, ...mail('dana@northwind.example', 'invoice'), lastActivityAt: at(2) }),
       item({ contact: 'Dana Reyes', ...waiting, ...mail('dana@northwind.example', 'launch'), lastActivityAt: at(3) }),
-      item({ contact: 'Dana Reyes', ...draft, channel: 'Email', state: 'approved', updatedAt: at(4) }),
+      item({ contact: 'Dana Reyes', ...draft, channel: 'Email', state: 'approved', createdAt: at(4), updatedAt: at(4) }),
     ]);
     expect(person).toMatchObject({ next: 'you', waitingSince: at(2) });
   });
@@ -362,7 +364,7 @@ describe('a person', () => {
     const [person] = groupCommsPeople([
       item({ contact: 'Dana Reyes', ...waiting, ...slack, lastActivityAt: at(2) }),
       item({ contact: 'Dana Reyes', ...waiting, ...slack, lastActivityAt: at(3) }),
-      item({ contact: 'Dana Reyes', ...draft, channel: 'Slack', state: 'approved', updatedAt: at(4) }),
+      item({ contact: 'Dana Reyes', ...draft, channel: 'Slack', state: 'approved', createdAt: at(4), updatedAt: at(4) }),
     ]);
     expect(person!.next).toBe('them');
   });

@@ -45,6 +45,8 @@ export interface CommsRow {
   conversation: CommsPersonConversation | null;
   /** When something last happened in it, for sorting. */
   time: number;
+  /** When a draft was written. It answers nothing that came later. */
+  writtenAt: number | null;
   lastLine: CommsLastLine | null;
   waitingSince: string | null;
 }
@@ -334,6 +336,7 @@ export function readCommsRow(
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),
     time: Date.parse(at) || 0,
+    writtenAt: isDraft ? Date.parse(item.createdAt) || 0 : null,
     waitingSince: next === 'them' ? at : waits,
   };
 }
@@ -406,15 +409,16 @@ const nameRank = (row: CommsRow) => (row.fullName ? 2 : row.nameWords.length > 0
 type Listed = CommsRow & { conversation: CommsPersonConversation };
 
 /**
- * A chat is answered once a draft for it was sent after its last message: the log shows the answer only
- * later. With two chats on that channel nothing says which one it answers, so both go on waiting.
+ * A chat is answered once a draft that was written after its last message was sent: the log shows the
+ * answer only later. With two chats on that channel nothing says which one it answers, so both go on
+ * waiting.
  */
 function withSentDrafts(shown: readonly Listed[]): Listed[] {
   const placeOf = ({ channelGroup, conversation }: Listed) => (channelGroup === 'Other' ? conversation.channel : channelGroup);
   return shown.map((row) => {
     if (row.kind !== 'chat' || row.conversation.next !== 'you') return row;
     const near = shown.filter((other) => placeOf(other) === placeOf(row));
-    const sent = near.find((other) => other.kind === 'draft' && other.conversation.next === 'them' && other.time > row.time);
+    const sent = near.find((other) => other.kind === 'draft' && other.conversation.next === 'them' && (other.writtenAt ?? 0) > row.time);
     const chats = new Set(near.filter((other) => other.kind === 'chat').map((other) => other.directChat ?? other.itemId));
     if (!sent || chats.size > 1) return row;
     return { ...row, waitingSince: sent.waitingSince, conversation: { ...row.conversation, next: 'them' } };

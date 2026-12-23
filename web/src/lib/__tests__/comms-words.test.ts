@@ -24,6 +24,16 @@ describe('whose turn it is, in one line', () => {
     expect(lineFor([asked], {}, ago(2 * DAY))).toBe('Your turn. Dana wrote 3 hours ago. No answer since Monday.');
   });
 
+  it('says when you wrote since, and what they said is still open', () => {
+    const sent = (writtenAt: number) => draft({ id: 'answer', contact: 'Dana Reyes', minutesAgo: writtenAt, state: 'approved', updatedAt: ago(HOUR) });
+    // Written before their message came
+    expect(lineFor([asked, sent(4 * HOUR)])).toBe('Your turn. Dana wrote 3 hours ago. You wrote since, but this is still open.');
+    expect(lineFor([asked, sent(2 * HOUR)])).toBe('Their turn. You wrote 1 hour ago. No answer yet.');
+    const half = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[3 * HOUR, 'them', 'Thursday? And who has the keys?'], [HOUR, 'me', 'Thursday works.']], waits: true });
+    expect(lineFor([half])).toContain('You wrote since, but this is still open.');
+    expect(lineFor([half, draft({ id: 'answer', contact: 'Dana Reyes' })])).toContain('You wrote since, and an answer is drafted below.');
+  });
+
   it('names who wrote in a group', () => {
     const group = chat({ id: 'crew', contact: 'Launch crew', conversationKey: 'whatsapp-mac:1@g.us', lines: [[DAY, 'Tom Becker', 'I have the keys'], [5, 'Mira Holt', 'Who brings the badges?']] });
     expect(lineFor([group])).toContain('Mira wrote 5 minutes ago.');
