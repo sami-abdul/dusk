@@ -700,11 +700,13 @@ export function useCardReply({
    * against sending it twice. Its text goes into an empty composer, or stays if it is already
    * there, with the line that says it may have reached the agent. Newer text is left alone.
    */
-  const keepReplyText = (record: UnconfirmedSend) => {
+  const keepReplyText = (record: UnconfirmedSend, questionOnly = false) => {
     const text = record.note.trim();
     const live = noteRef.current.trim();
     if (!text || (live && live !== text)) return;
-    decision.setNote(live ? noteRef.current : record.note, { askChanged: 'reply' });
+    // Under the same ask, the text stays tied to its own question, so the question notice still blocks.
+    const base = questionOnly && record.expectedQuestionsHash ? { baseQuestionsHash: record.expectedQuestionsHash } : {};
+    decision.setNote(live ? noteRef.current : record.note, { askChanged: 'reply', ...base });
   };
   useEffect(() => {
     const onSent = (cardId: string, sent: string) => {
@@ -763,7 +765,7 @@ export function useCardReply({
         askMessageId: nextAsk,
         questionsHash: currentQuestionsHash,
       };
-      if (unconfirmedRef.current) keepReplyText(unconfirmedRef.current);
+      if (unconfirmedRef.current) keepReplyText(unconfirmedRef.current, true);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('The pending T3 question changed', {
@@ -879,6 +881,8 @@ export function useCardReply({
           pending.clientRequestId === payload.clientRequestId) {
         writeUnconfirmed(card.id, null);
       }
+      for (const fn of sentNoteListeners) fn(card.id, payload.text);
+      clearSentNoteFromStoredDraft(card.id, payload.text);
     },
     [card.id, historyScopeKey]
   );
@@ -908,6 +912,11 @@ export function useCardReply({
         hasPreSendBaseline: payload.hasPreSendBaseline ?? timelineReadyRef.current,
         checked: 'not_yet',
       };
+      // A reply for an ask the card has left has no record to keep; its text stays for the person.
+      if (boundAskRef.current.cardId === card.id && boundAskRef.current.askMessageId !== payload.expectedAskMessageId) {
+        keepReplyText(record);
+        return;
+      }
       writeUnconfirmed(card.id, record);
       if (
         mounted.current &&
@@ -1479,7 +1488,7 @@ export function useCardReply({
     );
     if ((card.askMessageId ?? null) !== pending.expectedAskMessageId || questionsChanged) {
       resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
-      keepReplyText(pending);
+      keepReplyText(pending, (card.askMessageId ?? null) === pending.expectedAskMessageId);
       setUnconfirmed(null);
       cardToast.error('This card changed', {
         ...toastLink,

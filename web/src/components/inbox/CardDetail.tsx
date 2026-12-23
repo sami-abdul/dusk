@@ -1677,7 +1677,12 @@ export function CardDetail({
                   // also when the next sync moves the card to the newer draft's ask.
                   if (!reply.hasNote && laterQueueItem.text.trim()) {
                     const fromOlderAsk = (laterQueueItem.payload.expectedAskMessageId ?? null) !== (card.askMessageId ?? null);
-                    reply.setNote(laterQueueItem.text, fromOlderAsk ? { askChanged: 'text' } : undefined);
+                    reply.setNote(
+                      laterQueueItem.text,
+                      fromOlderAsk
+                        ? { askChanged: 'text' }
+                        : { baseQuestionsHash: laterQueueItem.payload.expectedQuestionsHash ?? undefined }
+                    );
                   }
                   messageQueue.cancelQueued(laterQueueItem.id);
                 }}

@@ -154,6 +154,45 @@ describe('typed text survives a newer ask', () => {
     expect(page.seen.reply!.unconfirmed).toBeNull();
     expect(page.seen.reply!.note).toBe('Make the summary shorter.');
     expect(page.seen.reply!.askChangedLine).toBe('reply');
+    // The text was written for the earlier question, so the question notice still blocks the send.
+    expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
+    await page.close();
+  });
+
+  const queued = {
+    kind: 'reply' as const,
+    text: 'Make the summary shorter.',
+    outgoingText: 'Make the summary shorter.',
+    expectedAskMessageId: askA,
+    markDone: false,
+    lane: null,
+    attachments: [],
+    clientRequestId: `req-${t3Id('queued', 120)}`,
+  };
+
+  it('keeps a queued reply that timed out after the ask moved, without a record that would bring it back', async () => {
+    const entries = installSessionStorage();
+    const page = await loadPage();
+    await page.show(cardB());
+    await act(page, () => page.seen.reply!.recordUnconfirmedFromQueue(queued, Date.parse('2026-12-20T02:05:00.000Z')));
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    expect(page.seen.reply!.askChangedLine).toBe('reply');
+    expect(entries.has('ci.unconfirmed.card-1')).toBe(false);
+    await act(page, () => page.seen.reply!.setNote(''));
+    await page.show(other());
+    await page.show(cardB());
+    expect(page.seen.reply!.note).toBe('');
+    await page.close();
+  });
+
+  it('takes a queued reply out of the composer once its delivery is confirmed', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    await page.show(cardB());
+    await act(page, () => page.seen.reply!.recordUnconfirmedFromQueue(queued, Date.parse('2026-12-20T02:05:00.000Z')));
+    expect(page.seen.reply!.note).toBe('Make the summary shorter.');
+    await act(page, () => page.seen.reply!.recordDeliveredFromQueue(queued));
+    expect(page.seen.reply!.note).toBe('');
     await page.close();
   });
 
