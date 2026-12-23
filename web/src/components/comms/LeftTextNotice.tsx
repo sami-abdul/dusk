@@ -46,17 +46,15 @@ export function LeftTextNotice({ left, status, onUse, onDrop }: LeftTextNoticePr
       data-left-text={kind}
       data-left-status={lockedAt ? 'unsure' : status}
       className={cn(
-        'mb-2 flex flex-wrap items-end justify-between gap-x-4 gap-y-2 rounded-xl border px-3 py-2.5 text-[12px] leading-[17px]',
+        'mb-2 grid gap-x-4 gap-y-1 rounded-xl border px-3 py-2.5 text-[12px] leading-[17px] sm:grid-cols-[minmax(0,1fr)_auto]',
         lockedAt
           ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
           : 'border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
       )}
     >
-      <div className="min-w-[220px] flex-1">
-        <p>{why}</p>
-        <p className="mt-1 max-h-24 overflow-auto text-[13px] leading-[19px] break-words whitespace-pre-wrap text-[var(--ink)]">{text}</p>
-      </div>
-      <div className="flex items-center gap-1.5">
+      <p>{why}</p>
+      <p className="max-h-24 overflow-auto text-[13px] leading-[19px] break-words whitespace-pre-wrap text-[var(--ink)] sm:col-span-2">{text}</p>
+      <div className="-ml-1 flex items-center gap-1 sm:col-start-2 sm:row-start-1 sm:-mt-1 sm:-mr-1.5 sm:ml-0">
         {onUse && <Button type="button" variant="secondary" data-use-left onClick={onUse}>Use it below</Button>}
         <Button type="button" variant={onUse ? 'ghost' : 'secondary'} data-copy-left onClick={() => void copyWords(text)}>Copy it</Button>
         <Button type="button" variant="ghost" data-drop-left onClick={onDrop}>Drop it</Button>

@@ -394,7 +394,7 @@ export function CommsView({
           offline={offline}
           syncing={syncing}
           onSync={onSync}
-          stacked={phone}
+          stacked={!twoColumns}
         />
       )}
       {nobody ? (

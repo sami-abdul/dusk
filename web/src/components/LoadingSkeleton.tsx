@@ -670,7 +670,7 @@ export function ViewSkeleton({
         className={cn('flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--surface)]', className)}
       >
         <span className="sr-only">{srText}</span>
-        <div className="flex h-[84px] shrink-0 flex-col justify-center gap-2.5 px-4 md:h-[52px] md:flex-row md:items-center md:justify-start md:gap-5 md:border-b md:border-[var(--hairline)] md:px-5">
+        <div className="flex h-[84px] shrink-0 flex-col justify-center gap-2.5 px-4 lg:h-[52px] lg:flex-row lg:items-center lg:justify-start lg:gap-5 lg:border-b lg:border-[var(--hairline)] lg:px-5">
           <SkeletonBone className="h-4 w-16" />
           <div className="flex items-center gap-1.5">
             <SkeletonBone className="h-7 w-28 rounded-lg" />

@@ -45,6 +45,9 @@ export function heldChoice(
   return firstChoice(choices);
 }
 
+/** The draft that was open last in each conversation, for as long as this page stays. */
+const lastDrafts = new Map<string, CommsItem>();
+
 export interface ComposerProps {
   person: CommsPerson;
   thread: CommsThread;
@@ -94,9 +97,12 @@ export function Composer({
 
   // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere
   const waiting = useMemo(() => waitingDrafts(person), [person]);
-  const openDraft = useRef<CommsItem | null>(null);
-  if (choice?.kind === 'draft') openDraft.current = choice.item;
-  const fromDraft = leftFromDraft(openDraft.current, choices);
+  const place = `${person.workspace}:${thread.key}`;
+  const openDraft = choice?.kind === 'draft' ? choice.item : null;
+  useEffect(() => {
+    if (openDraft) lastDrafts.set(place, openDraft);
+  }, [place, openDraft]);
+  const fromDraft = leftFromDraft(openDraft ?? lastDrafts.get(place) ?? null, choices);
   // A draft that was all there was stands below as it last looked
   const left = leftReply(thread, choices) ?? (status === 'gone' && fromDraft?.kind === 'draft' ? null : fromDraft);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;

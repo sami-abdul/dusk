@@ -19,7 +19,7 @@ export interface CommsTitleBarProps {
   offline: boolean;
   syncing: boolean;
   onSync?: () => void;
-  /** Title and tabs in two rows, on a phone. */
+  /** Title and tabs in two rows, where one column shows at a time. */
   stacked: boolean;
 }
 
@@ -35,8 +35,8 @@ export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, offline, sync
       Offline
     </ToneBadge>
   ) : (
-    <div data-comms-read className="-mr-2 flex shrink-0 items-center gap-0.5">
-      <span title={fullMoment(readAt)} className="text-[12px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]">
+    <div data-comms-read className="-mr-2 flex min-w-0 items-center gap-0.5">
+      <span title={fullMoment(readAt)} className="min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
         {syncing ? 'Checking for messages' : readWords(readAt, nowMs)}
       </span>
       {onSync && (
@@ -78,8 +78,8 @@ export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, offline, sync
   ) : (
     <div data-comms-title className="flex h-[52px] shrink-0 items-center gap-5 border-b border-[var(--hairline)] pr-5 pl-5">
       {title}
-      <div className="flex min-w-0 flex-1">{tabs}</div>
-      {freshness}
+      <div className="flex shrink-0">{tabs}</div>
+      <div className="flex min-w-0 flex-1 justify-end">{freshness}</div>
     </div>
   );
 }

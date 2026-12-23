@@ -7,6 +7,10 @@ Comms SHALL list one row per person and workspace over all channels, with initia
 - **WHEN** a person wrote on WhatsApp and by email in one workspace
 - **THEN** the list shows one row for them, and their conversation offers both channels
 
+#### Scenario: Answered from here
+- **WHEN** the operator answered someone from here and nothing else waits with them
+- **THEN** they stay under "All" with "You answered" and the time of that answer, until the operator puts the conversation away
+
 #### Scenario: A tab with one channel picked
 - **WHEN** "Drafts" is open, "Email" is picked, and the only draft for a person who also writes by email is for WhatsApp
 - **THEN** the list does not show them
@@ -74,7 +78,7 @@ Below every conversation the composer SHALL say in one line what will happen and
 - **THEN** the composer says where to answer and shows no text field
 
 ### Requirement: Nothing Twice And Nothing Unseen
-A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator copies or drops it.
+A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator uses, copies or drops it, and so SHALL changes to a draft that closed elsewhere, for as long as the page stays open.
 
 #### Scenario: Delivery unknown
 - **WHEN** a reply ends with an answer that leaves its delivery open
@@ -87,6 +91,10 @@ A confirmation or a reply SHALL name the exact text the operator saw. A reply SH
 #### Scenario: Answered elsewhere while typing
 - **WHEN** the operator typed a reply and answered in the channel itself before sending it
 - **THEN** the typed text stays above the composer with a way to copy it and a way to drop it
+
+#### Scenario: A draft closes while it is changed
+- **WHEN** the operator changed a draft, it closes elsewhere, and the conversation can still be answered from here
+- **THEN** the changed text stays above the composer, and one press puts it into the field before the words that stand there already
 
 ### Requirement: Copy Asks First
 Before a draft goes to the clipboard, the screen SHALL ask when something came after the draft in its thread, with the same question a confirmation asks. When that cannot be read, Copy SHALL work and say so.
@@ -117,11 +125,15 @@ The panel SHALL show who has the next move and since when, key facts, what waits
 - **THEN** its conversation opens with that message in view and marked
 
 ### Requirement: Folding By Width
-From 1280 pixels the three columns SHALL stand side by side. Below that the panel SHALL open over the page from a button. On a phone one column SHALL show at a time, the panel SHALL come up as a sheet, the composer SHALL stay above the keyboard, and the back gesture SHALL close one layer at a time and never leave the app from a conversation or the panel.
+From 1280 pixels the three columns SHALL stand side by side. Below that the panel SHALL open over the page from a button. On a phone one column SHALL show at a time, the panel SHALL come up as a sheet, the composer SHALL stay above the keyboard, and the back gesture SHALL close one layer at a time and never leave the app from a conversation or the panel. Where a finger works the screen, every target SHALL be at least 44 pixels high.
 
 #### Scenario: Back from the panel
 - **WHEN** the panel is open on a phone and the operator goes back
 - **THEN** the panel closes and the conversation is still open
+
+#### Scenario: A phone on its side
+- **WHEN** a phone lies on its side with a draft open
+- **THEN** the whole composer and the newest message are in view, and with the keyboard up the field still is
 
 #### Scenario: The panel by keyboard
 - **WHEN** someone opens the folded panel with the keyboard and closes it with Escape

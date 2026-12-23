@@ -1,8 +1,9 @@
 import { Hash, Mail, MessageCircle, MessageSquare, Phone, type LucideIcon } from 'lucide-react';
 import { Logo } from '@/components/logos/Logo';
 import type { LogoId } from '@/components/logos/marks';
-import type { IconComponent } from '@/lib/icon-context';
 import { normalizeChannelGroup, type CommsChannelGroup } from '@/lib/comms-people';
+import type { IconComponent } from '@/lib/icon-context';
+import { cn } from '@/lib/utils';
 
 const ICONS: Record<CommsChannelGroup, LucideIcon> = {
   WhatsApp: MessageCircle,
@@ -28,8 +29,12 @@ export function channelMark(channel: string): IconComponent {
   const id = TOOLS.get(channel.trim().toLowerCase());
   if (!id) return channelIcon(channel);
   let mark = logos.get(id);
-  if (!mark) logos.set(id, (mark = function ChannelLogo({ size = 16, className }) {
-    return <Logo id={id} size={size} className={className} />;
-  }));
+  if (!mark) {
+    // A block like the icons, so it stands on the middle of its line and not on the letters' foot
+    mark = function ChannelLogo({ size = 16, className }) {
+      return <Logo id={id} size={size} className={cn('flex', className)} />;
+    };
+    logos.set(id, mark);
+  }
   return mark;
 }

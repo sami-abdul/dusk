@@ -4,6 +4,7 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { DropdownContent, DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import type { ChannelFilter, CommsChannelGroup, PeopleSort, PersonHit } from '@/lib/comms-people';
+import type { IconComponent } from '@/lib/icon-context';
 import { cn } from '@/lib/utils';
 import { channelMark } from './channels';
 import { Button, Menu, MenuItem, useFingers } from './controls';
@@ -13,6 +14,13 @@ const SORTS: { value: PeopleSort; label: string; hint: string }[] = [
   { value: 'newest', label: 'Newest', hint: 'Newest first' },
   { value: 'longest_wait', label: 'Longest wait', hint: 'Longest wait first' },
 ];
+
+/** A workspace has a dot in the sidebar, and the same one here. */
+const WorkspaceDot: IconComponent = ({ size = 16, className }) => (
+  <span className={cn('flex items-center justify-center', className)} style={{ width: size, height: size }}>
+    <span className="size-1.5 rounded-full bg-[var(--hairline-strong)]" />
+  </span>
+);
 
 export interface PeopleColumnProps {
   hits: readonly PersonHit[];
@@ -147,11 +155,12 @@ export function PeopleColumn({
                 <>
                   <DropdownSeparator />
                   <DropdownLabel>Workspace</DropdownLabel>
-                  <MenuItem index={workspaceStart} label="All workspaces" checked={workspace === 'all'} onSelect={() => onWorkspace('all')} />
+                  <MenuItem index={workspaceStart} icon={WorkspaceDot} label="All workspaces" checked={workspace === 'all'} onSelect={() => onWorkspace('all')} />
                   {workspaces.map((entry, i) => (
                     <MenuItem
                       key={entry.id}
                       index={workspaceStart + 1 + i}
+                      icon={WorkspaceDot}
                       label={entry.label}
                       data-workspace-filter={entry.id}
                       checked={workspace === entry.id}

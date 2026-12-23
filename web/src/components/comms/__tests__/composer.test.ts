@@ -171,6 +171,14 @@ describe('words whose field is gone', () => {
     expect([noticeIn(view), readReply(asked), typedForDraft(answer)]).toEqual([null, 'Friday is better', null]);
   });
 
+  it('finds them again when the draft closed while someone else was open', async () => {
+    const asked = message('asked-before', 30);
+    const answer = draft({ id: 'left-open', contact: 'Mira Holt', channel: 'Slack' });
+    writeDraftText(answer, 'Monday is better');
+    await open([asked, answer]);
+    expect(wordsOf(noticeIn(await open([asked])))).toContain('Monday is better');
+  });
+
   it('keeps a note about a draft that closed elsewhere, which is no answer', async () => {
     const asked = message('asked-again', 30);
     const answer = draft({ id: 'noted', contact: 'Mira Holt', channel: 'Slack' });
