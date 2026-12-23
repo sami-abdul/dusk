@@ -3053,6 +3053,32 @@ describe('Human-waiting Comms attention filter', () => {
     }
   });
 
+  it('reads thanks and goodbyes in other languages as closing, only when the other side wrote them', () => {
+    for (const text of ['Danke dir!', 'Vielen Dank, schönes Wochenende', '¡Perfecto, muchas gracias!', 'Merci beaucoup 🙏', 'Obrigada!',
+      'شكراً جزيلاً', 'धन्यवाद!', 'ありがとうございます！', 'Спасибо большое', 'Danke scho\u0308n', 'İyi günler', 'Danke, bis morgen!', 'Bis bald!']) {
+      expect(isClosingAcknowledgment(text, [], true), text).toBe(true);
+      expect(isClosingAcknowledgment(text), text).toBe(false);
+    }
+    // Each of these can answer a question, or holds more than thanks.
+    for (const text of ['Vale', 'Passt', 'Perfecto', 'Alles klar', 'Ja, danke', 'Gracias. El logo no funciona', 'Danke, und wann kommt das Logo',
+      'Bis morgen', 'Hasta mañana', 'Bis morgen, danke']) {
+      expect(isClosingAcknowledgment(text, [], true), text).toBe(false);
+    }
+  });
+
+  it('takes a short answer in another language for the answer it is', () => {
+    const last = (...lines: string[]) => {
+      const parsed = extractLastMessages(whatsappLog('Contact A', lines.map((line, index) => `[2026-12-18 14:1${index}:00 +05:00] [id A${index}] ${line}`)), 'WhatsApp', ['Operator'])!;
+      return classifyCommsAttention({ channel: 'WhatsApp', parsed, operatorNames: ['Operator'] }).waitReason;
+    };
+    expect(last('Contact A: ¿Te mando el logo el lunes?', 'Operator: Vale, gracias')).toBe('operator_replied');
+    expect(last('Contact A: Soll ich das Logo am Montag schicken?', 'Operator: Ja, danke')).toBe('operator_replied');
+    expect(last('Contact A: ¿Te mando el logo?', 'Operator: Vale, gracias', 'Contact A: ¡Gracias a ti!')).toBeNull();
+    expect(last('Operator: El logo está listo.', 'Contact A: ¡Muchas gracias!')).toBe('acknowledged');
+    // The other side's thanks answer nothing they asked before.
+    expect(last('Contact A: ¿Me mandas el logo?', 'Contact A: ¡Gracias!')).toBeNull();
+  });
+
   it('classifies who is waiting: person, operator, machine, acknowledgment, or call', () => {
     const classifyWhatsapp = (lines: string[]) => {
       const parsed = extractLastMessages(whatsappLog('Contact A', lines), 'WhatsApp', ['Operator'])!;
