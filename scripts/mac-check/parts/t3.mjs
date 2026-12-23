@@ -3,20 +3,20 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { APP } from '../../lib/product.mjs';
+import { ADDRESS, api, BASE, buildApp, INSTALL, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { answerCard, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { api, BASE, buildDusk, INSTALL, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { cardOf, cards, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
-import { rigFolder } from '../lib/t3-server.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
-export const title = 'Dusk with the real T3 for Mac';
+export const title = `${APP} with the real T3 for Mac`;
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const START = 'node server/dist/start.js';
-  const picture = (name) => spawnSync('screencapture', ['-x', path.join(out, `${name}.png`)]);
+  const picture = (name) => spawnSync('screencapture', ['-x', '-t', 'jpg', path.join(out, `${name}.jpg`)]);
   const tidy = (text) => text.replaceAll(home, '~');
 
   let terminal;
@@ -25,21 +25,21 @@ export default async function run(report, { repo, out, home, temp }) {
   let page;
   let faults;
   let t3;
-  const shot = (name) => page.screenshot({ path: path.join(out, `${name}.png`) });
+  const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
   const words = async () => (await page.locator('body').innerText()).replace(/\n{2,}/g, '\n').trim();
 
-  await report.point('A built copy of Dusk, and Chrome', async () => {
-    buildDusk({ repo, folder, temp });
+  await report.point(`A built copy of ${APP}, and Chrome`, async () => {
+    buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
     browsers = installBrowsers(temp);
     terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
     await terminal.run(`cd ${JSON.stringify(folder)}`);
-    const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
+    const { ready, output } = await terminal.start(START, ADDRESS);
     check(ready, output);
     browser = await browsers.chrome.launch();
     ({ page, faults } = await openPage(browser));
   });
-  const ground = 'A built copy of Dusk, and Chrome';
+  const ground = `A built copy of ${APP}, and Chrome`;
 
   const t3Step = async () => {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
@@ -66,7 +66,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point("T3 for Mac from its maker's release", async () => {
     const { version, app } = await installT3App(temp);
-    t3 = new T3OnMac({ app, home, temp, rig: rigFolder(repo, temp) });
+    t3 = new T3OnMac({ app, home, temp });
     const signed = spawnSync('spctl', ['--assess', '--type', 'execute', '-v', app], { encoding: 'utf8' });
     return `${version}, in ${app}. macOS says: ${signed.stderr.trim().split('\n').join(', ')}`;
   });
@@ -114,9 +114,9 @@ export default async function run(report, { repo, out, home, temp }) {
     const data = resolveT3DataDir(home, undefined, { PATH: process.env.PATH });
     // The PATH of a background service, which is what Dusk has when nobody typed its start.
     t3.command = findT3Cli(home, data, { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' });
-    lines.push(`Dusk reads ${tidy(data)} and runs ${t3.command ? tidy(t3.command) : 'no t3 command'}`);
-    check(data === t3.data, `Dusk reads another folder than T3 uses.\n${lines.join('\n')}`);
-    check(t3.command, `Dusk finds no t3 command.\n${lines.join('\n')}`);
+    lines.push(`${APP} reads ${tidy(data)} and runs ${t3.command ? tidy(t3.command) : 'no t3 command'}`);
+    check(data === t3.data, `${APP} reads another folder than T3 uses.\n${lines.join('\n')}`);
+    check(t3.command, `${APP} finds no t3 command.\n${lines.join('\n')}`);
     const started = Date.now();
     const version = await t3.run(['--version']);
     lines.push(`t3 --version: ${version} (${((Date.now() - started) / 1000).toFixed(1)} s the first time)`);
@@ -131,7 +131,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return Object.keys(threads).join(', ');
   }, { needs: [open, 'The folders T3 made, against what the README names'] });
 
-  await report.point('Dusk finds T3 and pairs by itself', async () => {
+  await report.point(`${APP} finds T3 and pairs by itself`, async () => {
     if (!(await machine(thisMac))) {
       const again = page.locator('[data-onb-local-retry]').first();
       if ((await again.count()) > 0) await again.click();
@@ -153,7 +153,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const now = await machine(thisMac);
     return `online after ${(seconds ?? (Date.now() - from) / 1000).toFixed(1)} s, as "${now.name}", over ${now.routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}\n${await words()}`;
   }, { needs: [open, 'The folders T3 made, against what the README names'] });
-  const paired = 'Dusk finds T3 and pairs by itself';
+  const paired = `${APP} finds T3 and pairs by itself`;
 
   await report.point('The rest of setup, with T3', async () => {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
@@ -170,7 +170,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const lacksCard = async (id, name) => {
     const row = (await (await t3.connect()).list()).threads.find((one) => one.id === id);
     const held = ((await api('/api/snapshot')).workstreams ?? []).find((one) => one.threadId?.includes(id));
-    throw new Error(`No card for "${name}". T3 lists it as ${row ? `"${row.status}", last changed ${row.updatedAt}` : 'gone'}, Dusk as ${held ? `"${held.status}"` : 'no thread at all'}. The inbox holds: ${(await cards()).map((one) => one.title).join(', ') || 'nothing'}`);
+    throw new Error(`No card for "${name}". T3 lists it as ${row ? `"${row.status}", last changed ${row.updatedAt}` : 'gone'}, ${APP} as ${held ? `"${held.status}"` : 'no thread at all'}. The inbox holds: ${(await cards()).map((one) => one.title).join(', ') || 'nothing'}`);
   };
   await report.point('The threads are in the inbox', async () => {
     const lines = [];
@@ -182,7 +182,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return lines.join('\n');
   }, { needs: [paired, 'Made-up threads that ask for something'] });
 
-  await report.point('Runs that fail while Dusk watches have a card each', async () => {
+  await report.point(`Runs that fail while ${APP} watches have a card each`, async () => {
     const ids = [];
     for (let i = 1; i <= 8; i++) {
       ids.push(await t3.thread({ title: `Build number ${i}`, project: 'Mobile app', text: `Make build number ${i}.`, steps: [{ say: 'Building now.' }, { fail: 'The build tool stopped with code 137.' }] }));
@@ -193,7 +193,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return 'all 8';
   }, { needs: 'The threads are in the inbox' });
 
-  await report.point('An answer typed in Dusk reaches the agent in T3', async () => {
+  await report.point(`An answer typed in ${APP} reaches the agent in T3`, async () => {
     const card = await cardOf(threads['one-ask']);
     const before = await (await t3.connect()).thread(threads['one-ask']);
     t3.script(threads['one-ask'], [{ say: 'Headline 1 is on the page now.\n\nDONE\nNeeds operator: none\nDefault: none' }]);
@@ -217,7 +217,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(card, `The ask "${name}" did not reach the inbox.`);
     return `a new ask reached the inbox ${((Date.now() - from) / 1000).toFixed(1)} s after it was started`;
   };
-  await report.point('T3 quits and opens again while Dusk runs', async () => {
+  await report.point(`T3 quits and opens again while ${APP} runs`, async () => {
     const port = t3.runtime()?.port;
     const left = await t3.stop();
     const from = Date.now();
@@ -227,47 +227,47 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(1500);
     await shot('10-t3-gone');
-    check(said !== 'online', 'Dusk still shows this Mac as online 30 s after T3 quit.');
+    check(said !== 'online', `${APP} still shows this Mac as online 30 s after T3 quit.`);
     const opened = await t3.start();
     check(opened !== null, 'T3 did not open again.');
     const back = await machineIs(thisMac, 'online', 120);
-    return `Dusk showed "${said}" after ${noticed.toFixed(1)} s${left ? `, ${left} processes of T3 had to be ended` : ''}. T3 answered again after ${opened.toFixed(1)} s on port ${t3.runtime().port} (before: ${port}), Dusk was back ${back.toFixed(1)} s later. ${await newAsk('Shorten the welcome mail')}`;
+    return `${APP} showed "${said}" after ${noticed.toFixed(1)} s${left ? `, ${left} processes of T3 had to be ended` : ''}. T3 answered again after ${opened.toFixed(1)} s on port ${t3.runtime().port} (before: ${port}), ${APP} was back ${back.toFixed(1)} s later. ${await newAsk('Shorten the welcome mail')}`;
   }, { needs: 'The threads are in the inbox' });
-  await report.point('Dusk restarts while T3 runs', async () => {
+  await report.point(`${APP} restarts while T3 runs`, async () => {
     await terminal.interrupt();
-    const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
+    const { ready, output } = await terminal.start(START, ADDRESS);
     check(ready, output);
     const back = await machineIs(thisMac, 'online', 60);
-    return `online ${back.toFixed(1)} s after Dusk's start. ${await newAsk('Test the search box')}`;
+    return `online ${back.toFixed(1)} s after ${APP}'s start. ${await newAsk('Test the search box')}`;
   }, { needs: 'The threads are in the inbox' });
-  await report.point('Both stop. Dusk starts first, then T3', async () => {
+  await report.point(`Both stop. ${APP} starts first, then T3`, async () => {
     await terminal.interrupt();
     await t3.stop();
-    const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
+    const { ready, output } = await terminal.start(START, ADDRESS);
     check(ready, output);
     await sleep(5000);
     const alone = (await machine(thisMac))?.status;
     const opened = await t3.start();
     check(opened !== null, 'T3 did not open again.');
     const back = await machineIs(thisMac, 'online', 180);
-    return `Without T3 Dusk shows "${alone}". T3 answered after ${opened.toFixed(1)} s, Dusk was online ${back.toFixed(1)} s later. ${await newAsk('Fix the date on the receipt')}`;
+    return `Without T3 ${APP} shows "${alone}". T3 answered after ${opened.toFixed(1)} s, ${APP} was online ${back.toFixed(1)} s later. ${await newAsk('Fix the date on the receipt')}`;
   }, { needs: 'The threads are in the inbox' });
-  await report.point('Both stop. T3 starts first, then Dusk', async () => {
+  await report.point(`Both stop. T3 starts first, then ${APP}`, async () => {
     await terminal.interrupt();
     await t3.stop();
     const opened = await t3.start();
     check(opened !== null, 'T3 did not open again.');
-    const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
+    const { ready, output } = await terminal.start(START, ADDRESS);
     check(ready, output);
     const back = await machineIs(thisMac, 'online', 60);
-    return `T3 answered after ${opened.toFixed(1)} s, Dusk was online ${back.toFixed(1)} s after its start. ${await newAsk('Compare two map services')}`;
+    return `T3 answered after ${opened.toFixed(1)} s, ${APP} was online ${back.toFixed(1)} s after its start. ${await newAsk('Compare two map services')}`;
   }, { needs: 'The threads are in the inbox' });
 
   await report.point('Every main screen, with T3', async () => {
     await walkScreens(page, BASE, { shot: (name) => shot(`11-${name}`) });
   }, { needs: paired });
 
-  await report.point('Dusk as a login service next to T3', async () => {
+  await report.point(`${APP} as a login service next to T3`, async () => {
     await terminal.interrupt();
     const installed = await terminal.run(INSTALL, { timeoutMs: 90_000 });
     check(installed.status === 0, installed.output);

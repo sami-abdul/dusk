@@ -2,8 +2,9 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { APP } from '../../lib/product.mjs';
 import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { answers, BASE } from '../lib/dusk.mjs';
+import { ADDRESS, answers, BASE } from '../lib/app.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
@@ -65,11 +66,11 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: 'pnpm install' });
   await report.point('pnpm start prints its address', async () => {
     const [, , command] = text.commandsOf(build)[0];
-    const { ready, output } = await terminal.start(command, /http:\/\/127\.0\.0\.1:8470/, { timeoutMs: 60_000 });
+    const { ready, output } = await terminal.start(command, ADDRESS, { timeoutMs: 60_000 });
     check(ready, output);
     return output;
   }, { needs: 'pnpm build' });
-  await report.point('Dusk answers on that address', async () => {
+  await report.point(`${APP} answers on that address`, async () => {
     const health = await (await fetch(`${BASE}/api/health`)).json();
     fs.writeFileSync(path.join(out, 'health.json'), JSON.stringify(health, null, 2));
     check(health.ok === true, JSON.stringify(health));
@@ -84,7 +85,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const browser = await browsers[kind].launch();
     try {
       const { page, faults, notes } = await openPage(browser, options);
-      const shot = (name) => page.screenshot({ path: path.join(out, `${kind}-${name}.png`) });
+      const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${kind}-${name}.jpg`) });
       await page.goto(BASE, { waitUntil: 'domcontentloaded' });
       const seen = await walkSetup(page, { shot });
       await page.waitForTimeout(1500);
@@ -103,21 +104,21 @@ export default async function run(report, { repo, out, home, temp }) {
     }
   };
   await report.point('Setup from start to end in Chrome', () => walk('chrome'), {
-    needs: ['Chrome and WebKit are there', 'Dusk answers on that address'],
+    needs: ['Chrome and WebKit are there', `${APP} answers on that address`],
   });
 
-  await report.point('Ctrl+C in Terminal stops Dusk', async () => {
+  await report.point(`Ctrl+C in Terminal stops ${APP}`, async () => {
     const status = await terminal.interrupt();
     check(status !== null, 'The command still runs 20 seconds after Ctrl+C.');
-    check(!(await answers()), 'Dusk still answers.');
+    check(!(await answers()), 'It still answers.');
     return `the command ended with ${status}`;
   }, { needs: 'pnpm start prints its address' });
   await report.point('A fresh data folder starts setup again', async () => {
     check((await terminal.run('mv data data-first')).status === 0, 'data could not be moved');
     const [, , command] = text.commandsOf(build)[0];
-    const { ready, output } = await terminal.start(command, /http:\/\/127\.0\.0\.1:8470/);
+    const { ready, output } = await terminal.start(command, ADDRESS);
     check(ready, output);
-  }, { needs: 'Ctrl+C in Terminal stops Dusk' });
+  }, { needs: `Ctrl+C in Terminal stops ${APP}` });
   await report.point("Setup from start to end in Safari's engine", () => walk('safari'), {
     needs: ['Chrome and WebKit are there', 'A fresh data folder starts setup again'],
   });
@@ -125,7 +126,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const browser = await browsers.safari.launch();
     try {
       const { page, faults } = await openPage(browser, { width: 390, height: 844, phone: true });
-      const shot = (name) => page.screenshot({ path: path.join(out, `phone-${name}.png`) });
+      const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `phone-${name}.jpg`) });
       await page.goto(BASE, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(2000);
       // Setup was finished in the walk before this one, unless that walk got stuck.
@@ -136,9 +137,9 @@ export default async function run(report, { repo, out, home, temp }) {
       await browser.close();
     }
   }, { needs: ['Chrome and WebKit are there', 'A fresh data folder starts setup again'] });
-  await report.point('Closing the Terminal window stops Dusk', async () => {
+  await report.point(`Closing the Terminal window stops ${APP}`, async () => {
     await terminal.close();
     for (let i = 0; i < 50 && (await answers()); i++) await sleep(200);
-    check(!(await answers()), 'Dusk still answers ten seconds after the window was closed.');
+    check(!(await answers()), 'It still answers ten seconds after the window was closed.');
   }, { needs: 'A fresh data folder starts setup again' });
 }

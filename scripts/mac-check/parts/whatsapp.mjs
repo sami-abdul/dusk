@@ -5,9 +5,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { installApp, openApp } from '../lib/apps.mjs';
+import { APP } from '../../lib/product.mjs';
+import { api, BASE, buildApp, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
-import { api, BASE, buildDusk, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/dusk.mjs';
+import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { lookAtScreen } from '../lib/screen.mjs';
@@ -15,7 +16,7 @@ import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'WhatsApp on the Mac';
 
-const APP = '/Applications/WhatsApp.app';
+const WHATSAPP = '/Applications/WhatsApp.app';
 const PERMISSIONS = '/Library/Application Support/com.apple.TCC/TCC.db';
 
 /** Presses a button of another program, as a person does with the mouse. */
@@ -28,12 +29,12 @@ export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const container = path.join(home, 'Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared');
   const database = path.join(container, 'ChatStorage.sqlite');
-  const look = (name, options) => lookAtScreen(path.join(out, `${name}.png`), { temp, ...options });
+  const look = (name, options) => lookAtScreen(path.join(out, `${name}.jpg`), { temp, ...options });
   let terminal;
   let browser;
   let page;
   let node;
-  const shot = (name) => page.screenshot({ path: path.join(out, `${name}.png`) });
+  const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
 
   /** Asks Dusk something about WhatsApp, and meanwhile whether it still answers anybody else. */
   const ask = async (route = '/api/whatsapp', options = {}) => {
@@ -56,7 +57,7 @@ export default async function run(report, { repo, out, home, temp }) {
   };
   const told = ({ value, error, seconds, others, screen }) => [
     `${value ? `${value.state ?? value.status?.state}: ${value.message ?? value.status?.message}` : error} (after ${seconds.toFixed(1)} s)`,
-    ...(others ? [] : ['Meanwhile Dusk answered nobody.']),
+    ...(others ? [] : [`Meanwhile ${APP} answered nobody.`]),
     ...(screen ? [`The whole screen meanwhile:\n${screen}`] : []),
   ].join('\n');
   /** What the panel in setup says now, after its button to look again. */
@@ -69,11 +70,11 @@ export default async function run(report, { repo, out, home, temp }) {
     return `${await box.getAttribute('data-state')}\n${(await box.innerText()).replace(/\n{2,}/g, '\n')}`;
   };
 
-  await report.point('Dusk runs as a login service', async () => {
+  await report.point(`${APP} runs as a login service`, async () => {
     await installNodeFromItsSite(temp);
     const left = listener();
     if (left) process.kill(left, 'SIGKILL');
-    buildDusk({ repo, folder, temp });
+    buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
     terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
     await terminal.run(`cd ${JSON.stringify(folder)}`);
@@ -82,7 +83,7 @@ export default async function run(report, { repo, out, home, temp }) {
     node = fs.realpathSync(job().program);
     return node;
   });
-  const runs = 'Dusk runs as a login service';
+  const runs = `${APP} runs as a login service`;
 
   await report.point('The step about tools, without WhatsApp', async () => {
     browser = await installBrowsers(temp).chrome.launch();
@@ -97,8 +98,8 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: runs });
 
   await report.point('WhatsApp from its maker', () => {
-    installApp('whatsapp', APP);
-    const read = (key) => execFileSync('defaults', ['read', `${APP}/Contents/Info`, key], { encoding: 'utf8' }).trim();
+    installApp('whatsapp', WHATSAPP);
+    const read = (key) => execFileSync('defaults', ['read', `${WHATSAPP}/Contents/Info`, key], { encoding: 'utf8' }).trim();
     return `${read('CFBundleShortVersionString')}, ${read('CFBundleIdentifier')}`;
   });
   const installed = 'WhatsApp from its maker';
@@ -113,7 +114,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: [installed, 'The step about tools, without WhatsApp'] });
 
   await report.point('WhatsApp opens and shows a code to scan', async () => {
-    openApp(APP);
+    openApp(WHATSAPP);
     const seen = [];
     for (let i = 0; i < 12; i++) {
       await sleep(5000);
@@ -128,7 +129,7 @@ export default async function run(report, { repo, out, home, temp }) {
     throw new Error(`No code came. The screen at the end:\n${seen.at(-1)}\nWhatsApp's folder: ${fs.existsSync(container) ? fs.readdirSync(container).sort().join(', ') : 'none'}`);
   }, { needs: installed });
 
-  await report.point('Dusk before the permission', async () => {
+  await report.point(`${APP} before the permission`, async () => {
     await api('/api/whatsapp/connect', { method: 'POST', body: {} }).catch(() => {});
     const first = await ask();
     const after = look('5-screen-before-permission', { secret: true }).text;
@@ -138,7 +139,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return story;
   }, { needs: [runs, 'WhatsApp is there and was never opened'] });
 
-  await report.point('The permission, given while Dusk runs', async () => {
+  await report.point(`The permission, given while ${APP} runs`, async () => {
     // What the switch in System Settings writes. Its list is the only place that needs a password.
     const row = `INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('kTCCServiceSystemPolicyAllFiles', '${node}', 1, 2, 4, 1, 0, 'UNUSED', 0, CAST(strftime('%s','now') AS INTEGER));`;
     execFileSync('sudo', ['sqlite3', PERMISSIONS, row], { stdio: 'pipe' });
@@ -154,7 +155,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const story = `${told(now)}\nafter ${seconds} s, ${job().pid === pid ? 'by the same process' : 'after a restart'}\n-- the panel:\n${await panel('6-panel-with-permission')}`;
     check(now.value?.state === 'ready', story);
     return story;
-  }, { needs: 'Dusk before the permission' });
+  }, { needs: `${APP} before the permission` });
 
   await report.point("Made-up chats in WhatsApp's own file reach Comms", async () => {
     spawnSync('osascript', ['-e', 'tell application "WhatsApp" to quit'], { timeout: 20_000 });
@@ -180,7 +181,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.waitForTimeout(2000);
     await shot('8-comms');
     return story;
-  }, { needs: 'The permission, given while Dusk runs' });
+  }, { needs: `The permission, given while ${APP} runs` });
 
   await browser?.close();
   if (terminal) {

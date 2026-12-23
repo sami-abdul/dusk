@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Checks Dusk on a real Mac.
+ * Does the parts of the Mac check on this machine.
  *
  *   node scripts/mac-check/check.mjs <part>[,<part>...] [--out <folder>]
  *
@@ -40,6 +40,7 @@ for (const part of parts) {
       throw err;
     });
   }
+  report.finish();
   bad += report.failed.length;
   console.log(`\n${report.points.filter((point) => point.state === 'ok').length} of ${report.points.length} points are ok, ${report.failed.length} failed.`);
 }

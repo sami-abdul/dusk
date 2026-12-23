@@ -18,13 +18,14 @@ function reader(temp) {
  * when the words speak of a code and none was found to cover.
  */
 export function lookAtScreen(file, { temp, secret = false }) {
-  spawnSync('screencapture', ['-x', file]);
+  spawnSync('screencapture', ['-x', '-t', 'jpg', file]);
   const { status, stdout, stderr } = spawnSync(reader(temp), [file], { encoding: 'utf8', timeout: 120_000 });
   if (status !== 0) {
     fs.rmSync(file, { force: true });
     throw new Error(`The screen could not be read: ${stderr.trim()}`);
   }
-  const { codes, words } = JSON.parse(stdout);
+  // macOS writes lines of its own there too, such as those of its text recognition.
+  const { codes, words } = JSON.parse(stdout.split('\n').findLast((line) => line.startsWith('{')));
   const kept = codes > 0 || !secret || !/\bQR\b|scan|link(ed)? (a )?device/i.test(words.join(' '));
   if (!kept) fs.rmSync(file, { force: true });
   return { codes, words, text: words.join('\n'), kept };

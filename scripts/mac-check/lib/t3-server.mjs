@@ -10,10 +10,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { sleep } from './terminal.mjs';
 
+/** The rig of scripts/t3-rig. Its client, its agent and its made-up threads are used as they are. */
+export const RIG = fileURLToPath(new URL('../../t3-rig', import.meta.url));
+
 export class T3Server {
   /** `base` is T3's home folder, such as ~/.t3, and `code` is where the projects go. */
-  constructor({ base, code, temp, rig, name }) {
-    Object.assign(this, { base, code, temp, rig, name });
+  constructor({ base, code, temp, name }) {
+    Object.assign(this, { base, code, temp, name });
     this.data = path.join(base, 'userdata');
     this.scripts = path.join(temp, `rig-agent-${name}`);
   }
@@ -59,7 +62,7 @@ export class T3Server {
   /** This check's own session with T3. It is not Dusk's. */
   async connect() {
     if (this.client) return this.client;
-    const { T3Client } = await import(pathToFileURL(path.join(this.rig, 'lib', 't3.mjs')).href);
+    const { T3Client } = await import(pathToFileURL(path.join(RIG, 'lib', 't3.mjs')).href);
     const token = await this.run(['auth', 'session', 'issue', '--token-only', '--ttl', '1d', '--label', 'Mac check']);
     this.client = await new T3Client(`http://127.0.0.1:${this.runtime().port}`, token).connect();
     return this.client;
@@ -73,7 +76,7 @@ export class T3Server {
   async addAgent(node) {
     const wrapper = `${this.scripts}.sh`;
     fs.mkdirSync(this.scripts, { recursive: true });
-    fs.writeFileSync(wrapper, `#!/bin/bash\nexport RIG_AGENT_DIR='${this.scripts}'\nexec '${node}' '${path.join(this.rig, 'machine', 'agent.mjs')}'\n`, { mode: 0o755 });
+    fs.writeFileSync(wrapper, `#!/bin/bash\nexport RIG_AGENT_DIR='${this.scripts}'\nexec '${node}' '${path.join(RIG, 'machine', 'agent.mjs')}'\n`, { mode: 0o755 });
     const client = await this.connect();
     const { providerInstances } = await client.call('server.getSettings');
     await client.call('server.updateSettings', { patch: { providerInstances: { ...providerInstances, agent: {
@@ -132,7 +135,7 @@ export class T3Server {
 
   /** The rig's made-up threads with these names. Returns the thread ID of each. */
   async content(...keys) {
-    const { CONTENT } = await import(pathToFileURL(path.join(this.rig, 'lib', 'content.mjs')).href);
+    const { CONTENT } = await import(pathToFileURL(path.join(RIG, 'lib', 'content.mjs')).href);
     const made = {};
     for (const key of keys) made[key] = await this.thread(CONTENT.find((one) => one.key === key));
     return made;
@@ -153,13 +156,3 @@ export class T3Server {
   }
 }
 
-/** The rig's folder. Its client, its agent and its made-up threads are used as they are. */
-export function rigFolder(repo, temp) {
-  const here = fileURLToPath(new URL('../../t3-rig', import.meta.url));
-  if (fs.existsSync(here)) return here;
-  // TODO before the merge: the rig is still on its own branch.
-  const copy = path.join(temp, 'rig');
-  fs.mkdirSync(copy, { recursive: true });
-  execFileSync('/bin/bash', ['-c', `git -C '${repo}' fetch -q --depth 1 https://github.com/sami-abdul/dusk.git test/real-t3-rig && git -C '${repo}' archive FETCH_HEAD scripts/t3-rig | tar -x -C '${copy}'`], { stdio: 'pipe' });
-  return path.join(copy, 'scripts', 't3-rig');
-}

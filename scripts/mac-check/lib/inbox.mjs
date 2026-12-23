@@ -1,5 +1,5 @@
 /** What Dusk says about its machines, threads and cards, as its own page gets it. */
-import { api } from './dusk.mjs';
+import { api } from './app.mjs';
 import { sleep } from './terminal.mjs';
 
 /** Picks this Mac among the machines. */

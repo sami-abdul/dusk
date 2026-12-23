@@ -5,16 +5,17 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { installApp, openApp } from '../lib/apps.mjs';
+import { APP } from '../../lib/product.mjs';
+import { api, BASE, buildApp, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
-import { api, BASE, buildDusk, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/dusk.mjs';
 import { fromLaunchd } from '../lib/launchd.mjs';
+import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
-export const title = 'The tools Dusk finds on a Mac';
+export const title = `The tools ${APP} finds on a Mac`;
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
@@ -38,11 +39,11 @@ export default async function run(report, { repo, out, home, temp }) {
     ].join('\n');
   };
 
-  await report.point('A built copy of Dusk', async () => {
+  await report.point(`A built copy of ${APP}`, async () => {
     await installNodeFromItsSite(temp);
     const left = listener();
     if (left) process.kill(left, 'SIGKILL');
-    buildDusk({ repo, folder, temp });
+    buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
   });
 
@@ -54,7 +55,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(output.includes(`${BREW}/bin/gh`), output);
     return output;
   });
-  await report.point('Dusk as a service on a Mac where nobody signed in to anything', async () => {
+  await report.point(`${APP} as a service on a Mac where nobody signed in to anything`, async () => {
     const window = await openWindow('service');
     const installed = await window.run(INSTALL, { timeoutMs: 90_000 });
     check(installed.status === 0 && (await waitFor(true, { seconds: 60 })) !== null, said(installed));
@@ -62,7 +63,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const answer = await found();
     check(/GitHub CLI: none/.test(answer), answer);
     return answer;
-  }, { needs: ['A built copy of Dusk', 'The GitHub CLI from Homebrew, and a new window with Homebrew in it'] });
+  }, { needs: [`A built copy of ${APP}`, 'The GitHub CLI from Homebrew, and a new window with Homebrew in it'] });
 
   await report.point('Tools added with Claude Code and with Codex', async () => {
     const window = await openWindow('agents');
@@ -82,23 +83,27 @@ export default async function run(report, { repo, out, home, temp }) {
     return tidy(lines.join('\n'));
   });
 
-  await report.point('The Claude and Cursor apps, opened once', async () => {
-    for (const app of ['Claude', 'Cursor']) {
-      installApp(app.toLowerCase(), `/Applications/${app}.app`);
+  // Grok Build is the app that was called Cursor.
+  await report.point('The Claude and Grok Build apps, opened once', async () => {
+    const apps = [['claude', 'Claude'], ['grok-build-app', 'Grok Build']];
+    for (const [cask, app] of apps) {
+      installApp(cask, `/Applications/${app}.app`);
       openApp(`/Applications/${app}.app`);
     }
     await sleep(25_000);
-    lookAtScreen(path.join(out, 'apps-opened.png'), { temp, secret: true });
-    for (const app of ['Claude', 'Cursor']) spawnSync('osascript', ['-e', `tell application "${app}" to quit`], { timeout: 20_000 });
+    lookAtScreen(path.join(out, 'apps-opened.jpg'), { temp, secret: true });
+    for (const [, app] of apps) spawnSync('osascript', ['-e', `tell application "${app}" to quit`], { timeout: 20_000 });
     await sleep(3000);
+    const { nameLong, dataFolderName } = JSON.parse(fs.readFileSync('/Applications/Grok Build.app/Contents/Resources/app/product.json', 'utf8'));
     const files = (dir) => {
       const { stdout: list } = spawnSync('/usr/bin/find', [dir, '-maxdepth', '2', '(', '-iname', '*mcp*', '-o', '-iname', '*config*', '-o', '-iname', '*extension*', ')'], { encoding: 'utf8' });
       return tidy(list.trim().split('\n').sort().join(', ')) || 'none';
     };
-    return [`Claude: ${files(path.join(support, 'Claude'))}`, `Cursor: ${files(path.join(support, 'Cursor'))}`, `~/.cursor: ${files(path.join(home, '.cursor'))}`].join('\n');
+    check(dataFolderName === '.cursor', `Grok Build calls itself ${nameLong} and keeps its settings in ~/${dataFolderName}.`);
+    return [`Claude: ${files(path.join(support, 'Claude'))}`, `${nameLong}: ${files(path.join(support, nameLong))}`, `~/.cursor: ${files(path.join(home, '.cursor'))}`].join('\n');
   });
   await report.point('Tools added in the settings of both apps', () => {
-    // As their guides have it: "Edit Config" in Claude, and ~/.cursor/mcp.json for Cursor.
+    // As their guides have it: "Edit Config" in Claude, and ~/.cursor/mcp.json for Grok Build.
     const add = (file, name, server) => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const now = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
@@ -110,13 +115,13 @@ export default async function run(report, { repo, out, home, temp }) {
   });
 
   let service;
-  await report.point('What Dusk finds as a service', async () => {
+  await report.point(`What ${APP} finds as a service`, async () => {
     service = await found();
     for (const [app, name] of [['Claude Code', 'linear'], ['Claude Code', 'github'], ['Codex', 'notion'], ['Cursor', 'linear'], ['Claude Desktop', 'slack']]) {
       check(new RegExp(`${name}[^;]*\\([^)]*${app}`).test(service), `It does not find ${name} of ${app}.\n${service}`);
     }
     return service;
-  }, { needs: ['Dusk as a service on a Mac where nobody signed in to anything', 'Tools added with Claude Code and with Codex', 'Tools added in the settings of both apps'] });
+  }, { needs: [`${APP} as a service on a Mac where nobody signed in to anything`, 'Tools added with Claude Code and with Codex', 'Tools added in the settings of both apps'] });
 
   await report.point('The step about tools in setup', async () => {
     const browser = await installBrowsers(temp).chrome.launch();
@@ -125,24 +130,26 @@ export default async function run(report, { repo, out, home, temp }) {
       await goToStep(page, BASE, '[data-onb-service]');
       await page.locator('[data-onb-run-check]').first().click({ timeout: 5000 }).catch(() => {});
       await page.waitForTimeout(4000);
-      await page.screenshot({ path: path.join(out, 'step-tools.png'), fullPage: true });
+      await page.screenshot({ quality: 80, path: path.join(out, 'step-tools.jpg'), fullPage: true });
       return (await page.locator('[data-onboarding]').innerText()).replace(/\n{2,}/g, '\n');
     } finally {
       await browser.close();
     }
-  }, { needs: 'What Dusk finds as a service' });
+  }, { needs: `What ${APP} finds as a service` });
 
   await report.point('A GitHub sign-in in the Keychain is read in the background too', async () => {
-    // Made up, and kept the way `gh auth login` keeps one on a Mac. There is no way to the network.
+    // Made up, and kept the way `gh auth login` keeps one on a Mac: under the account, and as the one in
+    // use under no name. There is no way to the network.
     const token = 'made-up-token-for-the-mac-check';
-    execFileSync('/usr/bin/security', ['add-generic-password', '-U', '-s', 'gh:github.com', '-a', 'dana-reyes', '-w', token]);
-    const hosts = path.join(home, '.config', 'gh', 'hosts.yml');
-    fs.mkdirSync(path.dirname(hosts), { recursive: true });
-    fs.writeFileSync(hosts, 'github.com:\n    users:\n        dana-reyes:\n    git_protocol: https\n    user: dana-reyes\n', { mode: 0o600 });
+    for (const account of ['dana-reyes', '']) execFileSync('/usr/bin/security', ['add-generic-password', '-U', '-s', 'gh:github.com', '-a', account, '-w', token]);
+    const settings = path.join(home, '.config', 'gh');
+    fs.mkdirSync(settings, { recursive: true });
+    fs.writeFileSync(path.join(settings, 'config.yml'), 'version: "1"\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(settings, 'hosts.yml'), 'github.com:\n    users:\n        dana-reyes:\n    git_protocol: https\n    user: dana-reyes\n', { mode: 0o600 });
     const env = { HOME: home, PATH: `${BREW}/bin:/usr/bin:/bin`, HTTPS_PROXY: 'http://127.0.0.1:9' };
     const { status, output } = await fromLaunchd([`${BREW}/bin/gh`, 'auth', 'status', '--hostname', 'github.com'], { temp, env });
-    fs.rmSync(hosts);
-    spawnSync('/usr/bin/security', ['delete-generic-password', '-s', 'gh:github.com']);
+    fs.rmSync(settings, { recursive: true });
+    for (let i = 0; i < 2; i++) spawnSync('/usr/bin/security', ['delete-generic-password', '-s', 'gh:github.com']);
     check(/dana-reyes \(keyring\)/.test(output), `ended with ${status}\n${output}`);
     return output;
   }, { needs: 'The GitHub CLI from Homebrew, and a new window with Homebrew in it' });
@@ -157,15 +164,23 @@ export default async function run(report, { repo, out, home, temp }) {
     check(installed.status === 0 && (await waitFor(true, { seconds: 60 })) !== null, said(installed));
     await window.close();
     const answer = await found();
-    check(!/GitHub CLI: unavailable/.test(answer), `Homebrew has it in ${BREW}/bin/gh, and Dusk says:\n${answer}`);
+    check(!/GitHub CLI: unavailable/.test(answer), `Homebrew has it in ${BREW}/bin/gh, and ${APP} says:\n${answer}`);
     return `In that window gh is ${program || 'not found'}.\n${answer}`;
-  }, { needs: 'Dusk as a service on a Mac where nobody signed in to anything' });
+  }, { needs: `${APP} as a service on a Mac where nobody signed in to anything` });
 
   await report.point('The Tailscale app answers a program without a window', async () => {
     installApp('tailscale-app', '/Applications/Tailscale.app');
-    const answer = await fromLaunchd(['/Applications/Tailscale.app/Contents/MacOS/Tailscale', 'status', '--json'], { temp, env: { HOME: home, PATH: '/usr/bin:/bin' }, seconds: 20 });
-    const other = ['/usr/local/bin/tailscale', `${BREW}/bin/tailscale`].filter((file) => fs.existsSync(file));
-    return `ended with ${answer.status}: ${answer.output.slice(0, 400)}\nA tailscale command: ${other.join(', ') || 'none'}`;
+    const app = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+    const status = async (command, env) => {
+      const { status: ended, output } = await fromLaunchd([command, 'status', '--json'], { temp, env: { HOME: home, PATH: '/usr/bin:/bin', ...env }, seconds: 20 });
+      return `ended with ${ended}: ${output.slice(0, 300)}`;
+    };
+    const asCommand = await status(app, { TAILSCALE_BE_CLI: '1' });
+    const others = [...new Set(['/usr/local/bin/tailscale', `${BREW}/bin/tailscale`])].filter((file) => fs.existsSync(file));
+    const lines = [`The app as a command: ${asCommand}`, `The app as it is: ${await status(app, {})}`];
+    for (const file of others) lines.push(`${file}: ${await status(file, {})}`, fs.readFileSync(file, 'latin1').slice(0, 300).split('\n').slice(0, 5).join('\n'));
+    check(!/GUI/.test(asCommand), lines.join('\n'));
+    return lines.join('\n');
   });
 
   if (job()) {

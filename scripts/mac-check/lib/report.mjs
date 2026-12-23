@@ -17,6 +17,7 @@ export class Report {
     this.part = part;
     this.out = out;
     this.points = [];
+    this.finished = false;
     fs.mkdirSync(out, { recursive: true });
   }
 
@@ -48,8 +49,16 @@ export class Report {
     return point.state === 'ok';
   }
 
+  /** Says that the part came to its end. Until then its file holds only a beginning. */
+  finish() {
+    this.finished = true;
+    this.save();
+  }
+
   save() {
-    fs.writeFileSync(path.join(this.out, 'result.json'), `${JSON.stringify({ part: this.part, points: this.points }, null, 2)}\n`);
+    const { part, finished, points } = this;
+    const attempt = process.env.GITHUB_RUN_ATTEMPT;
+    fs.writeFileSync(path.join(this.out, 'result.json'), `${JSON.stringify({ part, attempt, finished, points }, null, 2)}\n`);
   }
 
   get failed() {

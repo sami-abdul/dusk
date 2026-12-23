@@ -2,16 +2,16 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { APP } from '../../lib/product.mjs';
+import { ADDRESS, api, BASE, buildApp, waitFor } from '../lib/app.mjs';
 import { answerCard, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { api, BASE, buildDusk, waitFor } from '../lib/dusk.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
 import { SecondT3, STUDIO } from '../lib/second-t3.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
-import { rigFolder } from '../lib/t3-server.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
-export const title = 'Dusk with a second T3 that this Mac is linked to';
+export const title = `${APP} with a second T3 that this Mac is linked to`;
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
@@ -24,16 +24,15 @@ export default async function run(report, { repo, out, home, temp }) {
   let page;
   let faults;
   const isStudio = (one) => one.id === studioId;
-  const shot = (name) => page.screenshot({ path: path.join(out, `${name}.png`) });
+  const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
   const words = async () => (await page.locator('body').innerText()).replace(/\n{2,}/g, '\n').trim();
 
   await report.point('T3 for Mac and a second T3 on a name of its own', async () => {
     const there = fs.readdirSync('/Applications').find((name) => /^T3 Code.*\.app$/.test(name));
     const app = there ? path.join('/Applications', there) : (await installT3App(temp)).app;
-    const rig = rigFolder(repo, temp);
-    laptop = new T3OnMac({ app, home, temp, rig });
+    laptop = new T3OnMac({ app, home, temp });
     laptop.command = path.join(home, '.t3', 'bin', 't3');
-    studio = new SecondT3({ home, temp, rig, command: laptop.command });
+    studio = new SecondT3({ home, temp, command: laptop.command });
     studio.prepare();
     // T3's app and Dusk read this when they start. A real second machine has a certificate everyone knows.
     spawnSync('launchctl', ['setenv', 'NODE_EXTRA_CA_CERTS', studio.authority]);
@@ -66,14 +65,14 @@ export default async function run(report, { repo, out, home, temp }) {
     return Object.keys(threads).join(', ');
   }, { needs: linked });
   const made = 'Made-up threads on both';
-  const WAITING = ['one-ask', 'three-asks', 'failed-block', 'question'];
+  const WAITING = ['one-ask', 'three-asks', 'question'];
 
   const startDusk = async () => {
-    const { ready, output } = await terminal.start(START, /http:\/\/127\.0\.0\.1:8470/);
+    const { ready, output } = await terminal.start(START, ADDRESS);
     check(ready, output);
   };
-  await report.point('A fresh Dusk, and Chrome', async () => {
-    buildDusk({ repo, folder, temp });
+  await report.point(`A fresh ${APP}, and Chrome`, async () => {
+    buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
     const browsers = installBrowsers(temp);
     terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
@@ -83,7 +82,7 @@ export default async function run(report, { repo, out, home, temp }) {
     browser = await browsers.chrome.launch();
     ({ page, faults } = await openPage(browser));
   }, { needs: made });
-  const ground = 'A fresh Dusk, and Chrome';
+  const ground = `A fresh ${APP}, and Chrome`;
 
   await report.point('Setup shows the second machine and connects it', async () => {
     const pressed = [];
@@ -139,7 +138,7 @@ export default async function run(report, { repo, out, home, temp }) {
       if (lacks.length === 0) return (Date.now() - from) / 1000;
       await sleep(500);
     } while (Date.now() - from < seconds * 1000);
-    throw new Error(`After ${seconds} s Dusk lacks: ${lacks.join(', ')}.`);
+    throw new Error(`After ${seconds} s ${APP} lacks: ${lacks.join(', ')}.`);
   };
   /** Looks for `seconds` that nothing goes away. */
   const staysFor = async (seconds) => {
@@ -151,14 +150,21 @@ export default async function run(report, { repo, out, home, temp }) {
       await sleep(500);
     }
   };
-  await report.point('The threads and cards of both machines are in Dusk', async () => {
+  await report.point(`The threads and cards of both machines are in ${APP}`, async () => {
     const seconds = await complete();
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(1500);
     await shot('5-both');
     return `complete after ${seconds.toFixed(1)} s`;
   }, { needs: connected });
-  const there = 'The threads and cards of both machines are in Dusk';
+  const there = `The threads and cards of both machines are in ${APP}`;
+
+  await report.point('An agent on the second machine that reports a failure has a card', async () => {
+    const card = await cardOf(threads['failed-block'], 5);
+    check(card, 'It has none. An agent on this Mac that ends with FAILED and an ask has one.');
+    WAITING.push('failed-block');
+    return `"${card.title}" (${card.kind})`;
+  }, { needs: there });
 
   await report.point('They stay when a project is added on the second machine', async () => {
     await studio.project('Price list');
@@ -166,7 +172,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return 'nothing went away in 40 s';
   }, { needs: there });
 
-  await report.point('An answer typed in Dusk reaches the agent on the second machine', async () => {
+  await report.point(`An answer typed in ${APP} reaches the agent on the second machine`, async () => {
     const card = await cardOf(threads['three-asks']);
     const before = await (await studio.connect()).thread(threads['three-asks']);
     studio.script(threads['three-asks'], [{ say: 'All three are set.\n\nDONE\nNeeds operator: none\nDefault: none' }]);
@@ -197,12 +203,12 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(1500);
     await shot('7-second-gone');
-    check(said !== 'online', 'Dusk still shows it as online a minute after it stopped.');
+    check(said !== 'online', `${APP} still shows it as online a minute after it stopped.`);
     await staysFor(5);
     const answered = await studio.start();
     const back = await machineIs(isStudio, 'online', 180);
     await staysFor(15);
-    return `Dusk showed "${said}" after ${noticed.toFixed(1)} s and kept every thread and card. T3 answered after ${answered.toFixed(1)} s, Dusk was back ${back.toFixed(1)} s later. ${await newAsk(studio, 'Shorten the welcome mail')}`;
+    return `${APP} showed "${said}" after ${noticed.toFixed(1)} s and kept every thread and card. T3 answered after ${answered.toFixed(1)} s, ${APP} was back ${back.toFixed(1)} s later. ${await newAsk(studio, 'Shorten the welcome mail')}`;
   }, { needs: there });
 
   await report.point("This Mac's T3 quits, and the second machine stays", async () => {
@@ -216,7 +222,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return `While T3 was closed on this Mac, ${said}. This Mac was back after ${back.toFixed(1)} s.`;
   }, { needs: there });
 
-  await report.point('Dusk restarts, and both machines come back', async () => {
+  await report.point(`${APP} restarts, and both machines come back`, async () => {
     await terminal.interrupt();
     await startDusk();
     const first = await machineIs(thisMac, 'online', 60);

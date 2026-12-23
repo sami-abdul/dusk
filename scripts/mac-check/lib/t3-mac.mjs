@@ -49,8 +49,8 @@ export async function installT3App(temp, release = 'latest') {
 
 /** T3 on this Mac, as a person has it: an app that is opened and quit, and the command it brings. */
 export class T3OnMac extends T3Server {
-  constructor({ app, home, temp, rig }) {
-    super({ base: path.join(home, '.t3'), code: path.join(home, 'code'), temp, rig, name: 'laptop' });
+  constructor({ app, home, temp }) {
+    super({ base: path.join(home, '.t3'), code: path.join(home, 'code'), temp, name: 'laptop' });
     this.app = app;
     this.program = `${app}/Contents/MacOS/${execFileSync('defaults', ['read', `${app}/Contents/Info`, 'CFBundleExecutable'], { encoding: 'utf8' }).trim()}`;
   }

@@ -1,13 +1,14 @@
 /**
- * Where Claude Code and Codex keep a sign-in on a Mac, and whether Dusk's tidying finds it. Every
- * sign-in here is made up, and the programs are started without a way to the network.
+ * Where Claude Code and Codex keep a sign-in on a Mac, and whether the background tidying finds it.
+ * Every sign-in here is made up, and the programs are started without a way to the network.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { buildDusk } from '../lib/dusk.mjs';
+import { APP } from '../../lib/product.mjs';
+import { buildApp } from '../lib/app.mjs';
 import { fromLaunchd } from '../lib/launchd.mjs';
 import { check } from '../lib/report.mjs';
 import { Terminal } from '../lib/terminal.mjs';
@@ -36,36 +37,34 @@ export default async function run(report, { repo, out, home, temp }) {
   let claude;
   let codex;
 
-  /** What a program that Dusk starts gets, and no way out to the network. */
+  /** What a program gets that is started in the background, and no way out to the network. */
   const env = (extra = {}) => ({
     HOME: home, USER: user, LANG: 'en_US.UTF-8', TMPDIR: process.env.TMPDIR,
     PATH: `${shim}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
     HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9',
     ...extra,
   });
-  const status = (extra) => {
-    fs.writeFileSync(asked, '');
-    const { stdout, status: code } = spawnSync(claude, ['auth', 'status'], { env: env(extra), encoding: 'utf8', timeout: 60_000 });
-    let answer = {};
-    try {
-      answer = JSON.parse(stdout.slice(stdout.indexOf('{')));
-    } catch {
-      answer = { loggedIn: `no answer, ended with ${code}` };
-    }
-    const names = [...new Set(fs.readFileSync(asked, 'utf8').split('\n').filter(Boolean))];
-    return { read: answer.loggedIn === true ? answer.subscriptionType : `signed in: ${answer.loggedIn}`, asked: names };
+  /** The ways Claude Code can be told where its folder is, each with the entry it then reads. */
+  const cases = [
+    { name: 'CLAUDE_CONFIG_DIR not set', extra: {}, entry: SERVICE },
+    { name: 'set to ~/.claude', extra: { CLAUDE_CONFIG_DIR: folders.default }, entry: `${SERVICE}-${short(folders.default)}` },
+    { name: 'set to ~/.claude/', extra: { CLAUDE_CONFIG_DIR: `${folders.default}/` }, entry: `${SERVICE}-${short(`${folders.default}/`)}` },
+    { name: 'set to ~/.claude-work', extra: { CLAUDE_CONFIG_DIR: folders.other }, entry: `${SERVICE}-${short(folders.other)}` },
+  ];
+  /** Asks Claude Code in each of these ways who is signed in. Fails unless it finds these plans and asked for its entry. */
+  const finds = (...plans) => {
+    const rows = cases.map(({ name, extra, entry }, index) => {
+      fs.writeFileSync(asked, '');
+      const { stdout, status } = spawnSync(claude, ['auth', 'status'], { env: env(extra), encoding: 'utf8', timeout: 60_000 });
+      const signedIn = /"loggedIn": (true|false)/.exec(stdout)?.[1];
+      const read = signedIn === 'true' ? /"subscriptionType": "(.*?)"/.exec(stdout)?.[1] : signedIn === 'false' ? 'nobody' : `no answer, ended with ${status}`;
+      const names = [...new Set(fs.readFileSync(asked, 'utf8').split('\n').filter(Boolean))];
+      return { line: `${name}: ${read}; asked the Keychain for ${names.join(', ') || 'nothing'}`, right: read === (plans[index] ?? 'nobody') && names.includes(entry) };
+    });
+    const seen = rows.map((row) => row.line).join('\n');
+    check(rows.every((row) => row.right), `${seen}\nExpected: ${cases.map(({ name, entry }, index) => `${name}: ${plans[index] ?? 'nobody'}, from ${entry}`).join('; ')}`);
+    return seen;
   };
-  const cases = {
-    'CLAUDE_CONFIG_DIR not set': {},
-    'set to ~/.claude': { CLAUDE_CONFIG_DIR: folders.default },
-    'set to ~/.claude with a slash at the end': { CLAUDE_CONFIG_DIR: `${folders.default}/` },
-    'set to ~/.claude-work': { CLAUDE_CONFIG_DIR: folders.other },
-  };
-  const table = () => Object.entries(cases).map(([name, extra]) => {
-    const { read, asked: names } = status(extra);
-    return { name, read, names };
-  });
-  const words = (rows) => rows.map(({ name, read, names }) => `${name}: ${read}${names.length > 0 ? `; asked the Keychain for ${names.join(', ')}` : ''}`).join('\n');
 
   await report.point("Claude Code from its maker's installer", async () => {
     const window = await Terminal.open({ log: path.join(out, 'terminal-claude.txt'), home });
@@ -85,20 +84,19 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('A Keychain this check may write to', () => {
     // Notes which entry is asked for, and passes the question on to the real program.
     fs.mkdirSync(shim, { recursive: true });
-    fs.writeFileSync(asked, '');
     fs.writeFileSync(path.join(shim, 'security'), `#!/bin/bash
 name=""; prev=""
 for a in "$@"; do [ "$prev" = "-s" ] && name=$a; prev=$a; done
-[ -n "$name" ] && printf '%s "%s"\\n' "$1" "$name" >> '${asked}'
+[ -n "$name" ] && printf '%s\\n' "$name" >> '${asked}'
 exec /usr/bin/security "$@"
 `, { mode: 0o755 });
-    const first = security('add-generic-password', '-U', '-a', user, '-s', 'dusk-mac-check', '-w', 'made-up');
+    const first = security('add-generic-password', '-U', '-a', user, '-s', 'mac-check', '-w', 'made-up');
     if (first.status === 0) return `the login keychain: ${security('default-keychain').stdout.trim()}`;
-    const file = path.join(home, 'Library', 'Keychains', 'dusk-check.keychain-db');
+    const file = path.join(home, 'Library', 'Keychains', 'mac-check.keychain-db');
     for (const args of [
       ['create-keychain', '-p', 'made-up', file], ['unlock-keychain', '-p', 'made-up', file], ['set-keychain-settings', file],
       ['list-keychains', '-d', 'user', '-s', file], ['default-keychain', '-d', 'user', '-s', file],
-      ['add-generic-password', '-U', '-a', user, '-s', 'dusk-mac-check', '-w', 'made-up'],
+      ['add-generic-password', '-U', '-a', user, '-s', 'mac-check', '-w', 'made-up'],
     ]) {
       const { status: code, stderr } = security(...args);
       check(code === 0, `security ${args[0]}: ${stderr.trim()}`);
@@ -107,63 +105,55 @@ exec /usr/bin/security "$@"
   });
 
   const needs = ["Claude Code from its maker's installer", 'A Keychain this check may write to'];
-  const names = {
-    plain: SERVICE,
-    default: `${SERVICE}-${short(folders.default)}`,
-    slash: `${SERVICE}-${short(`${folders.default}/`)}`,
-    other: `${SERVICE}-${short(folders.other)}`,
-  };
   const forget = () => {
-    for (const name of Object.values(names)) while (security('delete-generic-password', '-s', name).status === 0);
+    for (const { entry } of cases) while (security('delete-generic-password', '-s', entry).status === 0);
   };
-  const remember = (name, plan) => {
-    const { status: code, stderr } = security('add-generic-password', '-U', '-a', user, '-s', name, '-w', madeUp(plan));
+  const remember = (entry, plan) => {
+    const { status: code, stderr } = security('add-generic-password', '-U', '-a', user, '-s', entry, '-w', madeUp(plan));
     check(code === 0, stderr);
   };
   await report.point('Which entry Claude Code asks the Keychain for', () => {
-    fs.mkdirSync(folders.default, { recursive: true });
-    fs.mkdirSync(folders.other, { recursive: true });
+    for (const folder of Object.values(folders)) fs.mkdirSync(folder, { recursive: true });
     forget();
-    const rows = table();
-    return `${words(rows)}\nThe names this check expects: ${JSON.stringify(names)}`;
+    return finds();
   }, { needs });
-  await report.point('Signed in without the variable: who finds it', () => {
+  await report.point('A sign-in made without the variable is found only without it', () => {
     forget();
-    remember(names.plain, 'pro');
-    return words(table());
+    remember(SERVICE, 'pro');
+    return finds('pro');
   }, { needs });
-  await report.point('An entry under every name: which one is read', () => {
+  await report.point('With an entry under every name, each one reads its own', () => {
     forget();
-    remember(names.plain, 'pro');
-    remember(names.default, 'max');
-    remember(names.slash, 'enterprise');
-    remember(names.other, 'team');
-    return `plain=pro, ~/.claude=max, ~/.claude/=enterprise, ~/.claude-work=team\n${words(table())}`;
+    const plans = ['pro', 'max', 'enterprise', 'team'];
+    for (const [index, { entry }] of cases.entries()) remember(entry, plans[index]);
+    return finds(...plans);
   }, { needs });
-  await report.point('A file in the folder, and nothing in the Keychain', () => {
+  await report.point("With nothing in the Keychain, the folder's own file is read", () => {
     forget();
     fs.writeFileSync(path.join(folders.default, '.credentials.json'), madeUp('pro'), { mode: 0o600 });
     fs.writeFileSync(path.join(folders.other, '.credentials.json'), madeUp('team'), { mode: 0o600 });
-    const rows = table();
-    for (const folder of Object.values(folders)) fs.rmSync(path.join(folder, '.credentials.json'));
-    return `~/.claude/.credentials.json=pro, ~/.claude-work/.credentials.json=team\n${words(rows)}`;
+    try {
+      return finds('pro', 'pro', 'pro', 'team');
+    } finally {
+      for (const folder of Object.values(folders)) fs.rmSync(path.join(folder, '.credentials.json'));
+    }
   }, { needs });
-  await report.point('The same Keychain from a program launchd started', async () => {
+  await report.point('A program that launchd started reads the same Keychain', async () => {
     forget();
-    remember(names.plain, 'pro');
+    remember(SERVICE, 'pro');
     const { output: text } = await fromLaunchd([claude, 'auth', 'status'], { temp, env: env() });
     check(/"subscriptionType": "pro"/.test(text), `It did not find the sign-in: ${text || 'no answer'}`);
     return 'It finds the sign-in too.';
   }, { needs });
 
   await report.point('Tidying finds the sign-in a person made in Terminal', async () => {
-    const folder = buildDusk({ repo, folder: path.join(home, 'dusk'), temp });
+    const folder = buildApp({ repo, folder: path.join(home, 'dusk'), temp });
     forget();
-    remember(names.plain, 'pro');
+    remember(SERVICE, 'pro');
     const t3 = path.join(home, 'made-up-t3');
     const seen = path.join(temp, 'tidying.json');
     const wrapper = path.join(temp, 'claude-status');
-    // Stands where Dusk expects Claude Code. It asks the real one, with the environment Dusk gave it.
+    // Stands where the server expects Claude Code. It asks the real one, with the environment it was given.
     fs.writeFileSync(wrapper, `#!/bin/bash
 export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
 { printf 'CLAUDE_CONFIG_DIR=%s\\n' "\${CLAUDE_CONFIG_DIR-not set}"; '${claude}' auth status; } > '${seen}' 2>/dev/null
@@ -175,9 +165,9 @@ echo '{"structured_output":{}}'
     }));
     const { runStructuredLlm } = await import(pathToFileURL(path.join(folder, 'server', 'dist', 'services', 'automation-llm.js')).href);
     const answer = await runStructuredLlm({ t3DataDir: t3 }, { provider: 'claudeAgent', model: 'made-up', effort: null }, 'made-up', { type: 'object' }, { safeParse: (data) => ({ success: true, data }) });
-    const text = fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : `Dusk did not start it: ${JSON.stringify(answer)}`;
+    const text = fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : `It was not started: ${JSON.stringify(answer)}`;
     const said = `${text.split('\n')[0]}, ${/"loggedIn": \w+/.exec(text)?.[0] ?? 'no answer'}`.replaceAll(home, '~');
-    check(/"subscriptionType": "pro"/.test(text), `Dusk starts Claude Code with ${said}. The person is signed in, and tidying is not.`);
+    check(/"subscriptionType": "pro"/.test(text), `${APP} starts Claude Code with ${said}. The person is signed in, and tidying is not.`);
     return said;
   }, { needs });
 
@@ -189,21 +179,31 @@ echo '{"structured_output":{}}'
     });
     return `${stdout}${stderr}`.split('\n').filter((line) => line.trim() && !/^WARNING|Authentication is checked/.test(line)).join(' ').trim() || `ended with ${code}`;
   };
-  const codexEntries = () => security('dump-keychain').stdout.split(/^keychain: /m).filter((item) => /codex/i.test(item))
-    .map((item) => ['svce', 'acct'].map((key) => new RegExp(`"${key}"<blob>="(.*)"`).exec(item)?.[1]).join(' / '));
+  const codexEntries = () => security('dump-keychain').stdout.split(/^keychain: /m).filter((item) => /"svce"<blob>="Codex Auth"/.test(item))
+    .map((item) => /"acct"<blob>="(.*)"/.exec(item)?.[1]);
   const codexCases = { 'CODEX_HOME not set': {}, 'set to ~/.codex': { CODEX_HOME: codexHomes.default }, 'set to ~/.codex-work': { CODEX_HOME: codexHomes.other } };
-  const codexTable = () => Object.entries(codexCases).map(([name, extra]) => `${name}: ${codexRun(['login', 'status'], extra)}`).join('\n');
+  /** Asks Codex in each of these ways who is signed in. Fails unless it finds the keys that end like this. */
+  const codexFinds = (...keys) => {
+    const rows = Object.entries(codexCases).map(([name, extra]) => ({ name, said: codexRun(['login', 'status'], extra) }));
+    const seen = rows.map(({ name, said }) => `${name}: ${said}`).join('\n');
+    check(rows.every(({ said }, index) => (keys[index] ? said.endsWith(keys[index]) : said === 'Not logged in')), `${seen}\nExpected: ${keys.map((key) => key ?? 'nobody').join(', ')}`);
+    return seen;
+  };
   for (const store of ['', 'keyring']) {
-    await report.point(`Codex, with ${store ? 'its sign-in in the Keychain' : 'its own default'}: which one is read`, () => {
-      const lines = [];
+    await report.point(`Codex, with ${store ? 'its sign-in in the Keychain' : 'its own default'}: ~/.codex named or not is the same`, () => {
       for (const folder of Object.values(codexHomes)) {
         fs.rmSync(folder, { recursive: true, force: true });
         fs.mkdirSync(folder, { recursive: true });
         if (store) fs.writeFileSync(path.join(folder, 'config.toml'), `cli_auth_credentials_store = "${store}"\n`);
       }
-      lines.push(`Kept without CODEX_HOME: ${codexRun(['login', '--with-api-key'], {}, 'made-up-key-without-0001')}`, codexTable());
-      lines.push(`Kept in ~/.codex-work: ${codexRun(['login', '--with-api-key'], codexCases['set to ~/.codex-work'], 'made-up-key-other-0002')}`, codexTable());
-      lines.push(`Files: ${Object.values(codexHomes).map((folder) => fs.readdirSync(folder).filter((name) => /auth/.test(name)).join(',') || 'none').join(' and ')}. In the Keychain: ${codexEntries().join('; ') || 'none'}`);
+      codexRun(['login', '--with-api-key'], {}, 'made-up-key-without-0001');
+      const lines = ['Signed in without CODEX_HOME:', codexFinds('0001', '0001', null)];
+      codexRun(['login', '--with-api-key'], codexCases['set to ~/.codex-work'], 'made-up-key-other-0002');
+      lines.push('Then signed in for ~/.codex-work:', codexFinds('0001', '0001', '0002'));
+      const files = Object.values(codexHomes).filter((folder) => fs.existsSync(path.join(folder, 'auth.json'))).length;
+      const entries = codexEntries().length;
+      lines.push(`Kept in ${files} files and ${entries} entries of the Keychain.`);
+      check(store ? files === 0 && entries === 2 : files === 2 && entries === 0, lines.join('\n'));
       return lines.join('\n').replaceAll(home, '~');
     }, { needs: ['Codex from npm', 'A Keychain this check may write to'] });
   }

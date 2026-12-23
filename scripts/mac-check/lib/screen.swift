@@ -1,7 +1,7 @@
 // Reads a picture of the screen: prints its words, and covers each code in it before the picture is
 // kept, since the pictures are public and a code to scan signs somebody in.
 //
-//   swift screen.swift <picture.png>
+//   swift screen.swift <picture.jpg>
 import AppKit
 import Vision
 
@@ -28,7 +28,7 @@ if !found.isEmpty {
     let box = VNImageRectForNormalizedRect(code.boundingBox, image.width, image.height)
     context.fill(box.insetBy(dx: -box.width * 0.15, dy: -box.height * 0.15))
   }
-  let output = CGImageDestinationCreateWithURL(file, "public.png" as CFString, 1, nil)!
+  let output = CGImageDestinationCreateWithURL(file, "public.jpeg" as CFString, 1, nil)!
   CGImageDestinationAddImage(output, context.makeImage()!, nil)
   CGImageDestinationFinalize(output)
 }

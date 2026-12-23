@@ -7,7 +7,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { check } from './report.mjs';
-import { T3Server } from './t3-server.mjs';
+import { RIG, T3Server } from './t3-server.mjs';
 import { sleep } from './terminal.mjs';
 
 const HOST = 'studio.example-rig.ts.net';
@@ -17,9 +17,9 @@ const PORT = 3774;
 export const STUDIO = `https://${HOST}`;
 
 export class SecondT3 extends T3Server {
-  constructor({ home, temp, rig, command }) {
+  constructor({ home, temp, command }) {
     const folder = path.join(home, 'studio');
-    super({ base: path.join(folder, '.t3'), code: path.join(folder, 'code'), temp, rig, name: 'studio' });
+    super({ base: path.join(folder, '.t3'), code: path.join(folder, 'code'), temp, name: 'studio' });
     this.folder = folder;
     this.command = command;
     this.tls = path.join(temp, 'studio-tls');
@@ -57,7 +57,7 @@ export class SecondT3 extends T3Server {
     if (!this.front) {
       // What stands in front of a machine of the rig, with this Mac's folders.
       const front = path.join(this.temp, 'studio-front.mjs');
-      fs.writeFileSync(front, fs.readFileSync(path.join(this.rig, 'machine', 'front.mjs'), 'utf8').replaceAll('/rig-tls', this.tls).replaceAll('/rig-agent', this.scripts));
+      fs.writeFileSync(front, fs.readFileSync(path.join(RIG, 'machine', 'front.mjs'), 'utf8').replaceAll('/rig-tls', this.tls).replaceAll('/rig-agent', this.scripts));
       this.front = spawn(process.execPath, [front], { env: { ...process.env, RIG_FRONT: JSON.stringify({ t3Port: PORT }) }, stdio: ['ignore', log, log] });
     }
     const answered = await this.answered(from, seconds);

@@ -28,14 +28,15 @@ export class Terminal {
   static async open({ log, home = os.homedir(), folder = home }) {
     const window = new Terminal();
     window.screen = '';
-    window.events = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-terminal-')), 'events');
+    window.events = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-terminal-')), 'events');
     fs.writeFileSync(window.events, '');
     fs.mkdirSync(path.dirname(log), { recursive: true });
     window.log = log;
     window.child = spawn('/usr/bin/python3', [HELPER, home, folder], { stdio: ['pipe', 'pipe', 'inherit'] });
     window.closed = new Promise((resolve) => window.child.once('close', resolve));
-    window.child.stdout.on('data', (chunk) => {
-      window.screen += chunk.toString('utf8');
+    window.child.stdout.setEncoding('utf8');
+    window.child.stdout.on('data', (text) => {
+      window.screen += text;
       fs.writeFileSync(log, plain(window.screen));
     });
     await sleep(1500);
@@ -81,6 +82,11 @@ export class Terminal {
     const started = Date.now();
     this.#type(command);
     const status = await this.#ended(before + 1, timeoutMs);
+    if (status === null) {
+      // It has to end before the next command is typed, or its end would count as that one's.
+      this.running = before + 1;
+      await this.interrupt();
+    }
     await sleep(150);
     return { status, seconds: (Date.now() - started) / 1000, output: this.#shown(command, from) };
   }
@@ -101,9 +107,9 @@ export class Terminal {
     return { ready: false, status: null, output: this.#shown(command, from) };
   }
 
-  /** Presses Ctrl+C and waits until the command that runs has ended. */
+  /** Presses Ctrl+C, unless the command has ended by itself, and waits until it has ended. */
   async interrupt({ timeoutMs = 20_000 } = {}) {
-    this.child.stdin.write('\u0003');
+    if (this.#count().length < this.running) this.child.stdin.write('\u0003');
     return this.#ended(this.running, timeoutMs);
   }
 
