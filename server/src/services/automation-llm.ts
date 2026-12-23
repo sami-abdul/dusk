@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { z } from 'zod';
@@ -19,12 +19,108 @@ export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; r
 /** Why a call may not go out now, or null when it may. Called right before the process starts. */
 export type SendCheck = () => string | null;
 
-function execute(binary: string, args: string[], env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
-  return new Promise<string>((resolve, reject) => {
+/**
+ * How each program is started so that it can only answer. Other people wrote the text in the prompt,
+ * and a model may do what a text asks, so it gets nothing to act with: no tools, none of the person's
+ * tool servers, plugins, hooks or connectors, and no saved session. A version that does not know one
+ * of these options stops before it sends anything. Older Codex versions pass over a `-c` setting they do
+ * not know, so `--strict-config` makes them stop too. `agents.enabled` is needed next to
+ * `features.multi_agent`: newer models bring their own way to start other agents. No setting takes away
+ * Codex's tool for editing files, but in the read-only sandbox every change it tries is refused.
+ */
+const CLAUDE_ANSWER_ONLY = [
+  '--tools', '', '--strict-mcp-config', '--no-chrome', '--disable-slash-commands', '--no-session-persistence',
+  '--settings', JSON.stringify({ disableAllHooks: true, disableClaudeAiConnectors: true }),
+];
+const CODEX_ANSWER_ONLY = [
+  '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+  '--strict-config',
+  ...['approval_policy="never"', 'web_search="disabled"', 'features.shell_tool=false', 'features.unified_exec=false',
+    'features.view_image=false', 'features.multi_agent=false', 'agents.enabled=false', 'features.apps=false',
+    'features.plugins=false', 'features.hooks=false', 'features.goals=false',
+    'features.image_generation=false'].flatMap((setting) => ['-c', setting]),
+];
+/** What a program says when it does not know an option it was started with. */
+const UNKNOWN_OPTION = /^error(?: loading config\.toml)?: (?:unknown option|unexpected argument|unknown configuration field)/im;
+/** What Claude Code says when a company sets its tools on this computer. They then load on every start. */
+const MANAGED_TOOLS = /^You cannot use --strict-mcp-config/m;
+/**
+ * Codex settings for the whole computer, and the words in them that give a run something to act with.
+ * Codex reads them on every start, also with `--ignore-user-config`, and all but the first beat the
+ * options of a run. A company sends them to a Mac packed into one value, so there its name has to do.
+ */
+const CODEX_SYSTEM_SETTINGS: [file: string, words: RegExp][] = [
+  ['/etc/codex/config.toml', /^(?!\s*#).*\bmcp_servers\b/m],
+  ['/etc/codex/managed_config.toml', /^(?!\s*#).*\b(?:mcp_servers|features|agents|web_search)\b/m],
+  ['/etc/codex/requirements.toml', /^(?!\s*#).*\bfeatures\b/m],
+  ['/Library/Managed Preferences/com.openai.codex.plist', /_toml_base64/],
+  [`/Library/Managed Preferences/${process.env.USER ?? ''}/com.openai.codex.plist`, /_toml_base64/],
+];
+
+const managedTools = (name: string) =>
+  `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another subscription.`;
+
+/** What to tell the person about a program that did not answer. Its own words stay out of it. */
+function whyItStopped(stderr: string, name: string): string {
+  if (UNKNOWN_OPTION.test(stderr)) return `Tidying needs a newer ${name}. Update it, then try again.`;
+  if (MANAGED_TOOLS.test(stderr)) return managedTools(name);
+  return 'The automation provider failed or timed out.';
+}
+
+const CODEX_ROUTING = /\b(model_provider|openai_base_url|chatgpt_base_url|cli_auth_credentials_store)\b["']?\s*=/;
+
+/**
+ * A run leaves the person's Codex settings out, since they bring in their tools. The lines that say
+ * where requests go and where the sign-in is kept are passed on by themselves. Null when requests go
+ * to a provider of the person's own, or when such a line is not a plain one at the top of the file:
+ * the text must never go to another place than the person's own Codex would send it.
+ */
+export function codexRouting(settings: string): string[] | null {
+  const args: string[] = [];
+  let atTop = true;
+  // The quotes that end a text of several lines, while inside one. A line in it only looks like a setting.
+  let textEnd: string | null = null;
+  for (const line of settings.split(/\r?\n/)) {
+    const inText = textEnd !== null;
+    if (!inText && /^\s*#/.test(line)) continue;
+    for (const quotes of line.match(/"""|'''/g) ?? []) {
+      if (textEnd === null) textEnd = quotes;
+      else if (textEnd === quotes) textEnd = null;
+    }
+    if (!inText && /^\s*\[/.test(line)) atTop = false;
+    const name = CODEX_ROUTING.exec(line)?.[1];
+    if (!name) continue;
+    const plain = /^\s*(\w+)\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/.exec(line);
+    // Another setting, with the name only in its text or in the comment after it.
+    if (plain && plain[1] !== name) continue;
+    const value = plain?.[2] ?? plain?.[3];
+    if (!atTop || inText || !value) return null;
+    if (name === 'model_provider' && value !== 'openai') return null;
+    if (name.endsWith('_base_url')) {
+      const url = URL.canParse(value) ? new URL(value) : null;
+      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search) return null;
+    }
+    args.push('-c', name + '=' + JSON.stringify(value));
+  }
+  return args;
+}
+
+async function codexSettings(file: string): Promise<string> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw err;
+  }
+}
+
+function execute(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
+  return new Promise<{ ok: boolean; stdout: string; stderr: string }>((resolve) => {
     const child = execFile(binary, args, {
-      env, signal, shell: false, timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }, (error, stdout) => error ? reject(error) : resolve(stdout));
-    child.stdin?.on('error', reject);
+      cwd, env, signal, shell: false, timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
+    }, (error, stdout, stderr) => resolve({ ok: !error, stdout, stderr }));
+    // A program that stops early closes its input. How it ended is what counts, and the line above has it.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(prompt);
   });
 }
@@ -53,6 +149,7 @@ export async function runStructuredLlm<T>(
     return { ok: false, error: 'The selected automation provider is unavailable or unsupported.' };
   }
 
+  const codex = profile.driver === 'codex';
   let directory: string | undefined;
   try {
     const schemaJson = JSON.stringify(schema);
@@ -60,26 +157,40 @@ export async function runStructuredLlm<T>(
       PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER, LANG: process.env.LANG,
       TMPDIR: process.env.TMPDIR,
     };
+    // Holds the schema and the empty folder the program works in, so no project's settings reach it.
+    directory = await mkdtemp(path.join(tmpdir(), 'inbox-tidying-'));
+    const cwd = await mkdtemp(path.join(directory, 'run-'));
     let args: string[];
-    if (profile.driver === 'codex') {
-      directory = await mkdtemp(path.join(tmpdir(), 'inbox-schema-'));
+    if (codex) {
+      for (const [file, words] of CODEX_SYSTEM_SETTINGS) {
+        if (words.test(await codexSettings(file))) return { ok: false, error: managedTools('Codex') };
+      }
+      const routing = codexRouting(await codexSettings(path.join(profile.homePath, 'config.toml')));
+      if (!routing) {
+        return { ok: false, error: 'This Codex uses a model provider or address that tidying cannot use. Pick another subscription.' };
+      }
       const file = path.join(directory, 'schema.json');
       await writeFile(file, schemaJson, { mode: 0o600 });
-      if (profile.homePath) env.CODEX_HOME = profile.homePath;
-      args = ['exec', '--ephemeral', '--sandbox', 'read-only', '--model', model,
+      if (profile.namedHome) env.CODEX_HOME = profile.namedHome;
+      args = ['exec', ...CODEX_ANSWER_ONLY, ...routing, '--model', model,
         ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), '--output-schema', file, '-'];
     } else {
-      if (profile.homePath) env.CLAUDE_CONFIG_DIR = profile.homePath;
+      if (profile.namedHome) env.CLAUDE_CONFIG_DIR = profile.namedHome;
+      env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
       args = ['--print', '--output-format', 'json', '--json-schema', schemaJson,
-        '--tools', '', '--model', model, ...(effort ? ['--effort', effort] : [])];
+        ...CLAUDE_ANSWER_ONLY, '--model', model, ...(effort ? ['--effort', effort] : [])];
     }
     // The last check, after every await of the preparation: the T3 folder is read again, since it may
     // have been replaced while the schema was written, then the caller's own check runs.
     const late = (signal?.aborted ? 'Automation was interrupted.' : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
     if (late) return { ok: false, error: late, refused: true };
-    const raw = await execute(profile.binaryPath, args, env, prompt, signal);
+    const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
+    if (!run.ok) {
+      if (signal?.aborted) return { ok: false, error: 'Automation was interrupted.' };
+      return { ok: false, error: whyItStopped(run.stderr, codex ? 'Codex' : 'Claude Code') };
+    }
     try {
-      const envelope = JSON.parse(raw);
+      const envelope = JSON.parse(run.stdout);
       if (envelope?.is_error) throw new Error();
       const value = envelope?.structured_output ?? envelope?.result ?? envelope;
       const parsed = validator.safeParse(typeof value === 'string' ? JSON.parse(value) : value);
