@@ -11,6 +11,8 @@
 name: T3 check
 
 on:
+  push:
+    branches: [test/real-t3-check]
   workflow_dispatch:
     inputs:
       commit:
