@@ -6,11 +6,16 @@ const [copy, toStart] = process.argv.slice(2);
 const load = (name) => import(new URL(`../../server/dist/${name}`, import.meta.url).href);
 
 await load('index.js');
-if (copy) new (await load('db.js')).Store(copy).db.close();
 const { loadConfig } = await load('config.js');
-const { localUrl, startProblem } = await load('start-checks.js');
+const { explainStartError, localUrl, startProblem } = await load('start-checks.js');
 const { t3InstallState, t3StartLine } = await load('adapters/t3-install.js');
 const config = loadConfig();
+try {
+  if (copy) new (await load('db.js')).Store(copy).db.close();
+} catch (err) {
+  console.error((await explainStartError(err, config)) ?? err);
+  process.exit(1);
+}
 const t3 = t3InstallState(config);
 console.log(JSON.stringify({
   url: localUrl(config),
