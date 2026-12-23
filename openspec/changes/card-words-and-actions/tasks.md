@@ -1,0 +1,48 @@
+## 1. Deadlines and the agent's reason
+
+- [x] 1.1 Read a deadline from the default or a stated deadline, never from a time inside the question
+- [ ] 1.2 Read a time without a zone in the person's own zone
+- [x] 1.3 Show an item's deadline in the viewer's own time, like the list does
+- [x] 1.4 Keep and show the agent's reason for having no default
+
+## 2. One table in code
+
+- [ ] 2.1 `cardFace` with a test that walks through every kind
+- [ ] 2.2 Names, logos and links: who asks, "Open on GitHub", kinds in plain words
+- [ ] 2.3 Buttons per kind: one Take default, Answer, Something else, Not now, I did it
+- [ ] 2.4 No answer rows, reply box or connect tips where they do not fit
+- [ ] 2.5 Closing lines never show raw, pictures of one message open as one set
+
+## 3. Alerts
+
+- [ ] 3.1 Words of every alert: since when, what it means, the one button
+- [ ] 3.2 No Done, Hide or Completed on an alert; Check again
+- [ ] 3.3 The red bar in plain words with the same button
+
+## 4. Tracker items
+
+- [ ] 4.1 One list with days in words
+- [ ] 4.2 Undo for five seconds, rows that keep their place, a failure that says so
+
+## 5. Hide, rules and priority
+
+- [ ] 5.1 Hide once by default, a rule as a second step in words
+- [ ] 5.2 A hidden card names its rule, with Remove rule and Show this card
+- [ ] 5.3 Reopen wins over the rule
+- [ ] 5.4 Priority for this card, with a named switch for later ones
+
+## 6. Answers
+
+- [ ] 6.1 A question put off stays open after the agent's DONE
+- [ ] 6.2 A closed card keeps its question and shows the answer
+- [ ] 6.3 An edited draft is reported with the words that were sent
+
+## 7. Model picker and an empty Inbox
+
+- [ ] 7.1 Logos, no "No matching models" without a search, lane only where it exists
+- [ ] 7.2 An Inbox with no T3 connected says so
+
+## 8. Proof
+
+- [ ] 8.1 Walk through every kind of card on two real T3 servers and in a browser at three sizes, light and dark, keyboard only
+- [ ] 8.2 Mark each finding as fixed or say why not
