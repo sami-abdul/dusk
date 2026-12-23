@@ -44,8 +44,9 @@ export function WaitsBelow({ label, target }: { label: string | null; target: Re
   const below = useIsBelow(target, label !== null);
   const still = useReducedMotion() ?? false;
   return (
-    // A sticky element stops at the padding of the view, and the view has 16px of it at its foot
-    <div data-waits-below className="pointer-events-none sticky -bottom-4 z-20 h-0">
+    // A sticky element stops at the padding of the view, and the view has 16px of it at its foot.
+    // It goes while the person writes in a field of the conversation, which it could cover.
+    <div data-waits-below className="pointer-events-none sticky -bottom-4 z-20 h-0 group-has-[:is(input,textarea):focus]/talk:hidden">
       {/* The text fades out under the label, so the two never run into each other */}
       <div
         aria-hidden

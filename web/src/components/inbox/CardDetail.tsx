@@ -17,6 +17,7 @@ import { useMessageQueue, type QueueDispatchPayload } from '@/components/compose
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
+import { placeKeeper } from '@/components/inbox/place-keeper';
 import {
   draftStorageKey as decisionDraftStorageKey,
   hasMultipleDecisionAsksInPlay,
@@ -709,29 +710,19 @@ export function CardDetail({
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
     const content = viewport?.querySelector<HTMLElement>('[role="log"]');
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return;
-    // A phone's keyboard takes the lower half of the view. The line above the reply field stays there.
-    let height = viewport.clientHeight;
-    let foot = viewport.scrollTop + height;
-    const onScroll = () => {
-      foot = viewport.scrollTop + viewport.clientHeight;
-    };
+    const place = phone ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
     const observer = new ResizeObserver(() => {
-      const next = viewport.clientHeight;
-      if (performance.now() < settleUntil.current) alignAsk();
-      else if (phone && next !== height) {
-        viewport.scrollTop = foot - next;
-        // Someone writing an answer inside the conversation keeps that field in view instead
-        const field = document.activeElement;
-        if (field !== viewport && viewport.contains(field)) field?.scrollIntoView({ block: 'nearest' });
-      }
-      height = next;
-      onScroll();
+      const settling = performance.now() < settleUntil.current;
+      if (settling) alignAsk();
+      place?.resized(!settling);
     });
     observer.observe(content);
     observer.observe(viewport);
-    const release = () => {
+    const release = (event: Event) => {
       settleUntil.current = 0;
+      if (event.type === 'pointerdown') place?.pressed(event.target);
     };
+    const onScroll = () => place?.note();
     const options = { passive: true } as const;
     viewport.addEventListener('scroll', onScroll, options);
     viewport.addEventListener('wheel', release, options);
@@ -1461,13 +1452,14 @@ export function CardDetail({
         label="Conversation"
         className={cn(
           'min-h-0 flex-1',
+          phone && 'group/talk',
           !phone &&
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
         viewportClassName="px-3 pt-3 pb-4 sm:px-5"
       >
         <MessageScrollerContent
-          className={cn('mx-auto w-full max-w-[820px]', phone && '[&_:is(input,textarea)]:scroll-mb-20')}
+          className={cn('mx-auto w-full max-w-[820px]', phone && '[&_button]:scroll-mb-20')}
           aria-busy={timeline.state === 'loading'}
         >
           {timeline.state === 'ready' && timeline.earlier !== 'none' && timeline.messages.length > 0 && (

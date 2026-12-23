@@ -1,0 +1,79 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { placeKeeper } from '../place-keeper';
+
+/** A conversation of 3000px on a phone, read somewhere in the middle. */
+function phone() {
+  const size = { card: 844, view: 676 };
+  const inside = new Set<unknown>();
+  const view = {
+    scrollTop: 1000,
+    scrollHeight: 3000,
+    get clientHeight() { return size.view; },
+    contains: (node: unknown) => inside.has(node),
+  };
+  const element = (tag: 'button' | 'textarea') => {
+    const node = { isConnected: true, scrollIntoView: vi.fn(), closest: () => node, matches: () => tag === 'textarea' };
+    inside.add(node);
+    return node;
+  };
+  const keeper = placeKeeper(view as unknown as HTMLElement, () => size.card);
+  const resize = (next: Partial<typeof size>) => { Object.assign(size, next); keeper.resized(true); };
+  return { view, keeper, resize, element };
+}
+const focus = (node: unknown) => vi.stubGlobal('document', { activeElement: node });
+
+describe('the place in a conversation on a phone', () => {
+  beforeEach(() => { focus(null); });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the line above the reply field when the keyboard opens and closes', () => {
+    const { view, resize } = phone();
+    resize({ card: 508, view: 340 });
+    expect(view.scrollTop).toBe(1336);
+    resize({ card: 844, view: 676 });
+    expect(view.scrollTop).toBe(1000);
+  });
+
+  it('puts a field inside the conversation in the middle, and leaves the page alone when the keyboard goes', () => {
+    const { view, resize, element } = phone();
+    const field = element('textarea');
+    focus(field);
+    resize({ card: 508, view: 340 });
+    expect(field.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+    // An iPhone takes the focus away with the keyboard, and closes it in more than one step
+    focus(null);
+    resize({ card: 700, view: 532 });
+    resize({ card: 844, view: 676 });
+    expect(view.scrollTop).toBe(1000);
+    expect(field.scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves nothing when only the dock grows', () => {
+    const { view, resize } = phone();
+    resize({ view: 598 });
+    expect(view.scrollTop).toBe(1000);
+  });
+
+  it('stays at the end when the dock grows there', () => {
+    const { view, keeper, resize } = phone();
+    view.scrollTop = 2324;
+    keeper.note();
+    resize({ view: 598 });
+    expect(view.scrollTop).toBe(2402);
+  });
+
+  it('never covers the button that was just pressed', () => {
+    const { keeper, resize, element } = phone();
+    const button = element('button');
+    keeper.pressed(button as unknown as EventTarget);
+    resize({ view: 598 });
+    expect(button.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+  });
+
+  it('takes the new sizes without moving while the card still finds its place', () => {
+    const { view, keeper } = phone();
+    view.scrollTop = 400;
+    keeper.resized(false);
+    expect(view.scrollTop).toBe(400);
+  });
+});

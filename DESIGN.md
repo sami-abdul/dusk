@@ -58,6 +58,16 @@ Use an installed component before writing a control by hand.
 - Toasts stand bottom-left on desktop and top-centre on phones, clear of the card's action group and the send button.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
 
+### A card on a phone
+
+A phone is a screen under 768px of width, or a touch screen under 500px of height, which is a phone on its side. `usePhoneLayout` is the one place that says so.
+
+- An open card lies over the whole app, bars included, and the list stays where it was under it. The layer is as tall as the visible part of the page (`useVisualViewport`), so a keyboard never covers the reply field, and the line above the field stays in view.
+- The head is one row: back, the title on up to two lines, Done in words, and More. More opens a sheet from below (`PhoneSheet`) with every other action.
+- The decisions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
+- While an answer is still needed below the visible part, a label names it, such as "4 decisions", and leads there.
+- Every target is at least 44px high.
+
 ## Motion
 
 - Fluid springs (`spring.fast`, `spring.moderate`, `spring.slow` in `web/src/lib/springs.ts`) and the Fluid hover highlight that glides from row to row.
