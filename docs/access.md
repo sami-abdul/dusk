@@ -24,10 +24,16 @@ Dusk now opens on every device that is signed in to Tailscale as you. Everybody 
 
 ### Let somebody else in
 
-Name their Tailscale login in [the settings file](settings.md) and start Dusk again. They can then do everything you can.
+Name their Tailscale login in [the settings file](settings.md). They can then do everything you can.
 
 ```json
 { "tailscaleUsers": ["sam@example.com"] }
+```
+
+Then start Dusk again:
+
+```bash
+sh ~/dusk/scripts/keep-running.sh install
 ```
 
 A computer with a Tailscale tag, such as a server, belongs to nobody. It lets you in by itself only when your Tailscale network carries your login as its name and nobody else is on it. Otherwise name your own login in the same way.

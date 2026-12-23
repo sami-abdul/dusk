@@ -1,5 +1,5 @@
 /** `scripts/address.sh`: the address at which other devices open the app. */
-import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
+import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { saveSettings } from './settings.mjs';
 import { tail } from './shell.mjs';
@@ -16,7 +16,7 @@ function readAddress(text) {
 async function tell(p, address) {
   const runner = await howItRuns(p);
   saveSettings({ tailscaleUrl: address });
-  if (!runner) return say(`${APP} opens at ${address} as soon as it runs. Start it with: sh scripts/start.sh`);
+  if (!runner) return say(`${APP} opens at ${address} as soon as it runs. Start it with: ${command(p.root, 'start.sh')}`);
   try {
     const at = await toTheEnd(() => step(`Starting ${APP} again`, async () => {
       await stop(p, runner);
