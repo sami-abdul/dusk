@@ -37,7 +37,9 @@ const listOf = (...environments: Machine[]): MachineList => ({
   summary: { total: environments.length, online: environments.length, links: 0, degraded: 0, disabled: 0, discovered: 0 },
 });
 const render = (child: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{child}</FluidProvider>);
-const controls = (over: Partial<Controls> = {}): Controls => ({ busy: false, add: vi.fn(), connect: vi.fn(), run: vi.fn(), ...over });
+const controls = (over: Partial<Controls> = {}): Controls => ({ busy: false, add: vi.fn(), connect: vi.fn(), run: vi.fn(), say: vi.fn(), ...over });
+/** Where the person ends this app's access in the T3 of a machine they disconnected. */
+const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access in T3 on Studio and revoke Dusk.";
 
 describe('Connections', () => {
   const http = vi.fn<typeof fetch>();
@@ -61,7 +63,8 @@ describe('Connections', () => {
         state.machines = state.machines.map((m) => ids.includes(m.environmentId)
           ? { ...m, connection: { state: 'connecting', route: null, reason: null, fix: null } } : m);
       }
-      return reply(name === 'POST /pair' ? { environment: { name: 'Barn' } } : setupMap(state.machines));
+      if (name === 'DELETE /env-studio') return reply({ disconnected: true, note: REVOKE });
+      return reply(name === 'POST /pair' ? { environment: { name: 'Barn' }, canReply: true } : setupMap(state.machines));
     });
   });
 
@@ -124,13 +127,52 @@ describe('Connections', () => {
     expect(screen.markup()).toContain('3 of 4 connected');
   });
 
+  it('says after a disconnect where to end the access in T3 itself, until the next press', async () => {
+    const screen = await open('list');
+    // The settings of Studio, as its row shows them.
+    const list = await mount(() => EnvironmentsListView(listRows(screen)));
+    const settings = findAll(list.view(), (el) => el.props.view === studio)[0];
+    const own = await mount(() => (settings.type as (props: unknown) => React.ReactNode)(settings.props));
+    await click(byAttr(own.view(), 'aria-label', 'Disconnect Studio'));
+    await click(findAll(own.view(), (el) => el.props.children === 'Disconnect machine')[0].props);
+    await settle();
+    expect(asked).toEqual(['DELETE /env-studio {}']);
+    const said = () => findAll(screen.view(), (el) => el.props.role === 'status' && el.props.children === REVOKE);
+    expect(said()).toHaveLength(1);
+    await act(async () => listRows(screen).controls.connect('env-attic'));
+    await settle();
+    expect(said()).toHaveLength(0);
+  });
+
+  it('says it checks the machines only while it does', async () => {
+    const screen = await open('list');
+    let done!: () => void;
+    const held = () => new Promise<void>((resolve) => { done = resolve; });
+    await act(async () => listRows(screen).controls.run(held));
+    expect(screen.markup()).not.toContain('Checking…');
+    await act(async () => done());
+    await settle();
+    const answer = http.getMockImplementation()!;
+    http.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/probe-all')) await held();
+      return answer(url, init);
+    });
+    await click(findAll(screen.view(), (el) => el.props.children === 'Check again')[0].props);
+    expect(screen.markup()).toContain('Checking…');
+    await act(async () => done());
+    await settle();
+    expect(screen.markup()).toContain('Check again');
+  });
+
   it('puts a machine that can only be read right with one button', async () => {
     const connection = { state: 'read_only', route: 'tailscale', reason: 'It can be read, but not answered.', fix: 'press' } as const;
     state = { machines: [here, { ...paired, connection }], list: listOf(laptop, { ...studio, connection }) };
     const html = (await open('list')).markup();
     expect(html).toContain('It can be read, but not answered.');
     expect(html).toContain('aria-label="Allow replies, Studio"');
-    expect(html).toContain('2 of 2 connected');
+    expect(html).toContain('1 of 2 connected');
+    // The route it is read over is still the one in use.
+    expect(html).toContain('Tailscale · in use · 12 ms');
   });
 
   it('shows the routes, the settings and what each does in the list', async () => {
@@ -145,7 +187,8 @@ describe('Connections', () => {
     expect(html.match(/Keep showing its threads while T3 is closed/g)).toHaveLength(1);
     expect(html).toContain('This device · in use · 12 ms');
     const other: Machine = { ...laptop, id: 'env-studio', name: 'Studio', thisDevice: false };
-    const elsewhere = render(<EnvironmentsListView rows={[{ machine: paired, view: other }]} controls={controls()} />);
+    const near = { ...paired, connection: { ...connected, route: 'local' } } as const;
+    const elsewhere = render(<EnvironmentsListView rows={[{ machine: near, view: other }]} controls={controls()} />);
     expect(elsewhere).toContain('Local address · in use');
     expect(elsewhere).not.toContain('Keep showing its threads');
   });
@@ -201,7 +244,7 @@ describe('Connections', () => {
       const dialog = await mount(() => AddEnvironmentModal({ pair, onClose }));
       const html = dialog.markup();
       expect(html).toContain('Add a machine');
-      expect(html).toContain('open Settings, Sharing &amp; access, and create a pairing link. Paste it here.');
+      expect(html).toContain('open Settings, Sharing &amp; access, and create a pairing link with Standard permissions. Paste it here.');
       expect(html).toContain('type="password"');
       expect(html).not.toContain('Machine address');
       await submit(dialog, { link: { value: ' https://studio.example/pair#token=abc ' } });

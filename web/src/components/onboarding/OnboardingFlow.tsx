@@ -6,7 +6,7 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useMachines } from '@/hooks/use-machines';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
-import { isConnected } from '@/lib/machines';
+import { isRead } from '@/lib/machines';
 import { spring } from '@/lib/springs';
 import { connectPlan, REPLAY_PLAN } from './connect-step';
 import { ConnectorsStep } from './ConnectorsStep';
@@ -77,6 +77,9 @@ const CHANGED_ELSEWHERE = 'Setup was changed in another window. Check your choic
 /** What every screen after the connect screen says while this device is not connected. */
 export const UNPAIRED_NOTE =
   'This device is not connected, so replies cannot reach its T3. Connect it on step 2, or later in Settings, Connections.';
+/** The same while its T3 lets this app read alone. */
+export const READ_ONLY_NOTE =
+  'T3 on this device can be read, but not answered. Allow replies on step 2, or later in Settings, Connections.';
 
 /** A card that is picked already has nothing left to do on Enter, so there the key is the step's own. */
 function onPickedCard(target: EventTarget | null): boolean {
@@ -336,7 +339,7 @@ export function OnboardingFlow({
         dispatch({ type: 'scan-done', result });
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;
-        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
+        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.'), quiet });
       }
     },
     []
@@ -367,38 +370,40 @@ export function OnboardingFlow({
 
   // The person's T3 machines and what step 2's buttons do with them. The main button connects every
   // machine it can, and setup moves on by itself once they are all connected. Nothing but the button
-  // that says so goes on without one.
-  const machines = useMachines(flow.step === 2);
+  // that says so goes on without one. The later screens look too, for a machine that wakes up by then.
+  const machines = useMachines(flow.step >= 2);
   const plan = firstRun ? connectPlan(machines) : REPLAY_PLAN;
   const connectRef = useRef({ machines, plan });
   connectRef.current = { machines, plan };
-  /** The main button connected machines, and setup has not moved on since. */
-  const connectPressed = useRef(false);
-  const leaveConnect = useCallback(() => {
+  /** The step to open once the machines are connected that the main button is connecting, or null. */
+  const opensNext = useRef<number | null>(null);
+  /** The main button, and the marker of any later step, which opens that step in place of the next one. */
+  const leaveConnect = useCallback((to = 3) => {
     if (flowRef.current.step !== 2) return;
     const { machines: now, plan: { main } } = connectRef.current;
     if (main.kind === 'connect') {
-      connectPressed.current = true;
+      opensNext.current = to;
       now.connect(main.ids);
     } else if (main.kind === 'reload') now.reload();
-    else if (main.kind !== 'wait') go(3);
+    else if (main.kind !== 'wait') go(to);
   }, [go]);
   const pressEnded = plan.main.kind !== 'wait';
   const allConnected = plan.main.kind === 'continue';
   useEffect(() => {
     // Leaving the screen while machines connect is a choice of its own, and nothing moves after it.
-    if (flow.step !== 2) connectPressed.current = false;
-    if (!connectPressed.current || !pressEnded) return;
-    connectPressed.current = false;
-    if (allConnected) go(3);
+    if (flow.step !== 2) opensNext.current = null;
+    const to = opensNext.current;
+    if (to === null || !pressEnded) return;
+    opensNext.current = null;
+    if (allConnected) go(to);
   }, [allConnected, flow.step, go, pressEnded]);
 
   // Start reading T3 on the connect screen, so the import screen is ready when it opens. A first run
   // whose own device is not connected waits, because a scan read now would show the sample threads.
   // A machine that connects later, on whatever screen, reads T3 again for its threads.
   const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
-  const connected = machines.machines?.filter(isConnected).map((m) => m.environmentId).join('\n') ?? null;
-  const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isConnected(thisDevice));
+  const connected = machines.machines?.filter((m) => m.connection.route !== null).map((m) => m.environmentId).join('\n') ?? null;
+  const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isRead(thisDevice));
   /** The machines T3 was last read with. At first those already connected when setup opened. */
   const readWith = useRef<ReadonlySet<string> | null>(null);
   useEffect(() => {
@@ -410,6 +415,26 @@ export function OnboardingFlow({
     if (connected !== null) readWith.current = read ? new Set([...before, ...ids]) : before;
     if (read) void loadScan(more, !first && flow.step > 2);
   }, [connected, flow.step, flow.scan.status, loadScan, waitsForDevice]);
+
+  // A machine may wake up, or send its threads, only after T3 was read and another brought its own. So
+  // the import screen reads T3 again quietly until it has the threads of every machine that can be
+  // read, each time a second after the last answer. After a minute it stops, and "Scan again" is there.
+  const read = flow.step === 3 && !waitingScan && flow.scan.status !== 'loading' ? flow.scan.result?.machines : undefined;
+  const missing = read && machines.machines
+    ?.filter((m) => isRead(m) && !read.some((r) => r.state === 'read' && (m.source === 'this_device' ? r.thisDevice : r.id === m.environmentId)))
+    .map((m) => m.environmentId).join('\n');
+  useEffect(() => {
+    if (!missing) return;
+    let over = false;
+    void (async () => {
+      for (const until = Date.now() + CONNECTING_RESCAN_FOR_MS; Date.now() < until;) {
+        await new Promise((resolve) => { setTimeout(resolve, CONNECTING_RESCAN_MS); });
+        if (over) return;
+        await loadScanRef.current(true, true);
+      }
+    })();
+    return () => { over = true; };
+  }, [missing]);
 
   // A read that failed on an earlier screen is tried again as the tidying screen opens.
   useEffect(() => {
@@ -546,8 +571,10 @@ export function OnboardingFlow({
   }, [go, skip, finish, leaveConnect, leaveTidying]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
-  // After the connect screen, a first run that went on without this device says so on every screen.
-  const unpairedNote = firstRun && flow.step >= 3 && thisDevice !== undefined && !thisDevice.paired;
+  // After the connect screen, a first run that went on without this device, or without its replies, says so on every screen.
+  const here = firstRun && flow.step >= 3 ? thisDevice?.connection.state : undefined;
+  const deviceNote = here === 'read_only' ? READ_ONLY_NOTE
+    : here && !['connected', 'connecting', 'off'].includes(here) ? UNPAIRED_NOTE : null;
 
   let screen: ReactNode;
   switch (flow.step) {
@@ -561,7 +588,7 @@ export function OnboardingFlow({
           machines={machines}
           plan={plan}
           touch={touch}
-          onContinue={leaveConnect}
+          onContinue={() => leaveConnect()}
           onWithout={() => next(2)}
           onBack={() => back(2)}
         />
@@ -656,8 +683,8 @@ export function OnboardingFlow({
                       aria-label={`Step ${n}: ${s.crumb}`}
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={!canOpen(flow, n) || flow.finishing}
-                      // Leaving the connect screen for the import screen does what its main button does.
-                      onClick={() => (flow.step === 2 && n === 3 ? leaveConnect() : go(n))}
+                      // Going on from the connect screen does what its main button does.
+                      onClick={() => (flow.step === 2 && n > 2 ? leaveConnect(n) : go(n))}
                     >
                       <span />
                     </button>
@@ -696,10 +723,10 @@ export function OnboardingFlow({
               )}
             </div>
           </header>
-          {unpairedNote && (
+          {deviceNote && (
             <p className="onb-status onb-unpaired" data-tone="warn" role="status" data-onb-unpaired>
               <CircleAlert aria-hidden="true" />
-              <span>{UNPAIRED_NOTE}</span>
+              <span>{deviceNote}</span>
             </p>
           )}
           <div className="onb-stage-wrap">

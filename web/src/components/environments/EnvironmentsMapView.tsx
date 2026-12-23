@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import { useMachines } from '@/hooks/use-machines';
 import { environmentsApi as api, saidByServer, type MachineList, type RouteKind } from '@/lib/environments-api';
-import { connectedCount, findMachines, isConnected, machineText } from '@/lib/machines';
+import { connectedCount, findMachines, machineText } from '@/lib/machines';
 import { EnvironmentsListView, MachineButton, MachineName, type Controls, type Row } from './EnvironmentsListView';
 import { AddEnvironmentModal, type PairOptions } from './AddEnvironmentModal';
 import './environments.css';
@@ -23,7 +23,7 @@ const ROUTE_HEIGHT = 76;
 /** This device, the routes its machines have, and the machines. One that is not connected has no line. */
 function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls; details(row: Row): void }) {
   const kinds = ROUTE_KINDS.filter((kind) => rows.some(({ view }) => view?.routes.some((route) => route.kind === kind)));
-  const inUse = ({ machine, view }: Row) => (isConnected(machine) ? view?.activeRoute : null);
+  const inUse = ({ machine }: Row) => machine.connection.route;
   const active = new Set(rows.map(inUse));
   const room = rows.map(({ machine }) => (machineText(machine).length > LONG_TEXT ? 1.5 : 1));
   const total = room.reduce((sum, own) => sum + own, 0);
@@ -59,7 +59,7 @@ function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls
         </div>;
       })}
       {rows.map((row, index) => <div key={row.machine.environmentId} className="env-machine" style={at(machineAt(index))}
-        data-loose={!isConnected(row.machine) || undefined} tabIndex={-1}>
+        data-loose={!inUse(row) || undefined} tabIndex={-1}>
         {row.view ? <button type="button" className="env-detail" aria-label={'Settings of ' + row.machine.label} onClick={() => details(row)}>
           <MachineName row={row} />
         </button> : <span className="env-detail"><MachineName row={row} /></span>}
@@ -77,7 +77,9 @@ export function EnvironmentsMapView() {
   const [query, setQuery] = useState('');
   const [modal, setModal] = useState<PairOptions>();
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
+  const [said, setSaid] = useState<string | null>(null);
   const sequence = useRef(0);
   const { machines: all, lost, note, looking, scanning, reload } = machines;
   // The routes and settings of connected machines come from their own list, read with every new state.
@@ -91,12 +93,13 @@ export function EnvironmentsMapView() {
   }, [all, refresh]);
   useEffect(() => () => { sequence.current++; }, []);
   const controls: Controls = {
-    busy, add: setModal,
-    connect: (id) => { setError(''); machines.connect([id]); },
+    busy, add: setModal, say: setSaid,
+    connect: (id) => { setError(''); setSaid(null); machines.connect([id]); },
     run(action) {
       if (busy) return;
       setBusy(true);
       setError('');
+      setSaid(null);
       void action().catch((err) => setError(saidByServer(err))).finally(() => { setBusy(false); reload(); });
     },
   };
@@ -112,7 +115,10 @@ export function EnvironmentsMapView() {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="secondary" size="compact" leadingIcon={RefreshCw} disabled={busy}
-          onClick={() => controls.run(api.probeAll)}>{busy ? 'Checking…' : 'Check again'}</Button>
+          onClick={() => {
+            setChecking(true);
+            controls.run(() => api.probeAll().finally(() => setChecking(false)));
+          }}>{checking ? 'Checking…' : 'Check again'}</Button>
         <Button type="button" variant="primary" size="compact" leadingIcon={Plus} data-add-environment
           onClick={() => setModal({})}>Add a machine</Button>
       </div>
@@ -126,6 +132,7 @@ export function EnvironmentsMapView() {
       </label>
     </div>
     {warning && <p role="alert" className="mb-4 text-[var(--u-urgent-ink)]">{warning}</p>}
+    {said && <p role="status" className="mb-4">{said}</p>}
     {!all && !lost && <p role="status">Looking for your T3…</p>}
     {all && <>
       <TabsPanel index={0} selectedIndex={mode} idPrefix="env-mode">

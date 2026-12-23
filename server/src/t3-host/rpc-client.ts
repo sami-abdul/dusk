@@ -58,6 +58,8 @@ const peerLink = z.object({
   access: z.string().max(40).optional(),
 });
 const LINK_STATUSES = ['reachable', 'unreachable', 'expired'] as const;
+/** Far more machines than a person links to. It only bounds an answer that makes no sense. */
+export const MOST_LINKS = 1_000;
 
 /** An environment the server links to, as it reported it. The adapter checks the fields before use. */
 export interface PeerLink {
@@ -71,7 +73,7 @@ export interface PeerLink {
 
 /** The linked environments in what T3 answered, over its interface or through its `t3` command. */
 export function readPeerLinks(entries: readonly unknown[]): PeerLink[] {
-  return entries.flatMap((entry) => {
+  return entries.slice(0, MOST_LINKS).flatMap((entry) => {
     const parsed = peerLink.safeParse(entry);
     if (!parsed.success) return [];
     const { environmentId, label, urls = [], status, access } = parsed.data;
@@ -489,7 +491,7 @@ export class RpcClient {
       }
     }
     raw ??= await this.call('peerLinks.names', {});
-    return readPeerLinks(z.object({ links: z.array(z.unknown()).max(500) }).parse(raw).links);
+    return readPeerLinks(z.object({ links: z.array(z.unknown()) }).parse(raw).links);
   }
 
   async timeline(id: string) {

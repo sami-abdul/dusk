@@ -9,9 +9,9 @@ import { t3BaseDir } from './t3-cli.js';
 
 /*
  * What only T3's own `t3` command can do for connecting machines: make a session with named
- * permissions and end it again, and name the machines T3 links to before this device is connected.
- * T3's interface has no way to end the session that calls it. Without the command, or on a T3 that
- * is another profile than this inbox's, nothing runs.
+ * permissions, end one, and name the machines T3 links to before this device is connected. T3's
+ * interface refuses to end the session that calls it, so the command ends this app's own too. Without
+ * the command, or on a T3 that is another profile than this inbox's, nothing runs.
  */
 
 /** The command can take many seconds on a busy computer, and T3 waits ten for a machine that sleeps. */
@@ -38,8 +38,11 @@ export interface AskingSession {
   expiresAt: number;
 }
 
+/** A session's ID. It starts with a letter or a digit, so the command never takes it for an option. */
+const sessionId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+
 const issued = z.object({
-  sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), token: z.string().min(1).max(16384).regex(/^[!-~]+$/),
+  sessionId, token: z.string().min(1).max(16384).regex(/^[!-~]+$/),
   scopes: z.array(z.string()), expiresAt: z.string().datetime(),
 });
 
@@ -48,27 +51,37 @@ export async function issueT3Session(config: Config, scopes: readonly string[], 
   const printed = await t3(config, ['auth', 'session', 'issue', ...scopes.flatMap((scope) => ['--scope', scope]),
     '--ttl', ASKING_TTL, '--label', BRAND.name, '--json'], signal);
   if (printed === null) return null;
-  const { sessionId, token, scopes: granted, expiresAt } = issued.parse(JSON.parse(printed));
-  return { sessionId, token, scopes: granted, expiresAt: Date.parse(expiresAt) };
+  const { scopes: granted, expiresAt, ...session } = issued.parse(JSON.parse(printed));
+  return { ...session, scopes: granted, expiresAt: Date.parse(expiresAt) };
 }
 
-/** Ends a session, so T3 lists it no longer. A failure is tried once more, and the session ends by itself soon after. */
-export async function endT3Session(config: Config, sessionId: string): Promise<void> {
+/** Which session a token is for. T3 writes its ID in the token, in plain sight. Null when it names none. */
+export function t3SessionId(token: string): string | null {
+  try {
+    const claims = z.object({ sid: sessionId }).parse(JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()));
+    return claims.sid;
+  } catch {
+    return null;
+  }
+}
+
+/** Ends a session of this device's T3, so T3 takes and lists it no longer. A failure is tried once more. False when it could not. */
+export async function endT3Session(config: Config, id: string): Promise<boolean> {
   for (let tries = 0; tries < 2; tries++) {
     try {
-      await t3(config, ['auth', 'session', 'revoke', sessionId], AbortSignal.timeout(COMMAND_MS));
-      return;
+      return await t3(config, ['auth', 'session', 'revoke', id], AbortSignal.timeout(COMMAND_MS)) !== null;
     } catch {
       // Tried once more, then left to its time limit.
     }
   }
+  return false;
 }
 
 /** The machines this device's T3 links to, as it lists them, or null when T3 cannot be asked this way. */
 export async function listT3Links(config: Config, signal: AbortSignal): Promise<unknown[] | null> {
   try {
     const printed = await t3(config, ['environment', 'list', '--json'], signal);
-    return printed === null ? null : z.array(z.unknown()).max(500).parse(JSON.parse(printed));
+    return printed === null ? null : z.array(z.unknown()).parse(JSON.parse(printed));
   } catch {
     return null;
   }

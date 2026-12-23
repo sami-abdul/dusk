@@ -3,7 +3,7 @@ import { Cloud, Laptop, LoaderCircle, Plus, Server } from 'lucide-react';
 import type { EnvironmentRoute, SetupMapMachine } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { environmentsApi as api, routeLabel, type Machine, type Patch, type RouteKind } from '@/lib/environments-api';
-import { isConnected, isConnecting, machineButton, machineText } from '@/lib/machines';
+import { isConnecting, machineButton, machineText } from '@/lib/machines';
 import type { PairOptions } from './AddEnvironmentModal';
 
 /** One machine and how it stands, with its routes and settings once it has been connected. */
@@ -19,6 +19,8 @@ export interface Controls {
   add(options: PairOptions): void;
   connect(id: string): void;
   run(action: () => Promise<unknown>): void;
+  /** Shows a line until the next press. */
+  say(text: string | null): void;
 }
 
 const icons = { desktop: Laptop, server: Server, cloud: Cloud };
@@ -63,7 +65,7 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
   const [test, setTest] = useState('');
   const { id, name, routes, preferredRoute, enabled, thisDevice } = view;
   const label = (kind: RouteKind) => routeLabel(kind, thisDevice);
-  const inUse = isConnected(machine) ? view.activeRoute : null;
+  const inUse = machine.connection.route;
   const preferred = preferredRoute ?? routes[0]?.kind;
   const patch = (values: Patch) => controls.run(() => api.patch(id, values));
   return <>
@@ -120,8 +122,8 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
     {confirm && <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Confirm disconnect">
       <span className="mr-auto">Disconnect {name}? Its threads leave the inbox, and its saved access is deleted.</span>
       <Button type="button" size="compact" variant="tertiary" onClick={() => setConfirm(false)}>Cancel</Button>
-      <Button type="button" size="compact" variant="secondary" disabled={controls.busy}
-        onClick={() => controls.run(() => api.disconnect(id))}>Disconnect machine</Button>
+      <Button type="button" size="compact" variant="secondary" loading={controls.busy}
+        onClick={() => controls.run(async () => controls.say((await api.disconnect(id)).note))}>Disconnect machine</Button>
     </div>}
   </>;
 }

@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared';
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
-import { connectedCount, findMachines, machineButton, machineText } from '@/lib/machines';
+import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
 import { connectPlan, EXAMPLE_MACHINES } from '../connect-step';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
-import { OnboardingFlow, UNPAIRED_NOTE } from '../OnboardingFlow';
+import { CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, READ_ONLY_NOTE, UNPAIRED_NOTE } from '../OnboardingFlow';
 import type { OnboardingMode } from '../onboarding-types';
 import { PairMachine } from '../PairMachine';
 import { SampleInboxStep } from '../SampleInboxStep';
@@ -20,6 +20,11 @@ const ready: Partial<MachineConnection> = { state: 'ready', route: null, fix: 'p
 const working: Partial<MachineConnection> = { state: 'connecting', route: null, fix: null, reason: null };
 const joined: Partial<MachineConnection> = { state: 'connected', route: 'tailscale', fix: null, reason: null };
 const asleep: Partial<MachineConnection> = { state: 'asleep', route: null, fix: 'press', reason: 'Asleep or offline. Wake it, then try again.' };
+const readOnly: Partial<MachineConnection> = { state: 'read_only', route: 'tailscale', fix: 'press', reason: 'It can be read, but not answered.' };
+/** This device while its T3 is closed. */
+const closed: Partial<MachineConnection> = {
+  state: 'history', route: null, fix: 'press', reason: 'Its threads show, but cannot be answered yet. Open T3, then try again.',
+};
 
 const here = machine();
 const newHere = machine({ paired: false, connection: ready });
@@ -73,6 +78,27 @@ describe('what step 2\'s buttons do', () => {
     expect(plan([here, withState(studio, joined)])).toEqual({ main: { kind: 'continue', label: 'Continue' }, without: null });
   });
 
+  it('does not go on by itself while one can be read and not answered, and says what is left out', () => {
+    expect(plan([here, withState(studio, readOnly)])).toEqual({
+      main: { kind: 'connect', ids: ['env-studio'], label: 'Allow replies on Studio' }, without: 'Go on without replies to Studio',
+    });
+    expect(plan([here, withState(studio, readOnly), withState(attic, readOnly)])).toMatchObject({
+      main: { ids: ['env-studio', 'env-attic'], label: 'Allow replies on 2 machines' }, without: 'Go on without replies to 2 machines',
+    });
+    // One press connects a new machine and allows replies on the other.
+    expect(plan([here, withState(studio, readOnly), attic])).toMatchObject({
+      main: { ids: ['env-studio', 'env-attic'], label: 'Connect 2 machines' }, without: 'Go on as they are',
+    });
+    // Its T3 gives the right to answer only with a link, so going on without it is the choice left.
+    expect(plan([here, withState(studio, { ...readOnly, fix: 'link' })])).toEqual({
+      main: { kind: 'without', label: 'Go on without replies to Studio' }, without: null,
+    });
+    // This device, while its T3 is closed and only its history can be read.
+    expect(plan([withState(here, closed)])).toEqual({
+      main: { kind: 'connect', ids: ['env-here'], label: 'Try again' }, without: 'Go on without replies to this device',
+    });
+  });
+
   it('says it goes on without a machine when nothing here can connect it', () => {
     const refused = { state: 'refused' as const, route: null, reason: 'Its T3 refused.', fix: 'link' as const };
     expect(plan([here, withState(studio, refused)])).toEqual({ main: { kind: 'without', label: 'Go on without Studio' }, without: null });
@@ -108,8 +134,8 @@ describe('how a machine stands, in words', () => {
     expect(say(joined, true)).toEqual(['Connected over Tailscale', null]);
     expect(say({ ...joined, route: 't3_connect' }, true)).toEqual(['Connected over T3 Connect', null]);
     expect(say(asleep)).toEqual(['Asleep or offline. Wake it, then try again.', 'Try again']);
-    expect(say({ state: 'read_only', route: 'lan', reason: 'It can be read, but not answered.', fix: 'press' }, true))
-      .toEqual(['It can be read, but not answered.', 'Allow replies']);
+    expect(say(readOnly, true)).toEqual(['It can be read, but not answered.', 'Allow replies']);
+    expect(say(closed, true)).toEqual(['Its threads show, but cannot be answered yet. Open T3, then try again.', 'Try again']);
     expect(say({ state: 'refused', route: null, reason: 'Its T3 ended the connection.', fix: 'press' }, true))
       .toEqual(['Its T3 ended the connection.', 'Connect again']);
     expect(say({ state: 'refused', route: null, reason: 'Its T3 refused.', fix: 'press' })).toEqual(['Its T3 refused.', 'Try again']);
@@ -120,8 +146,8 @@ describe('how a machine stands, in words', () => {
   });
 
   it('counts the connected ones, and finds a machine by its name or by the one that links to it', () => {
-    const readable = withState(studio, { state: 'read_only', route: 'lan' });
-    expect(connectedCount([here, readable, attic])).toBe('2 of 3 connected');
+    // One that cannot be answered does not count.
+    expect(connectedCount([here, withState(studio, readOnly), attic])).toBe('1 of 3 connected');
     const barn = machine({ environmentId: 'env-barn', label: 'Barn', source: 'linked', via: 'Studio', paired: false, connection: ready });
     const all = [here, studio, barn];
     expect(findMachines(all, ' STUD ')).toEqual([studio, barn]);
@@ -133,7 +159,13 @@ describe('how a machine stands, in words', () => {
 /** A server that keeps the machines and what was asked of it. */
 function server(machines: SetupMapMachine[], looking = false) {
   const calls: string[] = [];
-  const state = { map: setupMap(machines, looking), refuse: null as string | null };
+  const state = {
+    map: setupMap(machines, looking), refuse: null as string | null,
+    /** Machines that can be read, and whose threads a read of T3 does not find yet. */
+    sending: [] as string[],
+    /** A read of T3 fails. */
+    unread: false,
+  };
   const set = (id: string, connection: Partial<MachineConnection>) => {
     state.map = { ...state.map, machines: state.map.machines.map((m) => (m.environmentId === id ? withState(m, connection) : m)) };
   };
@@ -150,7 +182,7 @@ function server(machines: SetupMapMachine[], looking = false) {
       return state.map;
     }),
     scanTailnet: vi.fn(async () => state.map),
-    pair: vi.fn(async () => ({ environment: { name: 'Studio' } })),
+    pair: vi.fn(async () => ({ environment: { name: 'Studio' }, canReply: true })),
   };
   return { state, set, api, calls };
 }
@@ -264,6 +296,19 @@ describe('the machines a screen shows', () => {
     expect(await refusal(new TypeError('fetch failed'))).toBe('Dusk did not answer. Try again.');
   });
 
+  it('says what a pairing link gave: the machine, or only a look at its threads', async () => {
+    const { api } = server([here]);
+    await open(api);
+    const said = async () => {
+      let done = '';
+      await act(async () => { done = await shown.pair({ mode: 'direct', link: 'x' }); });
+      return done;
+    };
+    expect(await said()).toBe('Connected Studio.');
+    api.pair = async () => ({ environment: { name: 'Studio' }, canReply: false });
+    expect(await said()).toBe('Studio can now be read, but not answered.');
+  });
+
   it('looks on the tailnet only when asked, and says when it finds nothing', async () => {
     const { api } = server([here]);
     await open(api);
@@ -294,7 +339,13 @@ describe('step 2 in setup', () => {
       const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
       if (name === 'GET /api/environments/setup-map') return reply(await kept.api.setupMap());
       if (name === 'POST /api/environments/connect') return reply(await kept.api.connect(body.environmentIds as string[]));
-      if (name === 'POST /api/onboarding/scan-preview') return reply({ ok: true, preview: scanResult() });
+      if (name === 'POST /api/onboarding/scan-preview') {
+        if (kept.state.unread) return reply({ ok: false, error: 'T3 could not be read.' }, 500);
+        const found = kept.state.map.machines.filter(isRead).map(({ environmentId: id, label, source }) => ({
+          id, name: label, thisDevice: source === 'this_device', threads: 5, state: kept.state.sending.includes(id) ? 'sending' as const : 'read' as const,
+        }));
+        return reply({ ok: true, preview: scanResult({ machines: found }) });
+      }
       if (name === 'PATCH /api/onboarding/state') return reply({ ok: true, state: stateDto({ status: 'in_progress' }) });
       throw new Error(`Unexpected request ${name}`);
     });
@@ -421,14 +472,132 @@ describe('step 2 in setup', () => {
   });
 
   it('leaves going on to the person after a row\'s own button', async () => {
-    const { flow, set } = await atConnect([here, withState(studio, { state: 'read_only', route: 'tailscale', reason: 'It can be read, but not answered.', fix: 'press' })]);
-    // Readable is connected, so setup does not wait for it.
-    expect(main(flow).plan.main.kind).toBe('continue');
+    const { flow, set } = await atConnect([here, studio]);
     await act(async () => main(flow).machines.connect(['env-studio']));
     await settle();
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
+    expect(main(flow).plan.main.kind).toBe('continue');
     expect(step(flow)).toBe(2);
+  });
+
+  it('stays with a machine that cannot be answered, and says where its right to answer comes from', async () => {
+    const { flow, set, presses } = await atConnect([here, withState(studio, readOnly)]);
+    expect(flow.markup()).toContain('1 of 2 connected');
+    expect(main(flow).plan.main.label).toBe('Allow replies on Studio');
+    await call(main(flow).onContinue);
+    await settle();
+    expect(presses()).toEqual(['connect env-studio']);
+    // T3 paired it again and still lets this app read alone.
+    const reason = 'It can be read, but not answered. In its T3, create a pairing link with Standard permissions.';
+    set('env-studio', { ...readOnly, reason, fix: 'link' });
+    await later(MACHINES_MOVING_MS * 2);
+    expect(step(flow)).toBe(2);
+    expect(flow.markup()).toContain(reason);
+    expect(flow.markup()).toContain('aria-label="Pair with a link, Studio"');
+    expect(main(flow).plan).toEqual({ main: { kind: 'without', label: 'Go on without replies to Studio' }, without: null });
+    await call(main(flow).onContinue);
+    expect(step(flow)).toBe(3);
+  });
+
+  it('does not go on by itself while T3 is closed here and only its history can be read', async () => {
+    const { flow, set, presses } = await atConnect([withState(here, closed)]);
+    expect(flow.markup()).toContain('0 of 1 connected');
+    // Its threads are read, for the import screen.
+    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    await call(main(flow).onContinue);
+    set('env-here', closed);
+    await later(MACHINES_MOVING_MS * 2);
+    expect(presses()).toEqual(['connect env-here']);
+    expect(step(flow)).toBe(2);
+    expect(flow.markup()).toContain('Open T3, then try again.');
+    await call(main(flow).onWithout);
+    expect(step(flow)).toBe(3);
+    expect(flow.markup()).toContain(UNPAIRED_NOTE);
+    // T3 opens and this device connects by itself, so T3 is read again, now with its plans.
+    set('env-here', { ...joined, route: 'local' });
+    await later(MACHINES_RECHECK_MS);
+    expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
+    expect(scans().slice(1)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    set('env-here', { ...readOnly, route: 'local' });
+    await later(MACHINES_RECHECK_MS);
+    expect(flow.markup()).toContain(READ_ONLY_NOTE);
+  });
+
+  it('asks the same question from the marker of every later step, and then opens that step', async () => {
+    const { flow, set, presses } = await atConnect([here, withState(studio, asleep)]);
+    await call(main(flow).onWithout);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    await click(byAttr(flow.view(), 'data-onb-dash', 2));
+    await click(byAttr(flow.view(), 'data-onb-dash', 4));
+    await settle();
+    expect(presses()).toEqual(['connect env-studio']);
+    expect(step(flow)).toBe(2);
+    set('env-studio', asleep);
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(2);
+    await click(byAttr(flow.view(), 'data-onb-dash', 4));
+    await settle();
+    set('env-studio', joined);
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(4);
+  });
+
+  describe('a machine whose threads come late', () => {
+    /** Time as it passes, with every answer on its way. */
+    const pass = async (ms: number) => {
+      for (let t = 0; t < ms; t += 500) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    };
+    const preview = (flow: Mounted) => byType(flow.view(), ImportPreviewStep) as unknown as Parameters<typeof ImportPreviewStep>[0];
+    const shown = (flow: Mounted) => {
+      const { status, result } = preview(flow).scan;
+      return { status, read: result?.machines.filter((m) => m.state === 'read').map((m) => m.name) };
+    };
+
+    it('shows them on the import screen once it wakes up, though another machine brought its own', async () => {
+      const { flow, set, state } = await atConnect([here, withState(studio, asleep)]);
+      await call(main(flow).onWithout);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
+      const before = scans().length;
+      await pass(MACHINES_RECHECK_MS * 3);
+      expect(scans()).toHaveLength(before);
+      // It wakes up, and sends its threads a little later than T3 is read.
+      set('env-studio', joined);
+      state.sending = ['env-studio'];
+      await pass(MACHINES_RECHECK_MS + CONNECTING_RESCAN_MS * 3);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
+      state.sending = [];
+      await pass(CONNECTING_RESCAN_MS * 2);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
+      // Then nothing more is read on its own.
+      const all = scans().length;
+      await pass(MACHINES_RECHECK_MS * 2);
+      expect(scans()).toHaveLength(all);
+    });
+
+    it('waits for them a minute at most, and keeps what it has when a read fails', async () => {
+      const { flow, state } = await atConnect([here, withState(studio, joined)]);
+      await call(main(flow).onContinue);
+      state.sending = ['env-studio'];
+      await call(preview(flow).onRescan);
+      await settle();
+      state.unread = true;
+      await pass(CONNECTING_RESCAN_MS * 5);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
+      state.unread = false;
+      await pass(CONNECTING_RESCAN_FOR_MS);
+      const all = scans().length;
+      expect(all).toBeGreaterThan(CONNECTING_RESCAN_FOR_MS / CONNECTING_RESCAN_MS / 2);
+      await pass(MACHINES_RECHECK_MS * 4);
+      expect(scans()).toHaveLength(all);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
+      // Asked for by the person, it is read again, and the threads are there.
+      state.sending = [];
+      await call(preview(flow).onRescan);
+      await settle();
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
+    });
   });
 
   it('says on every later screen that this device is not connected, until it is', async () => {
@@ -570,7 +739,7 @@ describe('pairing with a link or a code', () => {
     const onPair = vi.fn(async (): Promise<string> => { throw new Error('That code has expired.'); });
     const form = await mount(() => PairMachine({ machine: studio, onPair, onClose: vi.fn() }));
     expect(hasAttr(form.view(), 'data-onb-pair-kind')).toBe(false);
-    expect(form.markup()).toContain('In T3 on Studio, open Settings, Sharing &amp; access, and create a pairing link.');
+    expect(form.markup()).toContain('In T3 on Studio, open Settings, Sharing &amp; access, and create a pairing link with Standard permissions.');
     await type(byAttr(form.view(), 'data-onb-pair-input'), 'https://studio.example/pair#token=abc');
     await click(byAttr(form.view(), 'data-onb-pair-submit'));
     expect(onPair).toHaveBeenCalledWith({ mode: 'direct', link: 'https://studio.example/pair#token=abc', environmentId: 'env-studio' });

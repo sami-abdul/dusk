@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MachineConnection, PairRequest, SetupMap, SetupMapMachine } from '@dusk/shared';
+import type { EnvironmentPaired, MachineConnection, PairRequest, SetupMap, SetupMapMachine } from '@dusk/shared';
 import { environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
 import { isConnecting } from '@/lib/machines';
 
@@ -8,7 +8,7 @@ export interface MachinesApi {
   setupMap: () => Promise<SetupMap>;
   scanTailnet: () => Promise<SetupMap>;
   connect: (environmentIds: readonly string[]) => Promise<SetupMap>;
-  pair: (input: PairRequest) => Promise<{ environment: Pick<Machine, 'name'> }>;
+  pair: (input: PairRequest) => Promise<Pick<EnvironmentPaired, 'canReply'> & { environment: Pick<Machine, 'name'> }>;
 }
 
 /** How often an open screen asks again how the machines stand. */
@@ -119,8 +119,8 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
 
   const pair = useCallback(async (request: PairRequest) => {
     try {
-      const { environment } = await apiRef.current.pair(request);
-      return `Connected ${environment.name}.`;
+      const { environment, canReply } = await apiRef.current.pair(request);
+      return canReply ? `Connected ${environment.name}.` : `${environment.name} can now be read, but not answered.`;
     } catch (err) {
       throw new Error(saidByServer(err));
     } finally {

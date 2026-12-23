@@ -47,8 +47,11 @@ export type FlowAction =
   | { type: 'tidying-settled'; later: boolean }
   | { type: 'scan-start' }
   | { type: 'scan-done'; result: ScanPreviewResult }
-  /** What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never came. */
-  | { type: 'scan-failed'; error: string; threadsOnly?: boolean }
+  /**
+   * What an earlier read found stays, and after a `quiet` one, which nobody asked for, it stays on
+   * screen. With `threadsOnly` no read failed: only a machine's threads never came.
+   */
+  | { type: 'scan-failed'; error: string; quiet?: boolean; threadsOnly?: boolean }
   | { type: 'finish-start' }
   | { type: 'finish-failed'; error: string };
 
@@ -167,8 +170,11 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
       return { ...state, scan: { status: 'loading', result: state.scan.result, error: null } };
     case 'scan-done':
       return { ...state, scan: { status: 'ready', result: action.result, error: null } };
-    case 'scan-failed':
-      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, stale: !action.threadsOnly } };
+    case 'scan-failed': {
+      const { status, result } = state.scan;
+      if (action.quiet && status === 'ready' && !result?.connecting) return { ...state, scan: { ...state.scan, stale: true } };
+      return { ...state, scan: { status: 'error', result, error: action.error, stale: !action.threadsOnly } };
+    }
     case 'finish-start':
       return { ...state, finishing: true, finishError: null };
     case 'finish-failed':

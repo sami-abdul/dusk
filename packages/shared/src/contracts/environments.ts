@@ -112,11 +112,13 @@ export type HostStatus = (typeof HOST_STATUSES)[number];
  * - `connecting`: a press, or a connection that dropped, is being worked on;
  * - `connected`: its threads are read and can be answered;
  * - `read_only`: its threads are read, and its T3 does not let this app answer them;
+ * - `history`: this device alone, while this app has no connection to its T3: its threads are read
+ *   from T3's own history, and none can be answered;
  * - `asleep`: nothing answers at any of its addresses;
  * - `refused`: T3, here or there, said no;
  * - `off`: the person turned it off in Connections.
  */
-export const MACHINE_STATES = ['ready', 'connecting', 'connected', 'read_only', 'asleep', 'refused', 'off'] as const;
+export const MACHINE_STATES = ['ready', 'connecting', 'connected', 'read_only', 'history', 'asleep', 'refused', 'off'] as const;
 export type MachineState = (typeof MACHINE_STATES)[number];
 
 /** A machine's state, with what the person needs to know and can do about it. */
@@ -201,6 +203,20 @@ export interface EnvironmentList {
   profile: T3Profile;
   /** `discovered` counts distinct linked environments that are not paired here. */
   summary: { total: number; links: number; online: number; degraded: number; disabled: number; discovered: number };
+}
+
+/** `POST /api/environments/pair`. */
+export interface EnvironmentPaired {
+  environment: EnvironmentView;
+  /** False when its T3 lets this app read it, and not answer its threads. */
+  canReply: boolean;
+}
+
+/** `DELETE /api/environments/:id`. */
+export interface EnvironmentDisconnected {
+  disconnected: true;
+  /** Where the person ends this app's access in T3 itself, or null when T3 has nothing left to end. */
+  note: string | null;
 }
 
 /** `POST /api/environments/discover-local`. */

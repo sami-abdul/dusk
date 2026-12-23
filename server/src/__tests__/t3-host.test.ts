@@ -25,7 +25,7 @@ import { AuthError, routeOrder, type Environment, type Route } from '../t3-host/
 import type { DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import type { EnvironmentView } from '@dusk/shared/types';
-import { ask, catalog, date, installCommand, row, session, standInT3 } from './stand-in-t3.js';
+import { ask, catalog, date, installCommand, row, session, standInT3, WORKING_READER } from './stand-in-t3.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -159,17 +159,6 @@ describe('Trust boundaries', () => {
 
 const mockServer = (id: string) => standInT3(id, cleanup);
 
-/**
- * A history reader that reads T3's tables and finds no rows: it answers the server's check with the
- * check's row, and any other query as the real reader answers an empty one.
- */
-const WORKING_READER = `#!/bin/sh
-for last; do :; done
-case "$last" in
-  *"'ok' AS reader"*) printf '[{"reader":"ok","threads":0,"messages":0,"runs":0,"json":1}]' ;;
-  *) printf '[]'; exit 1 ;;
-esac
-`;
 /** A history reader that is installed but fails every read. */
 const BROKEN_READER = '#!/bin/sh\nexit 1\n';
 /** A history reader that answers every query with no rows, so it never shows that it read T3's tables. */
