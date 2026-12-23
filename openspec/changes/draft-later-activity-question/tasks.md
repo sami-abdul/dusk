@@ -29,3 +29,4 @@
 - [x] 5.1 Text that Go back put back survives one change of ask, on the queued reply and the retried reply
 - [x] 5.2 Go back on a retried interrupted reply keeps the reply and its request ID
 - [x] 5.3 An emptied Comms revision box sends nothing unless the question came from Retry revision
+- [x] 5.4 Keep the Go back mark on the stored unconfirmed reply, so a card switch or a reload does not lose it

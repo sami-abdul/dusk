@@ -325,11 +325,10 @@ export function cardReplyFailureAction(f: {
  * the old behaviour, which clears the record and leaves the composer as it is.
  */
 export function textToRestoreAfterAskChange(
-  record: { clientRequestId?: string; note: string } | null,
-  wentBackRequestId: string | null,
+  record: { wentBack?: true; note: string } | null,
   composerNote: string
 ): string | null {
-  if (!record || !wentBackRequestId || record.clientRequestId !== wentBackRequestId) return null;
+  if (!record?.wentBack) return null;
   if (composerNote.trim() || !record.note.trim()) return null;
   return record.note;
 }
@@ -363,6 +362,8 @@ export interface UnconfirmedSend extends PendingSend {
   hasPreSendBaseline?: boolean;
   /** `missing` once a check of the thread did not find it. */
   checked: 'not_yet' | 'missing';
+  /** Set when the person pressed Go back on the question a retry of this reply got. */
+  wentBack?: true;
 }
 
 const sentHistoryByScope = new Map<string, string[]>();
@@ -681,8 +682,6 @@ export function useCardReply({
   // Bind pending timeouts, staged attachments, and lane switches strictly to the ask they were
   // created against. When a newer ask arrives on the same card, clear stale state so a retry can
   // never answer ask B with ask A's reply. Switching to another card restores that card's staged files.
-  /** The request ID of an unconfirmed reply the person kept by pressing Go back on its question. */
-  const wentBackRef = useRef<string | null>(null);
   const unconfirmedRef = useRef<UnconfirmedSend | null>(unconfirmed);
   unconfirmedRef.current = unconfirmed;
   const boundAskRef = useRef<{
@@ -708,9 +707,8 @@ export function useCardReply({
       clearDraftAfterEnqueue();
       // A reply kept by Go back is cleared with the old ask like any other, but its text goes back
       // into an empty composer under the newer ask, so nothing typed is lost. It is not sent.
-      const restore = textToRestoreAfterAskChange(unconfirmedRef.current, wentBackRef.current, noteRef.current);
-      wentBackRef.current = null;
-      if (restore !== null) decision.setNote(restore, { carry: true });
+      const restore = textToRestoreAfterAskChange(unconfirmedRef.current, noteRef.current);
+      if (restore !== null) decision.setNote(restore);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('This card updated with a newer ask', {
@@ -1494,8 +1492,9 @@ export function useCardReply({
     const ask = laterAsk;
     if (!ask) return;
     setLaterAsk(null);
-    wentBackRef.current = ask.payload.clientRequestId ?? null;
-  }, [laterAsk]);
+    const requestId = ask.payload.clientRequestId;
+    setUnconfirmed((prev) => (prev && requestId && prev.clientRequestId === requestId ? { ...prev, wentBack: true } : prev));
+  }, [laterAsk, setUnconfirmed]);
 
   const dismissUnconfirmed = useCallback(() => {
     resolveUnconfirmedOutboxItems(card.id, unconfirmed?.clientRequestId);

@@ -233,12 +233,10 @@ describe('text that Go back put back', () => {
   });
 
   it('a retried reply kept by Go back returns to an empty composer when a newer ask clears it', () => {
-    const requestId = `req-${t3Id('retry', 388)}`;
-    const record = { clientRequestId: requestId, note: 'Make it shorter.' };
-    expect(textToRestoreAfterAskChange(record, requestId, '')).toBe('Make it shorter.');
-    expect(textToRestoreAfterAskChange(record, requestId, 'Newer text.')).toBeNull();
-    expect(textToRestoreAfterAskChange(record, null, '')).toBeNull();
-    expect(textToRestoreAfterAskChange(record, `req-${t3Id('other', 388)}`, '')).toBeNull();
+    const record = { wentBack: true as const, note: 'Make it shorter.' };
+    expect(textToRestoreAfterAskChange(record, '')).toBe('Make it shorter.');
+    expect(textToRestoreAfterAskChange(record, 'Newer text.')).toBeNull();
+    expect(textToRestoreAfterAskChange({ note: 'Make it shorter.' }, '')).toBeNull();
   });
 
   it('an emptied revision box sends nothing, unless the question came from Retry revision', () => {
