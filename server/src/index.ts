@@ -82,7 +82,7 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { MaintenancePlanner } from './services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -1918,6 +1918,19 @@ export async function createApp(opts?: {
   app.get('/api/automation/settings', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return { settings: automation.settings };
+  });
+
+  // The plans tidying can run on, best first, as setup's tidying step lists them. `fresh=1` asks T3 again.
+  app.get('/api/automation/plans', async (req, reply) => {
+    const { fresh } = z.object({ fresh: z.string().max(5).optional() }).parse(req.query);
+    reply.header('Cache-Control', 'private, no-store');
+    return {
+      plans: await listTidyingPlans(
+        maintenancePlanner,
+        { profile: () => t3ProfileOnDisk(config), inUse: () => automation.planInUse() },
+        { fresh: fresh === '1' }
+      ),
+    };
   });
 
   app.patch('/api/automation/settings', async (req, reply) => {
