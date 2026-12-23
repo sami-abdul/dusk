@@ -89,6 +89,24 @@ describe('Dusk open from another device', () => {
     expect((await phone.connector(id)).status).toBe('connected');
   });
 
+  it('a phone that threw the page away meanwhile goes on with the same sign-in', async () => {
+    await start();
+    const phone = new Browser(dusk, REMOTE);
+    const first = await phone.panel('jira');
+    const back = await phone.press(first.openPath);
+    dusk.pass(3 * 60_000);
+    const again = await phone.panel('jira');
+    expect(again).toMatchObject({ attempt: first.attempt, openPath: first.openPath, status: { state: 'waiting', back: 'paste' } });
+    // Another address of Dusk, or another tool, has a sign-in of its own.
+    expect((await new Browser(dusk).panel('jira')).attempt).not.toBe(first.attempt);
+    expect((await phone.panel('plane')).attempt).not.toBe(first.attempt);
+    expect((await phone.paste('jira', again.attempt, back)).body).toMatchObject({ state: 'connected', account: ACCOUNTS.jira });
+    // That one is over, so the next panel starts from the beginning.
+    const next = await phone.panel('jira');
+    expect(next.attempt).not.toBe(first.attempt);
+    expect(next.status).toEqual({ state: 'ready', back: 'paste', account: null, message: null });
+  });
+
   it('a company that turns the https address down still works, with one page of words in between', async () => {
     await start();
     dusk.companies.linear.odd = { noHttpsReturn: true };
@@ -279,6 +297,34 @@ describe('when it does not work, the person reads why and what to press', () => 
     expect((await browser.status('jira', attempt)).state).toBe('connected');
   });
 
+  it('a press at the end of the hour still has its quarter of an hour', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const { openPath } = await browser.panel('jira');
+    dusk.pass(59 * 60_000);
+    const back = await browser.press(openPath);
+    dusk.pass(5 * 60_000);
+    expect((await browser.visit(back, 'cross-site')).body).toContain('Jira is connected');
+  });
+
+  it('while the company is slow the panel is told to wait, and not what went wrong before', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    const { attempt, openPath } = await browser.panel('linear');
+    dusk.companies.linear.odd = { status: { resource: { status: 503 } } };
+    await browser.visit(openPath, 'same-origin');
+    expect((await browser.status('linear', attempt)).state).toBe('failed');
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const asked = vi.fn();
+    dusk.companies.linear.odd = { wait: (part) => (part === 'resource' ? (asked(), slow) : undefined) };
+    const opening = browser.visit(openPath, 'same-origin');
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    expect(await browser.status('linear', attempt)).toEqual({ state: 'waiting', back: 'here', account: null, message: null });
+    answer();
+    expect((await opening).statusCode).toBe(303);
+  });
+
   it('a panel left open for over an hour gets a new link', async () => {
     await start();
     const browser = new Browser(dusk);
@@ -399,7 +445,8 @@ describe('when it does not work, the person reads why and what to press', () => 
     const phone = new Browser(dusk, REMOTE);
     const { attempt, openPath } = await phone.panel('jira');
     await phone.press(openPath);
-    const back = await phone.press((await phone.panel('jira')).openPath);
+    // A sign-in pressed on the computer Dusk runs on comes back to the same address.
+    const back = await phone.press((await new Browser(dusk).panel('jira')).openPath);
     for (const [address, message] of [
       ['not an address at all', 'That is not an address. Copy the whole address of the last page, from its start to its end.'],
       ['https://home.atlassian.com/', "That is not the last page. Agree on Atlassian's page first, then copy the address of the page that did not open."],

@@ -143,13 +143,30 @@ export class SignInAttempts {
   start(id: SignInServiceId, origin: string): { attempt: string; ticket: string; status: SignInStatus; endsAt: string } {
     if (!this.deps.allowedOrigins.has(origin)) throw new SignInRequestError(400, 'Open this page at the address you use for it, and try again.');
     this.dropOld();
+    const attempt = this.underWay(id, origin) ?? this.begin(id, origin);
+    if (attempt.state === 'ready') attempt.back = this.returnsHere(id, origin) ? 'here' : 'paste';
+    return { attempt: attempt.id, ticket: attempt.ticket, status: this.statusOf(attempt), endsAt: new Date(attempt.startedAt + ATTEMPT_MS).toISOString() };
+  }
+
+  private begin(id: SignInServiceId, origin: string): Attempt {
     if (this.attempts.size >= MOST_ATTEMPTS) this.attempts.delete(this.attempts.keys().next().value!);
     const attempt: Attempt = {
-      id: secret(), ticket: secret(), service: id, origin, startedAt: this.deps.now(), flows: [], state: 'ready',
-      back: this.returnsHere(id, origin) ? 'here' : 'paste', problem: null, account: null, pressedAt: null, stuck: 0,
+      id: secret(), ticket: secret(), service: id, origin, startedAt: this.deps.now(), flows: [],
+      state: 'ready', back: 'paste', problem: null, account: null, pressedAt: null, stuck: 0,
     };
     this.attempts.set(attempt.id, attempt);
-    return { attempt: attempt.id, ticket: attempt.ticket, status: this.statusOf(attempt), endsAt: new Date(attempt.startedAt + ATTEMPT_MS).toISOString() };
+    return attempt;
+  }
+
+  /**
+   * A sign-in that a panel at the same address goes on with. A phone may throw Dusk's page away while
+   * the person is on the company's page, and the address they copied there must still fit.
+   */
+  private underWay(id: SignInServiceId, origin: string): Attempt | undefined {
+    return [...this.attempts.values()].reverse().find((one) => one.service === id && one.origin === origin && (
+      one.state === 'finishing' || (one.state === 'waiting' && one.flows.length > 0)
+      || (one.state === 'ready' && this.deps.now() - one.startedAt < ATTEMPT_MS / 2)
+    ));
   }
 
   status(id: SignInServiceId, attemptId: string): SignInStatus {
@@ -164,6 +181,8 @@ export class SignInAttempts {
     if (attempt.state === 'connected') return { show: 'connected', account: attempt.account };
     if (attempt.state === 'finishing') return { show: 'finishing' };
     if (attempt.pressedAt !== null && this.deps.now() - attempt.pressedAt >= STUCK_MS) attempt.stuck++;
+    // Said at once: finding the way can take seconds, and the panel must not show the last trouble meanwhile.
+    Object.assign(attempt, { state: 'waiting', problem: null });
     try {
       const issuer = await this.issuer(id);
       const expected = attempt.back;
@@ -176,8 +195,6 @@ export class SignInAttempts {
       };
       attempt.flows = [...attempt.flows, flow].slice(-MOST_FLOWS);
       attempt.back = way.back;
-      attempt.state = 'waiting';
-      attempt.problem = null;
       attempt.pressedAt = this.deps.now();
       return {
         show: 'company',
@@ -190,8 +207,8 @@ export class SignInAttempts {
       };
     } catch (error) {
       const problem = problemOf(error);
-      attempt.state = 'failed';
-      attempt.problem = problem;
+      // A trip in another tab may have come back meanwhile. Its end counts.
+      if (attempt.state === 'waiting') Object.assign(attempt, { state: 'failed', problem });
       return { show: 'failed', problem };
     }
   }
@@ -259,8 +276,10 @@ export class SignInAttempts {
   private dropOld(): void {
     const now = this.deps.now();
     for (const [key, attempt] of this.attempts) {
-      if (attempt.startedAt + ATTEMPT_MS <= now && attempt.state !== 'finishing') this.attempts.delete(key);
-      else attempt.flows = attempt.flows.filter((flow) => flow.finishing || flow.endsAt > now);
+      attempt.flows = attempt.flows.filter((flow) => flow.finishing || flow.endsAt > now);
+      // Who pressed in the last minutes may still come back.
+      const awaited = attempt.state === 'finishing' || (attempt.state === 'waiting' && attempt.flows.length > 0);
+      if (attempt.startedAt + ATTEMPT_MS <= now && !awaited) this.attempts.delete(key);
     }
   }
 

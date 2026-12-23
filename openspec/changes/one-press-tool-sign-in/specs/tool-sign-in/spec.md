@@ -60,6 +60,10 @@ The return address SHALL be Dusk's own address as the person has it open when th
 - **WHEN** Dusk is open on a phone and the person signs in to Jira
 - **THEN** the panel has said that the last page cannot open there, the person pastes its address into the panel, and the row turns to connected
 
+#### Scenario: The phone threw the page away
+- **WHEN** the person comes back to a Dusk that was loaded again while they were on Jira's page, and opens the panel
+- **THEN** the panel goes on with the same sign-in and takes the address they copied
+
 #### Scenario: A service refuses the https address
 - **WHEN** a service does not accept Dusk's `https` address at registration
 - **THEN** the tab explains the last step before it goes on to the company, and the panel shows the field for the address
@@ -73,7 +77,7 @@ The return address SHALL be Dusk's own address as the person has it open when th
 - **THEN** the sign-in works from the tab they used, and only once
 
 ### Requirement: Checks Before a Session Is Taken
-Dusk SHALL accept a return only with a state it issued for that service in the last minutes, used once, from the browser that started it or pasted into the panel that started it. It SHALL use PKCE with S256, SHALL check the issuer that comes back against the one in the metadata, and SHALL require it when the service says it sends one. It SHALL send requests only to addresses that the service's metadata names, over `https`, on the company's own domain, and SHALL follow no redirect. Every answer SHALL have a limit on size and time. Tokens, codes and secrets SHALL NOT appear in a log, an address Dusk makes, an error or a page, and SHALL be kept only in the encrypted store.
+Dusk SHALL accept a return only with a state it issued for that service in the last minutes, used once, from the browser that started it or pasted into the panel of the same sign-in. It SHALL use PKCE with S256, SHALL check the issuer that comes back against the one in the metadata, and SHALL require it when the service says it sends one. It SHALL send requests only to addresses that the service's metadata names, over `https`, on the company's own domain, and SHALL follow no redirect. Every answer SHALL have a limit on size and time. Tokens, codes and secrets SHALL NOT appear in a log, an address Dusk makes, an error or a page, and SHALL be kept only in the encrypted store.
 
 #### Scenario: Forged return
 - **WHEN** a return carries an unknown, used or old state, or another service's state
