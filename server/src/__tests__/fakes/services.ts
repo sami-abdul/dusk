@@ -178,7 +178,8 @@ export class FakeServices {
     }
   };
 
-  private answer(req: FakeRequest): FakeReply {
+  /** What the service holds for this request now. */
+  answer(req: FakeRequest): FakeReply {
     switch (req.service) {
       case 'github': return this.answerGitHub(req);
       case 'gitlab': return this.answerGitLab(req);

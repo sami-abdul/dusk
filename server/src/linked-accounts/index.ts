@@ -65,7 +65,6 @@ export function createLinkedAccountsProvider(
       // A missing or rejected refresh token still goes through the sign-in alert path.
       await Promise.all(CONNECTOR_CATALOG.map(async entry => {
         if (only !== undefined && entry.id !== only) return;
-        if (!readers[entry.id] && entry.id !== 'linear' && entry.id !== 'plane') return;
         const state = runtime.connectorStore.getConnector(entry.id);
         if (!entry.oauth?.supportsRefresh || state?.authMode !== 'oauth_pkce' ||
             (state.status !== 'connected' && state.status !== 'expired')) return;

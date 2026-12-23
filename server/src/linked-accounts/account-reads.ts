@@ -54,12 +54,23 @@ function tick(prior: Clock | undefined, account: string | null, nowMs: number): 
 }
 const lasts = (clock: Clock, nowMs: number) => nowMs - clock.since >= PERSISTENT_MS;
 
+/** What the person changed at one tracker item, as the tracker accepted it. */
+interface ItemChange {
+  id: string;
+  close?: boolean;
+  dueDate?: string;
+}
+
 interface Visit {
   controller: AbortController;
   /** Whether what it files may alert. */
   notify: boolean;
   /** The read that is still running, also after its time was up. */
   running: Promise<unknown> | null;
+  /** Whether it is asking the service now, so what it brings may be older than a change made since. */
+  asking: boolean;
+  /** Those changes. They go over what it brings, and one more read follows. */
+  changes: ItemChange[];
   /** Settles once the visit has filed what it read, or the visit that replaced it has. */
   filed: Promise<void>;
 }
@@ -70,7 +81,7 @@ interface Found {
   generation: number | undefined;
   /** Null when the saved sign-ins could not be opened. */
   linked: LinkedFeedResult | null;
-  tracker?: { res: TrackerReadResult; refused: boolean };
+  tracker?: { res: TrackerReadResult; refused: boolean; changes: readonly ItemChange[] };
 }
 
 export interface FiledAccount {
@@ -126,15 +137,28 @@ export class AccountReads {
     }));
   }
 
-  /**
-   * Reads one account again, at once after a connect or a Disconnect, and a moment later when an item
-   * was `changed` there. What an earlier read still brings is dropped.
-   */
-  async restart(id: string, { changed = false } = {}): Promise<void> {
+  /** Reads one account again, as after a connect or a Disconnect. What an earlier read still brings is dropped. */
+  async restart(id: string, afterMs = 0): Promise<void> {
     if (this.closing || !this.ids().includes(id)) return;
     const earlier = this.visits.get(id);
     earlier?.controller.abort(new DOMException('A newer read replaces this one', 'AbortError'));
-    await this.begin(id, earlier?.notify ?? false, earlier?.running, changed ? AFTER_CHANGE_MS : 0);
+    await this.begin(id, earlier?.notify ?? false, earlier?.running, afterMs);
+  }
+
+  /**
+   * Shows a change its tracker accepted, and reads that tracker again a moment later. A read under way
+   * goes on, or a person who works through a long list would stop every one of them.
+   */
+  itemChanged(source: Tracker, change: ItemChange): void {
+    const { store } = this.deps;
+    const today = getTodayPkt();
+    store.transaction(() => {
+      store.applyTrackerChange(change.id, change, today);
+      this.alignTriageCards(new Date().toISOString(), today, change.id);
+    });
+    const visit = this.visits.get(source);
+    if (visit?.asking) visit.changes.push(change);
+    else void this.restart(source, AFTER_CHANGE_MS);
   }
 
   /** Whether this Health row is an account's own, which only its read replaces. */
@@ -229,7 +253,9 @@ export class AccountReads {
 
   /** Starts a visit. One that replaces another waits first until that one's read, `earlier`, has ended. `afterMs` puts its own read off. */
   private begin(id: string, notify: boolean, earlier: Promise<unknown> | null = null, afterMs = 0): Promise<void> {
-    const visit: Visit = { controller: new AbortController(), notify, running: earlier, filed: Promise.resolve() };
+    const visit: Visit = {
+      controller: new AbortController(), notify, running: earlier, asking: false, changes: [], filed: Promise.resolve(),
+    };
     this.visits.set(id, visit);
     if (isTracker(id)) this.trackerItems.set(id, 'reading');
     const free = () => {
@@ -238,12 +264,17 @@ export class AccountReads {
     visit.filed = (async () => {
       try {
         if (afterMs > 0) await within(new Promise(() => {}), afterMs, visit.controller.signal);
-        await this.visit(id, visit);
+        if (!visit.controller.signal.aborted) await this.visit(id, visit);
       } catch (err) {
         console.warn(`[accounts] ${id} was read but could not be filed:`, err);
       }
+      visit.asking = false;
       const newer = this.visits.get(id);
       if (newer && newer !== visit) return newer.filed;
+      if (visit.changes.length > 0 && !this.closing) {
+        void this.begin(id, visit.notify, visit.running, AFTER_CHANGE_MS);
+        return;
+      }
       // The next read of this account waits until this one has really stopped. One that already has
       // is seen as stopped here, before anyone waiting on `filed` goes on.
       if (!visit.running || (await settledNow(visit.running))) free();
@@ -265,6 +296,7 @@ export class AccountReads {
       if (!current()) return;
       visit.running = null;
     }
+    visit.asking = true;
     let linked: LinkedFeedResult | null = null;
     let access: LinkedTrackerAccess | null = null;
     if (provider) {
@@ -316,7 +348,7 @@ export class AccountReads {
         // The alert waits for the next read.
       }
     }
-    this.file(id, visit, { generation, linked, tracker: { res, refused } });
+    this.file(id, visit, { generation, linked, tracker: { res, refused, changes: visit.changes } });
   }
 
   /** Stores what one account sent, all of it or nothing, and says so. */
@@ -344,7 +376,7 @@ export class AccountReads {
     const alerts: NewCard[] = [...(linked?.alertCards ?? [])];
     const waiting = new Set(linked?.signInConnectorIds);
     if (tracker && isTracker(id)) {
-      const kept = this.fileTrackerItems(id, tracker.res, clocks[id], nowIso);
+      const kept = this.fileTrackerItems(id, tracker, clocks[id], nowIso);
       if (tracker.refused) {
         // Its one sign-in card is the linked account's, so the tracker's own Health stays quiet.
         const summary = refusedSummary(id);
@@ -421,7 +453,9 @@ export class AccountReads {
    * shows an item under its new workspace while a card still has it under the old one. Returns how many
    * stored rows were kept from an earlier read.
    */
-  private fileTrackerItems(source: Tracker, res: TrackerReadResult, clocks: Clocks[string], nowIso: string): number {
+  private fileTrackerItems(
+    source: Tracker, { res, changes }: NonNullable<Found['tracker']>, clocks: Clocks[string], nowIso: string
+  ): number {
     const { store } = this.deps;
     const today = getTodayPkt();
     let kept = 0;
@@ -451,6 +485,7 @@ export class AccountReads {
       const storedIds = new Set(stored.map((row) => row.id));
       kept = [...keep].filter((id) => storedIds.has(id) && !read.has(id)).length;
       store.replaceTrackerItems(source, res.items, [...keep], today, account);
+      for (const change of changes) store.applyTrackerChange(change.id, change, today);
     }
     // A tracker nobody set up is not a tracker that failed.
     this.trackerItemsAre(source, res.error && !/not configured/i.test(res.error) ? 'kept' : 'read', today, nowIso);
@@ -534,7 +569,7 @@ function unstorable(id: string, found: Found): Found {
   const error = `${connectorName(id)} sent something that could not be stored`;
   const nowIso = new Date().toISOString();
   const nothing = { items: [], error };
-  if (found.tracker) return { ...found, tracker: { res: nothing, refused: false } };
+  if (found.tracker) return { ...found, tracker: { res: nothing, refused: false, changes: [] } };
   return {
     ...found,
     linked: found.linked && {

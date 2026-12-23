@@ -198,17 +198,9 @@ export class SyncEngine {
     return this.accountReads.restart(connectorId);
   }
 
-  /**
-   * Shows a change a tracker accepted at once, and reads that tracker again a moment later. The answer
-   * to the person never waits for that read.
-   */
-  trackerItemChanged(item: Pick<TrackerItem, 'id' | 'source'>, change: { close?: boolean; dueDate?: string }): DashboardSnapshot {
-    const today = getTodayPkt();
-    this.store.transaction(() => {
-      this.store.applyTrackerChange(item.id, change, today);
-      this.accountReads.alignTriageCards(new Date().toISOString(), today, item.id);
-    });
-    void this.accountReads.restart(item.source, { changed: true });
+  /** Shows a change a tracker accepted at once. The answer to the person never waits for the tracker's next read. */
+  trackerItemChanged({ id, source }: Pick<TrackerItem, 'id' | 'source'>, change: { close?: boolean; dueDate?: string }): DashboardSnapshot {
+    this.accountReads.itemChanged(source, { ...change, id });
     return this.emitSnapshot();
   }
 

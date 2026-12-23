@@ -198,6 +198,25 @@ describe('each connected account is read on its own', () => {
     expect(bench.health('linked:gmail')).toBeUndefined();
   });
 
+  it('renews a Gmail sign-in that ran out instead of asking for a new one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const asked: string[] = [];
+    bench = await accountsBench({ connectors: {
+      env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'made-up' },
+      oauthTransport: { postForm: async (_url, form) => {
+        asked.push(form.grant_type);
+        return { status: 200, body: JSON.stringify({ access_token: `key-gmail-${asked.length}`, refresh_token: 'renew', expires_in: 3600 }) };
+      } },
+    } });
+    await bench.signIn('gmail');
+    await bench.tick();
+    vi.setSystemTime(Date.now() + 3601_000);
+    await bench.tick();
+    expect(await bench.until(() => asked.length === 2)).toBe(true);
+    await bench.tick();
+    expect([asked, bench.openCards(), bench.health('linked:gmail')]).toEqual([['authorization_code', 'refresh_token'], [], undefined]);
+  });
+
   it('keeps every other account when filing one account fails', async () => {
     bench = await accountsBench();
     bench.services.fill();
@@ -333,6 +352,60 @@ describe('what else a round of reads keeps right', () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(reads()).toBe(before + 1);
   }, 10_000);
+
+  it('goes on with a read while the person changes items there, and lets it undo none of the changes', async () => {
+    bench = await accountsBench();
+    const { linear } = bench.services;
+    const service = bench.services.services.linear;
+    const isRead = (req: { body: string }) => req.body.includes('query CommandInboxIssues');
+    const reads = () => service.requests.filter(isRead).length;
+    const items = () => bench.store.listTrackerItems().map((item) => [item.id, item.dueDate]).sort();
+    const change = (n: number, payload: object) =>
+      bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent(`linear:linear-issue-${n}`)}/mutate`, payload });
+    linear.mine.push(make.linearIssue(1), make.linearIssue(2));
+    await bench.connect('linear');
+    expect(await bench.until(() => items().length === 2)).toBe(true);
+    const before = reads();
+    linear.mine.push(make.linearIssue(3));
+    // This answer is put together before the changes and arrives after them.
+    service.instead = async (req) => {
+      if (!isRead(req)) return undefined;
+      const answer = structuredClone(bench.services.answer(req));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return answer;
+    };
+    void bench.tick();
+    expect(await bench.until(() => reads() === before + 1)).toBe(true);
+    expect((await change(1, { close: true })).statusCode).toBe(200);
+    expect((await change(2, { dueDate: '2999-01-01' })).statusCode).toBe(200);
+    service.instead = undefined;
+    const right = [['linear:linear-issue-2', '2999-01-01'], ['linear:linear-issue-3', '2020-01-01']];
+    expect(await bench.until(() => items().length === 2)).toBe(true);
+    expect([items(), triage(), reads()]).toEqual([right, [['linear:linear-issue-3']], before + 1]);
+    expect(await bench.until(() => reads() === before + 2, 4000)).toBe(true);
+    await bench.tick();
+    expect(items()).toEqual(right);
+  }, 10_000);
+
+  it('does not renew a sign-in for a read that a change put off once Dusk closes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const asked: string[] = [];
+    bench = await accountsBench({ connectors: {
+      env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'made-up' },
+      oauthTransport: { postForm: async (_url, form) => {
+        asked.push(form.grant_type);
+        return { status: 200, body: JSON.stringify({ access_token: 'key-linear', refresh_token: 'renew', expires_in: 3600 }) };
+      } },
+    } });
+    bench.services.linear.mine.push(make.linearIssue(1));
+    await bench.signIn('linear');
+    expect(await bench.until(() => bench.store.listTrackerItems().length === 1)).toBe(true);
+    const res = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent('linear:linear-issue-1')}/mutate`, payload: { close: true } });
+    expect(res.statusCode).toBe(200);
+    vi.setSystemTime(Date.now() + 3601_000);
+    await bench.app.close();
+    expect(asked).toEqual(['authorization_code']);
+  });
 
   it('counts an item as overdue once its day has passed, also while its tracker cannot be read', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
