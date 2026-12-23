@@ -50,6 +50,8 @@ const BLOCKED_SEND_STATUSES: Partial<Record<ConnectorConnectionStatus, (name: st
 export interface CreateConnectorRuntimeOptions {
   /** Called after the person disconnects a connector, so what read through it can be refreshed. */
   onDisconnected?: (connectorId: string) => void;
+  /** Called after the person connects an account, so what waits there is read at once. */
+  onConnected?: (connectorId: string) => void;
   db: DatabaseSync;
   /** Directory inside Dusk's own user data dir for encrypted vault & key (`null` for in-memory). */
   vaultDir: string | null;
@@ -172,6 +174,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     t3McpReuse,
     healthMonitor,
     sendGuard,
+    onConnected: opts.onConnected,
     defaultOrigin: opts.defaultOrigin,
   };
 }

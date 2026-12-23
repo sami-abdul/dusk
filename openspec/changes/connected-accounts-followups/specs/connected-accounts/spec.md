@@ -19,8 +19,24 @@ The server SHALL read each connected account on its own, with its own time limit
 - **WHEN** the person connects a tool
 - **THEN** its items show within seconds and not at the next round
 
+#### Scenario: A tracker item is changed while its tracker is slow
+- **WHEN** the person closes or moves a Linear or Plane item and that tracker takes a minute to answer the next read
+- **THEN** the change shows at once
+
+#### Scenario: One account's answer cannot be stored
+- **WHEN** an account sends something the database cannot hold
+- **THEN** that account counts as failed and keeps its cards, and every other account and T3's asks are shown
+
+#### Scenario: The first card of a day
+- **WHEN** a new day starts and a tracker has not answered since
+- **THEN** no card for that day is made from its stored items until it has answered or failed
+
 ### Requirement: A Service's Waiting Time Is Kept
 When a service says how long to wait, the server SHALL NOT ask it again before that time is over, SHALL keep what it has already read, and SHALL NOT report the account as failing for the wait it was asked to make.
+
+#### Scenario: A sign-in runs out during a read
+- **WHEN** a sign-in that the server can renew runs out while its account is read
+- **THEN** it is renewed and the person is not asked to sign in again
 
 #### Scenario: Too many requests on a later page
 - **WHEN** the second page of a read answers 429 with a waiting time
@@ -38,7 +54,7 @@ The server SHALL check every item on its own. An item it cannot use SHALL be ski
 - **THEN** only that item is skipped
 
 ### Requirement: An Incomplete Read Is Never Taken As Complete
-A read that stopped early or could not name one of its items SHALL close no card, SHALL be shown as incomplete in Health, and SHALL raise an alert once it has lasted 15 minutes. The 15 minutes SHALL go on over a restart, for failed reads as well.
+A read that stopped early or could not name one of its items SHALL close no card, SHALL be shown as incomplete in Health, and SHALL raise an alert once it has lasted 15 minutes. Items without a name SHALL hold the cards of missing items open for those 15 minutes and no longer. The 15 minutes SHALL go on over a restart, for failed reads as well, and SHALL start again for another account or after a gap of 15 minutes in which nobody read.
 
 #### Scenario: First read is incomplete
 - **WHEN** the first read of Linear misses items and stays that way for 15 minutes

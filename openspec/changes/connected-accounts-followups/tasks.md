@@ -1,22 +1,24 @@
 ## 1. Fake services
 
-- [ ] 1.1 Fakes that behave like the real services: pages, limits, slow answers, 429 with a waiting time, 401 in the middle of a read, half an answer
+- [x] 1.1 Fakes that behave like the real services: pages, limits, slow answers, 429 with a waiting time, 401 in the middle of a read, half an answer
 - [ ] 1.2 Each open case as a failing test before its fix
 
 ## 2. Each account on its own
 
-- [ ] 2.1 One reading line per account: one read at a time, own time limit, own waiting time, filed as soon as it answers
-- [ ] 2.2 T3's asks and alerts never wait for an account, also with no window open
-- [ ] 2.3 A connected tool is read at once
-- [ ] 2.4 The start of a failure and of an incomplete read survives a restart
+- [x] 2.1 One reading line per account: one read at a time, own time limit, filed as soon as it answers
+- [x] 2.2 T3's asks and alerts never wait for an account, also with no window open
+- [x] 2.3 A connected tool is read at once
+- [x] 2.4 The start of a failure and of an incomplete read survives a restart
 
 ## 3. Readers
 
 - [ ] 3.1 Linear, Plane, GitHub, GitLab and Jira: bad items skipped and counted, pages kept, incomplete reads close nothing and alert in the end
-- [ ] 3.2 GitHub CLI reads never overlap
+- [x] 3.2 GitHub CLI reads never overlap
 - [ ] 3.3 GitLab to-dos without a link, and paths that differ only in letter case
 - [ ] 3.4 Closed cards stay closed over a disconnect and a change of site
 - [ ] 3.5 Every change to a tracker item checks the account that read it
+- [ ] 3.6 Each service's waiting time is kept, also over a restart, and Plane is asked at a pace its limit allows
+- [ ] 3.7 A sign-in that runs out during a read is renewed instead of asked for again
 
 ## 4. Messages
 

@@ -55,6 +55,7 @@ export interface ConnectorRouteDeps {
   healthMonitor: ConnectorHealthMonitor;
   sendGuard: OutboundSendGuard;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
+  onConnected?: (connectorId: string) => void;
   defaultOrigin: string;
 }
 
@@ -314,6 +315,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     try {
       const service = await deps.setup.connect(id, parsed.data);
       deps.healthMonitor.clearRecoveryAlert(id, false);
+      deps.onConnected?.(id);
       return { ok: true, service } satisfies ConnectResponse;
     } catch (err) {
       return sendConnectorError(reply, err);
@@ -354,6 +356,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         error: query.error,
         errorDescription: query.error_description,
       });
+      if (result.authMode !== 'local_demo') deps.onConnected?.(result.connectorId);
 
       const accept = String(req.headers.accept ?? '').toLowerCase();
       const wantsHtml =

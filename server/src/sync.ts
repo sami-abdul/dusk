@@ -8,7 +8,6 @@ import {
   collectHealthAndUsage,
   isActionableHealthIssue,
   isExcludedVaultCheckId,
-  isTrackerAuthError,
   parseStoredVaultConnectorSources,
   reconcileVaultConnectorSources,
 } from './collectors/health.js';
@@ -42,14 +41,14 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
-import { trackerTriageContent } from './collectors/tracker-triage.js';
-import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse } from './collectors/trackers.js';
+import { getTodayPkt } from './collectors/trackers.js';
+import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider } from './linked-accounts/index.js';
-import { connectorName, dropChangedAccounts, linkedHealthCheck, refusedSummary, signInAlertCard } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
+import { connectorAlert } from './services/connector-alert.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
@@ -90,8 +89,6 @@ export interface T3FastWatchResult {
   scannedThreadIds?: ReadonlySet<string>;
 }
 
-const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
-
 function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
   const raw = store.getMeta('automation_settings');
   if (!raw) return true;
@@ -110,10 +107,10 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
   }
 }
 
-/** How long the full pass waits on account reads before it reads T3 without them. */
-const EARLY_T3_DELAY_MS = 1000;
-/** How often the full pass reads T3 while it still waits on account reads. */
-const EARLY_T3_READ_MS = 2000;
+/** How long a sync that has read T3 still waits for accounts, so its answer holds the quick ones. */
+const ACCOUNTS_GRACE_MS = 2000;
+/** Accounts that answer this close together reach open windows as one update. */
+const ACCOUNT_UPDATE_MS = 150;
 
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
@@ -129,12 +126,12 @@ export class SyncEngine {
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
-  private readingAccounts = false;
-  /**
-   * While a full pass that may alert waits on account reads, each T3 read alerts its new asks at
-   * once: the pass's own polls and a dashboard watcher pass alike.
-   */
-  private alertDuringAccountReads = false;
+  /** Reads every connected account on its own, apart from what comes from T3. */
+  private readonly accountReads: AccountReads;
+  /** Set while an account's new items wait to be shown with those of the next one. */
+  private accountUpdate: NodeJS.Timeout | null = null;
+  /** The number of the newest snapshot built before an account last changed something. */
+  private accountsChangedAt = -1;
   private inFlight: Promise<DashboardSnapshot> | null = null;
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private closing = false;
@@ -159,9 +156,6 @@ export class SyncEngine {
   private readonly freshPushReads = new Map<string, number>();
   /** Held alerts waiting for the fresh read that sends them. */
   private readonly pendingFreshPushKeys = new Set<string>();
-  private trackerFailureSince = new Map<string, number>();
-  /** When each tracker's reads began coming back incomplete, cleared by the first complete read. */
-  private trackerIncompleteSince = new Map<'linear' | 'plane', { since: number; lastSeen: number; account: string | null }>();
   // A successful row action can land while collectors are reading an older snapshot.
   private readonly settledDuringSync = new Set<string>();
   private readonly localSettlements = new Map<string, number>();
@@ -183,6 +177,43 @@ export class SyncEngine {
   ) {
     this.adapters = adapters ?? createHostAdapters(config, voice);
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
+    this.accountReads = new AccountReads({
+      store, config,
+      provider: () => this.linkedAccounts,
+      healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
+      onFiled: (filed) => this.accountFiled(filed),
+    });
+  }
+
+  /** Reads one account now: it was connected or disconnected, or something at its service was changed from here. */
+  accountChanged(connectorId: string): Promise<void> {
+    return this.accountReads.restart(connectorId);
+  }
+
+  /**
+   * Shows a change a tracker accepted at once, and reads that tracker again on its own. The answer to
+   * the person never waits for that read.
+   */
+  trackerItemChanged(item: Pick<TrackerItem, 'id' | 'source'>, change: { close?: boolean; dueDate?: string }): DashboardSnapshot {
+    const today = getTodayPkt();
+    this.store.transaction(() => {
+      this.store.applyTrackerChange(item.id, change, today);
+      this.accountReads.alignTriageCards(new Date().toISOString(), today);
+    });
+    void this.accountChanged(item.source);
+    return this.emitSnapshot();
+  }
+
+  /** An account's answer was stored. Open windows show it, and what it alerts goes out, without a pass. */
+  private accountFiled({ id, changed, notify }: FiledAccount): void {
+    if (this.closing) return;
+    if (notify) {
+      const alerts = new Set([`auto-health:linked:${id}`, `auto-health:connector:${id}`]);
+      this.pushOpenCards((card) => alerts.has(card.id) || card.fingerprint.startsWith(`linked:${id}:`));
+    }
+    if (!changed) return;
+    this.accountsChangedAt = this.snapshotSeq;
+    this.accountUpdate ??= setTimeout(() => this.emitSnapshot(), ACCOUNT_UPDATE_MS).unref();
   }
 
   subscribe(fn: (snapshot: DashboardSnapshot) => void): () => void {
@@ -319,6 +350,9 @@ export class SyncEngine {
   }
 
   emitSnapshot(): DashboardSnapshot {
+    // What accounts brought in since the last update is part of this one.
+    if (this.accountUpdate) clearTimeout(this.accountUpdate);
+    this.accountUpdate = null;
     const snap = this.buildSnapshot();
     for (const fn of this.listeners) {
       try {
@@ -1139,11 +1173,14 @@ export class SyncEngine {
     this.closing = true;
     this.queuedResync = false;
     this.queuedNotifyPush = false;
+    if (this.accountUpdate) clearTimeout(this.accountUpdate);
+    this.accountUpdate = null;
+    this.accountReads.halt();
   }
 
   async close(): Promise<void> {
     this.halt();
-    const pending: Promise<unknown>[] = [];
+    const pending: Promise<unknown>[] = [this.accountReads.close()];
     if (this.inFlight) pending.push(this.inFlight.catch(() => undefined));
     if (this.fastInFlight) pending.push(this.fastInFlight.catch(() => undefined));
     await Promise.allSettled(pending);
@@ -1155,7 +1192,7 @@ export class SyncEngine {
    * old. `force` reads even when the database did not change; `fresh` reads everything again.
    */
   async syncT3Fast(opts?: { force?: boolean; fresh?: boolean; pushAfter?: boolean }): Promise<T3FastWatchResult> {
-    if (this.closing || (this.inFlight && !this.readingAccounts) || this.fastInFlight) {
+    if (this.closing || this.inFlight || this.fastInFlight) {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
     const currentSig = getT3DbChangeSignature(this.config);
@@ -1181,8 +1218,6 @@ export class SyncEngine {
     }
     if (retryOwed) this.owedRetrySig = currentSig;
 
-    // Taken when the read starts: a full pass that may alert was waiting on account reads then.
-    const alertWhenDone = this.alertDuringAccountReads;
     const fresh = Boolean(opts?.force || opts?.fresh);
     const pushAfter = Boolean(opts?.pushAfter);
     const pass = (async (): Promise<T3FastWatchResult> => {
@@ -1200,7 +1235,7 @@ export class SyncEngine {
       this.t3Kept.start(mark);
       try {
         return await withT3KeptReads(this.t3Kept, () =>
-          this.runFastT3Pass(currentSig, dbChanged, alertWhenDone, pushAfter)
+          this.runFastT3Pass(currentSig, dbChanged, pushAfter)
         );
       } catch (err) {
         // A pass that threw filed nothing, so the next tick must not skip on what it kept.
@@ -1220,7 +1255,6 @@ export class SyncEngine {
   private async runFastT3Pass(
     currentSig: string | null,
     dbChanged: boolean,
-    alertWhenDone: boolean,
     pushAfter = false
   ): Promise<T3FastWatchResult> {
     {
@@ -1392,8 +1426,6 @@ export class SyncEngine {
         });
       }
       const changed = snapshotChanged || changedThreadIds.length > 0 || dbChanged;
-      // A full pass waiting on account reads would alert these asks only after them. They go now,
-      // also when the account reads ended while this read was out.
       // Pending requests read on their own, and an older T3 cannot answer them, so only the history
       // read decides whether the pass read T3. A thread whose details failed is listed apart.
       const readError = t3Res.t3Error ?? undefined;
@@ -1403,8 +1435,7 @@ export class SyncEngine {
       }
       // An alert a sync held back goes after this read, which read everything again. A read that
       // failed sends nothing it held, and the next sync decides again.
-      const sendHeld = pushAfter && !readError;
-      if (((changed && (alertWhenDone || this.alertDuringAccountReads)) || sendHeld) && !this.closing) {
+      if (pushAfter && !readError && !this.closing) {
         // A card whose thread, or whose request, this read could not read waits for the next one.
         this.pushOpenCards((card) =>
           Boolean(card.threadId) &&
@@ -1437,11 +1468,28 @@ export class SyncEngine {
   }
 
   /**
-   * Runs a full pass. Only the 30-second timer passes `cached`: its T3 reads reuse the answers kept
-   * against an unchanged fingerprint. A sync a person or an event asks for reads T3 again.
+   * Reads T3 and, on their own lines, every connected account. T3 is read, filed and alerted at once.
+   * The answer then waits a moment for accounts that are quick; a slower one is shown when it answers.
+   * Only the 30-second timer passes `cached`: its T3 reads reuse the answers kept against an unchanged
+   * fingerprint. A sync a person or an event asks for reads T3 again. `accounts: false` is for what
+   * happened in T3 and says nothing about an account.
    */
-  async syncNow(notifyPush = true, opts?: { cached?: boolean }): Promise<DashboardSnapshot> {
-    const cached = Boolean(opts?.cached);
+  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean }): Promise<DashboardSnapshot> {
+    const startedAt = performance.now();
+    const accounts = opts?.accounts === false ? null : this.accountReads.start({ notify: notifyPush });
+    const snapshot = await this.syncT3(notifyPush, Boolean(opts?.cached));
+    if (!accounts || this.closing) return snapshot;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      accounts,
+      new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, startedAt + ACCOUNTS_GRACE_MS - performance.now())); }),
+    ]);
+    clearTimeout(timer);
+    if (this.closing || this.accountsChangedAt < (snapshot.snapshotSeq ?? 0)) return snapshot;
+    return this.accountUpdate ? this.emitSnapshot() : this.buildSnapshot();
+  }
+
+  private async syncT3(notifyPush: boolean, cached: boolean): Promise<DashboardSnapshot> {
     if (this.closing) {
       if (this.inFlight) return this.inFlight;
       return this.buildSnapshot();
@@ -1490,204 +1538,9 @@ export class SyncEngine {
     return startPass(notifyPush, cached);
   }
 
-  /**
-   * Files what each tracker read and brings every triage card in line with it in one transaction, so
-   * no read in between sees an item under its new workspace while a card, in any state, still shows
-   * it under the old one. The pass calls this before it waits on T3. A tracker that could not be read
-   * keeps the items stored from its last read, and the cards holding them wait for it.
-   */
-  private publishTrackers(
-    reads: readonly (readonly ['linear' | 'plane', Awaited<ReturnType<typeof collectLinearTrackers>>])[],
-    nowIso: string,
-    todayPkt: string
-  ): Map<'linear' | 'plane', number> {
-    // For Health: how many stored rows each tracker kept from an earlier read.
-    const keptRows = new Map<'linear' | 'plane', number>();
-    // The incomplete-read clocks change only once the rows they describe are committed.
-    const clocks = new Map<'linear' | 'plane', { since: number; lastSeen: number; account: string | null } | null>();
-    this.store.transaction(() => {
-      for (const [source, res] of reads) {
-        // A tracker the person disconnected takes its items with it, so its cards close below. A read
-        // that failed keeps what it had.
-        // A Disconnect ends a run of incomplete answers. A failed read leaves it as it was, so reads
-        // that fail now and then cannot hold rows open past the window.
-        if (res.disconnected) {
-          clocks.set(source, null);
-          this.store.replaceTrackerItems(source, []);
-        } else if (!res.error) {
-          const stored = this.store.listTrackerRowAccounts(source);
-          const account = res.account ?? null;
-          const read = new Set(res.items.map((item) => item.id));
-          const keep = new Set(res.keepIds ?? []);
-          if (!res.incomplete) clocks.set(source, null);
-          else {
-            // An incomplete read cannot say which stored rows its odd items are, so it drops none of
-            // the rows read with this same account. The next complete read settles them, closing the
-            // issues that really closed. Should the answers stay incomplete past the failure window,
-            // the rows settle anyway, so a closed issue never stays open for good. A new account, or
-            // an incomplete answer after a window's length with none, starts a window afresh.
-            const nowMs = Date.parse(nowIso);
-            const prior = this.trackerIncompleteSince.get(source);
-            const since =
-              prior && prior.account === account && nowMs - prior.lastSeen < TRACKER_PERSISTENT_FAILURE_MS ? prior.since : nowMs;
-            clocks.set(source, { since, lastSeen: nowMs, account });
-            if (nowMs - since < TRACKER_PERSISTENT_FAILURE_MS) {
-              for (const row of stored) if (row.account === account && !read.has(row.id)) keep.add(row.id);
-            }
-          }
-          const storedIds = new Set(stored.map((row) => row.id));
-          keptRows.set(source, [...keep].filter((id) => storedIds.has(id) && !read.has(id)).length);
-          this.store.replaceTrackerItems(source, res.items, [...keep], todayPkt, account);
-        }
-      }
-
-      // One card a workspace for the overdue and due-today items assigned to the operator.
-      const byWorkspace = new Map<string, TrackerItem[]>();
-      for (const t of this.store.listTrackerItems()) {
-        if (t.ownerBucket !== 'me' || !(t.isOverdue || t.isDueToday)) continue;
-        const list = byWorkspace.get(t.workspace) ?? [];
-        list.push(t);
-        byWorkspace.set(t.workspace, list);
-      }
-      const trackerCards = [...byWorkspace].map(([ws, list]) => {
-        const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
-        return {
-          ...content,
-          fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
-          kind: 'tracker_triage' as const,
-          workspace: ws,
-          basePriority: content.priority,
-          status: 'open' as const,
-          recommendedDefault: null,
-          askMessageId: null,
-          reversibleDefault: false,
-          threadId: null,
-          threadTitle: null,
-          threadLink: null,
-          sourceRef: `tracker:${ws}`,
-          buriedTurns: 0,
-          askCreatedAt: nowIso,
-          snoozedUntil: null,
-          resolvedAt: null,
-          resolutionNote: null,
-          appliedRuleIds: [],
-          metadata: { trackerItemIds },
-        };
-      });
-
-      // A tracker that could not be read keeps its own cards as they are, workspace by workspace. A
-      // Plane outage says nothing about Linear's items, so a card holding only those still closes.
-      const failedTrackerSources = new Map<string, Set<'linear' | 'plane'>>();
-      const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
-      for (const [source, res] of reads) {
-        if (!isRealTrackerError(res.error)) continue;
-        const owners = this.config.workspaces
-          .filter((w) => w.trackerSources.includes(source))
-          .map((w) => w.id);
-        for (const ws of owners.length > 0 ? owners : [classifyWorkspace(this.config, source, 'tracker')]) {
-          failedTrackerSources.set(ws, (failedTrackerSources.get(ws) ?? new Set<'linear' | 'plane'>()).add(source));
-        }
-      }
-      this.store.resolveStaleTrackerCards(
-        new Set(trackerCards.map((c) => c.fingerprint)),
-        failedTrackerSources,
-        new Map(trackerCards.map((c) => [c.workspace, new Set(c.metadata.trackerItemIds)]))
-      );
-
-      // Today's cards keep the state the operator gave them and take their content from the store.
-      const rules = this.store.listRules();
-      for (const rawCard of trackerCards) {
-        const evaluated = evaluateCardWithRules(rawCard, rules);
-        this.store.upsertCard({
-          ...rawCard,
-          priority: evaluated.priority,
-          score: evaluated.score,
-          status: evaluated.status,
-          resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
-          appliedRuleIds: evaluated.appliedRuleIds,
-        });
-      }
-    });
-    for (const [source, clock] of clocks) {
-      if (clock) this.trackerIncompleteSince.set(source, clock);
-      else this.trackerIncompleteSince.delete(source);
-    }
-    return keptRows;
-  }
-
-  private async readAccounts() {
-    // A token vault that cannot be read leaves the trackers on their settings files, not the sync stopped.
-    let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> = { linear: null, plane: null };
-    try {
-      await this.linkedAccounts?.refreshExpired?.();
-      linkedTrackers = this.linkedAccounts?.trackerAccess() ?? linkedTrackers;
-    } catch {
-      // Keep the settings files only.
-    }
-    // Each tracker's account when its read starts, whatever key it reads with: a linked key or a
-    // settings file. Every connect and Disconnect moves it on.
-    const trackerGenerations: Partial<Record<'linear' | 'plane', number>> = {};
-    for (const source of ['linear', 'plane'] as const) {
-      try {
-        const generation = this.linkedAccounts?.generation(source);
-        if (generation !== undefined) trackerGenerations[source] = generation;
-      } catch {
-        // No check without a connector store.
-      }
-    }
-    // Whether each read uses the linked key, decided once with the keys it starts with. A Disconnect
-    // during the read changes what the settings file says, not which key this read sent.
-    const keyInUse = (source: 'linear' | 'plane') => {
-      try {
-        return linkedTrackerKeyInUse(this.config, source, linkedTrackers[source]);
-      } catch {
-        return false;
-      }
-    };
-    const linkedKeyInUse = { linear: keyInUse('linear'), plane: keyInUse('plane') };
-    const [linearRes, planeRes, linkedRes] = await Promise.all([
-      collectLinearTrackers(this.config, linkedTrackers.linear),
-      collectPlaneTrackers(this.config, linkedTrackers.plane),
-      this.linkedAccounts?.collect(this.config).catch(() => null) ?? Promise.resolve(null),
-    ]);
-    return { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse };
-  }
-
   private async runSyncPass(notifyPush: boolean, cached: boolean): Promise<DashboardSnapshot> {
-    // Only account I/O can overlap the fast watcher. Join it before taking any T3
-    // snapshot, so the full pass cannot overwrite a newer ask with an older read.
-    this.readingAccounts = true;
-    this.alertDuringAccountReads = notifyPush;
-    const accounts = this.readAccounts().finally(() => {
-      this.readingAccounts = false;
-      this.alertDuringAccountReads = false;
-    });
-    // T3 asks and their phone alerts do not wait for Linear, Plane or a linked account: T3 is read
-    // again and again while those reads are out, as the fast watcher does with the dashboard open,
-    // and each new ask alerts at once. A watcher pass already running does the same job.
-    let accountsDone = false;
-    const accountsSettled = accounts.then(() => { accountsDone = true; }, () => { accountsDone = true; });
-    const early = (async () => {
-      // Account reads that answer quickly leave T3 to the pass, so it is read once, not twice.
-      await Promise.race([accountsSettled, new Promise((resolve) => setTimeout(resolve, EARLY_T3_DELAY_MS).unref?.())]);
-      // A sync a person asked for reads T3 again on its first read; the reads after it follow the fingerprint.
-      let fresh = !cached;
-      while (!accountsDone && !this.closing) {
-        try {
-          // The read alerts its own new asks, see alertDuringAccountReads.
-          await (this.fastInFlight ?? this.syncT3Fast({ fresh }));
-          fresh = false;
-        } catch (err) {
-          console.warn('[sync] T3 read during account reads failed:', err);
-        }
-        // Without a change signature every read is a full one, so it reads once and leaves the rest
-        // to the pass.
-        if (getT3DbChangeSignature(this.config) === null) return;
-        await Promise.race([accountsSettled, new Promise((resolve) => setTimeout(resolve, EARLY_T3_READ_MS).unref?.())]);
-      }
-    })();
-    const accountReads = await accounts;
-    await early;
+    // Join the fast watcher before taking any T3 snapshot, so the full pass cannot overwrite a newer
+    // ask with an older read. No other one starts while this pass runs.
     if (this.fastInFlight) {
       try {
         await this.fastInFlight;
@@ -1702,7 +1555,7 @@ export class SyncEngine {
     const reusing = cached && this.t3Kept.holds(mark);
     if (!reusing) this.t3Kept.start(mark);
     try {
-      return await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, accountReads, reusing));
+      return await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, reusing));
     } catch (err) {
       // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
       this.t3Kept.reset();
@@ -1734,7 +1587,7 @@ export class SyncEngine {
     for (let attempt = 0; attempt < 3 && !this.closing; attempt += 1) {
       if (this.fastInFlight) await this.fastInFlight.catch(() => undefined);
       // A sync running now reads and alerts on its own, and hands this back when it reused answers.
-      if (this.inFlight && !this.readingAccounts) {
+      if (this.inFlight) {
         this.freshReadForPushOwed = true;
         return;
       }
@@ -1767,12 +1620,15 @@ export class SyncEngine {
   /** The rest of a full pass, with its T3 reads answered from what is kept where that holds. */
   private async runSyncPassReads(
     notifyPush: boolean,
-    accountReads: Awaited<ReturnType<SyncEngine['readAccounts']>>,
     reusedKeptReads = false
   ): Promise<DashboardSnapshot> {
-    let { linearRes, planeRes, linkedRes, linkedTrackers, trackerGenerations, linkedKeyInUse } = accountReads;
     const todayPkt = getTodayPkt();
-    this.store.remapRetiredWorkspaces(this.config, todayPkt);
+    // One transaction, so no read in between sees an item under its new workspace while a card, in any
+    // state, still shows it under the old one.
+    this.store.transaction(() => {
+      this.store.remapRetiredWorkspaces(this.config, todayPkt);
+      this.accountReads.alignTriageCards(new Date().toISOString(), todayPkt);
+    });
     this.settledDuringSync.clear();
     const prevActiveRuns = new Map(this.activeRunsByThread);
     const beforeT3 = this.captureT3StateFingerprints();
@@ -1818,76 +1674,10 @@ export class SyncEngine {
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = this.whatsapp?.collect().items ?? [];
-    // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
-    // accounts do, so the dead key is not sent again on every pass. Its one sign-in card is the
-    // linked account's, so the tracker's own health stays quiet. A refusal of a key the user replaced
-    // during the read files nothing.
-    const refusedLinked = new Set<'linear' | 'plane'>();
-    for (const [source, res] of [['linear', linearRes], ['plane', planeRes]] as const) {
-      if (!res.error || !/\bHTTP 40[13]\b/.test(res.error)) continue;
-      try {
-        if (linkedKeyInUse[source] &&
-            this.linkedAccounts?.reportRefused(source, linkedTrackers[source]?.generation)) {
-          refusedLinked.add(source);
-        }
-      } catch {
-        // The alert waits for the next pass.
-      }
-    }
-    const linkedGeneration = (id: string) => this.linkedAccounts?.generation(id) ?? 0;
-
     const extraHealth: HealthCheck[] = [];
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
     const nowIso = new Date().toISOString();
-    const nowTickMs = Date.now();
     const defaultAlertWs = fallbackWorkspaceId(this.config);
-
-    const makeConnectorAlert = (
-      id: string,
-      title: string,
-      summary: string,
-      ask: string,
-      sender: string
-    ): Omit<InboxCard, 'id' | 'updatedAt'> => ({
-      fingerprint: fingerprintAsk('health', 'connector_alert', id),
-      kind: 'connector_alert',
-      workspace: defaultAlertWs,
-      priority: 'urgent',
-      basePriority: 'urgent',
-      score: 114,
-      status: 'open',
-      title,
-      summary,
-      body: `${summary}\n\nOpen Health to inspect and repair this connector.`,
-      recommendedDefault: null,
-      defaultDeadlinePkt: null,
-      dueAt: null,
-      askMessageId: null,
-      reversibleDefault: false,
-      items: [
-        {
-          ask,
-          defaultAction: '',
-          hasDefault: false,
-          reversible: false,
-          deadlinePkt: null,
-          deadlineAt: null,
-        },
-      ],
-      threadId: null,
-      threadTitle: null,
-      threadLink: null,
-      sourceRef: `health:${id}`,
-      sender,
-      channel: 'Connector Monitor',
-      buriedTurns: 0,
-      askCreatedAt: nowIso,
-      snoozedUntil: null,
-      resolvedAt: null,
-      resolutionNote: null,
-      appliedRuleIds: [],
-      metadata: { checkId: id },
-    });
 
     // A missing row can mean collection failed. Only explicit successful probes retire prior alerts.
     const reportRecovery = (id: string, name: string, category: HealthCheck['category']) => {
@@ -1918,7 +1708,7 @@ export class SyncEngine {
     }
 
     if (t3Res.t3Error && historyReader) {
-      extraHealth.push({
+      const check: HealthCheck = {
         id: 't3:history-reader',
         category: 'connector',
         name: 'T3 History Connector',
@@ -1928,16 +1718,13 @@ export class SyncEngine {
         repairHint: 'Check t3-history CLI and local T3 database availability.',
         lastCheckedAt: nowIso,
         lastSuccessAt: null,
-      });
-      extraAlertCards.push(
-        makeConnectorAlert(
-          't3:history-reader',
-          'Connector broken: T3 History',
-          `T3 read failed: ${t3Res.t3Error.slice(0, 140)}`,
-          'Check t3-history CLI and local T3 database availability',
-          'T3 History'
-        )
-      );
+      };
+      extraHealth.push(check);
+      extraAlertCards.push(connectorAlert(check, {
+        title: 'Connector broken: T3 History',
+        ask: 'Check t3-history CLI and local T3 database availability',
+        sender: 'T3 History',
+      }, defaultAlertWs, nowIso));
     } else if (!t3Res.t3Error) {
       reportRecovery('t3:history-reader', 'T3 History Connector', 'connector');
     }
@@ -1950,136 +1737,6 @@ export class SyncEngine {
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
     } else reportRecovery('t3:profile', 'T3 profile', 't3');
-
-    const evaluateTrackerHealth = (
-      id: string,
-      name: string,
-      error: string | null,
-      okSummary: string,
-      repairHint: string
-    ) => {
-      // A refused linked key already has its sign-in card. A second alert would only repeat it. A
-      // read for an account that changed says nothing about the tracker, so its row stays as it was.
-      const source = id.replace(/^connector:/, '') as 'linear' | 'plane';
-      if (changedTrackers.has(source)) return;
-      if (error && refusedLinked.has(source)) {
-        this.trackerFailureSince.delete(id);
-        return;
-      }
-      if (!error) {
-        this.trackerFailureSince.delete(id);
-        extraHealth.push({
-          id,
-          category: 'connector',
-          name,
-          state: 'ok',
-          summary: okSummary,
-          detail: null,
-          repairHint: null,
-          lastCheckedAt: nowIso,
-          lastSuccessAt: nowIso,
-        });
-        return;
-      }
-      if (/not configured/i.test(error)) {
-        // An optional tracker nobody set up is a choice, not a fault: no Health row, no warning.
-        // Settings, Connectors offers it.
-        this.trackerFailureSince.delete(id);
-        return;
-      }
-      const isPartialWarning = /\bpartial\b/i.test(error);
-      const firstFail = this.trackerFailureSince.get(id) ?? nowTickMs;
-      this.trackerFailureSince.set(id, firstFail);
-      const isBroken =
-        isTrackerAuthError(error) ||
-        (!isPartialWarning && nowTickMs - firstFail >= TRACKER_PERSISTENT_FAILURE_MS);
-      extraHealth.push({
-        id,
-        category: 'connector',
-        name,
-        state: isBroken ? 'broken' : 'degraded',
-        summary: error,
-        detail: null,
-        repairHint,
-        lastCheckedAt: nowIso,
-        lastSuccessAt: null,
-      });
-      if (isBroken) {
-        extraAlertCards.push(
-          makeConnectorAlert(
-            id,
-            `Connector broken: ${name}`,
-            error,
-            `Repair or re-authenticate ${name}`,
-            name
-          )
-        );
-      }
-    };
-
-    // An account disconnected or linked again since its read started: nothing it read is kept.
-    if (linkedRes) dropChangedAccounts(linkedRes, linkedGeneration);
-    const trackerReads = { linear: linearRes, plane: planeRes };
-    const changedTrackers = new Set<'linear' | 'plane'>();
-    for (const source of ['linear', 'plane'] as const) {
-      const started = trackerGenerations[source];
-      if (started === undefined || linkedGeneration(source) === started) continue;
-      refusedLinked.delete(source);
-      changedTrackers.add(source);
-      // An error keeps the tracker's cards as they were. Its Health row stays as it was too.
-      trackerReads[source] = {
-        items: [],
-        error: `${connectorName(source)} was disconnected or connected again during the read. The next pass reads it as it is now.`,
-      };
-    }
-    [linearRes, planeRes] = [trackerReads.linear, trackerReads.plane];
-    for (const source of refusedLinked) {
-      const summary = refusedSummary(source);
-      extraHealth.push(linkedHealthCheck(source, 'broken', summary, nowIso));
-      extraAlertCards.push(signInAlertCard(source, summary, defaultAlertWs, nowIso));
-      linkedRes?.signInConnectorIds.add(source);
-      // The check after the last wait drops this card too if the account changes by then.
-      const generation = linkedTrackers[source]?.generation;
-      if (generation !== undefined) linkedRes?.generations.set(source, generation);
-    }
-
-    if (linkedRes) {
-      extraHealth.push(...linkedRes.health);
-      extraAlertCards.push(...linkedRes.alertCards);
-    } else if (this.linkedAccounts) {
-      extraHealth.push({
-        id: 'linked:collection', category: 'connector', name: 'Linked accounts', state: 'degraded',
-        summary: 'Could not read linked accounts. Existing cards stay open.', detail: null,
-        repairHint: 'Check your connections in Settings.', lastCheckedAt: nowIso, lastSuccessAt: null,
-      });
-    }
-
-    const keptRows = this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
-    // Issues Linear sent incomplete keep their last good rows. Health says so, as a partial read that
-    // turns ok on the next complete one and never counts as a failure.
-    const linearKept = (keptRows.get('linear') ?? 0) > 0;
-    const linearPartial = !linearRes.error && (linearKept || Boolean(linearRes.incomplete));
-    evaluateTrackerHealth(
-      'connector:linear',
-      'Linear Tracker',
-      linearRes.error ?? (linearKept
-        ? `Linear read partial: ${linearRes.items.length} open issues synced, and some it sent incomplete keep their last good rows until Linear sends them whole`
-        : linearPartial
-          ? `Linear read partial: ${linearRes.items.length} open issues synced, and some it sent incomplete were left out`
-          : null),
-      `${linearRes.items.length} open issues synced`,
-      'Verify Linear API key configuration in local runtime settings.'
-    );
-    // A partial read is not a failure, so it starts no clock toward a broken alert.
-    if (linearPartial) this.trackerFailureSince.delete('connector:linear');
-
-    evaluateTrackerHealth(
-      'connector:plane',
-      'Plane Tracker',
-      planeRes.error,
-      `${planeRes.items.length} open work items synced`,
-      'Verify Plane API key and workspace slug in local runtime settings.'
-    );
 
     // Preserve previously signed-out subscriptions until the SAME account has a newer positive
     // authenticated reading (can_serve or an explicit quota-limited state with real quota data),
@@ -2294,10 +1951,8 @@ export class SyncEngine {
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
     const preservedHealth = storedHealth.filter((h) => {
       if (freshHealthIds.has(h.id)) return false;
-      if (!linkedRes && this.linkedAccounts && h.id.startsWith('linked:')) return true;
-      // An account that changed during the read keeps its row until a read of the new one.
-      if (linkedRes?.changedConnectorIds.has(h.id.replace(/^linked:/, ''))) return true;
-      if (changedTrackers.has(h.id.replace(/^connector:/, '') as 'linear' | 'plane')) return true;
+      // An account's row is written by that account's own read.
+      if (this.accountReads.ownsHealthRow(h.id)) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;
@@ -2309,16 +1964,6 @@ export class SyncEngine {
     this.store.replaceHealthChecks(mergedHealth);
     this.store.replaceSubscriptions(mergedSubs);
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
-    // Checked again after the last wait: an account changed during it keeps its cards as they were.
-    if (linkedRes) {
-      const changed = dropChangedAccounts(linkedRes, linkedGeneration);
-      for (let i = extraAlertCards.length - 1; i >= 0; i--) {
-        if (changed.has(String(extraAlertCards[i].metadata.checkId ?? '').replace(/^linked:/, ''))) extraAlertCards.splice(i, 1);
-      }
-      // Cards an earlier version kept under ids without the site become these items' cards first.
-      this.store.adoptLegacyLinkedCards(linkedRes.legacyFingerprints);
-    }
-
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     // WhatsApp was read before the waits above: keep only chats the user still allows now.
     const allowedWhatsappComms = this.whatsapp?.keepChosen(whatsappComms) ?? [];
@@ -2341,8 +1986,7 @@ export class SyncEngine {
       );
     }
 
-    // Resolve stale connector alerts, skipping sources that failed to read. The trackers' triage
-    // cards were brought in line with their items when those were filed, before the wait on T3.
+    // Resolve stale connector alerts, skipping sources that failed to read.
     const autoHealthTriageEnabled = isAutomationTaskEnabled(this.store, 'triage_degraded_health');
     if (autoHealthTriageEnabled) {
       resolveRecoveredHealth(this.store);
@@ -2404,28 +2048,9 @@ export class SyncEngine {
     this.liveRequests = new Map(activeRequests
       .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
       .map((card) => [card.fingerprint, card]));
-    if (linkedRes?.comms) {
-      const current = new Set(linkedRes.comms.map(item => item.id));
-      for (const item of this.store.listComms()) {
-        if (!item.linkedReply || item.state !== 'needs_reply' || current.has(item.id)) continue;
-        const id = item.linkedReply.connectorId;
-        const scanned = linkedRes.scanned?.get(id);
-        if (linkedRes.settledConnectorIds.has(id) || scanned?.includes(item.conversationKey ?? '') || scanned?.includes(item.id)) {
-          const card = this.store.getCardByFingerprint(item.id);
-          if (card && (card.status === 'open' || card.status === 'snoozed')) {
-            this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'cleared_at_source' });
-          }
-          this.store.updateCommsState(item.id, 'waiting');
-        }
-      }
-      for (const item of linkedRes.comms) this.store.upsertCommsItem(item);
-      // An archived message, or a reply sent during this read, stays closed on the next poll.
-      linkedRes.cards = linkedRes.cards.filter(card => typeof card.metadata.commsId !== 'string' ||
-        this.store.getCommsById(card.metadata.commsId)?.state === 'needs_reply');
-    }
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
-      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards, ...(linkedRes?.cards ?? []),
+      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards,
     ];
 
     for (const rawCard of candidateCards) {
@@ -2440,36 +2065,6 @@ export class SyncEngine {
         appliedRuleIds: evaluated.appliedRuleIds,
       });
     }
-    if (linkedRes) {
-      // A failure before these writes must leave the reader at its previous page.
-      linkedRes.afterStored?.();
-      this.store.resolveStaleLinkedItems(
-        linkedRes.seenFingerprints,
-        linkedRes.settledConnectorIds,
-        linkedRes.settledScopes
-      );
-      // An older version filed a refused linked Linear or Plane key as the tracker's own alert. Once
-      // the linked account's sign-in card stands for it, that alert closes, unless the tracker is
-      // itself broken this pass. It can open again if the tracker breaks later.
-      for (const source of ['linear', 'plane'] as const) {
-        // Only while automatic health triage runs, as every other auto-health close here. The note
-        // lets it open again if the tracker itself breaks later.
-        if (!autoHealthTriageEnabled || !linkedRes.signInConnectorIds.has(source)) continue;
-        if (mergedHealth.some((h) => h.id === `connector:${source}` && h.state !== 'ok')) continue;
-        const old = this.store.getCardById(`auto-health:connector:${source}`);
-        if (old && (old.status === 'open' || old.status === 'snoozed')) {
-          this.store.updateCardStatus(old.id, 'done', { resolutionNote: 'recovered_automatically' });
-        }
-      }
-      // A sign-in card closes once its account works again or is disconnected.
-      for (const card of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
-        const id = /^auto-health:linked:(.+)$/.exec(card.id)?.[1];
-        if (id && !linkedRes.signInConnectorIds.has(id) && !linkedRes.changedConnectorIds.has(id)) {
-          this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'recovered_automatically' });
-        }
-      }
-    }
-
     if (!t3Res.t3Error) {
       this.reconcileAmendedT3Sources(t3Res, refreshedEvalByThread);
       if (isAutomationTaskEnabled(this.store, 'reconcile_cards')) {

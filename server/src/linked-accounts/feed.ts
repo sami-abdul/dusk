@@ -20,13 +20,18 @@ import type {
 } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
+import { timedRead } from './timed-read.js';
 
 const MAX_ITEMS_PER_ACCOUNT = 30;
-const READ_TIMEOUT_MS = 10_000;
+/** The longest one request may take, and the longest every request of one account together. */
+const REQUEST_TIMEOUT_MS = 20_000;
+const ACCOUNT_TIMEOUT_MS = 60_000;
 const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
 
 export interface LinkedFeedResult {
+  /** Settles once every read behind this result has really stopped, also one that ran out of time. */
+  ended?: Promise<unknown>;
   afterStored?: () => void;
   cards: NewCard[];
   comms?: import('../types.js').CommsItem[];
@@ -74,12 +79,13 @@ export interface LinkedFeedDeps {
 
 /** Fetch with a time limit and no redirects. The answer's body is JSON or null. */
 export const fetchLinkedHttp: LinkedHttp = async (req) => {
+  const limit = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const res = await fetch(req.url, {
     method: req.method,
     headers: req.headers,
     body: req.body,
     redirect: 'error',
-    signal: req.signal ?? AbortSignal.timeout(READ_TIMEOUT_MS),
+    signal: req.signal ? AbortSignal.any([req.signal, limit]) : limit,
   });
   let body: unknown = null;
   try {
@@ -92,21 +98,13 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   return { status: res.status, body, retryAfterMs };
 };
 
-// A per-request timeout lets a sequence of slow calls monopolise the pass. Share one
-// deadline, abort real fetches, and release the pass even when a transport ignores abort.
-async function readAccount(reader: LinkedReader, cred: LinkedCredential, ctx: Parameters<LinkedReader>[1]) {
-  const controller = new AbortController();
-  const { signal } = controller;
-  let timer: NodeJS.Timeout;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new DOMException('Account read timed out', 'TimeoutError');
-      reject(error);
-      controller.abort(error);
-    }, cred.connectorId === 'slack' ? SLACK_BUDGET_MS : READ_TIMEOUT_MS);
-  });
-  try {
-    return await Promise.race([deadline, reader(cred, {
+/** One account's read, stopped when its time is up or the caller no longer wants it. */
+function readAccount(
+  reader: LinkedReader, cred: LinkedCredential, ctx: Parameters<LinkedReader>[1], limitMs: number | undefined, outer?: AbortSignal
+) {
+  return timedRead(
+    limitMs ?? (cred.connectorId === 'slack' ? SLACK_BUDGET_MS : ACCOUNT_TIMEOUT_MS),
+    (signal) => reader(cred, {
       signal,
       async http(req) {
         signal.throwIfAborted();
@@ -116,17 +114,24 @@ async function readAccount(reader: LinkedReader, cred: LinkedCredential, ctx: Pa
       },
       ghApi(path) {
         signal.throwIfAborted();
-        return ctx.ghApi(path);
+        return ctx.ghApi(path, signal);
       },
-    })]);
-  } finally {
-    clearTimeout(timer!);
-    controller.abort();
-  }
+    }),
+    outer
+  );
 }
 
 export function refusedSummary(connectorId: string): string {
   return `${connectorName(connectorId)} no longer accepts this sign-in. Sign in again in Settings, Connectors.`;
+}
+
+export interface LinkedCollectOptions {
+  /** Reads this account alone and says nothing about any other. */
+  only?: string;
+  /** Stops the read. The result then says it could not be read. */
+  signal?: AbortSignal;
+  /** The longest one account may take. */
+  limitMs?: number;
 }
 
 /**
@@ -136,8 +141,10 @@ export function refusedSummary(connectorId: string): string {
 export async function collectLinkedAccounts(
   config: Pick<RuntimeConfig, 'workspaces'> & Partial<Pick<RuntimeConfig, 'operatorNames'>>,
   deps: LinkedFeedDeps,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  { only, signal, limitMs }: LinkedCollectOptions = {}
 ): Promise<LinkedFeedResult> {
+  const asked = (id: string) => only === undefined || id === only;
   const cards: NewCard[] = [];
   const comms: import('../types.js').CommsItem[] = [];
   const health: HealthCheck[] = [];
@@ -160,15 +167,18 @@ export async function collectLinkedAccounts(
     alertCards.push(signInAlertCard(connectorId, summary, alertWorkspace, nowIso));
   };
 
-  const waiting = new Map(deps.signInAlerts().map((a) => [a.connectorId, a.summary]));
+  const waiting = new Map(deps.signInAlerts().filter((a) => asked(a.connectorId)).map((a) => [a.connectorId, a.summary]));
   const waitingGenerations = new Map([...waiting.keys()].flatMap((id) => (deps.generation ? [[id, deps.generation(id)] as const] : [])));
-  const creds = deps.credentials.list().filter((c) => deps.readers[c.connectorId] && !waiting.has(c.connectorId));
+  const creds = deps.credentials.list(only).filter((c) => asked(c.connectorId) && deps.readers[c.connectorId] && !waiting.has(c.connectorId));
   const linkedIds = new Set(creds.map((c) => c.connectorId));
 
+  const ended: Promise<void>[] = [];
   const reads = await Promise.all(
     creds.map(async (cred: LinkedCredential) => {
       try {
-        return { cred, res: await readAccount(deps.readers[cred.connectorId], cred, ctx) };
+        const read = readAccount(deps.readers[cred.connectorId], cred, ctx, limitMs, signal);
+        ended.push(read.ended);
+        return { cred, res: await read.answer };
       } catch (err) {
         return { cred, res: { items: [], error: (err as Error).name === 'TimeoutError' ? 'timed out' : 'could not be read' } };
       }
@@ -260,10 +270,11 @@ export async function collectLinkedAccounts(
   }
   // An account that was disconnected or turned off takes its cards with it.
   for (const id of deps.knownConnectorIds) {
-    if (deps.readers[id] && !linkedIds.has(id) && !waiting.has(id)) settled.add(id);
+    if (asked(id) && deps.readers[id] && !linkedIds.has(id) && !waiting.has(id)) settled.add(id);
   }
 
   return {
+    ended: Promise.all(ended),
     cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
     generations, changedConnectorIds: changed, legacyFingerprints: legacy,
     afterStored() {

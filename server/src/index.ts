@@ -587,6 +587,8 @@ export async function createApp(opts?: {
   > & {
     /** Stand-ins for the machine check's GitHub CLI and agent app files, for tests. */
     setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles'>;
+    /** Whether a connect starts a sync. On with the timer. Tests that fake every outside service turn it on. */
+    syncOnConnect?: boolean;
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
   whatsapp?: {
@@ -3171,7 +3173,7 @@ export async function createApp(opts?: {
 
     let snapshot;
     try {
-      snapshot = await sync.syncNow(false);
+      snapshot = await sync.syncNow(false, { accounts: false });
     } catch {
       snapshot = sync.emitSnapshot();
     }
@@ -3334,7 +3336,7 @@ export async function createApp(opts?: {
       summary: `Switched thread to ${body.provider} (${body.model})`,
       detail: null,
     });
-    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false);
+    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -3380,7 +3382,7 @@ export async function createApp(opts?: {
       summary: `Switched thread lane to ${body.lane}`,
       detail: null,
     });
-    const snapshot = await sync.syncNow(false);
+    const snapshot = await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
@@ -4245,7 +4247,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.syncNow(false).catch(() => undefined);
+      void sync.accountChanged(item.source);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -4260,8 +4262,7 @@ export async function createApp(opts?: {
         : `Moved ${item.issueKey} due date to ${body.dueDate}`,
       detail: item.title,
     });
-    const snapshot = await sync.syncNow(false);
-    return { ok: true, snapshot };
+    return { ok: true, snapshot: sync.trackerItemChanged(item, body) };
   });
 
   // ---- Preference Rules ----
@@ -4467,6 +4468,9 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
+  const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
+    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
+  };
   const connectorRuntime = createConnectorRuntime({
     db: store.db,
     vaultDir:
@@ -4484,11 +4488,16 @@ export async function createApp(opts?: {
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
-    // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
+    // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
-      if (connectorId !== 'linear' && connectorId !== 'plane') return;
-      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a tracker disconnect failed'));
-      trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
+      void sync.accountChanged(connectorId);
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
+    },
+    // What waits in a tool comes in when it is connected, not at the next timed read.
+    onConnected: (connectorId) => {
+      if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
+      void sync.accountChanged(connectorId);
+      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
     },
     setup: {
       t3: { agentMcpServers: () => environments.localAgentMcpServers(), online: () => environments.localOnline() },
