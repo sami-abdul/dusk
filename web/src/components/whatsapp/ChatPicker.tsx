@@ -2,6 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import type { WhatsAppChat, WhatsAppSelection } from '@dusk/shared/whatsapp';
 import { Button } from '@/components/ui/button';
 import { addPicks, NO_PICKS, searchChats, searchTexts, togglePick } from './chat-picks';
+import { chatsWord } from './whatsapp-words';
 
 /** A shorter list needs no search. */
 const SEARCH_FROM = 9;
@@ -9,7 +10,6 @@ const SEARCH_FROM = 9;
 export const ROWS_AT_ONCE = 200;
 
 const count = (n: number) => n.toLocaleString();
-const chatsWord = (n: number) => (n === 1 ? '1 chat' : `${count(n)} chats`);
 
 function lastActive(chat: WhatsAppChat): string | null {
   if (!chat.lastMessageAt) return null;

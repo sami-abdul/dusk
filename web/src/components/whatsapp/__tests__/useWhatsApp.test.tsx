@@ -235,7 +235,7 @@ describe('what the person did stays', () => {
 });
 
 describe('restarting from the last step', () => {
-  const back = { bootId: 'second', canRestart: true, problem: null, runs: 'terminal' as const, command: 'cd /srv/dusk && pnpm start' };
+  const back = { bootId: 'second', canRestart: true, problem: null, runs: 'terminal' as const, command: 'cd /srv/dusk && sh scripts/start.sh' };
 
   it('is offered only after the person said it is on and macOS went on refusing', async () => {
     const screen = await show();
@@ -284,7 +284,7 @@ describe('restarting from the last step', () => {
     const html = screen.markup();
     expect(html).toContain('Dusk started again, and macOS still says no.');
     expect(html).toContain('macOS counts the switch only after Terminal was closed.');
-    expect(html).toContain('cd /srv/dusk &amp;&amp; pnpm start');
+    expect(html).toContain('cd /srv/dusk &amp;&amp; sh scripts/start.sh');
     // It still looks by itself.
     says = () => answer('ready', [dana]);
     await pass(LOOK_EVERY_MS);

@@ -125,6 +125,12 @@ function BackHere({ wa, help, button }: { wa: WhatsAppControl; help: FullDiskAcc
   const phase = restarting?.phase;
   const [pressed, sayPressed] = useMoment(LOOKING_MS);
   const looking = pressed || wa.busy === 'check';
+  // While Dusk starts again the pressed button is gone, so the step itself takes the keyboard.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (phase === 'restarting') box.current?.focus({ preventScroll: true });
+  }, [phase]);
+  const act = { ref: box, className: 'wa-act', tabIndex: -1 };
   const check = (
     <Button
       type="button"
@@ -148,14 +154,14 @@ function BackHere({ wa, help, button }: { wa: WhatsAppControl; help: FullDiskAcc
 
   if (phase === 'restarting') {
     return (
-      <div className="wa-act" role="status">
+      <div {...act} role="status">
         <p className="wa-live" data-on>{`Restarting ${BRAND.name}. This page stays open and goes on here by itself.`}</p>
       </div>
     );
   }
   if (restarting?.phase === 'away' || restarting?.phase === 'blocked') {
     return (
-      <div className="wa-act" role="status">
+      <div {...act} role="status">
         <p>{restarting.phase === 'away' ? `${BRAND.name} has not come back yet.` : restarting.status.problem}</p>
         <StartByHand status={restarting.status} />
       </div>
@@ -163,7 +169,7 @@ function BackHere({ wa, help, button }: { wa: WhatsAppControl; help: FullDiskAcc
   }
   if (restarting?.phase === 'failed') {
     return (
-      <div className="wa-act">
+      <div {...act}>
         <p role="alert">{`Could not restart ${BRAND.name}. ${restarting.problem}`}</p>
         {restart('Try again')}
       </div>
@@ -171,7 +177,7 @@ function BackHere({ wa, help, button }: { wa: WhatsAppControl; help: FullDiskAcc
   }
   if (restarting?.phase === 'back' && wa.stillNo) {
     return (
-      <div className="wa-act" role="status">
+      <div {...act} role="status">
         <p className="wa-live" data-on={looking || undefined}>{looking ? 'Looking now' : `${BRAND.name} started again, and macOS still says no.`}</p>
         <p><Words>{afterRestartWords(help)}</Words></p>
         {help.kind === 'app' && <CommandToRun command={restarting.status.command} />}
@@ -185,7 +191,7 @@ function BackHere({ wa, help, button }: { wa: WhatsAppControl; help: FullDiskAcc
     );
   }
   return (
-    <div className="wa-act">
+    <div {...act}>
       <p className="wa-live" data-on role="status">
         {looking ? 'Looking now' : wa.stillNo ? `macOS still says no. Check that the switch of ${help.name} is on.` : 'Looking every few seconds'}
       </p>

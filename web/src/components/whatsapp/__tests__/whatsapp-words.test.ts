@@ -48,6 +48,16 @@ describe('what the WhatsApp panel says', () => {
     }
   });
 
+  it('speaks of a place elsewhere only on another device', () => {
+    const said = (state: WhatsAppMacState, here: boolean) => stateWords({ state, selection: none }, here).lines.join('\n');
+    expect(said('not_installed', true)).toContain('Install it and sign in');
+    expect(said('not_installed', false)).toContain('Install it there and sign in');
+    expect(said('not_connected', true)).toContain('macOS may ask whether you allow it. Press **Allow** then.');
+    expect(said('not_connected', false)).toContain('macOS may ask on the Mac that runs Dusk whether you allow it. Press **Allow** there.');
+    expect(said('needs_full_disk_access', true)).toContain('The permission covers all files on this Mac.');
+    expect(said('needs_full_disk_access', false)).toContain('The permission covers all files there.');
+  });
+
   it('says that the choice is kept in every state that stops the reading', () => {
     for (const { state, selection, words } of everything) {
       if (selection !== three || ['not_mac', 'not_connected', 'asking', 'ready'].includes(state)) continue;
@@ -144,6 +154,7 @@ describe('the WhatsApp row in setup', () => {
 
   it('does not hide picks that were not saved', () => {
     expect(row('ready', none, true, 1).line).toBe('1 chat picked, not saved yet');
+    expect(row('ready', none, true, 4999).line).toBe('4,999 chats picked, not saved yet');
     expect(row('ready', three, true, 'all').line).toBe('All chats picked, not saved yet');
   });
 });

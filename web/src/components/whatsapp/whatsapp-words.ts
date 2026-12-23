@@ -51,7 +51,7 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
     case 'not_installed':
       return {
         title: chosen ? `WhatsApp is no longer on ${mac}` : `WhatsApp is not on ${mac}`,
-        lines: [`Install it there and sign in with your phone. ${GOES_ON}`, ...kept],
+        lines: [`Install it${here ? '' : ' there'} and sign in with your phone. ${GOES_ON}`, ...kept],
         next: here ? { text: 'Get WhatsApp', href: 'https://www.whatsapp.com/download' } : CHECK,
       };
     case 'not_opened':
@@ -65,7 +65,7 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
         title: `Read WhatsApp in ${dusk}`,
         lines: [
           `${dusk} reads only the chats you choose next. Replies open in WhatsApp for you to send.`,
-          `macOS may ask on ${mac} whether you allow it. Press **Allow** there.`,
+          here ? 'macOS may ask whether you allow it. Press **Allow** then.' : `macOS may ask on ${mac} whether you allow it. Press **Allow** there.`,
         ],
         next: { text: 'Connect WhatsApp', press: 'connect' },
       };
@@ -83,7 +83,7 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
         title: chosen ? `macOS no longer lets ${dusk} read WhatsApp` : `Let ${dusk} read WhatsApp`,
         lines: [
           `${dusk} reads the chats that WhatsApp keeps on ${mac}, and macOS wants your permission for that.`,
-          `The permission covers all files there. ${dusk} uses it for WhatsApp only.`,
+          `The permission covers all files ${here ? 'on this Mac' : 'there'}. ${dusk} uses it for WhatsApp only.`,
           ...kept,
         ],
         next: null,
@@ -230,7 +230,7 @@ export interface RowWords {
   button: string;
 }
 
-const chats = (count: number) => (count === 1 ? '1 chat' : `${count} chats`);
+export const chatsWord = (count: number) => (count === 1 ? '1 chat' : `${count.toLocaleString()} chats`);
 
 /** The row in setup's list of tools. `unsaved` is how many chats are picked and not saved yet, or null. */
 export function rowWords(
@@ -244,7 +244,7 @@ export function rowWords(
     };
   }
   const { state, selection } = status;
-  const picked = unsaved === null ? null : `${unsaved === 'all' ? 'All chats' : chats(unsaved)} picked, not saved yet`;
+  const picked = unsaved === null ? null : `${unsaved === 'all' ? 'All chats' : chatsWord(unsaved)} picked, not saved yet`;
   if (!hasPicks(selection)) {
     return {
       state: 'not_connected', pill: { tone: 'high', text: 'Not finished' }, button: 'Finish',
@@ -257,7 +257,7 @@ export function rowWords(
   }
   return {
     state: 'connected', pill: { tone: 'ok', text: 'Connected' }, button: 'Change',
-    line: picked ?? (selection.allChats ? `All chats on ${mac}` : `${chats(selection.chatIds.length)} on ${mac}`),
+    line: picked ?? (selection.allChats ? `All chats on ${mac}` : `${chatsWord(selection.chatIds.length)} on ${mac}`),
   };
 }
 
