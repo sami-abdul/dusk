@@ -13,7 +13,9 @@ export {
   isMachineClusterId,
   mergePreferences,
   normalizeClusterLabel,
+  onboardingStepNumber,
   resolveClusterOverrides,
+  samePlan,
 } from '@dusk/shared';
 export type {
   AlertPreferences,
@@ -30,6 +32,7 @@ export type {
   OnboardingStepId,
   QuietHoursConfig,
   ScanPreviewResult,
+  TidyingPlans,
   WorkspaceCluster,
   WorkspaceClusterOverride,
 } from '@dusk/shared';
@@ -37,7 +40,8 @@ export type {
 const STEP_CRUMBS: Record<OnboardingStepId, string> = {
   sample: 'Sample inbox',
   connect: 'Connect T3',
-  import: 'Import and plan',
+  import: 'Import threads',
+  tidying: 'Tidying plan',
   connectors: 'Connectors',
   alerts: 'Alerts and mobile',
 };

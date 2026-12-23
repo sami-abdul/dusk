@@ -162,11 +162,16 @@ export async function press(
   return { prevented: event.defaultPrevented };
 }
 
-/** A fake element for event targets: `closest` answers from a fixed list of matching selectors. */
-export function target(kind: 'button' | 'input' | 'none'): { closest: (selector: string) => unknown } {
+/**
+ * A fake element for event targets: `closest` answers from a fixed list of matching selectors. `main` is a step's own
+ * button, `picked` the card of the plan that is picked.
+ */
+export function target(kind: 'button' | 'main' | 'picked' | 'input' | 'none'): { closest: (selector: string) => unknown } {
   return {
     closest: (selector: string) => {
-      if (kind === 'button' && selector.includes('button')) return {};
+      if (kind === 'main' && selector === '[data-onb-continue]') return {};
+      if (kind === 'picked' && selector === '[data-plan][aria-checked="true"]') return {};
+      if (['button', 'main', 'picked'].includes(kind) && selector.includes('button')) return {};
       if (kind === 'input' && selector.includes('input')) return {};
       return null;
     },

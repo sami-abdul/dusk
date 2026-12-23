@@ -59,6 +59,14 @@ const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])
 /** Step 2's way on without a machine. These Macs have no T3, so its main button only tries again. */
 const WITHOUT_BUTTON = '[data-onb-step] [data-onb-without]';
 
+/** The tidying step picks no plan for the person, so the walk takes the first that can run. */
+async function pickPlan(page) {
+  if ((await page.locator('[data-onb-tidying]').count()) === 0) return;
+  await page.locator('[data-onb-tidying][aria-busy="false"]').waitFor({ timeout: 30_000 });
+  const plan = page.locator('[data-plan]:not([aria-disabled="true"])').first();
+  if ((await plan.count()) > 0) await plan.click();
+}
+
 /**
  * Goes through setup by its main button, as someone does who takes every step as offered, and goes on
  * without a machine where step 2 offers that. It makes a picture of each screen, and stops with the
@@ -74,6 +82,7 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
     const title = (await page.locator(`#onb-title-${step}`).innerText()).trim();
     const words = async () => (await page.locator('[data-onboarding]').innerText()).replace(/\n{2,}/g, '\n').trim();
     if (at[title]) await at[title](page);
+    await pickPlan(page);
     await shot(`setup-${step}`);
     const without = page.locator(WITHOUT_BUTTON);
     const button = (await without.count()) > 0 ? without : page.locator(MAIN_BUTTON);

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EnvironmentView, MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared/types';
+import * as t3Links from '../adapters/t3-links.js';
 import * as tailscale from '../adapters/tailscale.js';
 import { createApp } from '../index.js';
 import { PRESS_BOUNDS } from '../t3-host/connector.js';
@@ -202,6 +203,20 @@ describe('One press connects a machine', () => {
     await dusk.until('studio', 'connected');
     expect(d.laptop.state.pairClientAsked).toEqual(['studio']);
     expect(studio.state.codesTried).toHaveLength(1);
+  });
+
+  it('waits once for the links of T3, and not again when its command cannot list them', async () => {
+    const d = await desk();
+    let answer!: (links: null) => void;
+    const lists = vi.spyOn(t3Links, 'listT3Links').mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const dusk = await d.open();
+    expect(await dusk.map()).toMatchObject({ looking: true, machines: [{ environmentId: 'laptop' }] });
+    answer(null);
+    await vi.waitFor(async () => expect((await dusk.map()).looking).toBe(false), PATIENT);
+    // The command runs again half a minute later. Setup's button stays as it is meanwhile.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+    expect((await dusk.map()).looking).toBe(false);
+    expect(lists).toHaveBeenCalledTimes(2);
   });
 
   it('takes only machines it was told of', async () => {

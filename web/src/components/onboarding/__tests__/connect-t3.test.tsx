@@ -12,7 +12,8 @@ import type { OnboardingMode } from '../onboarding-types';
 import { PairMachine } from '../PairMachine';
 import { SampleInboxStep } from '../SampleInboxStep';
 import { T3SetupMap } from '../T3SetupMap';
-import { linkedMachine, machine, scanResult, setupMap, stateDto } from './fixtures';
+import { TidyingStep } from '../TidyingStep';
+import { codexPick, linkedMachine, machine, scanResult, setupMap, stateDto } from './fixtures';
 import { byAttr, byType, call, click, findAll, hasAttr, key, mount, press, reply, settle, stubWindow, target, type, unmountAll, type Mounted } from './harness';
 
 const ready: Partial<MachineConnection> = { state: 'ready', route: null, fix: 'press' };
@@ -345,7 +346,10 @@ describe('step 2 in setup', () => {
     expect(main(flow).plan.main.label).toBe('Continue');
     set('env-attic', asleep);
     await later(MACHINES_RECHECK_MS);
-    await call(main(flow).onWithout);
+    // The second click of a double-click lands on the screen that is leaving, and skips nothing.
+    const without = main(flow).onWithout;
+    await call(without);
+    await call(without);
     expect(step(flow)).toBe(3);
     expect(presses()).toHaveLength(1);
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
@@ -384,6 +388,23 @@ describe('step 2 in setup', () => {
     expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
     expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
     expect(step(flow)).toBe(3);
+  });
+
+  it('brings the plans of this device to the tidying step when it connects only then, and keeps the pick', async () => {
+    const { flow, set } = await atConnect([newHere]);
+    await call(main(flow).onContinue);
+    await call(main(flow).onWithout);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    await settle();
+    expect(step(flow)).toBe(4);
+    await call(byType(flow.view(), TidyingStep).onPick, codexPick);
+    const reads = scans().length;
+    set('env-here', { ...joined, route: 'local' });
+    await later(MACHINES_MOVING_MS);
+    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(flow.markup()).toContain('Tidy with Codex');
+    expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
+    expect(step(flow)).toBe(4);
   });
 
   it('stays where the person went when a press ends after they left', async () => {

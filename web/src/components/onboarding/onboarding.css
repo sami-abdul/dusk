@@ -326,15 +326,20 @@
   margin-top: 0;
   padding-top: 2px;
 }
-/* The plan and what tidying sends, by the Import button: the text wraps, the button keeps its size */
+/* What tidying sends, by the button that agrees to it: the text wraps, and only a long plan name is cut */
 .onb-foot-plan {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 150px;
   margin: 0;
+  line-height: 15.5px;
+  color: var(--ink-secondary);
   text-wrap: pretty;
 }
-.onb-foot-plan strong { font-weight: 600; color: var(--ink); }
-.onb-float-foot[data-has-plan] > .onb-btn { flex: none; }
+.onb-float-foot[data-has-plan] { gap: 14px; }
+.onb-float-foot[data-has-plan] > .onb-btn { flex: 0 1 auto; min-width: 0; }
+.onb-btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Off, it says what is missing, so it stays as easy to read as when it is on */
+.onb-float-foot[data-has-plan] > .onb-btn:disabled { opacity: 1; border-color: var(--hairline-strong); background: var(--surface-subtle); box-shadow: none; color: var(--ink-secondary); }
 
 /* Pills and buttons, in the app's pill language */
 .onb-pill {
@@ -585,7 +590,6 @@
   background: var(--surface-raised);
   box-shadow: inset 0 0 0 1px var(--hairline-strong);
 }
-.onb-model-logo { width: 24px; height: 24px; font-size: 9.5px; }
 .onb-wave { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
 .onb-wave > i { display: block; width: 2.5px; height: 12px; border-radius: 2px; background: var(--u-urgent); transform-origin: center; }
 
@@ -696,7 +700,7 @@
 .onb-status[data-tone="ok"] { color: var(--ok-ink); }
 .onb-status[data-tone="warn"] { color: var(--u-high-ink); }
 
-/* Screens 3 to 5: this device went on without pairing */
+/* After the connect screen: this device went on without pairing */
 .onb-unpaired {
   display: flex;
   margin: 0 20px 4px;
@@ -720,7 +724,7 @@
 .onb-pair-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .onb-pair-panel > .onb-input { width: 100%; }
 
-/* Screen 3: workspaces and the maintenance model */
+/* Screen 3: workspaces */
 .onb-section-label { font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); margin: 2px 0 6px; }
 .onb-clusters { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
 .onb-cluster {
@@ -796,46 +800,6 @@
 .onb-merge-menu > button:hover,
 .onb-merge-menu > button:focus-visible { background: var(--hover); }
 
-.onb-models { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
-.onb-model {
-  appearance: none;
-  width: 100%;
-  text-align: left;
-  border: 1px solid var(--hairline);
-  background: var(--surface-raised);
-  color: var(--ink);
-  border-radius: 11px;
-  padding: 7px 9px;
-  cursor: pointer;
-  font: inherit;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-.onb-model[aria-checked="true"] { background: var(--selected); border-color: var(--brand); }
-.onb-model:disabled { opacity: 0.5; cursor: default; }
-.onb-model-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.onb-model-l strong { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.onb-model-l span.onb-model-sub { display: block; font-size: 10.5px; color: var(--ink-tertiary); }
-.onb-model-opts { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 8px; }
-.onb-select {
-  appearance: none;
-  border: 1px solid var(--hairline-strong);
-  background: var(--surface-raised);
-  color: var(--ink);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 560;
-  padding: 3px 22px 3px 9px;
-  border-radius: 99px;
-  max-width: 100%;
-  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
-  background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
-  background-size: 4px 4px;
-  background-repeat: no-repeat;
-}
 .onb-switch-row {
   display: flex;
   align-items: center;
@@ -879,7 +843,14 @@
   background-size: 200% 100%;
 }
 
-/* Screen 4: connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
+/* Screen 4: the tidying plan */
+.onb-float[data-onb-tidying] { max-width: 448px; }
+.onb-tidy-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--ink); }
+.onb-tidy-none { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px 0 6px; font-size: 13px; line-height: 19px; }
+.onb-tidy-none p { margin: 0 0 6px; color: var(--ink-secondary); text-wrap: pretty; }
+.onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
+
+/* Screen 5: connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
 .onb-float.tools-float { max-width: 452px; }
 .onb-svc-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .onb-svc {
@@ -901,7 +872,7 @@
 .onb-svc-form .onb-btn { align-self: flex-start; }
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
-/* Screen 5: alerts, the phone and the QR dock */
+/* Screen 6: alerts, the phone and the QR dock */
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;
@@ -1151,7 +1122,7 @@
   .onb-chrome { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 10px 6px 14px; }
   .onb-crumb { display: none; }
   .onb-dashes { display: none; }
-  .onb-stage { position: relative; inset: auto; grid-template-columns: 1fr; gap: 10px; padding: 4px 12px 14px; }
+  .onb-stage { position: relative; inset: auto; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 4px 12px 14px; }
   .onb-stage-wrap { overflow-y: auto; }
   .onb-editorial { padding-top: 6px; overflow: visible; }
   .onb-ed-center { margin: 0; }
@@ -1162,9 +1133,27 @@
   .onb-float[data-fit] { max-height: none; }
   .onb-float-body { overflow: visible; padding-bottom: 0; -webkit-mask-image: none; mask-image: none; }
   .onb-float[data-fit] > .onb-float-foot { padding-top: 12px; }
-  /* Narrow: the sentence sits right above the button, so the button is never on screen without it */
-  .onb-float-foot[data-has-plan] { flex-direction: column; align-items: stretch; }
-  .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; }
+  /* Narrow: the page scrolls past the plans, and the sentence with the button below it stays at the
+     bottom of the screen, so a picked plan names itself there at once */
+  .onb-scenic:has([data-onb-tidying]) { overflow: clip; }
+  .onb-float[data-onb-tidying] { padding-bottom: 0; overflow: clip; }
+  .onb-float[data-onb-tidying] > .onb-float-foot {
+    position: sticky;
+    z-index: 1;
+    bottom: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin: 0 -15px;
+    padding: 11px 15px 13px;
+    border-top: 1px solid var(--hairline);
+    background: var(--surface-raised);
+  }
+  .onb-tidy-none { padding-bottom: 14px; }
+  /* A card brought into view, by a pick or the Tab key, stops above that foot */
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 150px; }
+  .onb-foot-plan { flex: none; }
+  .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 40px; }
 }
 
 /* Screen 2: the list of T3 machines, one row each, and the two ways on */
