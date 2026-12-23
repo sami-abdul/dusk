@@ -778,10 +778,9 @@ describe('onboarding scan preview', () => {
       runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
     });
     const sample = await offline.preview();
-    expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true });
+    expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true, machines: [] });
     expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
     expect(sample.totals.userThreads).toBe(15);
-    expect(sample.machines).toEqual([]);
     expect(sample.maintenance.smartDefault).toBeNull();
     expect(sample.maintenance.reason).toMatch(/No T3 subscription on this machine can tidy yet/);
     expect(sample.notes.join(' ')).toMatch(/sample/);

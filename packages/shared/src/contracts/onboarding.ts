@@ -175,14 +175,14 @@ export interface ScanPreviewResult {
   readOnly: true;
   scannedAt: string;
   t3Connected: boolean;
+  /** This device first, then the others by name. Empty for the sample. */
+  machines: ScanMachine[];
   totals: {
     userThreads: number;
     buriedAsks: number;
     excluded: { subagents: number; settled: number; archived: number; filtered: number; total: number };
   };
   clusters: WorkspaceCluster[];
-  /** This device first, then the others by name. Empty for the sample. */
-  machines: ScanMachine[];
   maintenance: {
     candidates: MaintenanceModelCandidate[];
     /** The plan with the most room. Null only when no subscription can run tidying at all. */

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { applyClusterOverrides, machineClusterId } from '@dusk/shared/types';
+import { applyClusterOverrides, machineClusterId, type ScanMachine } from '@dusk/shared/types';
 import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
@@ -10,7 +10,6 @@ import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type {
-  ScanMachine,
   ScanPreviewResult,
   WorkspaceCluster,
   WorkspaceClusterOverride,
@@ -515,13 +514,13 @@ export class OnboardingScanner {
     return {
       source: 'synthetic',
       t3Connected: false,
+      machines: [],
       totals: {
         userThreads: clusters.reduce((sum, c) => sum + c.threadCount, 0),
         buriedAsks: clusters.reduce((sum, c) => sum + c.buriedAskCount, 0),
         excluded: { ...excluded, total: excluded.subagents + excluded.settled + excluded.archived },
       },
       clusters,
-      machines: [],
       notes: ['T3 is not connected on this host, so this preview shows a sample.'],
     };
   }

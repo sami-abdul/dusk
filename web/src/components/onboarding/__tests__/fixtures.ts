@@ -50,13 +50,13 @@ export function scanResult(overrides: Partial<ScanPreviewResult> = {}): ScanPrev
     readOnly: true,
     scannedAt: '2026-12-20T10:00:00.000Z',
     t3Connected: true,
+    machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 15, state: 'read' }],
     totals: { userThreads: 15, buriedAsks: 4, excluded: { subagents: 38, settled: 5, archived: 2, filtered: 1, total: 46 } },
     clusters: [
       { id: 'ws:payments-api', label: 'Payments API', suggestedLabel: 'Payments API', threadCount: 6, buriedAskCount: 2, projectCount: 1, mergedFrom: [] },
       { id: 'ws:mobile-checkout', label: 'Mobile Checkout', suggestedLabel: 'Mobile Checkout', threadCount: 5, buriedAskCount: 1, projectCount: 1, mergedFrom: [] },
       { id: 'ws:design-system', label: 'Design System', suggestedLabel: 'Design System', threadCount: 4, buriedAskCount: 1, projectCount: 1, mergedFrom: [] },
     ],
-    machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 15, state: 'read' }],
     maintenance: {
       candidates,
       smartDefault: { providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' },
