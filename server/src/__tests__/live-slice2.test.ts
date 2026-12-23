@@ -14,6 +14,7 @@ import * as trackers from '../collectors/trackers.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
 import type { RuntimeConfig, TimelineUpdatedEvent } from '../types.js';
+import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: vi.fn(async () => ({
@@ -164,6 +165,7 @@ function bumpDbMtime(offsetMs = 2000) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readFixturesInProcess();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-slice2-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('config.json'));
   fs.writeFileSync(file('config.json'), JSON.stringify({ t3EnvironmentId: 'local', t3DataDir: dir }));
@@ -660,9 +662,9 @@ describe('Slice 2 — Fast T3-only watch pass, immediate ask reconciliation, and
 
     // Subscribe to snapshot + timeline_updated broadcasts
     const timelineEvents: TimelineUpdatedEvent[] = [];
-    const snapshotEvents: number[] = [];
     server.sync.subscribeTimeline((ev) => timelineEvents.push(ev));
-    server.sync.subscribe((snap) => snapshotEvents.push(snap.snapshotSeq ?? 0));
+    const announced = vi.fn();
+    server.sync.subscribe(announced);
 
     // Mutate T3 DB directly:
     // 1. Direct answer on decision card
@@ -706,7 +708,7 @@ describe('Slice 2 — Fast T3-only watch pass, immediate ask reconciliation, and
     expect(byThread.get('th-auth-neg')?.status).toBe('open');
 
     // Broadcasts emitted cleanly
-    expect(snapshotEvents.length).toBeGreaterThanOrEqual(1);
+    expect(announced).toHaveBeenCalled();
     expect(timelineEvents).toHaveLength(1);
     expect(timelineEvents[0].dbChanged).toBe(true);
     expect(timelineEvents[0].threadIds).toEqual(expect.arrayContaining(['th-dec', 'th-auth-ok']));
