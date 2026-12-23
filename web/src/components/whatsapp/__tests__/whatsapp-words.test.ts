@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { WHATSAPP_MAC_STATES, type FullDiskAccessHelp, type WhatsAppMacState } from '@dusk/shared/whatsapp';
+import { WHATSAPP_MAC_STATES, type FullDiskAccessHelp, type WhatsAppMacState, type WhatsAppSelection } from '@dusk/shared/whatsapp';
 import { afterRestartWords, onDuskMac, permissionSteps, rowWords, stateWords, type StepWords } from '../whatsapp-words';
 
-const none = { allChats: false, chatIds: [] };
-const three = { allChats: false, chatIds: ['1@s.whatsapp.net', '2@s.whatsapp.net', '3@g.us'] };
+const none: WhatsAppSelection = { allChats: false, chatIds: [] };
+const three: WhatsAppSelection = { allChats: false, chatIds: ['1@s.whatsapp.net', '2@s.whatsapp.net', '3@g.us'] };
 const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/27.0 Safari/605.1.15';
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 20_0 like Mac OS X) AppleWebKit/605.1.15';
 
@@ -56,7 +56,7 @@ describe('what the WhatsApp panel says', () => {
   });
 
   it('tells a permission taken away from one never given', () => {
-    const title = (selection: typeof none) => stateWords({ state: 'needs_full_disk_access', selection }, true).title;
+    const title = (selection: WhatsAppSelection) => stateWords({ state: 'needs_full_disk_access', selection }, true).title;
     expect(title(none)).toBe('Let Dusk read WhatsApp');
     expect(title(three)).toBe('macOS no longer lets Dusk read WhatsApp');
   });
@@ -96,7 +96,8 @@ describe('the steps to the permission', () => {
     expect(confirm).toContain('**Turn On Full Disk Access**');
     expect(confirm).toContain('press **Later**');
     expect(steps[4].lines.join('\n')).not.toContain('Later');
-    expect(steps[2].lines).toContain('Then press **Add**.');
+    // The question has a blue button that leads elsewhere, so the step before it already says where to look.
+    expect(steps[2].lines).toContain('Then press **Add**. macOS asks you to confirm, and the next step shows how.');
   });
 
   it('does not have a person wait for a row that macOS 26.1 leaves out', () => {

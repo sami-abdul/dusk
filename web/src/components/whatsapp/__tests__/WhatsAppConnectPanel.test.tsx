@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FullDiskAccessHelp, WhatsAppChat, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { ROWS_AT_ONCE } from '../ChatPicker';
@@ -22,6 +22,14 @@ const render = (status: Partial<WhatsAppStatusResponse>, chats: WhatsAppChat[] |
     </FluidProvider>
   );
 const button = (html: string, attr: string) => new RegExp(`<button[^>]*${attr}[^>]*>`).exec(html)?.[0] ?? null;
+/** The steps as they show for someone who is on this one. */
+const onStep = (step: string, here = true) => {
+  vi.stubGlobal('localStorage', { getItem: () => step, setItem() {}, removeItem() {} });
+  return render({ state: 'needs_full_disk_access', connected: true, fullDiskAccess: terminal }, null, here);
+};
+const places = (html: string) => [...html.matchAll(/data-whatsapp-step="(\w+)" data-state="(\w+)"/g)].map(([, id, place]) => `${id} ${place}`);
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('WhatsAppConnectPanel', () => {
   it('has nothing to press on a computer that is no Mac', () => {
@@ -37,23 +45,26 @@ describe('WhatsAppConnectPanel', () => {
     expect(html).not.toContain('Disconnect WhatsApp');
   });
 
-  it('shows one card for each step, with the first one current and the others in order', () => {
-    const html = render({ state: 'needs_full_disk_access', connected: true, fullDiskAccess: terminal });
-    expect([...html.matchAll(/data-whatsapp-step="(\w+)" data-state="(\w+)"/g)].map(([, id, place]) => `${id} ${place}`)).toEqual(
-      ['copy current', 'open next', 'add next', 'switch next', 'back next']
-    );
-    expect(html.match(/aria-current="step"/g)).toHaveLength(1);
-    expect(html).toContain('href="x-apple.systempreferences:test"');
-    expect(html).toContain(terminal.path);
-    expect(html).toContain('aria-label="The row of Terminal in the list, with its switch on"');
+  it('shows every step in order, and only the current one open with its button', () => {
+    const first = render({ state: 'needs_full_disk_access', connected: true, fullDiskAccess: terminal });
+    expect(places(first)).toEqual(['copy current', 'open next', 'add next', 'switch next', 'back next']);
+    expect(first.match(/aria-current="step"/g)).toHaveLength(1);
+    expect(first).toContain(terminal.path);
+    expect(first.match(/data-wa-go/g)).toHaveLength(1);
     // Connected already, so it can be undone before the first read ever worked.
-    expect(html).toContain('Disconnect WhatsApp');
+    expect(first).toContain('Disconnect WhatsApp');
+
+    const fourth = onStep('switch');
+    expect(places(fourth)).toEqual(['copy done', 'open done', 'add done', 'switch current', 'back next']);
+    expect(fourth).toContain('aria-label="The row of Terminal in the list, with its switch on"');
+    // What was done can be done again: the settings stay one press away.
+    expect(fourth).toContain('href="x-apple.systempreferences:test"');
+    expect(fourth).toContain('Copy again');
   });
 
   it('links nowhere on this device when the Mac is another one', () => {
-    const html = render({ state: 'needs_full_disk_access', connected: true, fullDiskAccess: terminal }, null, false);
-    expect(html).not.toContain('x-apple.systempreferences');
-    expect(html).toContain(terminal.path);
+    for (const step of ['open', 'add', 'back']) expect(onStep(step, false)).not.toContain('x-apple.systempreferences');
+    expect(onStep('add', false)).toContain(terminal.path);
     expect(render({ state: 'not_opened', connected: true }, null, false)).not.toContain('whatsapp://');
   });
 

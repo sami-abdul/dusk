@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { ToolRow } from '@/components/connectors/ToolRow';
 import type { WhatsAppApi } from '@/lib/whatsapp-api';
 import { keepStep, storedStep, useWhatsApp, type WhatsAppView } from './useWhatsApp';
 import { onDuskMac, rowWords } from './whatsapp-words';
-import { WhatsAppPanel } from './WhatsAppConnectPanel';
+import { savePicks, WhatsAppPanel } from './WhatsAppConnectPanel';
 
 export interface WhatsAppSetupRowProps {
   /** A replay of setup saves nothing: the button shows this text instead of the panel. */
@@ -16,7 +16,12 @@ export interface WhatsAppSetupRowProps {
   initial?: WhatsAppView | null;
   /** Told whenever the row turns connected or not, and whether that was so before anything was done here. */
   onConnectedChange?: (connected: boolean, atOpen: boolean) => void;
+  /** Holds how to save picked chats while they are not saved, for setup to do when the person continues. */
+  saver?: RefObject<Saver | null>;
 }
+
+/** Saves, and says whether that worked. */
+export type Saver = () => Promise<boolean>;
 
 /**
  * WhatsApp in setup's tools list. It has no sign-in: Connect asks for the Mac's permission and then
@@ -24,7 +29,7 @@ export interface WhatsAppSetupRowProps {
  * picks, and a page that was loaded again in the middle of the steps opens it by itself.
  */
 export function WhatsAppSetupRow({
-  previewText = null, api, here = onDuskMac(), initiallyOpen, initial = null, onConnectedChange,
+  previewText = null, api, here = onDuskMac(), initiallyOpen, initial = null, onConnectedChange, saver,
 }: WhatsAppSetupRowProps) {
   const [open, setOpen] = useState(() => initiallyOpen ?? (previewText === null && storedStep() !== null));
   const wa = useWhatsApp({ api, open: open && previewText === null, initial });
@@ -41,6 +46,18 @@ export function WhatsAppSetupRow({
   useEffect(() => {
     onConnectedChange?.(connected && onMac, !used.current);
   }, [connected, onMac, onConnectedChange]);
+  useEffect(() => {
+    if (!saver || !wa.unsaved) return;
+    saver.current = async () => {
+      if (await savePicks(wa)) return true;
+      // What went wrong stands in the panel.
+      setOpen(true);
+      return false;
+    };
+    return () => {
+      saver.current = null;
+    };
+  });
   if (!onMac) return null;
 
   const close = () => {

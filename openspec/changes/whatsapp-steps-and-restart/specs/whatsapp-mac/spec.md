@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Read WhatsApp On The Mac With Consent
-On macOS, the server SHALL read the WhatsApp desktop app's database only after the user pressed Connect for WhatsApp. It SHALL open the database read-only for one short read at a time, SHALL NOT write to it or change its journal mode, and the sync SHALL read conversations again only when the database or its write-ahead log changed. Before the user connects, the server SHALL NOT open the database. The server SHALL keep answering while macOS holds the first open to ask the user. On any other system the status SHALL say that WhatsApp needs Dusk running on the Mac where WhatsApp is installed, and nothing SHALL be read.
+On macOS, the server SHALL read the WhatsApp desktop app's database only after the user pressed Connect for WhatsApp. It SHALL open the database read-only for one short read at a time, SHALL NOT write to it or change its journal mode, and the sync SHALL read conversations again only when the database or its write-ahead log changed. Before the user connects, the server SHALL NOT open the database. The server SHALL keep answering while macOS holds the first open to ask the user. The status SHALL carry the state and what the page needs to know about the program macOS lists, and the page SHALL put it into words, because only the page knows whether it is open on that Mac. On any other system the status SHALL be `not_mac`, the panel SHALL say that WhatsApp needs Dusk on the Mac where the user has WhatsApp, and nothing SHALL be read.
 
 #### Scenario: Not connected yet
 - **WHEN** the server runs on a Mac with WhatsApp installed and the user has not pressed Connect
@@ -9,11 +9,11 @@ On macOS, the server SHALL read the WhatsApp desktop app's database only after t
 
 #### Scenario: Not a Mac
 - **WHEN** the server runs on Linux
-- **THEN** the status is `not_mac` and says Dusk must run on the Mac where WhatsApp is installed
+- **THEN** the status is `not_mac`, and the panel says to run Dusk on the Mac where the user has WhatsApp
 
 #### Scenario: WhatsApp missing
 - **WHEN** the user presses Connect on a Mac with neither the WhatsApp app nor its database
-- **THEN** the status is `not_installed` and tells the user to install WhatsApp and sign in
+- **THEN** the status is `not_installed`, and the panel says to install WhatsApp and sign in
 
 #### Scenario: Unchanged database
 - **WHEN** a sync runs and neither the database nor its write-ahead log changed since the last read
@@ -28,26 +28,30 @@ On macOS, the server SHALL read the WhatsApp desktop app's database only after t
 - **THEN** the status is `needs_full_disk_access`, and the timed checks do not open the file again for 30 seconds
 
 ### Requirement: Full Disk Access Guidance
-When macOS refuses the read, the status SHALL be `needs_full_disk_access` and SHALL name the program as macOS lists it, its path, and whether this version of macOS asks the user to confirm. The panel SHALL say in one line why macOS wants the permission, and SHALL show one numbered card for each step, with one action and its button, a drawing of the program's row, and a mark on the current step. No step SHALL be a restart. Steps for a page opened on another device SHALL say that they are done on the Mac that runs Dusk.
+When macOS refuses the read, the status SHALL be `needs_full_disk_access` and SHALL name the program as macOS lists it, its path, and whether this version of macOS asks the user to confirm. The panel SHALL say in one line why macOS wants the permission, and SHALL show the steps as one numbered list. The current step SHALL be an open card with what to do, its one button, and a drawing where macOS shows something to look for. Every other step SHALL be one line, a done one with a button to do it again, so the user sees all steps and which one they are on. The path SHALL be copied before System Settings opens, so the user changes windows once. A press on a step's button SHALL move on to the next step, and a page that is loaded again SHALL show the same step. No step SHALL be a restart. Steps for a page opened on another device SHALL say that they are done on the Mac that runs Dusk, and SHALL have no button that only works on that Mac.
 
 #### Scenario: Permission refused
 - **WHEN** the user connects and opening the database fails with a permission error
-- **THEN** the status is `needs_full_disk_access`, and the cards say to open Full Disk Access, copy the program's path, add it with the plus button, switch it on and come back
+- **THEN** the status is `needs_full_disk_access`, and the steps say to copy the program's path, open Full Disk Access, add the program with the plus button, switch it on and come back
 
 #### Scenario: Started in a terminal
 - **WHEN** Dusk was started in Terminal
-- **THEN** the cards name Terminal and its path, and say to press Later when macOS asks to quit it
+- **THEN** the steps name Terminal and its path, and say to press Later when macOS asks to quit it
 
 #### Scenario: Run by launchd
 - **WHEN** launchd runs Dusk
-- **THEN** the cards name `node` and the resolved path of that program
+- **THEN** the steps name `node` and the resolved path of that program
 
 #### Scenario: macOS 27.3
 - **WHEN** the Mac runs macOS 27.3 or later
-- **THEN** the cards say to press Bypass System Protections, confirm each line and turn Full Disk Access on
+- **THEN** the steps say to press Bypass System Protections, confirm each line and turn Full Disk Access on
+
+#### Scenario: A version that leaves the program out of its list
+- **WHEN** macOS 26.1 or 26.2 is to list `node`, which it does not show after it was added
+- **THEN** the step says not to wait for it, because the permission counts all the same
 
 ### Requirement: Choose Which Chats Dusk Reads
-After Connect, the server SHALL list the user's chats, people and groups, without Status or broadcast lists, newest first. The user SHALL be able to choose chats one by one, all the chats a search found, or all chats, where all also covers chats that start later. Only chosen chats SHALL reach the inbox. Changing the choice SHALL remove the stored conversations of chats no longer chosen. A check in the background SHALL NOT change picks the user has not saved. Disconnect SHALL stop the reads, clear the choice and the consent, and remove every stored WhatsApp desktop conversation.
+After Connect, the server SHALL list the user's chats, people and groups, without Status or broadcast lists, newest first. A list the user is looking at SHALL keep its order when it is read again. The user SHALL be able to find a chat by its name or its phone number, and to choose chats one by one, all the chats a search found, or all chats, where all also covers chats that start later. Only chosen chats SHALL reach the inbox. Changing the choice SHALL remove the stored conversations of chats no longer chosen. A check in the background SHALL NOT change picks the user has not saved. When the user goes on in setup with picks not saved, setup SHALL save them first, and SHALL stay on that screen and say why when that fails. A name that a person gave themselves SHALL carry a `~` in front of it and SHALL NOT join that chat to a person of the same name in Comms. Disconnect SHALL ask once when chats were chosen, and SHALL then stop the reads, clear the choice and the consent, and remove every stored WhatsApp desktop conversation.
 
 #### Scenario: Pick two chats
 - **WHEN** the user chooses two of five chats
@@ -61,12 +65,24 @@ After Connect, the server SHALL list the user's chats, people and groups, withou
 - **WHEN** the user searches and selects all that was found
 - **THEN** those chats are added to the ones already chosen, and no others
 
+#### Scenario: Thousands of chats
+- **WHEN** WhatsApp holds 5,000 chats
+- **THEN** the list shows at once, every chat can be reached and found, and all of them can be chosen and saved
+
+#### Scenario: A name someone gave themselves
+- **WHEN** nobody saved a name for a number and its owner calls themselves by the name of a person in Comms
+- **THEN** the chat shows the number with `~` and that name, and stays apart from that person
+
 #### Scenario: Deselect
 - **WHEN** the user removes a chat from the choice
 - **THEN** its stored conversation is removed from Comms
 
+#### Scenario: Continue in setup with picks not saved
+- **WHEN** the user picks chats in setup and presses Continue without pressing the button of the list
+- **THEN** the choice is saved, setup goes on, and when saving fails it stays and the panel says why
+
 #### Scenario: Disconnect
-- **WHEN** the user disconnects WhatsApp
+- **WHEN** the user presses Disconnect after choosing chats, and presses it again when asked
 - **THEN** the server stops reading and removes every stored WhatsApp desktop conversation
 
 ## ADDED Requirements

@@ -35,6 +35,19 @@ export function WhatsAppConnectPanel({
   );
 }
 
+/** Saves the picked chats and says what Dusk reads now. Null when they were not saved: the panel says why. */
+export async function savePicks(wa: WhatsAppControl): Promise<WhatsAppStatusResponse | null> {
+  const { picks } = wa;
+  const after = await wa.save();
+  if (after) {
+    toast.success(
+      picks.allChats ? `${BRAND.name} reads all your WhatsApp chats` : hasPicks(picks) ? `${BRAND.name} reads the WhatsApp chats you chose` : `${BRAND.name} reads no WhatsApp chats now`,
+      hasPicks(picks) ? { description: 'They show in Comms in a moment.' } : undefined
+    );
+  }
+  return after;
+}
+
 /**
  * From Connect to the chosen chats. Every state says what is so and has one next step, and the panel
  * moves on by itself when that step is done. Nothing here sends a message.
@@ -55,14 +68,8 @@ export function WhatsAppPanel({
   const { root, head, said } = useKeepsPlace(title, words !== null);
 
   const save = async () => {
-    const picks = wa.picks;
-    const after = await wa.save();
-    if (!after) return;
-    toast.success(
-      picks.allChats ? `${BRAND.name} reads all your WhatsApp chats` : hasPicks(picks) ? `${BRAND.name} reads the WhatsApp chats you chose` : `${BRAND.name} reads no WhatsApp chats now`,
-      hasPicks(picks) ? { description: 'They show in Comms in a moment.' } : undefined
-    );
-    onSaved?.(after);
+    const after = await savePicks(wa);
+    if (after) onSaved?.(after);
   };
 
   const [pressed, sayPressed] = useMoment(LOOKING_MS);
@@ -213,6 +220,8 @@ function useKeepsPlace(title: string, known: boolean) {
     const lost = inside.current && (!active || active === document.body);
     if (lost) head.current?.focus({ preventScroll: true });
     else setSaid(title);
+    // A person who is at it here reads on from the top. Nobody else's page moves.
+    if (inside.current) head.current?.scrollIntoView({ block: 'nearest' });
   }, [known, title]);
 
   return { root, head, said };

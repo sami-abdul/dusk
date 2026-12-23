@@ -1,12 +1,14 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WhatsAppMacState, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
+import type { WhatsAppMacState, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { byAttr, byType, call, click, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { ToolRow } from '@/components/connectors/ToolRow';
 import { PREVIEW_TEXT } from '@/components/onboarding/ConnectorsStep';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { WhatsAppApi } from '@/lib/whatsapp-api';
-import { WhatsAppSetupRow, type WhatsAppSetupRowProps } from '../WhatsAppSetupRow';
+import type { WhatsAppControl } from '../useWhatsApp';
+import { WhatsAppPanel } from '../WhatsAppConnectPanel';
+import { WhatsAppSetupRow, type Saver, type WhatsAppSetupRowProps } from '../WhatsAppSetupRow';
 
 const status = (state: WhatsAppMacState, patch: Partial<WhatsAppStatusResponse> = {}): WhatsAppStatusResponse => ({
   state, connected: state !== 'not_connected' && state !== 'not_mac', connectedAt: null, selection: { allChats: false, chatIds: [] },
@@ -85,6 +87,30 @@ describe('WhatsApp in setup step 4', () => {
     const { api } = fakeApi(status('needs_full_disk_access'));
     const row = await mount(() => WhatsAppSetupRow({ api, here: true }));
     expect(byType(row.view(), ToolRow).below).toBeTruthy();
+  });
+
+  it('gives setup what it takes to save picked chats, and opens when that did not work', async () => {
+    const { api, says } = fakeApi(status('ready'));
+    const saver: { current: Saver | null } = { current: null };
+    const row = await mount(() => WhatsAppSetupRow({ api, here: true, initiallyOpen: true, saver }));
+    expect(saver.current).toBeNull();
+    const panel = () => byType(byType(row.view(), ToolRow).below, WhatsAppPanel).wa as WhatsAppControl;
+    const picks: WhatsAppSelection = { allChats: true, chatIds: [] };
+    await call(() => panel().pick(picks));
+    // Closed with its picks, and Dusk away: setup hears that nothing was saved, and the row shows why.
+    await click(byAttr(byType(row.view(), ToolRow).action, 'data-onb-connect'));
+    api.saveSelection.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    let saved: boolean | undefined;
+    const save = () => call(async () => { saved = await saver.current!(); });
+    await save();
+    expect(saved).toBe(false);
+    expect(panel().problem).toContain('did not answer');
+
+    says(status('ready', { selection: picks }));
+    await save();
+    expect(saved).toBe(true);
+    expect(api.saveSelection).toHaveBeenLastCalledWith(picks);
+    expect(saver.current).toBeNull();
   });
 
   it('tells the list whether it was connected before, or here', async () => {

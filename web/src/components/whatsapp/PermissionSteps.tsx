@@ -16,7 +16,7 @@ const COPIED_MS = 1_600;
 /** How long a look the person pressed for shows at least. */
 export const LOOKING_MS = 700;
 
-/** Giving macOS's permission, one card for each thing to do. The current one is raised. */
+/** Giving macOS's permission, one thing to do at a time. The current step is open, and the others are one line each. */
 export function PermissionSteps({ wa, help, here }: { wa: WhatsAppControl; help: FullDiskAccessHelp; here: boolean }) {
   const steps = permissionSteps(help, here);
   const at = Math.max(steps.findIndex((step) => step.id === wa.step), 0);
@@ -42,18 +42,18 @@ export function PermissionSteps({ wa, help, here }: { wa: WhatsAppControl; help:
               <span className="sr-only">{place === 'done' ? 'Done: ' : `Step ${i + 1} of ${steps.length}: `}</span>
               {step.title}
             </h4>
-            {place !== 'done' && (
+            {place === 'current' && (
               <div className="wa-step-text">
                 {step.lines.map((line) => <p key={line}><Words>{line}</Words></p>)}
                 {(step.id === 'copy' || (step.id === 'add' && !here)) && <code className="wa-path">{help.path}</code>}
               </div>
             )}
-            {place !== 'done' && step.id === 'add' && <ListDrawing program={help} mark="plus" />}
-            {place !== 'done' && step.id === 'confirm' && <ConfirmDrawing />}
-            {place !== 'done' && step.id === 'switch' && !help.unlisted && <ListDrawing program={help} mark="row" />}
+            {place === 'current' && step.id === 'add' && <ListDrawing program={help} mark="plus" />}
+            {place === 'current' && step.id === 'confirm' && <ConfirmDrawing />}
+            {place === 'current' && step.id === 'switch' && !help.unlisted && <ListDrawing program={help} mark="row" />}
             {step.id === 'back'
               ? place === 'current' && <BackHere wa={wa} help={help} button={step.button} />
-              : <StepAction step={step} place={place} next={steps[i + 1].id} wa={wa} help={help} here={here} />}
+              : place !== 'next' && <StepAction step={step} done={place === 'done'} next={steps[i + 1].id} wa={wa} help={help} here={here} />}
           </li>
         );
       })}
@@ -63,17 +63,16 @@ export function PermissionSteps({ wa, help, here }: { wa: WhatsAppControl; help:
 
 /** The one button of a step. A done step keeps it, quieter, for when the person needs it again. */
 function StepAction({
-  step, place, next, wa, help, here,
+  step, done, next, wa, help, here,
 }: {
-  step: StepWords; place: Place; next: StepId; wa: WhatsAppControl; help: FullDiskAccessHelp; here: boolean;
+  step: StepWords; done: boolean; next: StepId; wa: WhatsAppControl; help: FullDiskAccessHelp; here: boolean;
 }) {
   const [copied, sayCopied] = useMoment(COPIED_MS);
   const [notCopied, setNotCopied] = useState(false);
-  const done = place === 'done';
   const look = {
     type: 'button' as const,
     size: 'compact' as const,
-    variant: done ? ('ghost' as const) : place === 'current' ? ('primary' as const) : ('secondary' as const),
+    variant: done ? ('ghost' as const) : ('primary' as const),
     'data-wa-go': true,
   };
 

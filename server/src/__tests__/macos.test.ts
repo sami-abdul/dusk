@@ -65,16 +65,16 @@ describe('The program macOS asks about', () => {
     const tmux = below('/usr/local/bin/tmux');
     expect(await help({ processes: tmux, env: { TERM_PROGRAM: 'tmux', __CFBundleIdentifier: 'com.apple.Terminal' } }))
       .toMatchObject({ name: 'Terminal', path: '/System/Applications/Utilities/Terminal.app', kind: 'app' });
-    expect(await help({ processes: below('/Users/dana/Library/Application Support/iTerm2/iTermServer-3.6.2'), env: { TERM_PROGRAM: 'iTerm.app' } }))
+    expect(await help({ processes: below('/Users/me/Library/Application Support/iTerm2/iTermServer-3.6.2'), env: { TERM_PROGRAM: 'iTerm.app' } }))
       .toMatchObject({ name: 'iTerm', path: '/Applications/iTerm.app', kind: 'app' });
     // With no terminal known, it is the program launchd started.
     expect(await help({ processes: tmux })).toMatchObject({ name: 'tmux', path: '/usr/local/bin/tmux', kind: 'program' });
   });
 
   it('finds a terminal kept in the Applications folder of the user', async () => {
-    const own = '/Users/dana/Applications/Ghostty.app';
+    const own = '/Users/me/Applications/Ghostty.app';
     expect(await help({
-      processes: below('/usr/local/bin/tmux'), env: { TERM_PROGRAM: 'ghostty', HOME: '/Users/dana' }, exists: (file) => file === own,
+      processes: below('/usr/local/bin/tmux'), env: { TERM_PROGRAM: 'ghostty', HOME: '/Users/me' }, exists: (file) => file === own,
     })).toMatchObject({ name: 'Ghostty', path: own });
   });
 

@@ -174,7 +174,7 @@ export function permissionSteps(help: FullDiskAccessHelp, here: boolean): StepWo
         here
           ? `Press **+** under the list. In the window that opens, ${goTo}, paste, and press **Return**.`
           : `Press **+** under the list. In the window that opens, ${goTo}, type the path below, and press **Return**.`,
-        `Then press **${confirms ? 'Add' : 'Open'}**.`,
+        confirms ? 'Then press **Add**. macOS asks you to confirm, and the next step shows how.' : 'Then press **Open**.',
         confirms ? `Is ${name} in the list already? Press its switch instead.` : `Is ${name} in the list already? Go on.`,
       ],
       button: 'I added it',

@@ -1,8 +1,8 @@
 /* WhatsApp on the Mac: the steps, the drawings of what macOS shows, and the list of chats. The same
    panel stands in a narrow row of setup and across Settings, so it lays itself out by its own width. */
-.wa { container: wa / inline-size; display: grid; gap: 12px; text-align: left; }
+.wa { container: wa / inline-size; position: relative; display: grid; gap: 12px; text-align: left; }
 .wa-head { display: grid; gap: 4px; }
-.wa-head h3 { margin: 0; font-size: 13.5px; line-height: 19px; font-weight: 600; color: var(--ink); text-wrap: balance; }
+.wa-head h3 { margin: 0; scroll-margin: 12px; font-size: 13.5px; line-height: 19px; font-weight: 600; color: var(--ink); text-wrap: balance; }
 /* It takes the keyboard only so a screen reader goes on there. It is no control. */
 .wa .wa-head h3:focus, .wa .wa-head h3:focus-visible { outline: none; }
 .wa p { margin: 0; max-width: 64ch; font-size: 12.5px; line-height: 18px; color: var(--ink-secondary); text-wrap: pretty; }
@@ -11,29 +11,35 @@
 .wa .wa-problem strong { color: inherit; }
 .wa-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-/* In setup the panel opens under the row it belongs to. */
-.wa-in-row { margin-top: 9px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+/* In setup the panel opens under the row it belongs to, in a card where the list and its button must both show. */
+.wa-in-row { --wa-list: 222px; margin-top: 9px; padding-top: 10px; border-top: 1px solid var(--hairline); }
 
-/* The steps */
-.wa-steps { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+/* The steps: one line each, and the current one is an open card. */
+.wa-steps { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .wa-step {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
   gap: 6px 10px;
-  padding: 10px 12px 11px 10px;
-  border: 1px solid var(--hairline);
+  min-height: 34px;
+  padding: 2px 12px 2px 10px;
+  border: 1px solid transparent;
   border-radius: 12px;
-  background: var(--surface-subtle);
   scroll-margin: 8px;
-  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
 }
 .wa-step > * { grid-column: 2; min-width: 0; }
 .wa-step > .wa-num { grid-column: 1; grid-row: 1; }
+.wa-step > .wa-act { grid-column: 3; grid-row: 1; }
 .wa-step[data-state="current"] {
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  margin-block: 4px;
+  padding: 10px 12px 11px 10px;
   background: var(--surface-raised);
   border-color: color-mix(in oklab, var(--brand) 45%, transparent);
   box-shadow: 0 0 0 3px var(--brand-soft);
 }
+.wa-step[data-state="current"] > .wa-act { grid-column: 2; grid-row: auto; }
 .wa-num {
   display: grid; place-items: center; width: 22px; height: 22px; border-radius: 99px;
   background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink-secondary);
@@ -42,19 +48,14 @@
 .wa-step[data-state="current"] .wa-num { background: var(--brand); color: var(--on-brand); }
 .wa-step[data-state="done"] .wa-num { background: var(--ok-soft); color: var(--ok-ink); }
 .wa-num svg { width: 13px; height: 13px; }
-.wa-step-title { margin: 0; font-size: 13px; line-height: 22px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.wa-step-title { margin: 0; font-size: 13px; line-height: 22px; font-weight: 500; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.wa-step[data-state="current"] .wa-step-title { font-weight: 600; color: var(--ink); }
 .wa-step-text { display: grid; gap: 4px; }
 .wa-path {
   display: block; padding: 5px 8px; border-radius: 7px; background: var(--surface-subtle); border: 1px solid var(--hairline);
   font-family: var(--font-mono); font-size: 11.5px; line-height: 16px; color: var(--ink); overflow-wrap: anywhere; user-select: all;
 }
-.wa-step:not([data-state="current"]) .wa-path { background: var(--surface); }
 .wa-act { display: grid; justify-items: start; gap: 7px; }
-
-/* A done step is one line, and keeps its button for when it is needed again. */
-.wa-step[data-state="done"] { grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; padding-block: 2px; background: transparent; border-color: transparent; }
-.wa-step[data-state="done"] .wa-step-title { font-weight: 500; color: var(--ink-secondary); }
-.wa-step[data-state="done"] .wa-act { grid-column: 3; grid-row: 1; }
 
 .wa .wa-live { display: flex; align-items: baseline; gap: 8px; }
 .wa-live::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 99px; background: var(--ink-muted); }
@@ -107,7 +108,7 @@
 }
 .wa-search::placeholder { color: var(--ink-tertiary); opacity: 1; }
 .wa-count { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; font-size: 12px; line-height: 16px; color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
-.wa-list { position: relative; display: block; max-height: 288px; margin: 0; padding: 0; list-style: none; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--hairline-strong) transparent; }
+.wa-list { position: relative; display: block; max-height: var(--wa-list, 296px); margin: 0; padding: 0; list-style: none; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--hairline-strong) transparent; }
 .wa-list > li + li { border-top: 1px solid var(--hairline); }
 .wa-chat { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 12px; font-size: 12.5px; line-height: 18px; color: var(--ink); cursor: pointer; }
 .wa-chat:hover { background: var(--hover); }
@@ -125,9 +126,8 @@
 
 /* With room, a drawing stands beside the words it belongs to. */
 @container wa (min-width: 560px) {
-  .wa-step:not([data-state="done"]) { grid-template-columns: 22px minmax(0, 1fr) 250px; column-gap: 12px; padding-right: 14px; }
+  .wa-step[data-state="current"]:has(> .wa-mac) { grid-template-columns: 22px minmax(0, 1fr) 250px; column-gap: 12px; padding-right: 14px; }
   .wa-step > .wa-mac { grid-column: 3; grid-row: 1 / span 3; align-self: start; }
-  .wa-step:not(:has(> .wa-mac)) > :not(.wa-num) { grid-column: 2 / -1; }
 }
 @media (pointer: coarse) {
   .wa button, .wa a[data-wa-go], .wa a[data-whatsapp-next] { min-height: 44px; }
