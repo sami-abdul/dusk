@@ -1,5 +1,6 @@
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
+import { NoPlans } from '../tidying/NoPlans';
 import { PlanCards } from '../tidying/PlanCards';
 import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
 import type { MaintenanceModelConfig } from './onboarding-types';
@@ -73,7 +74,7 @@ export function TidyingStep({
   const offer = tidyingOffer(flow.scan);
   const answer = tidyingAnswer(flow);
   const reading = offer.kind === 'reading';
-  const missing = offer.kind === 'none' || offer.kind === 'unread';
+  const missing = offer.kind === 'none' || offer.kind === 'unread' ? offer : null;
   const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
   const label = buttonLabel(answer, reading);
 
@@ -121,17 +122,11 @@ export function TidyingStep({
           )}
 
           {missing && (
-            <div className="onb-tidy-none" data-onb-no-plan={offer.kind}>
-              <strong>{offer.kind === 'none' ? 'No plan to pick yet' : 'Your plans could not be read'}</strong>
-              <p>
-                {offer.kind === 'none'
-                  ? `${BRAND.name} runs this on a Claude or Codex plan you use in T3. Add one or turn one on there, then press Check again.`
-                  : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
-              </p>
+            <NoPlans offer={missing}>
               <button type="button" className="onb-btn" data-size="xs" data-onb-check-again onClick={onCheckAgain}>
                 <RefreshCw aria-hidden="true" /> Check again
               </button>
-            </div>
+            </NoPlans>
           )}
         </div>
 

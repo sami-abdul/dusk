@@ -114,6 +114,8 @@ export interface OnboardingFlowProps {
    * screen and T3 was found here; a failure keeps the screen open once, with the reason.
    */
   onConnectLocal?: () => Promise<string | void>;
+  /** Where a phone can open this Dusk, or null when none is known. */
+  phoneAddress?: string | null;
 }
 
 const STAGE_VARIANTS = {
@@ -125,7 +127,7 @@ const STAGE_VARIANTS = {
 /**
  * Dusk's six-screen setup over a twilight backdrop. In a first run every choice saves as a draft
  * and "Open Dusk" commits them; Skip or Escape ends setup without changing anything. A preview
- * replays the same screens and saves nothing (it does make a real pairing code, so the QR works).
+ * replays the same screens and saves nothing.
  */
 export function OnboardingFlow({
   mode,
@@ -142,6 +144,7 @@ export function OnboardingFlow({
   thisDevice,
   profileMessage,
   onConnectLocal,
+  phoneAddress = null,
 }: OnboardingFlowProps) {
   const firstRun = mode === 'first-run';
   const touch = useTouchPrimary();
@@ -689,6 +692,7 @@ export function OnboardingFlow({
           touch={touch}
           finishing={flow.finishing}
           finishError={flow.finishError}
+          phoneAddress={phoneAddress}
           onFinish={() => void (flowRef.current.step === ONBOARDING_STEP_COUNT && finish())}
           onBack={() => back(6)}
         />
