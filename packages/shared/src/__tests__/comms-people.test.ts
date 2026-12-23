@@ -54,6 +54,22 @@ describe('who is one person', () => {
     )).toEqual(['Dana', 'Dana', 'Dana', 'Dana R.', 'Dana Reyes']);
   });
 
+  it('never joins anyone on a name they gave themselves in WhatsApp', () => {
+    expect(names(
+      item({ contact: '~Dana Reyes', ...chat('100200300400@lid') }),
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example') }),
+    )).toEqual(['Dana Reyes', '~Dana Reyes']);
+    expect(names(
+      item({ contact: '~Dana Reyes', ...chat('100200300400@lid') }),
+      item({ contact: '~Dana Reyes', ...chat('100200300401@lid') }),
+    )).toHaveLength(2);
+    // A chat with neither a name nor a number goes by the end of its ID.
+    expect(names(
+      item({ contact: 'Unknown contact 4321', ...chat('100200304321@lid') }),
+      item({ contact: 'Unknown contact 4321', ...chat('100200314321@lid') }),
+    )).toHaveLength(2);
+  });
+
   it('does not count a label as a second name', () => {
     expect(names(
       item({ contact: 'Dana (Northwind)', ...chat('491700000001@s.whatsapp.net') }),
