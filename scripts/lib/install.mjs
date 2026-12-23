@@ -75,7 +75,7 @@ async function install(p, given) {
   const service = !given['no-service'] && await canServe();
   say(
     `This installs ${APP} ${next.words} in ${p.root}`, '',
-    '  1. fetch its packages and build it, which takes a few minutes and about 500 MB',
+    '  1. fetch its packages and build it, which takes a few minutes and about 400 MB',
     service ? '  2. start it now, and again whenever you log in' : '  2. say how to start it in this terminal', '',
     `Your inbox will be in ${p.data}.`,
     `Outside this folder ${service ? 'it adds one file, which starts it at login, and ' : ''}pnpm keeps the packages it fetches for the next time.`, '',
