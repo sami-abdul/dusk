@@ -182,7 +182,7 @@ describe('linked-account readers', () => {
     const limited = fakeHttp(() => ({ status: 403, body: { message: 'API rate limit exceeded for user ID 1.' } }));
     const res = await readGitHub(cred('github'), { http: limited.http, ghApi: noGh });
     expect(res.authFailed).toBeFalsy();
-    expect(res.error).toMatch(/rate limited/);
+    expect(res.error).toBe('got too many requests and asked for a pause');
     const tooMany = fakeHttp(() => ({ status: 429, body: null }));
     expect((await readGitHub(cred('github'), { http: tooMany.http, ghApi: noGh })).authFailed).toBeFalsy();
   });
@@ -254,7 +254,7 @@ describe('linked-account feed', () => {
       });
       await started.promise;
       generation++;
-      await vi.advanceTimersByTimeAsync(4100);
+      await vi.advanceTimersByTimeAsync(4600);
       const result = await feed;
       expect(result.changedConnectorIds.has('slack')).toBe(true);
       expect(result.generations.has('slack')).toBe(false);
@@ -291,7 +291,7 @@ describe('linked-account feed', () => {
       await vi.advanceTimersByTimeAsync(16000);
       const result = await feed;
       expect([...result.settledConnectorIds]).toEqual(['missive']);
-      expect(result.health.find(h => h.id === 'linked:slack')?.summary).toContain('timed out');
+      expect(result.health.find(h => h.id === 'linked:slack')?.summary).toBe('Slack did not answer in time. Its cards stay as they were.');
       expect(http.mock.calls.length).toBeLessThan(5);
     } finally {
       vi.useRealTimers();
@@ -574,7 +574,7 @@ describe('new installs with no settings files', () => {
       { ...config, planeEnvFile: envFile, planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'team', operatorEmail: '', operatorNames: [] },
       null
     );
-    expect(res.error).toMatch(/could not be matched/);
+    expect(res.error).toMatch(/^has no member with your name or email/);
     expect(seen.some((u) => u.includes('/users/me/'))).toBe(false);
   });
 

@@ -314,31 +314,3 @@ export async function collectLinkedAccounts(
     },
   };
 }
-
-/**
- * Takes out of `res` everything read for a connector whose generation moved since its read started:
- * cards, message rows, health, sign-in alerts, and its claim that missing items cleared. The sync
- * calls it again right before it keeps each part, because it waits on other reads in between.
- * Returns the connectors taken out.
- */
-export function dropChangedAccounts(res: LinkedFeedResult, generation: (connectorId: string) => number): Set<string> {
-  const dropped = new Set<string>();
-  for (const [id, gen] of res.generations) if (generation(id) !== gen) dropped.add(id);
-  if (!dropped.size) return dropped;
-  const ownedBy = (fingerprint: string) => /^linked:([^:]+):/.exec(fingerprint)?.[1] ?? '';
-  for (const id of dropped) {
-    res.generations.delete(id);
-    res.changedConnectorIds.add(id);
-    res.settledConnectorIds.delete(id);
-    res.settledScopes.delete(id);
-    res.signInConnectorIds.delete(id);
-    res.scanned?.delete(id);
-  }
-  res.cards = res.cards.filter((card) => !dropped.has(String(card.metadata.linkedConnectorId ?? '')));
-  if (res.comms) res.comms = res.comms.filter((row) => !dropped.has(row.linkedReply?.connectorId ?? ownedBy(row.id)));
-  res.health = res.health.filter((h) => !dropped.has(h.id.replace(/^linked:/, '')));
-  res.alertCards = res.alertCards.filter((card) => !dropped.has(String(card.metadata.checkId ?? '').replace(/^linked:/, '')));
-  for (const fingerprint of [...res.seenFingerprints]) if (dropped.has(ownedBy(fingerprint))) res.seenFingerprints.delete(fingerprint);
-  for (const fingerprint of [...res.legacyFingerprints.keys()]) if (dropped.has(ownedBy(fingerprint))) res.legacyFingerprints.delete(fingerprint);
-  return dropped;
-}

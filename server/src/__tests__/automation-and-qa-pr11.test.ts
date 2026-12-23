@@ -870,9 +870,9 @@ describe('Final QA hardening regressions', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ data: { viewer: null, myIssues: { nodes: [] }, teamIssues: { nodes: [] } } }), { status: 200 })
     );
-    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/viewer/i);
+    expect((await trackers.collectLinearTrackers(cfg)).error).toBe('does not say whose key this is');
 
-    // Linear 60+ issues without pageInfo must report incomplete rather than silently dropping older due items.
+    // A Linear list that does not say whether it goes on counts as cut short, so older due items stay.
     const sixtyNodes = Array.from({ length: 60 }, (_, idx) => ({
       id: `i-${idx}`, identifier: `TST-${idx}`, title: `Issue ${idx}`, dueDate: null, priority: 3,
       url: 'https://linear.app/t/i', updatedAt: second, state: { name: 'Todo', type: 'unstarted' },
@@ -881,19 +881,20 @@ describe('Final QA hardening regressions', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ data: { viewer: { id: 'v1', name: 'Operator' }, myIssues: { nodes: sixtyNodes }, teamIssues: { nodes: [] } } }), { status: 200 })
     );
-    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/pagination/i);
+    const unended = await trackers.collectLinearTrackers(cfg);
+    expect([unended.items.length, unended.cutShort, unended.mayMiss]).toEqual([60, 'sent an answer that could not be read', undefined]);
 
     // Plane empty members list must fail rather than wiping due items.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }));
-    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/empty/i);
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/^sent an empty list of members/);
 
     // Plane member with matching name token but conflicting email must NOT match operator.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify([{ id: 'm-other', display_name: 'Lead Other', email: 'other.lead@example.com' }]), { status: 200 })
     );
-    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/operator/i);
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/^has no member with your name or email/);
 
     // Plane ambiguous name-only match across two members without email must fail rather than pick the first one.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
@@ -903,7 +904,7 @@ describe('Final QA hardening regressions', () => {
         { id: 'm-b', display_name: 'Lead Beta' },
       ]), { status: 200 })
     );
-    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/ambiguous/i);
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/^has more than one member with your name/);
 
     // Plane off-origin next pagination URL must be rejected without sending API key.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
@@ -913,16 +914,16 @@ describe('Final QA hardening regressions', () => {
         next: 'https://evil.example.test/steal',
       }), { status: 200 })
     );
-    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/off-origin/i);
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toBe('stopped in the middle of a list');
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('evil.example.test'))).toBe(false);
 
     // Malformed Plane/Linear responses missing results/nodes must fail rather than return empty success.
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ data: { viewer: { id: 'v1', name: 'Operator' }, myIssues: {} } }), { status: 200 })
     );
-    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/malformed/i);
+    expect((await trackers.collectLinearTrackers(cfg)).error).toBe('sent an answer that could not be read');
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ unexpected: true }), { status: 200 }));
-    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/malformed/i);
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toBe('sent an answer that could not be read');
 
     // Tracker card auto-cleared during a transient empty window must reopen when due items return.
     const trackerCard = seed('tracker-card', '1 tracker item due', {

@@ -495,7 +495,7 @@ describe('a task stops when the account changes between its requests', () => {
     const res = await collectLinearTrackers(fx.config, null);
     expect(calls).toBe(1);
     expect(res.items).toEqual([]);
-    expect(res.error).toMatch(/disconnected or connected to another account/);
+    expect(res.error).toMatch(/connected to another account/);
   });
 
   it('a Plane read asks for no further page after a Disconnect', async () => {
@@ -508,7 +508,7 @@ describe('a task stops when the account changes between its requests', () => {
     }));
     const res = await collectPlaneTrackers(fx.config, null);
     expect(calls).toBe(1);
-    expect(res.error).toMatch(/disconnected or connected to another account/);
+    expect(res.error).toMatch(/connected to another account/);
   });
 
   it('createApp pins tasks to the connector generation', async () => {
@@ -759,7 +759,7 @@ describe('a malformed Linear issue', () => {
     await fx.engine.syncNow(false);
     expect(ids()).toEqual(['linear:a-1', 'linear:b-1']);
     expect(health()?.state).toBe('degraded');
-    expect(health()?.summary).toContain('keep their last good rows');
+    expect(health()?.summary).toBe('1 open issue. 1 more came in a form that could not be read.');
   });
 
   it('an incomplete read keeps no row read with an account swapped out since', async () => {
@@ -795,8 +795,10 @@ describe('a malformed Linear issue', () => {
       vi.setSystemTime(Date.now() + 6 * 60_000);
       await fx.engine.syncNow(false);
       expect(ids()).toEqual(['linear:a-1']);
-      expect(health()?.state).toBe('degraded');
-      expect(health()?.summary).toContain('were left out');
+      // By now somebody has to look at it: what is missing would never show up otherwise.
+      expect(health()?.state).toBe('broken');
+      expect(health()?.summary).toBe('1 open issue. 1 more came in a form that could not be read. It has been so for more than 15 minutes.');
+      expect(fx.store.getCardById('auto-health:connector:linear')?.status).toBe('open');
     } finally {
       vi.useRealTimers();
     }

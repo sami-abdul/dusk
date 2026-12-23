@@ -220,7 +220,7 @@ export const readJira: LinkedReader = (cred, ctx) => collect(async (found) => {
     }));
     const first = rec(list(sites.body)[0]);
     const cloudId = str(first.id);
-    if (!cloudId) throw new ReadStopped('has no Jira site this sign-in can reach');
+    if (!cloudId) throw new ReadStopped('has no Jira site that this account can reach');
     base = `https://api.atlassian.com/ex/jira/${encodeURIComponent(cloudId)}`;
     site = str(first.url) ?? base;
     auth = `Bearer ${cred.token ?? ''}`;

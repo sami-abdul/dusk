@@ -368,10 +368,10 @@ describe('The Inbox Plane reader follows a `next` URL like the Workstreams reade
       { results: [issue('w2', 2, today)], next: `${PLANE}/api/v1/workspaces/demo/projects/p1/issues/?page=2` },
     ]);
     const repeated = await trackers.collectPlaneTrackers(runtime());
-    expect(repeated.error).toMatch(/WEB issues pagination incomplete/);
+    expect(repeated.error).toBe('stopped in the middle of a list for Website');
     vi.unstubAllGlobals();
     plane([{ results: [issue('w1', 1, null)], next: `${PLANE}/api/v1/workspaces/demo/projects/p1/issues/` }]);
-    expect((await trackers.collectPlaneTrackers(runtime())).error).toMatch(/WEB issues pagination incomplete/);
+    expect((await trackers.collectPlaneTrackers(runtime())).error).toBe('stopped in the middle of a list for Website');
   });
 });
 

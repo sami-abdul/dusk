@@ -193,7 +193,7 @@ async function readTracker(
     guard.check();
     return { ...found, account, reached };
   } catch (err) {
-    if (err instanceof TrackerAccessChangedError) return { items: [], error: 'was disconnected or connected to another account during the read' };
+    if (err instanceof TrackerAccessChangedError) return { items: [], error: 'was connected to another account during the read' };
     if (err instanceof ReadStopped) return { items: [], error: err.message, refused: err.refused, waitMs: err.waitMs, account, reached };
     throw err;
   }

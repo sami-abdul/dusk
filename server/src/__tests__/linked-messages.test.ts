@@ -839,7 +839,7 @@ describe('Slack catch-up', () => {
       for (poll = 1; poll <= 30; poll++) {
         read.mockClear();
         const pass = sync.syncNow(false);
-        await vi.advanceTimersByTimeAsync(4100);
+        await vi.advanceTimersByTimeAsync(4600);
         await pass;
         const calls = read.mock.calls.filter(([url]) => url.includes('conversations.replies'));
         expect(calls.length).toBeLessThanOrEqual(4);

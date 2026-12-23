@@ -53,11 +53,18 @@ afterEach(async () => {
 
 const shows = (text: string) => () => bench.openCards().some((title) => title.includes(text));
 
+/** Moves the clock on, as between two rounds of the timer. It stands still otherwise. */
+function later(seconds: number): void {
+  if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.now() + seconds * 1000);
+}
+
 describe('each connected account is read on its own', () => {
   it('shows what the quick services have while others are still answering', async () => {
     bench = await accountsBench();
     for (const id of SERVICE_IDS) await bench.connect(id);
     await bench.tick();
+    await later(30);
     bench.services.fill();
     for (const id of ['linear', 'plane', 'jira'] as const) bench.services.services[id].slow = 1200;
     bench.services.services.gitlab.instead = () => ({ status: 401, body: { message: '401 Unauthorized' } });
@@ -314,7 +321,7 @@ describe('a read through the GitHub CLI', () => {
     const pid = Number(fs.readFileSync(pidFile, 'utf8'));
     expect(() => process.kill(pid, 0)).not.toThrow();
     stop.abort();
-    expect((await answer)?.status).not.toBe(200);
+    await expect(answer).rejects.toThrow('gh got no answer from GitHub');
     expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
   });
 });

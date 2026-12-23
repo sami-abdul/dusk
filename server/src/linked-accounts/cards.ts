@@ -144,7 +144,9 @@ export function linkedHealthCheck(
     state,
     summary,
     detail: null,
-    repairHint: state === 'ok' ? null : 'Open Settings, Connectors and connect it again.',
+    repairHint: state === 'ok' ? null : state === 'broken'
+      ? 'Open Settings, Connectors and connect it again.'
+      : 'It is read again by itself. If it stays like this, check it in Settings, Connectors.',
     lastCheckedAt: nowIso,
     lastSuccessAt: state === 'ok' ? nowIso : null,
   };
