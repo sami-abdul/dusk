@@ -1,0 +1,120 @@
+/*
+ * The rules behind the answer GitHub's machines give for a commit. No files, no processes and no
+ * network in here, so server/src/__tests__/checks-on-github.test.ts can try every case.
+ */
+
+/** More failing files than this is a real fault, not a slow machine. They are not run again. */
+const SECOND_TRY_LIMIT = 6;
+/** What GitHub takes for the text of a commit status. */
+const STATUS_LENGTH = 140;
+
+/**
+ * The files of one share. Every file is in exactly one share, whatever the count. Big files go first,
+ * each to the share with the least so far, so the shares take about as long as each other.
+ */
+export function share(files, index, count) {
+  const shares = Array.from({ length: count }, () => ({ size: 0, files: [] }));
+  const order = [...files].sort((a, b) => b.size - a.size || (a.file < b.file ? -1 : 1));
+  for (const { file, size } of order) {
+    const lightest = shares.reduce((least, next) => (next.size < least.size ? next : least));
+    lightest.files.push(file);
+    lightest.size += size;
+  }
+  return shares[index - 1].files;
+}
+
+/** The first line of a text without colours, cut to a length. */
+export function shortText(text, length = 200) {
+  const line = String(text).replace(/\u001b\[[0-9;]*m/g, '').trim().split('\n')[0];
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+}
+
+/**
+ * Everything that went wrong in a report of reporter.mjs, one entry for each: tests that failed or
+ * never ended, setup and cleanup, files that did not load, and errors thrown outside any test.
+ */
+export function faults(report, root) {
+  const found = [];
+  const inside = (text) => text.replaceAll(`${root}/`, '');
+  const add = (file, name, { message, stack }) => {
+    const line = stack?.split(`${file}:`)[1]?.match(/^\d+/)?.[0];
+    const short = inside(file);
+    found.push({ file: short, where: line ? `${short}:${line}` : short || '(unknown file)', name, message: shortText(inside(message || 'no message')) });
+  };
+  for (const { file, passed, tests, setup } of report.files) {
+    const before = found.length;
+    for (const test of tests) {
+      if (test.state === 'failed') add(file, test.name, test);
+      if (test.state === 'pending') add(file, test.name, { message: 'never ended' });
+    }
+    for (const suite of setup) add(file, suite.name ? `${suite.name} (setup or cleanup)` : '(the whole file)', suite);
+    if (!passed && found.length === before) add(file, '(the whole file)', { message: 'failed without a message' });
+  }
+  for (const error of report.stray) add(error.file ?? '', '(outside any test)', error);
+  return found;
+}
+
+/**
+ * Runs test files, then the ones with a fault once more, one at a time: some tests have a time limit,
+ * and a slow machine misses it. What fails twice has failed, and so has an error that names no file,
+ * since nothing can be run again to clear it.
+ *
+ * `run(files, alone)` returns `{ faults, trouble, ... }`. `trouble` says why the tests could not be run.
+ */
+export function withSecondTry(files, run) {
+  const first = run(files, false);
+  const again = [...new Set(first.faults.map((fault) => fault.file))].filter(Boolean);
+  if (first.trouble || again.length === 0 || again.length > SECOND_TRY_LIMIT) return { ...first, secondTry: [] };
+  const second = run(again, true);
+  if (second.trouble) return { ...first, trouble: `second try: ${second.trouble}`, secondTry: [] };
+  const faults = [...first.faults.filter((fault) => !fault.file), ...second.faults];
+  // A test counts as passed on the second try only when its whole file did.
+  const failed = new Set(faults.map((fault) => fault.file));
+  return { ...first, faults, secondTry: first.faults.filter((fault) => !failed.has(fault.file)) };
+}
+
+/**
+ * The answer for one commit, from the results of run-part.mjs. It is a pass only when every part in
+ * `needs` is there, every part passed and every test file ran. Anything missing is a failure. A package
+ * may come in shares, such as `server:1/2` for `server`.
+ */
+export function decide(results, needs) {
+  const failed = results.flatMap((result) => result.failed ?? []);
+  const secondTry = results.flatMap((result) => result.secondTry ?? []);
+  const details = results.flatMap((result) => (result.details ?? []).map((text) => `${result.part}: ${text}`));
+  const tests = results.reduce((sum, result) => sum + (result.tests ?? 0), 0);
+  const trouble = [];
+  for (const { part, ok, trouble: text, failed: tests } of results) {
+    if (text) trouble.push(`${part}: ${plain(text)}`);
+    else if (!ok && !tests?.length) trouble.push(`${part}: failed without a reason`);
+  }
+  for (const need of needs) {
+    const shares = results.filter(({ part }) => part === need || part.startsWith(`${need}:`));
+    const all = new Set(shares.flatMap((result) => result.files?.all ?? []));
+    const ran = new Set(shares.flatMap((result) => result.files?.ran ?? []));
+    const missing = [...all].filter((file) => !ran.has(file));
+    if (shares.length === 0) trouble.push(`${need}: did not finish`);
+    else if (missing.length > 0) trouble.push(`${need}: ${missing.length} of ${all.size} test files did not run`);
+  }
+  const ok = needs.length > 0 && trouble.length === 0 && failed.length === 0;
+  return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, details, failed, secondTry, tests };
+}
+
+/** GitHub refuses a status with an emoji in it. */
+function plain(text) {
+  return text.replace(/[\u{10000}-\u{10ffff}]/gu, '?');
+}
+
+function statusLine({ ok, trouble, failed, secondTry, tests }) {
+  const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
+  const parts = [];
+  if (ok) {
+    parts.push(`${count(tests, 'test')} passed`);
+    const again = new Set(secondTry.map((fault) => fault.file)).size;
+    if (again > 0) parts.push(`${count(again, 'file')} on the second try`);
+  } else {
+    if (failed.length > 0) parts.push(`${count(failed.length, 'test')} failed: ${shortText(plain(failed[0].name), 60)}`);
+    parts.push(...trouble);
+  }
+  return shortText(parts.join(ok ? ', ' : '; '), STATUS_LENGTH);
+}

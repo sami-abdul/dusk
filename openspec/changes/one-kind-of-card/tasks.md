@@ -1,0 +1,40 @@
+## 1. One builder and one store
+
+- [x] 1.1 Move the closing-block builder into its own file, with no change in what a card says
+- [ ] 1.2 Word linked asks with it, and file each one as a row in `cards` that closes when the ask closes
+- [ ] 1.3 Keep the history reader's passes away from rows of other machines: held cards, inactive threads, finished requests, thread list, workspace counts
+- [ ] 1.4 Keep one row for an ask of this computer while the history reader goes and comes back, with Done, Snooze, Hide and typed text kept and no second alert
+- [ ] 1.5 Update an install with open, closed, snoozed and alerted linked asks: none doubled, none lost, no second alert
+- [ ] 1.6 One card for a machine reached by two routes or paired again, and close the cards of a removed machine with that reason
+- [ ] 1.7 Done, Snooze, Later, Hide, Priority, Undo, Select, Closed and search on linked cards
+
+## 2. One page and one reply path
+
+- [ ] 2.1 Show every card with `CardDetail`, with the conversation read over the link
+- [ ] 2.2 Send replies, choices and defaults of linked cards through the card routes
+- [ ] 2.3 Say sent, not sent or not known yet, and offer the same answer again
+- [ ] 2.4 Say what a sleeping machine or a read-only link cannot do, and keep typed text
+- [ ] 2.5 Answer an ask that is older than the messages T3 still lists
+- [ ] 2.6 Leave out what works only on this computer: model, lane, files
+
+## 3. Questions and approvals
+
+- [ ] 3.1 Read what T3 asks and offer its own choices
+- [ ] 3.2 Answer questions and approvals over the link, on this computer too
+- [ ] 3.3 Name both as they are, and stop saying that the agent works while it waits
+- [ ] 3.4 Show a request for a secret on this computer as the same kind of card, in place of what `SecretRequestBanner.tsx` can say
+- [ ] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
+
+## 4. Failed runs
+
+- [ ] 4.1 Say that the run failed and why
+- [ ] 4.2 Give one card for a run that failed and ended with an ask, with the failure said on it
+- [ ] 4.3 File a card for a failed run on this computer with the history reader
+- [ ] 4.4 Never offer a sign-in with one tap when the run failed
+- [ ] 4.5 Keep one card for a failure without words when its thread is renamed
+
+## 5. Proof
+
+- [ ] 5.1 A day on two real T3 machines with the history reader absent
+- [ ] 5.2 The history reader turned off, on and off again on this computer
+- [ ] 5.3 The older T3 version, a sleeping machine, a read-only link, two routes, a removed machine, and an update from the earlier version
