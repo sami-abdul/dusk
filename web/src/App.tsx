@@ -47,6 +47,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -906,6 +907,7 @@ export function App() {
   const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
+  const phone = usePhoneLayout();
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -991,11 +993,16 @@ export function App() {
     <FluidProvider>
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Toasts stay clear of the card's action group in the top right corner and of the reply
-            field: bottom left on a desktop, over the title bar on a phone. Hidden while locked. */}
+            field: bottom left on a desktop, over the title bar on a phone, and under the head of a
+            card that covers the phone. Hidden while locked. */}
         {!authRequired && (
           <CardGlassToaster
-            side={isDesktop ? 'bottom' : 'top'}
-            align={isDesktop ? 'start' : 'center'}
+            side={phone ? 'top' : 'bottom'}
+            align={phone ? 'center' : 'start'}
+            offset={barsCovered ? 68 : undefined}
+            // A turned device moves them from the top to the bottom. Without this the browser's own
+            // rule for a popover would hold them at the top.
+            className={phone ? undefined : 'top-auto!'}
             onJumpToCard={handleJumpToCard}
           />
         )}
@@ -1008,7 +1015,7 @@ export function App() {
         >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
-          <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
+          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
             <div className="flex h-8 items-center px-1.5">{brand}</div>
 
             {!authRequired && (

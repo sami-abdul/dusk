@@ -55,7 +55,7 @@ Use an installed component before writing a control by hand.
 - The reply field is always on screen and never takes focus by itself.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
-- Toasts stand bottom-left on desktop and top-centre on phones, clear of the card's action group and the send button.
+- Toasts stand bottom-left on desktop and top-centre on phones, clear of the card's action group and the send button. On a phone with an open card they stand under its head.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
 
 ### A card on a phone
@@ -66,7 +66,7 @@ A phone is a screen under 768px of width, or a touch screen under 500px of heigh
 - The head is one row: back, the title on up to two lines, Done in words, and More. More opens a sheet from below (`PhoneSheet`) with every other action.
 - The decisions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
 - While an answer is still needed below the visible part, a label names it, such as "4 decisions", and leads there.
-- Every target is at least 44px high.
+- Every target in the head, the sheets and the decisions is at least 44px high.
 
 ## Motion
 

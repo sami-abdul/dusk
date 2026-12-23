@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Layers } from 'lucide-react';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -24,6 +24,10 @@ export interface PhoneCardHeadProps {
   threadUrl: string | null;
   /** The other cards of the same thread. Null when this is the only one. */
   thread: { count: number; filtered: boolean; onToggle: () => void } | null;
+  /** The sheet with every action but Done. */
+  more: boolean;
+  onMore: (open: boolean) => void;
+  moreRef: RefObject<HTMLButtonElement | null>;
   onBack?: () => void;
   onDone: () => void;
   onSnooze: (until: string) => void;
@@ -45,13 +49,11 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, headline, level, open, priority, busy, finishing, threadUrl, thread, onBack, onDone, onSnooze, onPriority, onHide,
+  title, meta, headline, level, open, priority, busy, finishing, threadUrl, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
 }: PhoneCardHeadProps) {
-  const [more, setMore] = useState(false);
-  const moreRef = useRef<HTMLButtonElement>(null);
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
-    setMore(false);
+    onMore(false);
     act();
   };
 
@@ -103,12 +105,12 @@ export function PhoneCardHead({
           aria-expanded={more}
           data-card-more
           className="size-11 shrink-0"
-          onClick={() => setMore(true)}
+          onClick={() => onMore(true)}
         >
           <Ellipsis />
         </Button>
       )}
-      <PhoneSheet open={more} title={headline} from={moreRef} onClose={() => setMore(false)}>
+      <PhoneSheet open={more} title={headline} from={moreRef} onClose={() => onMore(false)}>
         {open && (
           <>
             <Group label="Snooze until">
@@ -148,7 +150,7 @@ export function PhoneCardHead({
             </button>
           )}
           {threadUrl && (
-            <a href={threadUrl} target="_blank" rel="noopener noreferrer" className={ROW} onClick={() => setMore(false)}>
+            <a href={threadUrl} target="_blank" rel="noopener noreferrer" className={ROW} onClick={() => onMore(false)}>
               <ExternalLink aria-hidden />
               Open in T3
             </a>

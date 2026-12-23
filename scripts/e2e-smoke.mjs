@@ -863,8 +863,26 @@ async function main() {
       const thumbs = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] a, [data-card-header] button')).filter((n) => n.getBoundingClientRect().height < 43.5).map((n) => n.innerText || n.getAttribute('aria-label'))`);
       equal(thumbs, [], 'every action of a card is at least 44px high');
       await noOverflow('phone sheet');
+      await cdp.click('[data-phone-sheet] [data-action="hide"]', 'Hide this card');
+      await cdp.waitFor(`document.querySelectorAll('[data-phone-sheet]').length === 1 && Boolean(document.querySelector('[data-phone-sheet] input[aria-label="Reason"]'))`, 'the sheet that hides the card');
+      await sleep(400);
+      const small = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] input')).filter((n) => n.getBoundingClientRect().height < 43.5).length`);
+      equal(small, 0, 'its fields and buttons are at least 44px high');
       await cdp.click('[data-phone-sheet] [aria-label="Close"]', 'close the sheet');
       await cdp.waitFor(`!document.querySelector('[data-phone-sheet]')`, 'sheet closed');
+
+      // Turning a small tablet changes the layout in the middle of a sentence
+      const typing = `document.activeElement === document.querySelector('[data-prompt-composer] textarea')`;
+      check(await focusOn('[data-prompt-composer] textarea'), 'the reply field takes the focus');
+      await cdp.setViewport({ width: 1024, height: 744, scale: 2, mobile: true });
+      await until(`!document.querySelector('[data-covers-phone]')`, 'the wide layout');
+      await sleep(200);
+      check(await js(typing), 'the caret stays in the reply field on the wide side');
+      await cdp.setViewport({ width: 744, height: 1024, scale: 2, mobile: true });
+      await until(`Boolean(document.querySelector('[data-covers-phone]'))`, 'the phone layout');
+      await sleep(200);
+      check(await js(typing), 'and when it is turned back');
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await cdp.click('[aria-label="Back to Needs you"]', 'back');
       await until(QUEUE_ON_SCREEN, 'queue back after the sheet');
 

@@ -506,10 +506,17 @@ export function InboxView({
   useEffect(() => () => onCover?.(false), [onCover]);
   useEffect(() => {
     if (!covering) return;
+    // Turning the device can make the card cover the screen, or stop covering it, in the middle of a
+    // sentence. A field that has the focus keeps it as long as the card stays on the screen.
+    const inOpenCard = () => {
+      const card = cardRef.current;
+      return Boolean(card?.contains(document.activeElement) && card.getClientRects().length > 0);
+    };
+    if (inOpenCard()) return;
     const row = document.activeElement;
     cardRef.current?.focus({ preventScroll: true });
     return () => {
-      if (row instanceof HTMLElement && row.isConnected) row.focus({ preventScroll: true });
+      if (!inOpenCard() && row instanceof HTMLElement && row.isConnected) row.focus({ preventScroll: true });
     };
   }, [covering]);
   const pendingKeyboardSyncIdRef = useRef<string | null>(null);

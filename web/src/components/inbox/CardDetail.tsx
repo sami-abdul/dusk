@@ -16,6 +16,7 @@ import { useCardReply } from '@/components/composer/useCardReply';
 import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
+import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { placeKeeper } from '@/components/inbox/place-keeper';
 import {
@@ -30,6 +31,7 @@ import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/compon
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
+import { PhoneSheet } from '@/components/PhoneSheet';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -68,6 +70,7 @@ import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
+const HIDE_TITLE = "Why didn't this need you?";
 const STATUS_LABELS: Record<InboxCard['status'], string> = {
   open: 'Open',
   snoozed: 'Snoozed',
@@ -751,6 +754,9 @@ export function CardDetail({
   const [hideReason, setHideReason] = useState('');
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
+  /** The sheet with every action but Done, on a phone. */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
   const hideInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshLatestSnapshot = useCallback(async () => {
@@ -854,6 +860,7 @@ export function CardDetail({
     setHideReason('');
     setHideOpen(true);
   }, [card.sender, card.threadTitle]);
+  const closeHide = useCallback(() => setHideOpen(false), []);
   useEffect(() => {
     if (hideOpen) hideInputRef.current?.focus();
   }, [hideOpen]);
@@ -1078,6 +1085,7 @@ export function CardDetail({
         void markDone();
       } else if (key === 'p' && open) {
         event.preventDefault();
+        if (phone) return setMoreOpen(true);
         setSnoozeOpen(false);
         setPriorityOpen((value) => !value);
       } else if (key === 'x' && open) {
@@ -1087,7 +1095,7 @@ export function CardDetail({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, open, hideOpen, markDone, openHide]);
+  }, [keysEnabled, open, hideOpen, markDone, openHide, phone]);
 
   // Work that would be lost by leaving the view: files, a staged lane, an edited draft.
   const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && draftText !== originalDraft) || hideOpen;
@@ -1142,6 +1150,17 @@ export function CardDetail({
   const headerHideBusy = actions.isBusy('header:hide');
   const headerReopenBusy = actions.isBusy('header:reopen');
   const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
+
+  const hideWaits = actions.busyAction('header:hide');
+  const hideForm: HideCardFormProps = {
+    keyword: hideKeyword,
+    onKeyword: setHideKeyword,
+    reason: hideReason,
+    onReason: setHideReason,
+    waiting: hideWaits === 'once' || hideWaits === 'remember' ? hideWaits : null,
+    busy: headerHideBusy,
+    onHide: (remember) => void confirmHide(remember),
+  };
 
   // What the card asks for. On a phone it stands in the conversation, after the question. Elsewhere in the dock.
   const nudgeChip = nudge && connectorNudges && onOpenConnectors && (
@@ -1222,6 +1241,9 @@ export function CardDetail({
                   }
                 : null
             }
+            more={moreOpen}
+            onMore={setMoreOpen}
+            moreRef={moreRef}
             onBack={onBack}
             onDone={() => void markDone()}
             onSnooze={(until) => void snooze(until)}
@@ -1347,7 +1369,7 @@ export function CardDetail({
         )}
 
         <AnimatePresence>
-          {hideOpen && (
+          {hideOpen && !phone && (
             <motion.div
               role="dialog"
               aria-label="Hide this card"
@@ -1358,59 +1380,21 @@ export function CardDetail({
               transition={spring.fast}
               className="absolute top-full right-3 z-30 mt-1 w-[min(400px,calc(100%-1.5rem))] origin-top-right rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-4 shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]"
             >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[13.5px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
-                Why didn&apos;t this need you?
-              </h3>
-              <span className="text-[11.5px] text-[var(--ink-tertiary)]">Optional</span>
-            </div>
-            <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-              Save a rule so similar items skip this queue next time.
-            </p>
-            <div className="mt-3 space-y-2">
-              <input
-                ref={hideInputRef}
-                type="text"
-                value={hideKeyword}
-                onChange={(event) => setHideKeyword(event.target.value)}
-                aria-label="Keyword or sender to match"
-                placeholder="Keyword or sender to match"
-                className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12.5px] text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)]"
-              />
-              <input
-                type="text"
-                value={hideReason}
-                onChange={(event) => setHideReason(event.target.value)}
-                aria-label="Reason"
-                placeholder="Example: routine staging notice handled by CI"
-                className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12.5px] text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)]"
-              />
-            </div>
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <Button
-                type="button"
-                size="compact"
-                variant="ghost"
-                loading={actions.busyAction('header:hide') === 'once'}
-                disabled={headerHideBusy}
-                onClick={() => void confirmHide(false)}
-              >
-                Hide once
-              </Button>
-              <Button
-                type="button"
-                size="compact"
-                variant="primary"
-                loading={actions.busyAction('header:hide') === 'remember'}
-                disabled={headerHideBusy}
-                onClick={() => void confirmHide(true)}
-              >
-                Remember and hide
-              </Button>
-            </div>
-          </motion.div>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[13.5px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
+                  {HIDE_TITLE}
+                </h3>
+                <span className="text-[11.5px] text-[var(--ink-tertiary)]">Optional</span>
+              </div>
+              <HideCardForm {...hideForm} inputRef={hideInputRef} />
+            </motion.div>
+          )}
+        </AnimatePresence>
+        {phone && (
+          <PhoneSheet open={hideOpen} title={HIDE_TITLE} from={moreRef} onClose={closeHide}>
+            <HideCardForm {...hideForm} roomy />
+          </PhoneSheet>
         )}
-      </AnimatePresence>
       </div>
 
       {timeline.error && (
