@@ -133,10 +133,11 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
+import type { AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
-import { readBuildId } from './build-info.js';
+import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
@@ -618,7 +619,7 @@ export async function createApp(opts?: {
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
-    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'readAgentFiles' | 'computer'>;
+    setup?: Pick<NonNullable<CreateConnectorRuntimeOptions['setup']>, 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'computer'>;
     /** Whether a connect starts a sync. On with the timer. Tests that fake every outside service turn it on. */
     syncOnConnect?: boolean;
   };
@@ -1814,6 +1815,8 @@ export async function createApp(opts?: {
 
   // Health probe
   const build = readBuildId();
+  // Read once, because a new build writes over the file while this one still runs.
+  const version = readVersion();
   app.get('/api/health', async (req): Promise<HealthResponse> => {
     // For the page of somebody who is not let in. It names nobody but the visitor.
     const login = config.apiToken ? null : (await visitor(req)).login;
@@ -1825,6 +1828,11 @@ export async function createApp(opts?: {
       capabilities: hostAdapters.capabilities(),
       ...(build ? { build } : {}),
     };
+  });
+
+  app.get('/api/about', async (_req, reply): Promise<AboutResponse> => {
+    reply.header('Cache-Control', 'private, no-store');
+    return { version, updateCommand: `cd ${quote(folderOf(REPO_ROOT))} && sh scripts/update.sh` };
   });
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
