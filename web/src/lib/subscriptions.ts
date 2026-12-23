@@ -13,11 +13,11 @@ export const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
 };
 
 /**
- * A model id as its vendor prefix and the part that tells one model from the next, so a narrow
- * control can drop the prefix and still say which model it is.
+ * A model's id or name as its vendor prefix and the part that tells one model from the next, so a
+ * narrow control can drop the prefix and still say which model it is.
  */
 export function splitModelId(model: string): { prefix: string; name: string } {
-  const match = /^(claude-)(.+)$/.exec(model);
+  const match = /^(claude[- ])(.+)$/i.exec(model);
   return match ? { prefix: match[1], name: match[2] } : { prefix: '', name: model };
 }
 

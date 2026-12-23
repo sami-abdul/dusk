@@ -36,13 +36,9 @@ export interface ProviderCatalogEntry {
   providerId: string;
   /** Display label for this provider slot (e.g. 'Claude Primary', 'Codex Fast'). */
   label: string;
-  /** Provider family ('claude' | 'codex' | 'antigravity' | string). */
+  /** T3's driver, such as 'claudeAgent' or 'codex', which also says whose logo stands for the plan. */
   provider: string;
-  /** Two-letter short badge shown in the left rail; derived from label when omitted. */
-  shortCode?: string;
-  /** Accent hex/CSS colour for the short badge ring/tint. */
-  accentColor: string;
-  /** Availability status for the corner status dot and edge banners. */
+  /** Whether the plan can serve, for the plan list and the edge banners. */
   status: ProviderCatalogStatus;
   /** Models available on this provider slot. */
   models: ProviderCatalogModel[];
