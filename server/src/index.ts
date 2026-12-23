@@ -1254,15 +1254,21 @@ export async function createApp(opts?: {
   async function sayOutcome(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
     if (reply.statusCode < 400 || !payload || typeof payload !== 'object') return payload;
     const failure = payload as ReplyFailure & { dispatchFailedBeforeDelivery?: boolean };
+    // That this try brought nothing to T3 says nothing about the one before it.
+    const unclear = failure.dispatchFailedBeforeDelivery === false || unclearTries.has(req);
     return {
       ...failure,
       ...(reply.statusCode === 503 && { repeat: true }),
-      ...((failure.dispatchFailedBeforeDelivery === false || unclearTries.has(req)) && { mayHaveArrived: true }),
+      ...(unclear && { mayHaveArrived: true, dispatchFailedBeforeDelivery: false }),
     } satisfies ReplyFailure;
   }
 
   type SentReply = NonNullable<ReturnType<Store['getDispatchedReply']>>;
-  type Attempt = { kind: 'reply' | 'decide'; cardId: string; clientRequestId?: string; messageId: string };
+  type Attempt = {
+    kind: 'reply' | 'decide'; cardId: string; clientRequestId?: string; messageId: string;
+    /** The person did not find an earlier try in the thread, and sends it again. */
+    looked: boolean;
+  };
 
   /**
    * Looks up an earlier try of this very reply or decision. It comes before every check of the card,
@@ -1275,7 +1281,7 @@ export async function createApp(opts?: {
   async function earlierTry(req: FastifyRequest, reply: FastifyReply, attempt: Attempt): Promise<
     { state: 'recorded'; sent: SentReply | null } | { state: 'arrived' | 'absent'; sent: SentReply } | null | 'answered'
   > {
-    const { kind, cardId, clientRequestId, messageId } = attempt;
+    const { kind, cardId, clientRequestId, messageId, looked } = attempt;
     const sent = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId) : null;
     // The ID names the words too. Other words under the same request are another message. A record from
     // before replies had an ID names none.
@@ -1289,11 +1295,20 @@ export async function createApp(opts?: {
       held = await environments.holds(sent.threadId, messageId);
     } catch (error) {
       if (!(error instanceof HostError)) throw error;
+      // T3 cannot say. After the person's own look its history is read instead, which works without the connection.
+      if (looked) return null;
       reply.code(error.status).send({ error: error.message });
       return 'answered';
     }
     return held === null ? null : { state: held ? 'arrived' : 'absent', sent };
   }
+
+  /**
+   * Whether a try goes over T3's connection, under our ID. After one that went out over it, the next does
+   * so too, or not at all: only the person, who looked in the thread, may send it another way.
+   */
+  const goesByName = (earlier: object | null, { looked }: Attempt) =>
+    (earlier !== null && !looked) || environments.namesReplies();
 
   /** The answer for a reply or a decision that T3 has from an earlier try, which may close its card or not. */
   function alreadySent(
@@ -1304,6 +1319,7 @@ export async function createApp(opts?: {
     if (sent) {
       store.finalizeDispatchedReply(sent.id, null, closes);
       store.resolveDispatchedReply(sent.id);
+      if (closes) store.reconcileWorkstreamsFromOpenCards();
     }
     const card = store.getCardById(cardId);
     const keptOpen = card?.status === 'open';
@@ -1350,10 +1366,6 @@ export async function createApp(opts?: {
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
     (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
     (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
-
-  /** Whether a reply that turns up in T3 later closes its card, in place of the send that did not hear of it. */
-  const closesOnEcho = (card: InboxCard, body: CardReply) =>
-    !leavesOpen(card, body) && !body.confirmSent && card.kind !== 'outbound_draft';
 
   type CardRetry = { id: string; message: string; messageId: string | null };
 
@@ -1974,15 +1986,17 @@ export async function createApp(opts?: {
     try {
       const ids = replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
         body.message.trim(), body.lane ?? '', ...body.attachments.map((att) => att.path));
-      const attempt = { kind: 'reply' as const, cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId };
+      const attempt: Attempt = {
+        kind: 'reply', cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered,
+      };
       // A confirmed draft has receipts and checks of its own.
       const earlier = body.confirmSent ? null : await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (earlier && earlier.state !== 'absent') {
         const itemsChanged = card !== null && !showsSameItems(card, body);
-        // The try that brought it to T3 never heard of it, so the card is closed here, for what it answered alone.
-        const closes = earlier.state === 'arrived' && card !== null && !itemsChanged && closesOnEcho(card, body);
+        // A reply that T3 has closes its card, whichever try brought it there, for what it answered alone.
+        const closes = card !== null && !itemsChanged && !leavesOpen(card, body);
         return alreadySent(attempt, earlier.sent, body.message, { closes, itemsChanged });
       }
 
@@ -2276,7 +2290,7 @@ export async function createApp(opts?: {
       }
       if (!alreadyNotifiedT3 && !messageId) {
         const nativePromptLock = nativeLockState.lock;
-        const named = environments.namesReplies();
+        const named = goesByName(earlier, attempt);
         const dispatchedAt = new Date().toISOString();
         // Reserve BOTH dispatch echo AND (for confirmSent / native prompts) a durable pre-dispatch
         // 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage failures or crashes never
@@ -2339,7 +2353,8 @@ export async function createApp(opts?: {
         messageId = extractDispatchedMessageId(res.stdout);
         const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
         try {
-          store.finalizeDispatchedReply(dispatchId, messageId, !res.ok && closesOnEcho(card, body));
+          const recover = !res.ok && !keptOpen && !body.confirmSent && card.kind !== 'outbound_draft';
+          store.finalizeDispatchedReply(dispatchId, messageId, recover);
         } catch (err) {
           console.warn('[reply] finalizeDispatchedReply failed after T3 delivery:', err);
         }
@@ -2499,7 +2514,9 @@ export async function createApp(opts?: {
     try {
       const ids = replyIds('decide', id, body.clientRequestId ?? crypto.randomUUID(),
         JSON.stringify([body.decisions, body.note, body.lane, body.attachments]));
-      const attempt = { kind: 'decide' as const, cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId };
+      const attempt: Attempt = {
+        kind: 'decide', cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered,
+      };
       const earlier = await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
@@ -2591,7 +2608,7 @@ export async function createApp(opts?: {
       }
       messageId = retry?.messageId ?? null;
       if (card.threadId && !messageId) {
-        const named = environments.namesReplies();
+        const named = goesByName(earlier, attempt);
         const dispatchedAt = new Date().toISOString();
         let dispatchId: string;
         try {

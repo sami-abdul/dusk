@@ -159,23 +159,27 @@ function command(script: string) {
   return { cli, sent: () => (existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : []) };
 }
 
+/** Pairs with a T3, or pairs again. `history`: it is this device's own. `scopes`: what the code allows. */
+function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session.scopes } = {}) {
+  const seed = new Store(dbPath);
+  const machine: Environment = {
+    id: t3.id, name: t3.id, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: history,
+    linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
+    routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
+  };
+  new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
+  seed.close();
+}
+
 /**
  * Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine.
  * `history`: this device also reads T3's history, which it goes on doing while the connection is away.
- * `scopes`: what the code it was paired with allows.
+ * `scopes`: what the code it was paired with allows. With `dbPath` it starts again on what it had.
  */
-async function dusk(t3: FakeT3, { own = false, history = false, dbPath = '', cli = 'missing-cli', scopes = t3.session.scopes } = {}) {
+async function startInbox(t3: FakeT3, { own = false, history = false, dbPath = '', cli = 'missing-cli', scopes = t3.session.scopes } = {}) {
   if (!dbPath) {
-    const dir = folder();
-    dbPath = path.join(dir, 'inbox.sqlite');
-    const seed = new Store(dbPath);
-    const machine: Environment = {
-      id: t3.id, name: t3.id, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: history,
-      linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
-      routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
-    };
-    new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
-    seed.close();
+    dbPath = path.join(folder(), 'inbox.sqlite');
+    pair(t3, dbPath, { history, scopes });
   }
   const none = path.join(path.dirname(dbPath), 'none');
   // The reader of this device's history, which finds no question that waits in T3.
@@ -214,16 +218,16 @@ esac
   await online();
   return { app, store, post, online, status, linked, close, dbPath };
 }
-type Dusk = Awaited<ReturnType<typeof dusk>>;
+type Inbox = Awaited<ReturnType<typeof startInbox>>;
 
 /** An answer to the card of another machine's thread. The same `requestId` is the same answer. */
-const answer = (t3: FakeT3, inbox: Dusk, text: string, requestId: string, askId = t3.askId) => inbox.post(`/api/environments/${t3.id}/reply`, {
+const answer = (t3: FakeT3, inbox: Inbox, text: string, requestId: string, askId = t3.askId) => inbox.post(`/api/environments/${t3.id}/reply`, {
   environmentId: t3.id, threadId: 'thread-1', cardId: `@${t3.id}/thread-1/${askId}`, requestId, text, confirmed: true });
 
 describe('An answer to another machine is one message in its T3', () => {
   async function studio() {
     const t3 = await fakeT3('studio', 'Pick a colour');
-    const inbox = await dusk(t3);
+    const inbox = await startInbox(t3);
     await vi.waitFor(async () => expect(await inbox.linked()).toEqual(['Pick a colour']), { timeout: 5000 });
     return { t3, inbox };
   }
@@ -314,7 +318,7 @@ describe('An answer to another machine is one message in its T3', () => {
     t3.state.next = 'answer lost';
     await answer(t3, inbox, 'Use blue', requestId);
     await inbox.close();
-    const again = await dusk(t3, { dbPath: inbox.dbPath });
+    const again = await startInbox(t3, { dbPath: inbox.dbPath });
     expect(await answer(t3, again, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
   });
@@ -378,7 +382,7 @@ const item = (ask: string, defaultAction: string) => ({ ask, defaultAction, hasD
 describe('An answer to a card of this device is one message in T3', () => {
   async function laptop(over: Partial<InboxCard> = {}, options: { history?: boolean; cli?: string; scopes?: string[] } = {}) {
     const t3 = await fakeT3('laptop', 'Pick a colour');
-    const inbox = await dusk(t3, { own: true, ...options });
+    const inbox = await startInbox(t3, { own: true, ...options });
     const { card } = inbox.store.upsertCard(filed(t3, over));
     const reply = (message: string, clientRequestId?: string, more: object = {}) =>
       inbox.post(`/api/cards/${card.id}/reply`, { message, clientRequestId, expectedAskMessageId: card.askMessageId, ...more });
@@ -390,6 +394,12 @@ describe('An answer to a card of this device is one message in T3', () => {
 
   it('sends the same answer again when the connection broke, has it once in T3, and closes the card', async () => {
     const { t3, inbox, reply, status } = await laptop();
+    inbox.store.replaceWorkstreams([{
+      id: 'thread-1', workspace: 'general', threadId: 'thread-1', threadLink: '', title: 'Header colour', status: 'needs_you',
+      activeProvider: 'claudeAgent', activeModel: 'model-1', lane: 'unknown', blockedOnMeCount: 1, blockedOnMeSummary: ['Pick a colour'],
+      waitingOnOthersCount: 0, waitingOnOthersSummary: [], runningWorkersCount: 0, runningSummary: [], openPrs: [], compactionRisk: false,
+      lastActivityAt: at(2), itemCount: 1,
+    }]);
     t3.state.next = 'answer lost';
     expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
     expect(status()).toBe('open');
@@ -397,6 +407,7 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 200, ok: true, askSuperseded: false });
     expect(t3.answers()).toEqual(['Use blue']);
     expect(status()).toBe('done');
+    expect(inbox.store.listWorkstreams()).toMatchObject([{ status: 'idle', blockedOnMeCount: 0 }]);
     // The answer to that got lost too.
     expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
@@ -411,7 +422,7 @@ describe('An answer to a card of this device is one message in T3', () => {
     // The disk as it is at that moment: the answer is on its way, and nothing says that it arrived.
     const dir = folder();
     cpSync(path.dirname(inbox.dbPath), dir, { recursive: true });
-    const later = await dusk(t3, { own: true, dbPath: path.join(dir, path.basename(inbox.dbPath)) });
+    const later = await startInbox(t3, { own: true, dbPath: path.join(dir, path.basename(inbox.dbPath)) });
     const same = { message: 'Use blue', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId };
     expect(await later.post(`/api/cards/${card.id}/reply`, same)).toMatchObject({ status: 200, ok: true, keptOpen: false });
     expect(later.store.getCardById(card.id)?.status).toBe('done');
@@ -471,6 +482,66 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(await decide(0, 'd-1')).toMatchObject({ status: 200, ok: true });
     expect(sent()).toHaveLength(2);
     expect([t3.answers(), status()]).toEqual([[], 'done']);
+  });
+
+  it('never goes out another way by itself after a try over the connection, only when the person has looked in the thread', async () => {
+    const { cli, sent } = command('echo \'{"messageId":"named-by-t3"}\'');
+    const { t3, inbox, card, reply, decide } = await laptop({ items: [item('Pick a colour', 'use blue'), item('Pick a size', 'use large')] }, { cli });
+    for (const send of [() => reply('Use blue', 'r-1'), () => decide(0, 'd-1')]) {
+      t3.state.next = 'command lost';
+      await send();
+      await inbox.online();
+    }
+    // The device is paired again with a code that only reads, so new replies go through the command.
+    await inbox.close();
+    pair(t3, inbox.dbPath, { scopes: ['orchestration:read'] });
+    const later = await startInbox(t3, { own: true, dbPath: inbox.dbPath, cli });
+    const seen = { expectedAskMessageId: card.askMessageId };
+    const same = { ...seen, message: 'Use blue', clientRequestId: 'r-1', markDone: false };
+    const decision = { ...seen, decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }], clientRequestId: 'd-1' };
+    for (const [route, body] of [['reply', same], ['decide', decision]] as const) {
+      const refused = await later.post(`/api/cards/${card.id}/${route}`, body);
+      expect(refused).toMatchObject({ status: 502, mayHaveArrived: true });
+      expect(refused.repeat).toBeUndefined();
+    }
+    expect(sent()).toEqual([]);
+    expect(await later.post(`/api/cards/${card.id}/reply`, { ...same, confirmNotDelivered: true })).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([]);
+    expect(sent().filter((line) => line === 'Use blue')).toHaveLength(1);
+  });
+
+  it('goes through the t3 command when the person has looked in the thread and the connection stays away', async () => {
+    const { cli, sent } = command('echo \'{"messageId":"named-by-t3"}\'');
+    const { t3, inbox, reply } = await laptop({}, { cli });
+    t3.state.next = 'command lost';
+    await reply('Use blue', 'r-1');
+    await t3.stop();
+    await vi.waitFor(async () => expect(await inbox.status()).not.toBe('online'), { timeout: 5000 });
+    vi.spyOn(Date, 'now').mockImplementation(() => new Date().getTime() + 61_000);
+    expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    expect(sent()).toEqual([]);
+    expect(await reply('Use blue', 'r-1', { confirmNotDelivered: true })).toMatchObject({ status: 200, ok: true });
+    expect(sent()).toEqual(['Use blue']);
+  });
+
+  it('closes the card that the disk refused to close, when the same answer comes again, and T3 has it once', async () => {
+    const { t3, inbox, reply, status } = await laptop();
+    vi.spyOn(inbox.store, 'updateCardStatus').mockImplementationOnce(() => { throw new Error('database or disk is full'); });
+    expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 500, mayHaveArrived: true });
+    expect(status()).toBe('open');
+    expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 200, ok: true, keptOpen: false });
+    expect(status()).toBe('done');
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('closes a draft\'s card for words about the draft that T3 has from the first try, as it does when nothing breaks', async () => {
+    const { t3, inbox, reply, status } = await laptop({ kind: 'outbound_draft' });
+    t3.state.next = 'answer lost';
+    await reply('Make it shorter', 'r-1');
+    expect(status()).toBe('open');
+    await inbox.online();
+    expect(await reply('Make it shorter', 'r-1')).toMatchObject({ status: 200, ok: true, keptOpen: false });
+    expect([t3.answers(), status()]).toEqual([['Make it shorter'], 'done']);
   });
 
   it('leaves the card open when the same ask shows other items than the ones that were answered', async () => {
@@ -541,7 +612,7 @@ describe('An answer to a card of this device is one message in T3', () => {
     t3.state.next = 'command lost';
     expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
     await inbox.close();
-    const later = await dusk(t3, { own: true, dbPath: inbox.dbPath });
+    const later = await startInbox(t3, { own: true, dbPath: inbox.dbPath });
     const same = { message: 'Use blue', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId };
     expect(await later.post(`/api/cards/${card.id}/reply`, same)).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
@@ -571,7 +642,7 @@ describe('An answer to a card of this device is one message in T3', () => {
       await inbox.online();
       t3.state.next = 'refused';
       const refused = await send();
-      expect(refused).toMatchObject({ status: 502, mayHaveArrived: true });
+      expect(refused).toMatchObject({ status: 502, mayHaveArrived: true, dispatchFailedBeforeDelivery: false });
       expect(refused.repeat).toBeUndefined();
     }
   });
@@ -634,7 +705,7 @@ describe('An answer through the t3 command', () => {
   async function unpaired(script: string) {
     const t3 = await fakeT3('studio', 'Pick a colour');
     const { cli, sent } = command(script);
-    const inbox = await dusk(t3, { cli });
+    const inbox = await startInbox(t3, { cli });
     const { card } = inbox.store.upsertCard(filed(t3));
     const reply = (message: string, clientRequestId: string, more: object = {}) =>
       inbox.post(`/api/cards/${card.id}/reply`, { message, clientRequestId, expectedAskMessageId: card.askMessageId, ...more });
