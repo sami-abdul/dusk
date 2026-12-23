@@ -1,26 +1,13 @@
 import { commsItemIdOf } from '@dusk/shared/comms-people';
 import type { FastifyInstance } from 'fastify';
-import type { ContextService } from '../contexts/service.js';
-import type { Store } from '../db.js';
-import type { CommsItemResponse, RuntimeConfig } from '../types.js';
+import type { CommsItemResponse } from '../types.js';
 import { aboutPerson } from './about.js';
-import { LinkedWork, type LiveThreads } from './linked-work.js';
-import type { CommsPeople } from './people.js';
-
-export interface CommsPeopleRouteDeps {
-  store: Store;
-  people: CommsPeople;
-  contexts: ContextService;
-  config: Pick<RuntimeConfig, 'operatorNames'>;
-  liveThreads: LiveThreads;
-}
+import type { CommsAccess } from './summaries.js';
 
 /** Comms as people. Every route sits behind the server's sign-in hook, like the rest of `/api`. */
-export function registerCommsPeopleRoutes(
-  app: FastifyInstance, { store, people, contexts, config, liveThreads }: CommsPeopleRouteDeps
-): void {
-  const linkedWork = new LinkedWork(store, liveThreads);
-  const isHidden = (workspace: string) => contexts.getState().hiddenWorkspaceIds.includes(workspace);
+export function registerCommsPeopleRoutes(app: FastifyInstance, comms: CommsAccess): void {
+  const { store, people, hiddenWorkspaces } = comms;
+  const isHidden = (workspace: string) => hiddenWorkspaces().includes(workspace);
 
   // The snapshot carries the conversations that wait and the newest others. This has the rest.
   app.get('/api/comms/items/:id', async (req, reply) => {
@@ -36,7 +23,7 @@ export function registerCommsPeopleRoutes(
   app.get('/api/comms/people/:id/about', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const person = people.personOf((req.params as { id: string }).id);
-    const about = person && !isHidden(person.workspace) ? aboutPerson(person.id, { store, people, linkedWork, config }) : null;
+    const about = person && !isHidden(person.workspace) ? aboutPerson(person.id, comms) : null;
     return about ?? reply.code(404).send({ error: 'This person is no longer in Comms.' });
   });
 }
