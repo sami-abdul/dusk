@@ -182,6 +182,10 @@ describe('The page of a scanned link', () => {
     await click(button(screen, 'Sign in'));
     expect(words(screen.markup())).toContain('This code was used already or is too old.');
     expect(hasAttr(screen.view(), 'className', 'mt-5 h-11 w-full text-[15px]')).toBe(false);
+    // From the next try on, the field says itself what is wrong.
+    await call(byType(screen.view(), CodeForm).onTry);
+    expect(words(screen.markup())).not.toContain('This code was used already');
+    expect(byType(screen.view(), CodeForm)).toBeDefined();
     await call(byType(screen.view(), CodeForm).onSignedIn);
     expect(words(screen.markup())).toContain('This iPhone is signed in');
   });

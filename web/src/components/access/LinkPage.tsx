@@ -20,7 +20,9 @@ export function LinkPage({ code }: { code: string }) {
   const tryId = useRef('');
   const [signingIn, setSigningIn] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
-  const [failed, setFailed] = useState<{ message: string; codeIsOver: boolean } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  /** The link's code does not work any more, so the person needs another one. */
+  const [isOver, setIsOver] = useState(false);
 
   // On a computer, and in an app that opened from the Home Screen, there is nothing more to do.
   const done = () => (canGoHome() ? setSignedIn(true) : dropLinkCode());
@@ -31,7 +33,8 @@ export function LinkPage({ code }: { code: string }) {
       await accessApi.signIn({ link: code, tryId: (tryId.current ||= newTryId()), ...thisDevice() });
       done();
     } catch (err) {
-      setFailed({ message: failedWords(err), codeIsOver: isAnswer(err) && err.status === 401 });
+      setFailed(failedWords(err));
+      setIsOver(isAnswer(err) && err.status === 401);
     } finally {
       setSigningIn(false);
     }
@@ -50,10 +53,10 @@ export function LinkPage({ code }: { code: string }) {
           </SignInCard>
         ) : (
           <SignInCard title={`Sign in on this ${word}`}>
-            {failed?.codeIsOver ? (
+            {isOver ? (
               <>
-                <p role="alert" className="mt-1.5 text-[var(--u-urgent-ink)]">{failed.message}</p>
-                <CodeForm token={false} onSignedIn={done} />
+                {failed && <p role="alert" className="mt-1.5 text-[var(--u-urgent-ink)]">{failed}</p>}
+                <CodeForm token={false} onTry={() => setFailed(null)} onSignedIn={done} />
                 <WhereToFindIt token={false} />
                 <p className="mt-4">
                   If this {word} is signed in already,{' '}
@@ -73,7 +76,7 @@ export function LinkPage({ code }: { code: string }) {
                   {BRAND.name} opens here without a code from then on, until you sign this {word} out in Settings or do not use it
                   for 90 days.
                 </p>
-                {failed && <p role="alert" className="mt-3 text-[var(--u-urgent-ink)]">{failed.message}</p>}
+                {failed && <p role="alert" className="mt-3 text-[var(--u-urgent-ink)]">{failed}</p>}
                 <Button type="button" onClick={() => void signIn()} loading={signingIn} disabled={signingIn} className={WIDE}>
                   Sign in
                 </Button>

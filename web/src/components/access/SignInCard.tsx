@@ -28,10 +28,11 @@ export function SignInCard({ title, children }: { title: string; children: React
 const HIDDEN = { WebkitTextSecurity: 'disc' } as CSSProperties;
 
 /** One field for a code, which also takes the access token where there is one. */
-export function CodeForm({ token, sweep, onSignedIn }: {
+export function CodeForm({ token, sweep, onTry, onSignedIn }: {
   token: boolean;
   /** The colours of the band that crosses the page as it opens. Without them the page just turns. */
   sweep?: readonly string[];
+  onTry?: () => void;
   onSignedIn: () => void;
 }) {
   const id = useId();
@@ -43,6 +44,7 @@ export function CodeForm({ token, sweep, onSignedIn }: {
 
   const signIn = async () => {
     setFailed(null);
+    onTry?.();
     // The same text again is the same try, in case the answer to the first one got lost.
     if (tried.current.text !== text) tried.current = { text, tryId: newTryId() };
     try {
