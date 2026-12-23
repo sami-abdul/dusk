@@ -10,10 +10,10 @@ Supports three modes:
 
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import sys
+from collections.abc import Iterator
 
 import av
 import numpy as np
@@ -24,6 +24,17 @@ COMPUTE_TYPE = os.environ.get("COMMAND_INBOX_WHISPER_COMPUTE", "int8")
 CPU_THREADS = int(os.environ.get("COMMAND_INBOX_WHISPER_THREADS", "4"))
 RATE = 16_000
 MAX_SAMPLES = 120 * RATE
+
+
+def frames_of(recording: av.container.InputContainer) -> Iterator[av.AudioFrame | None]:
+    """The sound of a recording. A damaged piece costs only that piece, as with `ffmpeg`."""
+    for packet in recording.demux(audio=0):
+        try:
+            yield from packet.decode()
+        except av.error.FFmpegError:
+            continue
+    # This asks the resampler for what it still holds.
+    yield None
 
 
 def load_audio(audio_path: str) -> np.ndarray:
@@ -37,8 +48,7 @@ def load_audio(audio_path: str) -> np.ndarray:
     # A file can name others to read. Only files are allowed, never an address.
     only_files = {"protocol_whitelist": "file"}
     with av.open(audio_path, container_options=only_files) as recording:
-        # The last `None` asks for what the resampler still holds.
-        for frame in itertools.chain(recording.decode(audio=0), [None]):
+        for frame in frames_of(recording):
             for piece in resampler.resample(frame):
                 pieces.append(piece.to_ndarray()[0])
                 length += piece.samples
@@ -56,10 +66,7 @@ def create_model() -> WhisperModel:
     )
 
 
-def transcribe(model: WhisperModel, audio_path: str) -> dict[str, object]:
-    if not audio_path or not os.path.exists(audio_path):
-        return {"error": f"audio file not found: {audio_path}"}
-    audio = load_audio(audio_path)
+def write_down(model: WhisperModel, audio: np.ndarray) -> dict[str, object]:
     segments, info = model.transcribe(audio, vad_filter=True, beam_size=1)
     text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
     return {
@@ -68,6 +75,12 @@ def transcribe(model: WhisperModel, audio_path: str) -> dict[str, object]:
         "duration_seconds": round(float(info.duration or 0.0), 2),
         "model": MODEL_NAME,
     }
+
+
+def transcribe(model: WhisperModel, audio_path: str) -> dict[str, object]:
+    if not audio_path or not os.path.exists(audio_path):
+        return {"error": f"audio file not found: {audio_path}"}
+    return write_down(model, load_audio(audio_path))
 
 
 def run_worker() -> int:
@@ -118,7 +131,8 @@ def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
         return run_worker()
     if len(sys.argv) >= 2 and sys.argv[1] == "--prepare":
-        create_model()
+        # A second of silence goes the whole way, so a package that does not load is found here.
+        write_down(create_model(), np.zeros(RATE, np.float32))
         print("Dictation is ready.")
         return 0
 

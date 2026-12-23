@@ -68,9 +68,19 @@ export class VoiceService {
     this.jobTimeoutMs = opts?.jobTimeoutMs ?? WORKER_JOB_TIMEOUT_MS;
   }
 
+  /** `uv` makes the folder with its Python first, and puts the packages in when all of them have arrived. */
+  private hasPackages(): boolean {
+    const lib = path.join(path.dirname(path.dirname(this.pythonBin)), 'lib');
+    try {
+      return fs.readdirSync(lib).some((python) => fs.existsSync(path.join(lib, python, 'site-packages', 'faster_whisper')));
+    } catch {
+      return false;
+    }
+  }
+
   getStatus(): { available: boolean; model: string; warm: boolean } {
     return {
-      available: isFile(this.pythonBin) && isFile(this.scriptPath),
+      available: isFile(this.pythonBin) && isFile(this.scriptPath) && this.hasPackages(),
       model: process.env.COMMAND_INBOX_WHISPER_MODEL ?? 'base.en',
       warm: Boolean(this.worker && this.workerReady && !this.worker.killed),
     };

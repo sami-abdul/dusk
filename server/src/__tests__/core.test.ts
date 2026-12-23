@@ -1704,7 +1704,11 @@ Summary intro paragraph for the weekly call.
   it('reuses a warm VoiceService worker across dictations, recovers after crash, and shuts down on idle', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-voice-test-'));
     const mockWorker = path.join(tmpRoot, 'mock-worker.mjs');
+    const venv = path.join(tmpRoot, 'voice', '.venv');
     try {
+      fs.mkdirSync(path.join(venv, 'lib', 'python3', 'site-packages', 'faster_whisper'), { recursive: true });
+      fs.mkdirSync(path.join(venv, 'bin'));
+      fs.symlinkSync(process.execPath, path.join(venv, 'bin', 'python'));
       // Mock worker implementing the exact --worker JSON-lines protocol using Node (fast, zero Whisper download)
       fs.writeFileSync(
         mockWorker,
@@ -1730,7 +1734,6 @@ rl.on('line', (line) => {
       );
 
       const voice = new VoiceService(tmpRoot, {
-        pythonBin: process.execPath,
         scriptPath: mockWorker,
         idleShutdownMs: 250,
         readyTimeoutMs: 5000,

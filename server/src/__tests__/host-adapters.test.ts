@@ -6,7 +6,7 @@ import { createSourceAdapters, HostAdapterRegistry, type HostAdapterSet } from '
 import { collectHealthAndUsage } from '../collectors/health.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
-import type { VoiceServiceOptions } from '../services/voice.js';
+import { VoiceService, type VoiceServiceOptions } from '../services/voice.js';
 import type { RuntimeConfig } from '../types.js';
 
 const NONE = { quota: false, watch: false, vault: false, voice: false };
@@ -49,7 +49,7 @@ function t3OnlyConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
 }
 
 const voiceFiles = (): Required<Pick<VoiceServiceOptions, 'pythonBin' | 'scriptPath'>> => ({
-  pythonBin: inHome('voice', 'python'), scriptPath: inHome('voice', 'worker.mjs'),
+  pythonBin: inHome('voice', 'bin', 'python'), scriptPath: inHome('voice', 'worker.mjs'),
 });
 
 async function start(overrides: Partial<RuntimeConfig> = {}) {
@@ -99,7 +99,9 @@ function installVoice(answer: Record<string, unknown> = { text: 'take the defaul
       console.log(JSON.stringify({ id: job.id, ...${JSON.stringify(answer)} }));
     });
   `);
+  fs.mkdirSync(path.dirname(files.pythonBin));
   fs.symlinkSync(process.execPath, files.pythonBin);
+  fs.mkdirSync(inHome('voice', 'lib', 'python3', 'site-packages', 'faster_whisper'), { recursive: true });
 }
 
 function dictate(app: NonNullable<typeof running>['app']) {
@@ -275,6 +277,16 @@ describe('a tool that is installed but broken', () => {
     const response = await dictate(app);
     expect(response.statusCode).toBe(500);
     expect(response.json()).toEqual({ error: 'Voice transcription failed' });
+  });
+});
+
+describe('dictation setup', () => {
+  it('is done when the packages are in, not while they are still arriving', () => {
+    installVoice();
+    const voice = new VoiceService(home, voiceFiles());
+    expect(voice.getStatus().available).toBe(true);
+    fs.renameSync(inHome('voice', 'lib'), inHome('voice', 'arriving'));
+    expect(voice.getStatus().available).toBe(false);
   });
 });
 
