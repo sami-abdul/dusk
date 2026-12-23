@@ -62,6 +62,13 @@ describe('Installing', () => {
     expect(await product.run(second, 'install', '--yes')).toEqual({
       code: 1, out: `Small is already installed in ${folder}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${folder}"\n`,
     });
+    // A login service would find the port taken at each start. It stops before it writes one.
+    fs.mkdirSync(path.join(second, 'server/dist'));
+    fs.writeFileSync(path.join(second, 'server/dist/start.js'), '');
+    const keep = () => product.run(second, 'keep-running', 'install', '--name', 'second');
+    const taken = `Small already runs from ${folder}, at port ${product.port}, so the copy in this folder could not start. Nothing was changed.\nTo use this one instead, first `;
+    expect(await keep()).toEqual({ code: 1, out: `${taken}run: sh "${folder}/scripts/keep-running.sh" uninstall\n` });
+    expect(fs.existsSync(path.join(product.home, '.config/systemd/user/second.service'))).toBe(false);
     // Something of the same name that answers at the address of the settings is not this copy.
     const service = (action: string) => execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', action, 'command-inbox.service'], { env: product.env });
     service('stop');
@@ -333,6 +340,7 @@ describe('Updating in a terminal', () => {
     expect(await product.run(folder, 'install', '--yes')).toEqual({
       code: 0, out: `Small is already installed here and runs at http://127.0.0.1:${product.port}.\nBring it to the newest version with: sh scripts/update.sh\n`,
     });
+    expect((await product.run(product.get('git'), 'install', '--yes')).out).toContain(`Small already runs from ${folder}, at port ${product.port}. Stop it, or use`);
     // What an update leaves behind when a power cut ends it after it asked this terminal for a start.
     fs.writeFileSync(path.join(folder, '.versions/hold.json'), JSON.stringify({ pid: 2 ** 30, run: 1 }));
     fs.writeFileSync(path.join(folder, '.versions/ended.json'), JSON.stringify({ run: 1 }));

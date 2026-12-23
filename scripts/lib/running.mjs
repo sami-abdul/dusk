@@ -7,7 +7,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { APP } from './product.mjs';
 import { run, tail } from './shell.mjs';
 import { Stop } from './talk.mjs';
-import { isAlive, readJson, writeWhole } from './versions.mjs';
+import { isAlive, places, readJson, writeWhole } from './versions.mjs';
 
 // The same names as in keep-running.sh, so tests can put stand-ins in place of the real programs.
 export const MAC = (process.env.KEEP_RUNNING_OS ?? os.type()) === 'Darwin';
@@ -137,6 +137,20 @@ export const readNote = (p) => {
   const note = readJson(path.join(p.data, 'running.json'));
   return note && Number.isInteger(note.pid) && isAlive(note.pid) ? note : null;
 };
+
+/** The folder of another copy that runs on this computer at a port, or null. A copy from before the note stays unnamed. */
+export async function copyAt(port, root) {
+  // Without `ww` a Mac cuts long lines off.
+  const lines = (await run('ps', ['-axww', '-o', 'args=']).catch(() => '')).split('\n');
+  const folders = new Set(lines.filter((line) => /\/server\/dist\/(start|index)\.js/.test(line)).flatMap(foldersOf));
+  return [...folders].find((folder) => folder && folder !== root && new URL(readNote(places(folder))?.url ?? 'http://none').port === String(port)) ?? null;
+}
+
+/** How a person stops the copy in another folder. */
+export function howToStop(folder) {
+  const [service] = servicesOf(folder);
+  return service ? `run: sh "${folder}/scripts/keep-running.sh" uninstall${service.name === NAME ? '' : ` --name ${service.name}`}` : 'press Ctrl+C in the terminal it runs in.';
+}
 
 /** Whether any program has the inbox open. Asking takes the whole file for a moment, which no one else then has. */
 async function inboxInUse(p) {

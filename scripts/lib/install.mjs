@@ -7,7 +7,7 @@ import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
-import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
+import { answers, closedFolder, copyAt, howItRuns, keepRunning, lastWords, MAC, otherCopy, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
 import { address, savePort } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -36,7 +36,8 @@ async function portProblem(where) {
   if (await isFree(where)) return null;
   let free = where.port < 1024 || where.port > 65500 ? 8480 : where.port + 1;
   while (free < 65535 && !(await isFree({ ...where, port: free }))) free++;
-  return `Another program already uses port ${where.port}. Stop it, or use another port: sh scripts/install.sh --port ${free}`;
+  const other = await copyAt(where.port, ROOT);
+  return `${other ? `${APP} already runs from ${other}, at` : 'Another program already uses'} port ${where.port}. Stop it, or use another port: sh scripts/install.sh --port ${free}`;
 }
 
 /** Whether this computer starts a program at every login without an administrator. */

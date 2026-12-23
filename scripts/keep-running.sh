@@ -176,6 +176,18 @@ need_build() {
   fi
 }
 
+# Stops when a copy in another folder has the port, since the service would start this one again and again.
+# The service knows only the PATH of this terminal, so the port is the one in the settings.
+refuse_other_copy() {
+  local said code=0
+  said="$(env -u COMMAND_INBOX_PORT -u COMMAND_INBOX_HOST -u COMMAND_INBOX_CONFIG "$1" "$ROOT/scripts/lib/other-copy.mjs" 2>&1)" || code=$?
+  # Any other code says that this could not be told, and then the service may still work.
+  if [ "$code" -eq 3 ]; then
+    echo "$said" >&2
+    exit 1
+  fi
+}
+
 # Whether this copy runs in a terminal now, as the server notes next to the inbox. The service cannot
 # start before that one is stopped, and it tries again every few seconds. $1 is the Node.js to ask with.
 runs_in_terminal() {
@@ -217,6 +229,7 @@ install_linux() {
   check_ours "$unit"
   need_build
   node="$(find_node)"
+  refuse_other_copy "$node"
   mkdir -p "$(dirname "$unit")"
   cat >"$unit" <<EOF
 # $MARK. Remove it with: scripts/keep-running.sh uninstall --name $NAME
@@ -275,6 +288,7 @@ install_mac() {
   check_loaded_ours "$plist"
   need_build
   node="$(find_node)"
+  refuse_other_copy "$node"
   log="$(mac_log)"
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
   # A loaded copy of an older file would keep running the old command.
