@@ -46,22 +46,22 @@ const JOIN: { [K in keyof LiveEvents]: (older: LiveEvents[K], newer: LiveEvents[
  * when the connection takes it.
  */
 class Page {
-  /** Parts handed to the connection that it has not taken yet, and when it last took one. */
-  private pending = 0;
+  /** The connection still holds something, and when it last took a part of it. */
+  private busy = false;
   private movedAt = 0;
   private stateDue = false;
   private readonly waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
 
-  constructor(private readonly raw: ServerResponse, private readonly state: () => Buffer) {}
+  constructor(private readonly raw: ServerResponse, private readonly state: () => Buffer | null) {}
 
-  /** The state for everyone, or for a busy connection, the state as it is once it takes more. */
-  sendState(message?: Buffer): void {
-    if (this.pending > 0) this.stateDue = true;
-    else this.write(message ?? this.state());
+  /** The state as it is now, or for a busy connection, as it is once it takes more. */
+  sendState(): void {
+    this.stateDue = true;
+    if (!this.busy) this.next();
   }
 
   send<K extends keyof LiveEvents>(event: K, payload: LiveEvents[K]): void {
-    if (this.pending === 0) {
+    if (!this.busy) {
       this.write(asMessage(event, payload));
       return;
     }
@@ -70,34 +70,39 @@ class Page {
   }
 
   heartbeat(): void {
-    if (this.pending === 0) this.write(asMessage('heartbeat', { ts: new Date().toISOString() }));
+    if (!this.busy) this.write(asMessage('heartbeat', { ts: new Date().toISOString() }));
     else if (performance.now() - this.movedAt > STUCK_MS) this.raw.destroy();
   }
 
   /** Ends the stream. A connection that still holds something back is cut, so nobody waits for it. */
   end(): void {
-    if (this.pending > 0) this.raw.destroy();
+    if (this.busy) this.raw.destroy();
     else if (!this.raw.writableEnded && !this.raw.destroyed) this.raw.end();
   }
 
-  private write(message: Buffer): void {
+  /** Hands over a message part by part, each once the connection took the one before. */
+  private write(message: Buffer, at = 0): void {
     if (this.raw.writableEnded || this.raw.destroyed) return;
+    this.busy = true;
     this.movedAt = performance.now();
-    for (let at = 0; at < message.length; at += PART_BYTES) {
-      this.pending += 1;
-      this.raw.write(message.subarray(at, at + PART_BYTES), (error) => {
-        this.pending -= 1;
-        this.movedAt = performance.now();
-        if (!error && this.pending === 0) this.next();
-      });
-    }
+    const rest = at + PART_BYTES;
+    this.raw.write(message.subarray(at, rest), (error) => {
+      if (error) return;
+      if (rest < message.length) {
+        this.write(message, rest);
+        return;
+      }
+      this.busy = false;
+      this.next();
+    });
   }
 
   /** The connection took everything: what came up meanwhile goes now. */
   private next(): void {
-    if (this.stateDue) {
+    const state = this.stateDue ? this.state() : null;
+    if (state) {
       this.stateDue = false;
-      this.write(this.state());
+      this.write(state);
       return;
     }
     for (const event of Object.keys(this.waiting) as (keyof LiveEvents)[]) {
@@ -117,6 +122,8 @@ export class LivePages {
   private readonly pages = new Set<Page>();
   private timer: NodeJS.Timeout | null = null;
   private sentAt = -Infinity;
+  /** The state every page gets until something changes. */
+  private built: Buffer | null = null;
   /** Called when a page opened or left. */
   onCount?: () => void;
 
@@ -144,23 +151,19 @@ export class LivePages {
     req.on('close', left);
     raw.on('close', left);
     raw.on('error', left);
+    this.built = null;
     page.sendState();
     this.onCount?.();
   }
 
   /** What the pages show may have changed. */
   changed(): void {
+    this.built = null;
     if (this.pages.size === 0 || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (this.pages.size === 0) return;
       this.sentAt = performance.now();
-      try {
-        const message = this.state();
-        for (const page of this.pages) page.sendState(message);
-      } catch (err) {
-        console.warn('[live] could not build the state for open pages:', err);
-      }
+      for (const page of this.pages) page.sendState();
     }, Math.max(JOIN_MS, this.sentAt + PACE_MS - performance.now()));
     this.timer.unref();
   }
@@ -173,8 +176,19 @@ export class LivePages {
   close(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    for (const page of [...this.pages]) page.end();
+    this.onCount = undefined;
+    const open = [...this.pages];
+    this.pages.clear();
+    for (const page of open) page.end();
   }
 
-  private readonly state = (): Buffer => asMessage('snapshot', this.build());
+  /** Nothing when it cannot be built: the pages stay, and get it with the next change or heartbeat. */
+  private readonly state = (): Buffer | null => {
+    try {
+      this.built ??= asMessage('snapshot', this.build());
+    } catch (err) {
+      console.warn('[live] could not build the state for open pages:', err);
+    }
+    return this.built;
+  };
 }

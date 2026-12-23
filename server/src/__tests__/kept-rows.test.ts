@@ -110,7 +110,7 @@ describe('a pass that finds nothing new', () => {
   it('writes the threads again when one of them, or their order, changed', () => {
     store.replaceWorkstreams([thread('t1'), thread('t2')]);
     store.replaceWorkstreams([thread('t2'), thread('t1')]);
-    expect(store.listWorkstreams().map((one) => one.id).sort()).toEqual(['t1', 't2']);
+    expect(store.listWorkstreams().map((one) => one.id)).toEqual(['t2', 't1']);
     store.replaceWorkstreams([{ ...thread('t2'), title: 'Renamed' }]);
     expect(store.listWorkstreams().map((one) => one.title)).toEqual(['Renamed']);
   });

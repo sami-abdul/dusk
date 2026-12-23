@@ -1408,6 +1408,11 @@ export class SyncEngine {
     if (!cached) return this.buildSnapshot();
   }
 
+  /** A full pass that nobody waits for. Open pages hear of what it finds, so no state is returned. */
+  syncInBackground(when: string): void {
+    void this.runOrJoinPass(false, false).catch((err) => console.warn(`[sync] sync ${when} failed:`, err));
+  }
+
   private async runOrJoinPass(notifyPush: boolean, cached: boolean): Promise<void> {
     if (this.closing) {
       await this.inFlight;
@@ -2501,7 +2506,7 @@ export class SyncEngine {
     }
   }
 
-  reapplyRules(): DashboardSnapshot {
+  reapplyRules(): void {
     const rules = this.store.listRules();
     for (const card of this.store.listCards()) {
       if (card.status === 'done' && card.resolutionNote !== 'capped_by_per_thread_limit') continue;
@@ -2532,7 +2537,7 @@ export class SyncEngine {
       }
     }
     this.store.reconcileWorkstreamsFromOpenCards();
-    return this.emitSnapshot();
+    this.announce();
   }
 
   /**

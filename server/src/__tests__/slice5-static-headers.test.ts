@@ -142,7 +142,10 @@ describe('Slice 5 static HTML cache-control headers', () => {
         expect(answer.rawPayload.length).toBeLessThan(plain.rawPayload.length / 2);
         expect(Object.keys(JSON.parse(zlib.gunzipSync(answer.rawPayload).toString()))).toEqual(Object.keys(plain.json()));
       }
-      expect((await get({ 'x-forwarded-for': '100.64.0.7' })).headers['content-encoding']).toBeUndefined();
+      for (const refused of [undefined, 'identity', 'gzip;q=0, identity']) {
+        const answer = await get({ 'x-forwarded-for': '100.64.0.7', ...(refused ? { 'accept-encoding': refused } : {}) });
+        expect(answer.headers['content-encoding'], refused).toBeUndefined();
+      }
     } finally {
       await app.close();
     }

@@ -405,6 +405,21 @@ function parseCookieHeader(cookieHeader: string | undefined): Record<string, str
   return out;
 }
 
+/**
+ * The routes that answer without the access token, by method and registered pattern. The check in
+ * front of the API compares them with the route the server matched, so a request can only ever run a
+ * route it was let through to, and a route added later needs the token.
+ */
+const OPEN_ROUTES: ReadonlySet<string> = new Set([
+  'GET /api/health',
+  'HEAD /api/health',
+  'POST /api/auth/session',
+  // The phone has no session before it pairs. The single-use pairing code it posts is the
+  // credential, the route is rate limited, and a redeem returns no token.
+  'POST /api/onboarding/mobile-pair-redeem',
+]);
+const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
+
 function computeSessionCookieValue(apiToken: string): string {
   return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
 }
@@ -1036,11 +1051,12 @@ export async function createApp(opts?: {
     } catch {
       return reply.code(400).send({ error: 'Malformed request path' });
     }
+    const route = req.routeOptions.url;
     const isApiRoute =
       decodedPath === '/api' ||
       decodedPath.startsWith('/api/') ||
       rawPath.startsWith('/api/') ||
-      Boolean(req.routeOptions?.url?.startsWith('/api/'));
+      Boolean(route?.startsWith('/api/'));
 
     if (!isApiRoute) return;
 
@@ -1051,10 +1067,10 @@ export async function createApp(opts?: {
     }
 
     const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
-    const oauthCallback =
-      req.method === 'GET' ? /^\/api\/connectors\/([a-z0-9-]+)\/oauth\/callback$/.exec(decodedPath) : null;
+    const oauthCallbackId =
+      req.method === 'GET' && route === OAUTH_CALLBACK_ROUTE ? (req.params as { id: string }).id : null;
     const isOAuthNavigateCallback =
-      Boolean(oauthCallback) && String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
+      oauthCallbackId !== null && String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
     if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
@@ -1062,14 +1078,7 @@ export async function createApp(opts?: {
     if (origin && !allowedOrigins.has(origin)) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
-    if (
-      config.apiToken &&
-      decodedPath !== '/api/health' &&
-      decodedPath !== '/api/auth/session' &&
-      // The phone has no session before it pairs. The single-use pairing code it posts is the
-      // credential, the route is rate limited, and a redeem returns no token.
-      !(req.method === 'POST' && decodedPath === '/api/onboarding/mobile-pair-redeem')
-    ) {
+    if (config.apiToken && !OPEN_ROUTES.has(`${req.method} ${route}`)) {
       const authHeader = req.headers.authorization ?? '';
       const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
       const cookies = parseCookieHeader(req.headers.cookie);
@@ -1081,13 +1090,13 @@ export async function createApp(opts?: {
       // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
       // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
       // authenticated start route set for this exact pending state.
-      const connectorId = oauthCallback?.[1];
+      const { state } = req.query as { state?: unknown };
       const correlated =
-        Boolean(connectorId) &&
+        oauthCallbackId !== null &&
         oauthCallbackCorrelated(
-          connectorId!,
-          new URLSearchParams(req.url.split('?')[1] ?? '').get('state') ?? undefined,
-          cookies[oauthCorrelationCookieName(connectorId!)]
+          oauthCallbackId,
+          typeof state === 'string' ? state : undefined,
+          cookies[oauthCorrelationCookieName(oauthCallbackId)]
         );
       if (!bearerOk && !cookieOk && !correlated) {
         return reply.code(401).send({ error: 'Unauthorized' });
@@ -1687,14 +1696,14 @@ export async function createApp(opts?: {
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
   });
-  const automation = new AutomationService(store, config, () => sync.emitSnapshot(), maintenancePlanner);
+  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
   if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
     setTimeout(() => {
       if (automation.settings.provider) return;
-      void automation.choosePlan().then(() => sync.emitSnapshot()).catch(() => {});
+      void automation.choosePlan().then(() => sync.announce()).catch(() => {});
     }, UPGRADE_PICK_DELAY_MS).unref();
   }
   let automationInterval: NodeJS.Timeout | undefined;
@@ -1733,7 +1742,7 @@ export async function createApp(opts?: {
       // The page's plans are out of date: offer again from the profile T3 uses now, before replying,
       // so the page's next read of the settings carries that offer.
       await automation.choosePlan().catch(() => {});
-      sync.emitSnapshot();
+      sync.announce();
       return reply.code(409).send({ ok: false, error: error.message, settings: automation.settings });
     }
   });
@@ -1742,7 +1751,8 @@ export async function createApp(opts?: {
     const { taskId } = z.object({
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
-    return automation.run(taskId);
+    const result = await automation.run(taskId);
+    return { ...result, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {
@@ -1781,9 +1791,9 @@ export async function createApp(opts?: {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
         void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
-          .then(() => sync.emitSnapshot()).catch(() => {});
+          .then(() => sync.announce()).catch(() => {});
       }
-      sync.emitSnapshot();
+      sync.announce();
     },
   });
 
@@ -4179,7 +4189,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.syncNow(false).catch(() => undefined);
+      sync.syncInBackground('with the account now in use');
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -4215,20 +4225,23 @@ export async function createApp(opts?: {
       priorityOverride: body.priorityOverride ?? null,
       active: true,
     });
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   app.patch('/api/rules/:id', async (req) => {
     const { id } = req.params as { id: string };
     const body = z.object({ active: z.boolean() }).parse(req.body);
     store.toggleRule(id, body.active);
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   app.delete('/api/rules/:id', async (req) => {
     const { id } = req.params as { id: string };
     store.deleteRule(id);
-    return { ok: true, snapshot: sync.reapplyRules() };
+    sync.reapplyRules();
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   // ---- Push Notifications (Tier-1 VAPID) ----
@@ -4421,7 +4434,7 @@ export async function createApp(opts?: {
     // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       if (connectorId !== 'linear' && connectorId !== 'plane') return;
-      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a tracker disconnect failed'));
+      sync.syncInBackground('after a tracker disconnect');
       trackerWorkstreams.refreshNow(connectorId).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
     },
     setup: {
@@ -4511,7 +4524,7 @@ export async function createApp(opts?: {
   if (!opts?.disableTimer) {
     pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
     lastUploadPruneMs = Date.now();
-    void sync.syncNow(false).catch((err) => console.warn('[sync] initial sync failed:', err));
+    sync.syncInBackground('at start');
     syncInterval = setInterval(() => {
       if (Date.now() - lastUploadPruneMs >= 3600_000) {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
