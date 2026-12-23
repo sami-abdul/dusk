@@ -23,7 +23,6 @@ export type {
   MaintenanceConsent,
   MaintenanceModelCandidate,
   MaintenanceModelConfig,
-  MobilePairSession,
   OnboardingPreferences,
   OnboardingPreferencesPatch,
   OnboardingStateDto,
@@ -41,7 +40,7 @@ const STEP_CRUMBS: Record<OnboardingStepId, string> = {
   connect: 'Connect T3',
   import: 'Import and plan',
   connectors: 'Connectors',
-  alerts: 'Alerts and mobile',
+  alerts: 'Alerts and phone',
 };
 
 /** The screens in order, each with the label the header shows. */

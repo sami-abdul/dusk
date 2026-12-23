@@ -1,7 +1,6 @@
 import {
   defaultOnboardingPreferences,
   type MaintenanceModelCandidate,
-  type MobilePairSession,
   type OnboardingStateDto,
   type ScanPreviewResult,
 } from '../onboarding-types';
@@ -82,20 +81,5 @@ export function stateDto(overrides: Partial<OnboardingStateDto> = {}): Onboardin
     mobile: { paired: false, nudgeDismissed: false, showPill: false },
     environment: { localT3Detected: true, hostLabel: 'build-host' },
     ...overrides,
-  };
-}
-
-/** A 21-module code is enough to check drawing; the encoder itself is tested on the server. */
-export function pairSession(expiresInMs: number, now = Date.now()): MobilePairSession {
-  const modules = Array.from({ length: 21 }, (_, y) =>
-    Array.from({ length: 21 }, (_, x) => ((x + y) % 3 === 0 ? '1' : '0')).join('')
-  );
-  return {
-    shortCode: 'ABCD-EF23',
-    expiresAt: new Date(now + expiresInMs).toISOString(),
-    ttlSeconds: Math.round(expiresInMs / 1000),
-    payload: 'dusk://pair?v=1&host=&code=secret',
-    qr: { version: 1, size: 21, modules, svgDataUri: 'data:image/svg+xml;base64,' },
-    install: { appStore: null, testFlight: 'https://example.test/beta', android: null },
   };
 }

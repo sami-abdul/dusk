@@ -1,4 +1,5 @@
 import { BRAND, machineClusterId, T3_SETUP_GUIDANCE } from '@dusk/shared';
+import { readFileSync } from 'node:fs';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
@@ -9,8 +10,6 @@ import { ConnectorsStep, PREVIEW_TEXT, whatsappPlace } from '../ConnectorsStep';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { idleScan, candidateChoice, type ScanState } from '../import-plan';
-import { MobilePairDialog, MobilePairPill } from '../MobilePairPill';
-import { MobilePairQr } from '../MobilePairQr';
 import {
   defaultOnboardingPreferences,
   mergePreferences,
@@ -18,9 +17,12 @@ import {
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
 } from '../onboarding-types';
+import { phoneAddress } from '../phone-address';
+import { PhoneDialog, PhoneReminder } from '../PhoneReminder';
+import { PhoneSteps } from '../PhoneSteps';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { T3SetupMap } from '../T3SetupMap';
-import { candidates, pairSession, scanResult } from './fixtures';
+import { candidates, scanResult } from './fixtures';
 import {
   byAttr,
   byType,
@@ -406,6 +408,7 @@ describe('screen 5: alerts, quiet hours and mobile', () => {
         touch: false,
         finishing: false,
         finishError: null,
+        phoneAddress: null,
         onFinish,
         onBack: vi.fn(),
         ...extra,
@@ -443,19 +446,28 @@ describe('screen 5: alerts, quiet hours and mobile', () => {
     expect(saving.screen.markup()).toContain('Setup was not saved. Try again.');
   });
 
-  it('puts the pairing code off until later and brings it back', async () => {
-    const { screen } = await mountAlerts();
-    await call(byType(screen.view(), MobilePairQr).onLater);
-    expect(screen.markup()).toContain('Pair later from the sidebar.');
-    await click(byAttr(screen.view(), 'data-onb-show-code', true));
-    expect(hasAttr(screen.view(), 'data-onb-qr-collapsed')).toBe(false);
+  it('offers what exists: this Dusk in the phone browser, on the Home Screen', async () => {
+    const { screen } = await mountAlerts({ phoneAddress: 'https://studio.example.ts.net' });
+    const text = screen.markup().replace(/<[^>]+>/g, ' ');
+    expect(text).toContain('https://studio.example.ts.net');
+    expect(text).toContain('Add to Home Screen');
+    expect(text).toContain('turn on alerts in Settings');
+    expect(text).not.toMatch(/App Store|TestFlight|code|pair|Approve|Snooze/i);
+    expect(http).not.toHaveBeenCalled();
   });
 
-  it('plays the lock screen alert without sending anything', async () => {
+  it('promises no alerts over an address where a browser allows none', async () => {
+    const { screen } = await mountAlerts({ phoneAddress: 'http://192.168.1.20:8470' });
+    expect(screen.markup()).toContain('Add to Home Screen');
+    expect(screen.markup()).not.toContain('turn on alerts');
+  });
+
+  it('says what is missing when no address reaches a phone', async () => {
     const { screen } = await mountAlerts();
-    await click(byAttr(screen.view(), 'data-onb-push-approve', true));
-    expect(screen.markup()).toContain('Approved from the lock screen');
-    expect(http).not.toHaveBeenCalled();
+    expect(screen.markup()).toContain('Your phone needs an address that reaches this computer');
+    expect(screen.markup()).not.toContain('Add to Home Screen');
+    // The heading the sentence sends people to.
+    expect(readFileSync(new URL('../../../../../README.md', import.meta.url), 'utf8')).toMatch(/^#+ Access from another machine$/m);
   });
 });
 
@@ -706,58 +718,43 @@ describe('screen 2: T3 Connect sign-in', () => {
   });
 });
 
-describe('mobile pairing', () => {
-  it('draws a real QR from the server rows, counts down, and renews after expiry', async () => {
-    vi.useFakeTimers();
-    http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
-    const qr = await mount(() => MobilePairQr({}));
-    await settle();
-    expect(http).toHaveBeenCalledWith('/api/onboarding/mobile-pair-code', expect.objectContaining({ method: 'POST' }));
-    let html = qr.markup();
-    expect(html).toContain('data-onb-qr-svg');
-    expect(html).toContain('viewBox="0 0 29 29"');
-    expect(html).toContain('<path d="M4 4h1v1h-1z');
-    expect(html).toContain('ABCD-EF23');
-    expect(html).toContain('Scan to pair · 10:00');
-    expect(html).not.toContain('code=secret');
-    expect(html).toContain('href="https://example.test/beta"');
-    expect(html).toContain('aria-disabled="true"');
-
-    await act(async () => vi.advanceTimersByTime(61_000));
-    expect(qr.markup()).toContain('Scan to pair · 8:59');
-    await act(async () => vi.advanceTimersByTime(540_000));
-    expect(qr.markup()).toContain('Code expired. Make a new one.');
-    await click(byAttr(qr.view(), 'data-onb-qr-retry', true));
-    await settle();
-    expect(http).toHaveBeenCalledTimes(2);
-    expect(qr.markup()).toContain('Scan to pair · 10:00');
+describe('Dusk on a phone', () => {
+  it.each([
+    ['the address in the settings', 'https://studio.example.ts.net', 'http://127.0.0.1:8470', 'https://studio.example.ts.net'],
+    ['the address this page is open at first', 'https://old.example.ts.net', 'https://studio.example.ts.net', 'https://studio.example.ts.net'],
+    ['nothing on a new install', 'http://127.0.0.1:8470', 'http://localhost:8470', null],
+    ['nothing for a server that listens everywhere', 'http://0.0.0.0:8470', 'http://[::1]:8470', null],
+    ['nothing without a word in the settings', undefined, 'http://127.0.0.1:8470', null],
+    ['nothing for a word that is no address', 'studio', '', null],
+  ])('finds %s', (_, configured, page, expected) => {
+    expect(phoneAddress(configured, page)).toBe(expected);
   });
 
-  it('shows the server error when a code cannot be made', async () => {
-    http.mockResolvedValue(reply({ ok: false, error: 'Too many pairing codes. Wait a minute and try again.' }, 429));
-    const qr = await mount(() => MobilePairQr({}));
-    await settle();
-    expect(qr.markup()).toContain('Too many pairing codes. Wait a minute and try again.');
-    expect(hasAttr(qr.view(), 'data-onb-qr-retry', true)).toBe(true);
+  it('starts with the Home Screen on the phone itself', async () => {
+    Object.assign(win, { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), location: { hostname: 'studio.example.ts.net' } });
+    vi.stubGlobal('navigator', { maxTouchPoints: 5 });
+    const steps = await mount(() => PhoneSteps({ address: 'https://studio.example.ts.net' }));
+    expect(steps.markup()).toContain('Add to Home Screen');
+    expect(steps.markup()).not.toContain('https://studio.example.ts.net');
   });
 
-  it('opens the quick dialog from the sidebar pill and hides the pill on request', async () => {
+  it('opens the steps from the reminder, and hides the reminder on request', async () => {
     const onDismiss = vi.fn();
-    http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
-    const pill = await mount(() => MobilePairPill({ onDismiss }));
-    expect(pill.markup()).toContain(`Pair ${BRAND.name} Mobile`);
-    await click(byAttr(pill.view(), 'data-onb-pair-open', true));
+    const pill = await mount(() => PhoneReminder({ address: 'https://studio.example.ts.net', onDismiss }));
+    expect(pill.markup()).toContain(`${BRAND.name} on your phone`);
+    expect(pill.markup()).not.toContain('studio.example.ts.net');
+    await click(byAttr(pill.view(), 'data-onb-phone-open', true));
     expect(pill.markup()).toContain('role="dialog"');
-    await call(byType(pill.view(), MobilePairDialog).onClose);
+    expect(pill.markup()).toContain('https://studio.example.ts.net');
+    await call(byType(pill.view(), PhoneDialog).onClose);
     expect(pill.markup()).not.toContain('role="dialog"');
-    await click(byAttr(pill.view(), 'data-onb-pair-dismiss', true));
+    await click(byAttr(pill.view(), 'data-onb-phone-dismiss', true));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it('closes the dialog with Escape', async () => {
-    http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
+  it('closes the window with Escape', async () => {
     const onClose = vi.fn();
-    await mount(() => MobilePairDialog({ onClose }));
+    await mount(() => PhoneDialog({ address: null, onClose }));
     await settle();
     const { prevented } = await press(win, 'keydown', { key: 'Escape' });
     expect(prevented).toBe(true);
