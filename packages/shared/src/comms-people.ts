@@ -149,6 +149,8 @@ const ownName = (name: string) =>
 
 /** The name in one spelling, or null when it is not one person's full name: two words or more. */
 export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+  // WhatsApp's mark for a name people gave themselves. Anyone can call themselves Dana Reyes.
+  if (name.trimStart().startsWith('~')) return null;
   const own = ownName(name);
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
