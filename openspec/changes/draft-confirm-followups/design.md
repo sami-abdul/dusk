@@ -24,7 +24,7 @@ The ID of a draft is a hash that holds its text. It is still made of the text wi
 
 - A replacement that lands between the last read and the post. The note now names the draft, so the agent knows which text went out, and the newer draft stays open in Comms. The gap was the start of the `t3` command: 0.8 s on a quiet machine, 4 to 9 s on a busy one. Over the connection T3 had the note 0.11 to 0.42 s after the last read, in 8 confirms on a busy machine.
 - A first try through the `t3` command that lands after a second one was posted. Over the connection this cannot happen. The command gives no ID, so T3 would have to answer Dusk, not have the note at that moment, and store it in the milliseconds after. Before the question to T3 was added, T3 was stopped at 12 points between 450 and 1000 ms after the press: 4 tries got no answer in 60 s and never landed, 8 had already been sent and were answered as sent, none landed late.
-@HANG@
+- The wait while T3 hangs. The first answer comes after 13 s, 8 s for the thread over the connection and 5 s for T3's name, and the next ones after 5 to 8 s. Before, the command waited its 60 s as well, 66 to 69 s in all.
 - An answer in the operator's own words, on the card or in T3, closes the card and leaves the draft in Comms until the agent writes a new version or DONE. It is still the newest draft, and the operator may still send it.
 - A finished message that changes its text. T3 has no such step for an agent's message: it changes only while it is written, when T3 recovers after a crash, and by a rollback.
 - An ask at the end of a message that the agent was still writing when the operator wrote gets no Inbox card. The draft now shows in Comms. The ask rules serve every card and are not changed here.
