@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { ModelEffortPicker, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
+import { ModelEffortPicker, shortPlanName, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 
 const plan = (providerId: string, provider: string, label: string, status: ProviderCatalogEntry['status'] = 'ok'): ProviderCatalogEntry => ({
@@ -61,6 +61,19 @@ describe('the button that opens the list', () => {
     expect(show({ entries: two })).not.toMatch(narrow);
     // The other plans of the list still have a logo of their own.
     expect(show({ entries: two, providerId: 'codex', model: 'codex-model' })).toMatch(narrow);
+  });
+
+  it('keeps what tells two plans of one company apart where there is little room', () => {
+    const two = [plan('a', 'claudeAgent', 'Claude Work'), plan('b', 'claudeAgent', 'Claude Home')];
+    const html = show({ entries: two, providerId: 'a', model: 'a-model' });
+    expect(html).toMatch(/<span class="truncate @max-\[36rem\]\/composer:hidden">Claude Work<\/span><span class="truncate @min-\[36rem\]\/composer:hidden">Work<\/span>/);
+    expect(html).toContain('title="Claude Work · Claude Work Model · High"');
+    expect(shortPlanName('claude-slot-2', ['claude-slot-1', 'Home'])).toBe('2');
+    expect(shortPlanName('Claude Max (Work)', ['Claude Pro', 'Claude Max (Home)'])).toBe('(Work)');
+    // Nothing is left out where the first word already differs, or where nothing else would be left.
+    expect(shortPlanName('Studio Claude', ['Home Claude'])).toBe('Studio Claude');
+    expect(shortPlanName('Claude', ['Claude Work'])).toBe('Claude');
+    expect(shortPlanName('Claude', ['Claude'])).toBe('Claude');
   });
 
   it('shows no plan while a new thread uses the choice of its project', () => {

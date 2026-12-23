@@ -25,8 +25,12 @@ const KIND_BONUS: Record<InboxCard['kind'], number> = {
   linked_item: 6,
 };
 
-/** Tools whose name changed. A rule saved from a card in the old days holds the former name. */
-const FORMER_NAMES: ReadonlyMap<string, string> = new Map([['outlook', 'outlook / zoho mail']]);
+/** Senders of a tool whose name changed. A rule saved from a card in the old days holds the former one. */
+const FORMER_NAMES: ReadonlyMap<string, string> = new Map([
+  ['outlook', 'outlook / zoho mail'],
+  // The sign-in card that Health files.
+  ['outlook account', 'outlook / zoho mail account'],
+]);
 
 /** A card's sender or channel for matching, with the former name when it is a renamed tool. */
 function named(text: string | null | undefined): string {
