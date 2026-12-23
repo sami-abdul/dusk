@@ -18,6 +18,8 @@ import {
 
 /** What the command ends with when the old version could not be brought back either. */
 const DOWN = 3;
+/** A page that stays open shows the inbox of the version that runs, with the buttons of the one it came with. */
+const RELOAD = 'If its page is open in your browser, reload it.';
 
 // ---- The new version, and what a person changed in the files here ----
 
@@ -246,7 +248,7 @@ async function update(p, given) {
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
   const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
-  say('', at ? `${APP} ${next.words} runs at ${at.url}` : `${APP} is now ${next.words}. Start it with: sh scripts/start.sh`,
+  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. Start it with: sh scripts/start.sh`]),
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
@@ -274,7 +276,7 @@ async function returnToPrevious(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const pending = { from: previous.version, to, copy: previous.copy, runner, reason: 'before-going-back' };
   const at = await toTheEnd(() => goBack(p, pending, 60));
-  say('', at ? `The version before runs again${at.url ? ` at ${at.url}` : ''}.` : 'The version before is back. Start it with: sh scripts/start.sh');
+  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : ''}`, RELOAD] : ['The version before is back. Start it with: sh scripts/start.sh']));
 }
 
 await main(async () => {
