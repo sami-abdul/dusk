@@ -1679,6 +1679,20 @@ describe('card edits from two tabs', () => {
     expect(store.listRules()).toEqual(rules);
   });
 
+  it('replaces the rule saved under the former name of a tool with the new choice', async () => {
+    const { app, store } = await open();
+    const old = { matchField: 'sender', priorityOverride: 'low', reason: '', active: true } as const;
+    store.addRule({ ...old, ruleType: 'demote', matchValue: 'Outlook / Zoho Mail' });
+    store.addRule({ ...old, ruleType: 'demote', matchValue: 'Slack' });
+    const { card } = store.upsertCard({ ...cardInput(), threadId: null, threadTitle: null, sender: 'Outlook' });
+    expect((await app.inject({
+      method: 'POST', url: '/api/cards/card-one/priority',
+      payload: { priority: 'urgent', remember: true, expectedStatus: card.status, expectedUpdatedAt: card.updatedAt, expectedAskMessageId: card.askMessageId },
+    })).statusCode).toBe(200);
+    const rules = store.listRules().filter((rule) => rule.matchField === 'sender');
+    expect(rules.map((rule) => [rule.matchValue, rule.priorityOverride]).sort()).toEqual([['Outlook', 'urgent'], ['Slack', 'low']]);
+  });
+
   it.each([
     { status: 'done' }, { updatedAt: 'old' }, { updatedAt: null }, { askMessageId: null }, { askMessageId: 'old' },
   ])('validates the last card against %j before changing any card in a batch', async (stale) => {

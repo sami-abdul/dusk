@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BRAND, brandPageTitle } from '@dusk/shared';
+import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -53,6 +53,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useRenewedAlerts } from '@/hooks/usePushNotifications';
+import { useOffline } from '@/hooks/useServerReach';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { openThread } from '@/lib/environments-api';
@@ -351,6 +352,7 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
+  const offline = useOffline(sseDisconnected);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -869,10 +871,9 @@ export function App() {
   const handleJumpToComms = useCallback(
     (commsId: string) => {
       if (snapshot) {
-        const item = snapshot.comms.find((c) => c.id === commsId);
-        if (item && workspaceFilter !== 'all' && item.workspace !== workspaceFilter) {
-          setWorkspaceFilter('all');
-        }
+        const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
+          ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
+        if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, nonce: Date.now() });
@@ -1334,6 +1335,14 @@ export function App() {
                     onSelectId={setSelectedCommsId}
                     onSnapshot={setSnapshot}
                     onBusyChange={setCommsBusy}
+                    nowMs={clockMs}
+                    offline={offline}
+                    syncing={syncing}
+                    onSync={() => void handleSync()}
+                    onWorkspaceFilter={setWorkspaceFilter}
+                    onOpenConnectors={openConnectors}
+                    onLeave={() => setView('inbox')}
+                    onCover={setBarsCovered}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

@@ -1,0 +1,139 @@
+## ADDED Requirements
+
+### Requirement: One Row Per Person
+Comms SHALL list one row per person and workspace over all channels, with initials, name, the last line of the conversation, who has the next move and since when. A line the operator wrote SHALL start with "You:". The list SHALL offer search, a channel and workspace filter, and sorting by newest or by longest wait. With one channel picked, a tab SHALL list only the people for whom it is true on that channel.
+
+#### Scenario: One person on two channels
+- **WHEN** a person wrote on WhatsApp and by email in one workspace
+- **THEN** the list shows one row for them, and their conversation offers both channels
+
+#### Scenario: A tab with one channel picked
+- **WHEN** "Drafts" is open, "Email" is picked, and the only draft for a person who also writes by email is for WhatsApp
+- **THEN** the list does not show them
+
+#### Scenario: Search without a hit
+- **WHEN** the search matches nobody
+- **THEN** the list says so and offers to clear the search
+
+### Requirement: Counts Agree
+The counts on "Waiting on you", "Drafts" and "All" SHALL be numbers of people, and the Comms badge SHALL equal the count on "Waiting on you" for the same workspace filter. Search and the channel filter SHALL NOT change these counts.
+
+#### Scenario: One person waits twice
+- **WHEN** one person has an unanswered message on two channels
+- **THEN** the tab and the badge both count one
+
+### Requirement: The Open Conversation Never Changes By Itself
+The conversation the operator opened SHALL stay open while data arrives. When it closes or disappears, the pane SHALL say so and offer the next person instead of opening another conversation.
+
+#### Scenario: Closed on another device
+- **WHEN** the open conversation is archived elsewhere
+- **THEN** the pane says that it closed, and no other conversation opens until the operator picks one
+
+### Requirement: Walk Through People
+The conversation SHALL show its place in the list, and buttons and the `J` and `K` keys SHALL open the next and previous person. The keys SHALL do nothing while the operator types.
+
+#### Scenario: Next person by key
+- **WHEN** the second of five people is open and the operator presses `J` outside a text field
+- **THEN** the third person opens and the place reads "3 of 5"
+
+### Requirement: How Things Stand
+Each conversation SHALL carry one line that says who wrote last, when, and whether an answer is due. Channel tabs SHALL appear only for more than one channel. A draft confirmed as sent SHALL count as the answer when it was written after the last message and that is the person's only conversation on its channel. A reply that went out from here SHALL stand in its conversation until the account reports it, also after a reload.
+
+#### Scenario: Unanswered message
+- **WHEN** the person wrote last and waits on the operator
+- **THEN** the line names them, the time, and that they have no answer yet
+
+#### Scenario: Answered with a draft
+- **WHEN** the operator confirms the draft that answers the last message, and the log does not show the answer yet
+- **THEN** the person no longer waits on the operator, in the list, in the line and in the badge
+
+#### Scenario: They wrote while the draft waited
+- **WHEN** the person wrote after the draft was written, and the operator confirms that draft
+- **THEN** the person still waits on the operator, and the line says that the operator wrote since
+
+#### Scenario: Answered from a linked account
+- **WHEN** a reply went out from here and the page is reloaded before the account was read again
+- **THEN** the reply stands in the conversation, and the line says when the operator answered
+
+### Requirement: Long Conversations
+A conversation SHALL open at its newest message. Older messages SHALL join while the operator reads up, without moving the text in view. When a message arrives while the operator reads higher up, a "New messages" button SHALL appear and the view SHALL stay where it is.
+
+#### Scenario: Message arrives while reading up
+- **WHEN** a message arrives and the view is not at the end
+- **THEN** the text in view stays in place and "New messages" leads to the end
+
+### Requirement: The Composer Says What Will Happen
+Below every conversation the composer SHALL say in one line what will happen and as whom: an agent's draft to copy and confirm, a reply sent from a linked account, a reply that opens WhatsApp, or that the conversation can only be read here. Typed text SHALL survive a switch to another person and a reload.
+
+#### Scenario: Agent's draft
+- **WHEN** a conversation has a pending draft
+- **THEN** its text can be read and changed in the composer under the messages it answers, sent back to the agent with a note, copied, and confirmed with the slider
+
+#### Scenario: Read only
+- **WHEN** no account can answer in this conversation
+- **THEN** the composer says where to answer and shows no text field
+
+### Requirement: Nothing Twice And Nothing Unseen
+A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator copies or drops it.
+
+#### Scenario: Delivery unknown
+- **WHEN** a reply ends with an answer that leaves its delivery open
+- **THEN** the reply cannot be sent again until the operator says that it did not arrive
+
+#### Scenario: The page is reloaded while a reply is on its way
+- **WHEN** the operator reloads the page before the answer to a send came back
+- **THEN** the reply is locked with its text, and the screen asks to look in the channel first
+
+#### Scenario: Answered elsewhere while typing
+- **WHEN** the operator typed a reply and answered in the channel itself before sending it
+- **THEN** the typed text stays above the composer with a way to copy it and a way to drop it
+
+### Requirement: Copy Asks First
+Before a draft goes to the clipboard, the screen SHALL ask when something came after the draft in its thread, with the same question a confirmation asks. When that cannot be read, Copy SHALL work and say so.
+
+#### Scenario: Newer draft
+- **WHEN** the operator presses Copy and a newer draft for the same person and channel exists
+- **THEN** nothing is copied and the question names the newer draft
+
+### Requirement: The Note Names The Draft
+After a confirmation the note SHALL quote the start of the draft, or the words that went to the agent when the server gives them. After a request for changes it SHALL say that the agent has the note, and that the new draft shows up here.
+
+#### Scenario: Two drafts for one person
+- **WHEN** the operator confirms one of two drafts for the same person
+- **THEN** the note tells which one it was
+
+### Requirement: Send And Next
+After a confirmed send the screen SHALL open the next person who waits when the operator chose so. It SHALL NOT move before the server confirmed, and it SHALL stay on an error or an unknown outcome.
+
+#### Scenario: Send fails
+- **WHEN** the operator chose to go on and the send fails
+- **THEN** the same person and text stay on screen
+
+### Requirement: About The Person
+The panel SHALL show who has the next move and since when, key facts, what waits on each side, the draft, the last and next call, and linked work, each one press away. A point SHALL lead to the message it came from. An empty part SHALL say so in one sentence, and a failed read SHALL offer another try without hiding what the page knows.
+
+#### Scenario: Jump to a point
+- **WHEN** the operator presses a point under "Waits on you"
+- **THEN** its conversation opens with that message in view and marked
+
+### Requirement: Folding By Width
+From 1280 pixels the three columns SHALL stand side by side. Below that the panel SHALL open over the page from a button. On a phone one column SHALL show at a time, the panel SHALL come up as a sheet, the composer SHALL stay above the keyboard, and the back gesture SHALL close one layer at a time and never leave the app from a conversation or the panel.
+
+#### Scenario: Back from the panel
+- **WHEN** the panel is open on a phone and the operator goes back
+- **THEN** the panel closes and the conversation is still open
+
+#### Scenario: The panel by keyboard
+- **WHEN** someone opens the folded panel with the keyboard and closes it with Escape
+- **THEN** the focus is back on the button that opened it
+
+### Requirement: Every State Has Words
+Comms SHALL say what is true and what to do next while it loads, when no account is connected, when nobody waits, when a read failed and when the page is offline.
+
+#### Scenario: No account connected
+- **WHEN** no conversation is stored and no account that brings conversations is connected
+- **THEN** the screen says so and one press leads to connecting one
+
+#### Scenario: Offline
+- **WHEN** the page has no connection to the server
+- **THEN** the title line says so with the time of the last read, and nothing can be sent
