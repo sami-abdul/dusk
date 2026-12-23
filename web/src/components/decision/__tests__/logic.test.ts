@@ -382,7 +382,7 @@ describe('reply preview', () => {
 });
 
 describe('stored drafts', () => {
-  it('restores a draft for the same ask and throws away one for an older ask', () => {
+  it('restores a draft for the same ask, and keeps only the note, marked, for a newer ask', () => {
     const stored = JSON.stringify({
       askMessageId: 'msg_1',
       rows: { '0': { choice: 'override', text: 'Five' }, bad: { choice: 'default' }, '1': { choice: 'nonsense', text: 7 } },
@@ -395,7 +395,7 @@ describe('stored drafts', () => {
       reopened: [0],
       note: 'half a thought',
     });
-    expect(parseStoredDraft(stored, 'msg_2')).toEqual(emptyDraft('msg_2'));
+    expect(parseStoredDraft(stored, 'msg_2')).toEqual({ ...emptyDraft('msg_2'), note: 'half a thought', askChanged: 'text' });
     expect(parseStoredDraft('{not json', 'msg_1')).toEqual(emptyDraft('msg_1'));
     expect(parseStoredDraft(null, null)).toEqual(emptyDraft(null));
   });

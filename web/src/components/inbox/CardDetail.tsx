@@ -334,10 +334,15 @@ export function CardDetail({
         !opts?.replaceExisting && existing && existing !== text.trim()
           ? `${text}\n\n${existing}`
           : text;
-      if (opts?.expectedQuestionsHash !== undefined) {
-        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash });
+      // A bubble written for an older ask comes back marked; text added to kept text keeps its mark.
+      const fromOlderAsk =
+        opts?.expectedAskMessageId !== undefined && (opts.expectedAskMessageId ?? null) !== (liveCard.askMessageId ?? null);
+      const mark = fromOlderAsk ? { askChanged: 'text' as const } : { keepAskChanged: merged !== text };
+      // Text from an older ask takes the question shown now, as text kept across an ask does.
+      if (opts?.expectedQuestionsHash !== undefined && !fromOlderAsk) {
+        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash, ...mark });
       } else {
-        liveDecision.setNote(merged);
+        liveDecision.setNote(merged, mark);
       }
       if (Array.isArray(decisions) && decisions.length > 0) {
         liveDecision.restoreSelections(decisions, {
@@ -1411,7 +1416,7 @@ export function CardDetail({
                       onInsertIntoComposer={(answer) => {
                         const existing = decision.draft.note.trim();
                         const next = existing ? `${existing}\n${answer}` : answer;
-                        decision.setNote(next);
+                        decision.setNote(next, { keepAskChanged: true });
                         composerRef.current?.focus();
                       }}
                     />
@@ -1670,7 +1675,15 @@ export function CardDetail({
                 onDontSend={() => {
                   // Nothing was sent. Put the typed text back in an empty composer so it is not lost,
                   // also when the next sync moves the card to the newer draft's ask.
-                  if (!reply.hasNote && laterQueueItem.text.trim()) reply.setNote(laterQueueItem.text, { carry: true });
+                  if (!reply.hasNote && laterQueueItem.text.trim()) {
+                    const fromOlderAsk = (laterQueueItem.payload.expectedAskMessageId ?? null) !== (card.askMessageId ?? null);
+                    reply.setNote(
+                      laterQueueItem.text,
+                      fromOlderAsk
+                        ? { askChanged: 'text' }
+                        : { baseQuestionsHash: laterQueueItem.payload.expectedQuestionsHash ?? undefined }
+                    );
+                  }
                   messageQueue.cancelQueued(laterQueueItem.id);
                 }}
               />

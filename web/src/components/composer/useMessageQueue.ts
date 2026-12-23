@@ -713,6 +713,8 @@ export interface UseMessageQueueArgs {
       replaceExisting?: boolean;
       decisionBaseDefaults?: Record<string, string>;
       expectedQuestionsHash?: string | null;
+      /** The ask the bubble was written for. */
+      expectedAskMessageId?: string | null;
     }
   ) => void;
   /** Updates the app's live DashboardSnapshot after each reply/decide response. */
@@ -1070,6 +1072,8 @@ export function useMessageQueue({
         // other stale ask-A items so ask B's queue is never blocked permanently.
         setCardOutboxItems(dispatchCardId, (prev) => prev.filter((item) => item.id !== candidate.id));
         clearStaleOutboxForAsk(dispatchCardId, cardRef.current.askMessageId ?? null);
+        // Its text goes back to the composer with the line that says it may have reached the agent.
+        onUnconfirmedTimeoutRef.current?.({ ...payload, clientRequestId: payload.clientRequestId ?? candidate.id }, dispatchStartedAt);
         cardToast.warning('Previous reply could not be confirmed before a newer ask arrived', {
           ...toastLink,
           description: 'Review the thread and the new ask before responding.',
@@ -1254,6 +1258,7 @@ export function useMessageQueue({
             replaceExisting: prevEditingId !== null,
             decisionBaseDefaults: found.payload.decisionBaseDefaults,
             expectedQuestionsHash: found.payload.expectedQuestionsHash,
+            expectedAskMessageId: found.payload.expectedAskMessageId,
           }
         );
       }

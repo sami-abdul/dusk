@@ -1,6 +1,6 @@
 # Dusk
 
-Dusk is the working product name. The repository, service unit, settings folder and database keep the name `command-inbox`.
+Dusk is the working product name. The repository is called `dusk`. The service unit, settings folder and database keep the name `command-inbox`.
 
 Control plane and decision inbox sitting over stock T3 Code servers, host health probes, issue trackers, and local message logs.
 

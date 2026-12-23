@@ -319,20 +319,6 @@ export function cardReplyFailureAction(f: {
   return 'failed';
 }
 
-/**
- * The text to put back when a newer ask clears an unconfirmed reply that the person kept by
- * pressing "Go back" on its question: its note, when the composer is empty. Anything else keeps
- * the old behaviour, which clears the record and leaves the composer as it is.
- */
-export function textToRestoreAfterAskChange(
-  record: { wentBack?: true; note: string } | null,
-  composerNote: string
-): string | null {
-  if (!record?.wentBack) return null;
-  if (composerNote.trim() || !record.note.trim()) return null;
-  return record.note;
-}
-
 interface PendingSend {
   selections: DecisionSelection[];
   note: string;
@@ -362,8 +348,6 @@ export interface UnconfirmedSend extends PendingSend {
   hasPreSendBaseline?: boolean;
   /** `missing` once a check of the thread did not find it. */
   checked: 'not_yet' | 'missing';
-  /** Set when the person pressed Go back on the question a retry of this reply got. */
-  wentBack?: true;
 }
 
 const sentHistoryByScope = new Map<string, string[]>();
@@ -418,10 +402,16 @@ export function clearAllSentHistory(): void {
   }
 }
 
-function readUnconfirmed(cardId: string, askMessageId: string | null): UnconfirmedSend | null {
+/** A record for another ask is dropped and handed to `onDropped`. */
+function readUnconfirmed(
+  cardId: string,
+  askMessageId: string | null,
+  onDropped?: (record: UnconfirmedSend) => void
+): UnconfirmedSend | null {
   const mem = unconfirmedMemory.get(cardId);
   if (mem) {
     if ((mem.expectedAskMessageId ?? null) === (askMessageId ?? null)) return mem;
+    onDropped?.(mem);
     unconfirmedMemory.delete(cardId);
   }
   try {
@@ -430,6 +420,7 @@ function readUnconfirmed(cardId: string, askMessageId: string | null): Unconfirm
     const parsed = JSON.parse(raw) as UnconfirmedSend;
     if (!parsed || typeof parsed !== 'object' || typeof parsed.outgoing !== 'string') return null;
     if ((parsed.expectedAskMessageId ?? null) !== (askMessageId ?? null)) {
+      if (!mem) onDropped?.(parsed);
       window.sessionStorage.removeItem(UNCONFIRMED_KEY(cardId));
       return null;
     }
@@ -514,8 +505,10 @@ export function useCardReply({
     activity: DraftLaterActivity;
     confirmNotDelivered: boolean;
   } | null>(null);
+  /** An unconfirmed reply dropped for an older ask when this card opened. */
+  const droppedOnOpen = useRef<UnconfirmedSend | null>(null);
   const [unconfirmed, setUnconfirmedState] = useState<UnconfirmedSend | null>(() =>
-    readUnconfirmed(card.id, card.askMessageId ?? null)
+    readUnconfirmed(card.id, card.askMessageId ?? null, (r) => (droppedOnOpen.current = r))
   );
   const historyScopeKey = sentHistoryScopeKey(card);
   const [checking, setChecking] = useState(false);
@@ -536,6 +529,8 @@ export function useCardReply({
   const inFlight = useRef(false);
   const noteRef = useRef<string>(decision.draft.note);
   noteRef.current = decision.draft.note;
+  const askChangedRef = useRef(decision.draft.askChanged);
+  askChangedRef.current = decision.draft.askChanged;
   const knownMessageIdsRef = useRef<string[]>(knownMessageIds);
   knownMessageIdsRef.current = knownMessageIds;
   const timelineReadyRef = useRef<boolean>(timelineReady);
@@ -682,6 +677,19 @@ export function useCardReply({
   // Bind pending timeouts, staged attachments, and lane switches strictly to the ask they were
   // created against. When a newer ask arrives on the same card, clear stale state so a retry can
   // never answer ask B with ask A's reply. Switching to another card restores that card's staged files.
+  /**
+   * An unconfirmed reply loses its record when its ask or question changes, and with it the guard
+   * against sending it twice. Its text goes into an empty composer, or stays if it is already
+   * there, with the line that says it may have reached the agent. Newer text is left alone.
+   */
+  const keepReplyText = (record: UnconfirmedSend, questionOnly = false) => {
+    const text = record.note.trim();
+    const live = noteRef.current.trim();
+    if (!text || (live && live !== text)) return;
+    // Under the same ask, the text stays tied to its own question, so the question notice still blocks.
+    const base = questionOnly && record.expectedQuestionsHash ? { baseQuestionsHash: record.expectedQuestionsHash } : {};
+    decision.setNote(live ? noteRef.current : record.note, { askChanged: 'reply', ...base });
+  };
   const unconfirmedRef = useRef<UnconfirmedSend | null>(unconfirmed);
   unconfirmedRef.current = unconfirmed;
   const boundAskRef = useRef<{
@@ -695,6 +703,10 @@ export function useCardReply({
   });
   useEffect(() => {
     const nextAsk = card.askMessageId ?? null;
+    if (droppedOnOpen.current) {
+      keepReplyText(droppedOnOpen.current);
+      droppedOnOpen.current = null;
+    }
     // Always prune stale ask-A timed-out/failed bubbles on mount, card switch, or ask/question change
     // so ask B is never blocked by an un-verifiable persisted bubble from an earlier ask or question.
     clearStaleOutboxForAsk(card.id, nextAsk, currentQuestionsHash);
@@ -707,8 +719,7 @@ export function useCardReply({
       clearDraftAfterEnqueue();
       // A reply kept by Go back is cleared with the old ask like any other, but its text goes back
       // into an empty composer under the newer ask, so nothing typed is lost. It is not sent.
-      const restore = textToRestoreAfterAskChange(unconfirmedRef.current, noteRef.current);
-      if (restore !== null) decision.setNote(restore);
+      if (unconfirmedRef.current) keepReplyText(unconfirmedRef.current);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('This card updated with a newer ask', {
@@ -729,6 +740,7 @@ export function useCardReply({
         askMessageId: nextAsk,
         questionsHash: currentQuestionsHash,
       };
+      if (unconfirmedRef.current) keepReplyText(unconfirmedRef.current, true);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('The pending T3 question changed', {
@@ -744,7 +756,7 @@ export function useCardReply({
         askMessageId: nextAsk,
         questionsHash: currentQuestionsHash,
       };
-      setUnconfirmedState(readUnconfirmed(card.id, nextAsk));
+      setUnconfirmedState(readUnconfirmed(card.id, nextAsk, keepReplyText));
       setHistory(getScopedSentHistory(historyScopeKey));
     } else {
       boundAskRef.current.questionsHash = currentQuestionsHash;
@@ -873,6 +885,11 @@ export function useCardReply({
         hasPreSendBaseline: payload.hasPreSendBaseline ?? timelineReadyRef.current,
         checked: 'not_yet',
       };
+      // A reply for an ask the card has left has no record to keep; its text stays for the person.
+      if (boundAskRef.current.cardId === card.id && boundAskRef.current.askMessageId !== payload.expectedAskMessageId) {
+        keepReplyText(record);
+        return;
+      }
       writeUnconfirmed(card.id, record);
       if (
         mounted.current &&
@@ -983,6 +1000,12 @@ export function useCardReply({
         }
         rememberSentForScope(historyScopeKey, payload.note);
         if (boundAskRef.current.cardId !== card.id || boundAskRef.current.askMessageId !== expectedAskMessageId) {
+          // The text was kept across the newer ask. Take it out only while it is exactly this sent
+          // text and still carries the mark; any edit drops the mark, so typed text never matches.
+          if (mounted.current && boundAskRef.current.cardId === card.id &&
+              noteRef.current === payload.note && askChangedRef.current) {
+            decision.setNote('');
+          }
           return true;
         }
         writeUnconfirmed(card.id, null);
@@ -1438,6 +1461,7 @@ export function useCardReply({
     );
     if ((card.askMessageId ?? null) !== pending.expectedAskMessageId || questionsChanged) {
       resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
+      keepReplyText(pending, (card.askMessageId ?? null) === pending.expectedAskMessageId);
       setUnconfirmed(null);
       cardToast.error('This card changed', {
         ...toastLink,
@@ -1492,9 +1516,7 @@ export function useCardReply({
     const ask = laterAsk;
     if (!ask) return;
     setLaterAsk(null);
-    const requestId = ask.payload.clientRequestId;
-    setUnconfirmed((prev) => (prev && requestId && prev.clientRequestId === requestId ? { ...prev, wentBack: true } : prev));
-  }, [laterAsk, setUnconfirmed]);
+  }, [laterAsk]);
 
   const dismissUnconfirmed = useCallback(() => {
     resolveUnconfirmedOutboxItems(card.id, unconfirmed?.clientRequestId);
@@ -1524,6 +1546,8 @@ export function useCardReply({
     clearDraftAfterEnqueue,
     recordDeliveredFromQueue,
     recordUnconfirmedFromQueue,
+    /** Which line the composer shows for text kept from an earlier ask, if any. */
+    askChangedLine: hasNote ? (decision.draft.askChanged ?? null) : null,
     uploads,
     retryUpload,
     uploadingCount,

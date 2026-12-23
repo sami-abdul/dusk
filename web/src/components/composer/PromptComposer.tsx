@@ -176,7 +176,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       const tail = after && !/^\s/.test(after) ? ' ' : '';
       const next = `${before}${lead}${text}${tail}${after}`;
       const at = before.length + lead.length + text.length;
-      reply.setNote(next);
+      reply.setNote(next, { keepAskChanged: true });
       caret.current = { start: at, end: at };
       requestAnimationFrame(() => {
         const field = textarea();
@@ -469,6 +469,15 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           <BannerDescription>
             {unlinkedCardNote(card)}
           </BannerDescription>
+        </Banner>
+      )}
+      {reply.askChangedLine && reply.open && (
+        <Banner role="status" status="warning" size="compact" className="mb-2" data-ask-changed={reply.askChangedLine}>
+          <BannerTitle>
+            {reply.askChangedLine === 'reply'
+              ? 'The ask changed, and your last reply may already have reached the agent. Check the thread before you send it.'
+              : 'The ask changed. Check your text before you send it.'}
+          </BannerTitle>
         </Banner>
       )}
       {reply.nativeQuestionChanged && reply.open && (
