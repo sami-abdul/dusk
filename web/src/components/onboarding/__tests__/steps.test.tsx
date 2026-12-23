@@ -117,6 +117,48 @@ describe('screen 3: import preview', () => {
     expect(none).not.toContain('Rename');
   });
 
+  describe('with the machines the threads came from', () => {
+    const laptop = { id: 'env-A', name: 'Laptop', thisDevice: true, threads: 12, state: 'read' } as const;
+    const studio = { id: 'env-B', name: 'Studio', thisDevice: false, threads: 3, state: 'read' } as const;
+    const scanned = (patch: Parameters<typeof scanResult>[0]): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
+    const lines = (html: string) => [...html.matchAll(/data-onb-machine="[^"]*".*?<\/li>/g)].map((m) => m[0].replace(/<[^>]*>/g, ' ').replace(/^.*?>/, '').replace(/\s+/g, ' ').trim());
+
+    it('lists none for one machine whose threads are here', async () => {
+      expect((await mountImport(scanned({ machines: [laptop] }))).screen.markup()).not.toContain('onb-machine');
+      expect((await mountImport(scanned({ source: 'synthetic', machines: [] }))).screen.markup()).not.toContain('onb-machine');
+    });
+
+    it('names each one with its threads, and one that sent none with the reason', async () => {
+      const { screen } = await mountImport(scanned({ machines: [laptop, studio, { ...studio, id: 'env-C', name: 'Attic', threads: 0, state: 'sending' }] }));
+      const html = screen.markup();
+      expect(lines(html)).toEqual(['Laptop This device 12 threads', 'Studio 3 threads', 'Attic Still sending its threads']);
+      // The threads that are here are not held back for the one that is on its way.
+      expect(html).toContain('You opened');
+      expect(html).toContain('Payments API');
+      expect(byAttr(screen.view(), 'data-onb-import')['aria-busy']).toBe(false);
+      const away = (await mountImport(scanned({ machines: [laptop, { ...studio, threads: 0, state: 'off' }] }))).screen.markup();
+      expect(lines(away)).toEqual(['Laptop This device 12 threads', 'Studio Turned off']);
+      expect(away).toContain('Turn on Studio in Settings, Connections, to bring in its threads.');
+    });
+
+    it('shows the line of the only machine while its threads are on their way, in place of numbers', async () => {
+      const { screen } = await mountImport(scanned({ connecting: true, clusters: [], machines: [{ ...laptop, threads: 0, state: 'sending' }] }));
+      const html = screen.markup();
+      expect(lines(html)).toEqual(['Laptop This device Still sending its threads']);
+      expect(html).toContain('onb-skeleton');
+      expect(html).not.toContain('You opened');
+    });
+
+    it('shows no number of buried asks that nobody counted', async () => {
+      const row = (label: string) => ({ id: machineClusterId(`ws:${label}`), label, suggestedLabel: label, threadCount: 3, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
+      const totals = { ...scanResult().totals, buriedAsks: null };
+      const html = (await mountImport(scanned({ totals, machines: [laptop, studio], clusters: [row('Laptop'), row('Studio')] }))).screen.markup();
+      expect(html).not.toMatch(/buried/i);
+      expect(html).toContain('Each machine is a workspace of its own. Rename or merge them if you like, then press Import.');
+      expect((await mountImport(scanned({ totals: { ...totals, buriedAsks: 0 } }))).screen.markup()).toContain('Buried asks');
+    });
+  });
+
   it('renames a workspace inline, and Escape cancels without leaving setup', async () => {
     const { screen, box } = await mountImport();
     await click(byAttr(screen.view(), 'data-onb-rename', 'ws:payments-api'));

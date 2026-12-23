@@ -1217,8 +1217,8 @@ describe('the setup flow', () => {
   it('reads T3 again quietly while a paired machine is still sending its threads, and shows them once they arrive', async () => {
     vi.useFakeTimers();
     const waiting = scanResult({
-      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
-      notes: ['T3 is paired and still sending its threads. This preview updates when they arrive.'],
+      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+      machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 0, state: 'sending' }],
     });
     const second = hold();
     const answers: (() => Response | Promise<Response>)[] = [() => reply({ ok: true, preview: waiting }), () => second.response];
@@ -1235,14 +1235,14 @@ describe('the setup flow', () => {
     const preview = () => byType(flow.view(), ImportPreviewStep);
     expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
-    // The counts wait for the machine: no sample, no zeros, only the note.
+    // The counts wait for the machine: no sample, no zeros, only its line.
     expect(flow.markup()).toContain('Scanning T3');
-    expect(flow.markup()).toContain('still sending its threads');
+    expect(flow.markup()).toContain('Still sending its threads');
     expect(flow.markup()).not.toContain('You opened');
 
     await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS));
     expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
-    // The read is quiet: the screen keeps the note until the answer comes.
+    // The read is quiet: the screen keeps the line until the answer comes.
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
     second.release(reply({ ok: true, preview: scanResult() }));
     await settle();
@@ -1259,8 +1259,8 @@ describe('the setup flow', () => {
   it('reads again for one minute of waiting however slow each read is, then says so and offers the scan, and reads nothing once the plan is chosen', async () => {
     vi.useFakeTimers();
     const waiting = scanResult({
-      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
-      notes: ['T3 is paired and still sending its threads. This preview updates when they arrive.'],
+      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+      machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 0, state: 'sending' }],
     });
     // The server holds each read up to four seconds while the machine connects.
     const slow = () => new Promise<Response>((resolve) => setTimeout(() => resolve(reply({ ok: true, preview: waiting })), 4_000));
@@ -1290,7 +1290,7 @@ describe('the setup flow', () => {
     expect(ended).toContain(CONNECTING_GAVE_UP);
     expect(ended).toContain('No threads were read. Nothing is changed.');
     expect(ended).toMatch(/data-onb-retry[^>]*>.*Scan again<\/button>/);
-    for (const busy of ['aria-busy="true"', 'Scanning T3', 'still sending', 'Reading your T3 threads']) expect(ended).not.toContain(busy);
+    for (const busy of ['aria-busy="true"', 'Scanning T3', 'Still sending', 'Reading your T3 threads']) expect(ended).not.toContain(busy);
     const afterEnd = scans();
     await wait(10_000);
     expect(scans()).toBe(afterEnd);

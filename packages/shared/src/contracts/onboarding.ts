@@ -213,7 +213,8 @@ export interface ScanPreviewResult {
   machines: ScanMachine[];
   totals: {
     userThreads: number;
-    buriedAsks: number;
+    /** Null when nobody could count them, such as from the machines' live lists, which hold no messages. */
+    buriedAsks: number | null;
     excluded: { subagents: number; settled: number; archived: number; filtered: number; total: number };
   };
   clusters: WorkspaceCluster[];

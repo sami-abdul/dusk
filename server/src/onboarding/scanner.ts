@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { applyClusterOverrides, machineClusterId, type ScanMachine, type ScanMachineState } from '@dusk/shared/types';
+import { applyClusterOverrides, machineClusterId, type ScanMachine } from '@dusk/shared/types';
 import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
@@ -51,19 +51,6 @@ export function clusterIdFor(name: string): string {
 const UNSORTED_LABEL = 'Unsorted';
 
 const machineName = (machine: MachineThreadList) => machine.label.trim() || 'A paired machine';
-
-/** A note that names the machines in these states that brought no threads, or none when there are none. */
-const noteOn = (states: readonly ScanMachineState[], words: (names: string, one: boolean) => string) =>
-  (machines: readonly MachineThreadList[]): string[] => {
-    const names = machines.filter((m) => states.includes(m.state) && m.threads.length === 0).map(machineName);
-    return names.length ? [words(names.join(', '), names.length === 1)] : [];
-  };
-const waitingNote = noteOn(['sending', 'offline'], (names, one) =>
-  `${names} ${one ? 'has' : 'have'} not sent ${one ? 'its' : 'their'} threads yet. Scan again to include them.`);
-const pairAgainNote = noteOn(['signed_out'], (names, one) =>
-  `${names} must be paired again in Connections to include ${one ? 'its' : 'their'} threads.`);
-const offNote = noteOn(['off'], (names, one) =>
-  `${names} ${one ? 'is' : 'are'} turned off in Connections. Turn ${one ? 'it' : 'them'} on to include ${one ? 'its' : 'their'} threads.`);
 
 // The browser applies the same rule, so it lives in @dusk/shared.
 export { applyClusterOverrides };
@@ -327,7 +314,8 @@ export class OnboardingScanner {
 
     // After the first sync the inbox already knows which asks sit buried under later turns.
     const buriedByThread = new Map<string, number>();
-    if (this.deps.store.getMeta('last_synced_at')) {
+    const synced = Boolean(this.deps.store.getMeta('last_synced_at'));
+    if (synced) {
       for (const card of this.deps.store.listCards('open')) {
         if (card.threadId && card.buriedTurns > 0) {
           buriedByThread.set(card.threadId, (buriedByThread.get(card.threadId) ?? 0) + 1);
@@ -340,8 +328,6 @@ export class OnboardingScanner {
           buriedByThread.set(row.thread_id, 1);
         }
       }
-    } else {
-      notes.push('This T3 build does not expose message history, so buried asks are not counted.');
     }
 
     const clusters = new Map<string, WorkspaceCluster & { projects: Set<string> }>();
@@ -381,10 +367,6 @@ export class OnboardingScanner {
         : cluster;
       clusters.set(own.id, { ...own, projects: new Set<string>() });
     }
-    const names = machineClusters.machines.filter((m) => m.threads > 0).map((m) => m.name);
-    if (names.length) notes.push(`Includes the threads of ${names.join(', ')}, one workspace per machine.`);
-    // A paired machine that brought no threads: say why, as the scan without the reader does.
-    notes.push(...waitingNote(others), ...pairAgainNote(others));
     const list = sortClusters(
       [...clusters.values()].map(({ projects, ...cluster }) => ({ ...cluster, projectCount: projects.size }))
     );
@@ -407,7 +389,7 @@ export class OnboardingScanner {
       ],
       totals: {
         userThreads: ownThreads + fromMachines,
-        buriedAsks: list.reduce((sum, c) => sum + c.buriedAskCount, 0),
+        buriedAsks: synced || estimatedBuried ? list.reduce((sum, c) => sum + c.buriedAskCount, 0) : null,
         excluded: { subagents, settled, archived, filtered, total: subagents + settled + archived + filtered },
       },
       clusters: list,
@@ -425,28 +407,28 @@ export class OnboardingScanner {
    * no T3 project, so each machine is one suggested workspace. They hold only threads a person
    * started that are not archived or settled, so those counts stay at zero, and buried asks are not
    * counted. Once any machine is paired the sample never shows. With no list yet and a machine that is
-   * connecting or offline, however long it takes, its threads are on the way: the scan says so and is read again. A
-   * list that arrived is the live result, and it names the machines still to send theirs, so one
-   * machine that stays offline never hides another's threads. A connected machine with no threads is
-   * a real, empty T3. Null only when no machine is paired.
+   * connecting or offline, however long it takes, its threads are on the way: the scan says so and is
+   * read again. A list that arrived is the live result, and `machines` says which are still to send
+   * theirs, so one machine that stays offline never hides another's threads. A connected machine with
+   * no threads is a real, empty T3. Null only when no machine is paired.
    */
   private async pairedThreads(): Promise<Omit<BaseScan, 'scannedAt' | 'maintenance'> | null> {
     await this.deps.machinesSettled?.();
     const paired = this.deps.machineThreads?.() ?? [];
     if (!paired.length) return null;
-    // A machine that is turned off in Connections, or that no longer takes its pairing, is still paired,
-    // so it never brings the sample back. Its threads wait for the person, and the scan says so.
-    const awayNotes = [...offNote(paired), ...pairAgainNote(paired)];
     const { clusters, filtered, machines } = this.machineClusters(paired);
+    const none = { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } };
+    // A machine that is turned off in Connections, or that no longer takes its pairing, is still paired,
+    // so it never brings the sample back. Its threads wait for the person.
     const on = paired.filter((machine) => machine.threads.length > 0 || (machine.state !== 'off' && machine.state !== 'signed_out'));
     if (!on.length) {
       return {
         source: 'live',
         t3Connected: false,
-        totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+        totals: none,
         clusters: [],
         machines,
-        notes: awayNotes,
+        notes: [],
       };
     }
     if (on.every((machine) => machine.threads.length === 0)) {
@@ -455,19 +437,19 @@ export class OnboardingScanner {
           source: 'live',
           t3Connected: on.some((machine) => machine.state === 'read'),
           connecting: true,
-          totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+          totals: none,
           clusters: [],
           machines,
-          notes: ['T3 is paired and still sending its threads.', ...awayNotes],
+          notes: [],
         };
       }
       return {
         source: 'live',
         t3Connected: true,
-        totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+        totals: none,
         clusters: [],
         machines,
-        notes: ['T3 is connected and has no threads yet. Workspaces appear here once you start threads in T3.', ...awayNotes],
+        notes: ['T3 is connected and has no threads yet. Workspaces appear here once you start threads in T3.'],
       };
     }
     const list = sortClusters(clusters);
@@ -476,16 +458,12 @@ export class OnboardingScanner {
       t3Connected: true,
       totals: {
         userThreads: list.reduce((sum, cluster) => sum + cluster.threadCount, 0),
-        buriedAsks: 0,
+        buriedAsks: null,
         excluded: { subagents: 0, settled: 0, archived: 0, filtered, total: filtered },
       },
       clusters: list,
       machines,
-      notes: [
-        'Read from the live thread lists of paired machines, one workspace per machine. Buried asks are not counted here.',
-        ...waitingNote(on),
-        ...awayNotes,
-      ],
+      notes: [],
     };
   }
 

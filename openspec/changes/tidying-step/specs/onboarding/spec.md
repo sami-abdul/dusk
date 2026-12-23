@@ -112,15 +112,27 @@ A plan and the agreement to it SHALL be saved and merged as one. When another wi
 - **THEN** this window returns to the tidying step with plan A picked, and one press records it again
 
 ### Requirement: Import Names Each Machine
-With more than one machine, the import step SHALL list each one with its name and how many threads came from it, or that it is still sending them, offline or turned off. With one machine it SHALL show no such list.
+With more than one machine, the import step SHALL list each one with its name and how many threads came from it, or that it is still sending them, offline, turned off or needs pairing again. For machines that are away and brought no threads, one line SHALL say what brings them in. With one machine the step SHALL show such a list only while that machine's threads are not read. The step SHALL show no number of buried asks when nobody could count them.
 
 #### Scenario: Second machine still sending
 - **WHEN** two machines are connected and the second has not sent its threads yet
 - **THEN** the step shows the first with its number of threads and the second as still sending them
 
 #### Scenario: One machine
-- **WHEN** only this device is connected
+- **WHEN** only this device is connected and its threads are read
 - **THEN** the step shows its threads and workspaces and no list of machines
+
+#### Scenario: The only machine is turned off
+- **WHEN** the only machine in Connections is turned off there
+- **THEN** the step shows its name as turned off and says where to turn it on
+
+#### Scenario: A machine that must be paired again
+- **WHEN** a second machine no longer takes its pairing and sent no threads
+- **THEN** its line says that it needs pairing again, and a line below says to go back and pair it
+
+#### Scenario: Buried asks not counted
+- **WHEN** the threads come from the machines' live lists, which hold no messages
+- **THEN** the step shows the numbers of threads and workspaces, and none for buried asks
 
 ## MODIFIED Requirements
 

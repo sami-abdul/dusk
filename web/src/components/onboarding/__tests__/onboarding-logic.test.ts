@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { machineClusterId, resolveClusterOverrides, type WorkspaceCluster } from '@dusk/shared';
+import { machineClusterId, resolveClusterOverrides, SCAN_MACHINE_STATES, type ScanMachine, type WorkspaceCluster } from '@dusk/shared';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import {
   chooseRoute,
@@ -34,8 +34,11 @@ import {
   cleanClusterLabel,
   clusterSummary,
   idleScan,
+  machineHints,
+  machineText,
   mergeCluster,
   renameCluster,
+  showsMachines,
   splitCluster,
   type ScanState,
 } from '../import-plan';
@@ -134,6 +137,45 @@ describe('machine workspace choices saved before the upgrade', () => {
     const restored = renameCluster(split, { id: lab, suggestedLabel: lab }, lab);
     expect(restored).toEqual([]);
     expect(applyClusterOverrides(rows, restored).map((c) => c.label)).toEqual([lab, build].sort());
+  });
+});
+
+describe('the machines of a scan', () => {
+  const machine = (name: string, state: ScanMachine['state'], threads = 0): ScanMachine => ({ id: `env-${name}`, name, thisDevice: false, threads, state });
+
+  it('says how many threads came from a machine, or why there are none', () => {
+    expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state)))).toEqual([
+      'No threads yet', 'Still sending its threads', 'Offline', 'Needs pairing again', 'Turned off',
+    ]);
+    expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state, 12)))).toEqual([
+      '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs pairing again', '12 threads, turned off now',
+    ]);
+    expect(machineText(machine('Studio', 'read', 1))).toBe('1 thread');
+  });
+
+  it('lists the machines when there is more than one, or when the only one was not read', () => {
+    expect(showsMachines([])).toBe(false);
+    expect(showsMachines([machine('Laptop', 'read', 3)])).toBe(false);
+    expect(showsMachines([machine('Laptop', 'read')])).toBe(false);
+    expect(showsMachines([machine('Laptop', 'read', 3), machine('Studio', 'read', 2)])).toBe(true);
+    for (const state of ['sending', 'offline', 'signed_out', 'off'] as const) expect(showsMachines([machine('Laptop', state)]), state).toBe(true);
+  });
+
+  it('says what brings in the threads of the machines that are away, once for each reason', () => {
+    expect(machineHints([machine('Laptop', 'read', 3), machine('Studio', 'sending'), machine('Attic', 'read')])).toEqual([]);
+    // Their threads are here already.
+    expect(machineHints([machine('Studio', 'offline', 2), machine('Attic', 'signed_out', 1)])).toEqual([]);
+    expect(machineHints([machine('Studio', 'off'), machine('Attic', 'signed_out'), machine('Kitchen', 'offline')])).toEqual([
+      'The threads of Kitchen come in once it is back online.',
+      'Go back and pair Attic again to bring in its threads.',
+      'Turn on Studio in Settings, Connections, to bring in its threads.',
+    ]);
+    expect(machineHints(['Studio', 'Attic', 'Kitchen'].map((name) => machine(name, 'offline')))).toEqual([
+      'The threads of Studio, Attic and Kitchen come in once they are back online.',
+    ]);
+    expect(machineHints(['Studio', 'Attic'].map((name) => machine(name, 'off')))).toEqual([
+      'Turn on Studio and Attic in Settings, Connections, to bring in their threads.',
+    ]);
   });
 });
 

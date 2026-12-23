@@ -2,7 +2,8 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, CircleAlert, Merge, Pencil, RefreshCw, Split } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { Led } from './DuskDemoCard';
-import { clusterSummary, mergeCluster, renameCluster, splitCluster, type ScanState } from './import-plan';
+import { clusterSummary, mergeCluster, renameCluster, showsMachines, splitCluster, type ScanState } from './import-plan';
+import { MachineLines } from './MachineLines';
 import {
   applyClusterOverrides,
   isMachineClusterId,
@@ -18,18 +19,18 @@ function bars(count: number): number {
 }
 
 /** What this screen shows and what to do on it. */
-function editorialCopy(scan: ScanState, workspaces: number): string {
+function editorialCopy(scan: ScanState, clusters: readonly WorkspaceCluster[]): string {
   if (scan.status === 'error') return 'No threads were read. Nothing is changed.';
   if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return 'Reading your T3 threads. Nothing is changed.';
   if (scan.result.source === 'synthetic') {
     return `Nothing to import yet: ${BRAND.name} cannot reach a T3 on this machine. Below is a sample of what it would find. Set up T3, then scan again.`;
   }
   const buried = scan.result.totals.buriedAsks;
-  const found = buried === 0 ? '' : `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under later agent turns. ${BRAND.name} brings ${buried === 1 ? 'it' : 'them'} back to you. `;
-  if (workspaces === 0) return `${found}Press Import to go on.`;
-  return workspaces === 1
-    ? `${found}Your threads are in one workspace. Rename it if you like, then press Import.`
-    : `${found}Your threads are grouped by workspace. Rename or merge them if you like, then press Import.`;
+  const found = !buried ? '' : `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under later agent turns. ${BRAND.name} brings ${buried === 1 ? 'it' : 'them'} back to you. `;
+  if (clusters.length === 0) return `${found}Press Import to go on.`;
+  if (clusters.length === 1) return `${found}Your threads are in one workspace. Rename it if you like, then press Import.`;
+  const grouped = clusters.every((cluster) => isMachineClusterId(cluster.id)) ? 'Each machine is a workspace of its own.' : 'Your threads are grouped by workspace.';
+  return `${found}${grouped} Rename or merge them if you like, then press Import.`;
 }
 
 /** The left-out count: threads an agent started rather than the operator. */
@@ -110,7 +111,7 @@ export function ImportPreviewStep({
     <StepLayout
       step={3}
       title="Here's what we'll import"
-      copy={editorialCopy(scan, clusters.length)}
+      copy={editorialCopy(scan, clusters)}
       extra={
         scan.status === 'ready' ? (
           <button type="button" className="onb-link" data-onb-rescan onClick={onRescan}>
@@ -146,13 +147,7 @@ export function ImportPreviewStep({
         </div>
 
         <div className="onb-float-body">
-          {reading && (
-            <div className="flex flex-col gap-2 py-2" aria-label="Scanning T3">
-              <div className="onb-skeleton" style={{ height: 76 }} />
-              <div className="onb-skeleton" style={{ height: 26, width: '70%' }} />
-              <div className="onb-skeleton" style={{ height: 96 }} />
-            </div>
-          )}
+          {reading && <div className="onb-skeleton my-2" style={{ height: 76 }} aria-label="Scanning T3" />}
 
           {scan.status === 'error' && (
             <div className="flex flex-col items-start gap-2 py-3">
@@ -170,10 +165,13 @@ export function ImportPreviewStep({
               {!result.connecting && (
                 <div className="onb-led-strip">
                   <Led tone="emerald" label="Threads" value={String(result.totals.userThreads)} sub="You opened" on={bars(Math.ceil(result.totals.userThreads / 4))} />
-                  <Led tone="coral" label="Buried asks" value={String(result.totals.buriedAsks)} sub="Found now" on={bars(result.totals.buriedAsks)} />
+                  {result.totals.buriedAsks !== null && (
+                    <Led tone="coral" label="Buried asks" value={String(result.totals.buriedAsks)} sub="Found now" on={bars(result.totals.buriedAsks)} />
+                  )}
                   <Led tone="sky" label="Workspaces" value={String(clusters.length)} sub={clusterSummary(clusters)} on={bars(clusters.length)} />
                 </div>
               )}
+              {showsMachines(result.machines) && <MachineLines machines={result.machines} />}
               {result.notes.map((note) => (
                 <p key={note} className="onb-note mb-2" data-onb-scan-note>
                   {note}
@@ -285,6 +283,13 @@ export function ImportPreviewStep({
                 </>
               )}
             </>
+          )}
+
+          {reading && (
+            <div className="flex flex-col gap-2 pb-2" aria-hidden="true">
+              <div className="onb-skeleton" style={{ height: 26, width: '70%' }} />
+              <div className="onb-skeleton" style={{ height: 96 }} />
+            </div>
           )}
         </div>
 

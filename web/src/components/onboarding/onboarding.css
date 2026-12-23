@@ -449,7 +449,8 @@
 /* LED tiles: three warm-to-cool gradients with fixed dark text */
 .onb-led-strip {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 7px;
   margin: 10px 0 11px;
   padding: 7px;
@@ -740,6 +741,18 @@
 
 /* Screen 3: workspaces */
 .onb-section-label { font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); margin: 2px 0 6px; }
+.onb-machines { margin-bottom: 12px; }
+.onb-machines > ul { list-style: none; margin: 0; padding: 0; }
+.onb-machines > p { margin-top: 4px; }
+/* A long name moves the text beside it to a line of its own, and nothing is cut off. */
+.onb-machine { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 5px 0; font-size: 12px; line-height: 17px; }
+.onb-machine + .onb-machine { border-top: 1px solid var(--hairline); }
+.onb-machine-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; border: 1.5px solid var(--ink-muted); }
+.onb-machine[data-state="read"] .onb-machine-dot { border-color: var(--ok); background: var(--ok); }
+.onb-machine[data-state="sending"] .onb-machine-dot { border-color: var(--brand); background: var(--brand); }
+.onb-machine[data-state="signed_out"] .onb-machine-dot { border-color: var(--u-high); background: var(--u-high); }
+.onb-machine-name { min-width: 0; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onb-machine-text { margin-left: auto; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
 .onb-clusters { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
 .onb-cluster {
   display: flex;
@@ -1118,6 +1131,7 @@
 @keyframes onb-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 @media (prefers-reduced-motion: no-preference) {
+  .onb-machine[data-state="sending"] .onb-machine-dot { animation: onb-glow 1.6s ease-in-out infinite; }
   .onb-cloud-a { animation: onb-drift 11s ease-in-out infinite; }
   .onb-cloud-b { animation: onb-drift-rev 14s ease-in-out infinite; }
   .onb-sun { animation: onb-glow 7s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }

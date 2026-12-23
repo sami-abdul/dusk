@@ -776,7 +776,8 @@ describe('onboarding scan preview', () => {
       { id: 'env-build', name: 'Build server', thisDevice: false, threads: 2, state: 'read' },
       { id: 'env-off', name: 'Old box', thisDevice: false, threads: 0, state: 'off' },
     ]);
-    expect(preview.notes).toContain('Includes the threads of Build server, one workspace per machine.');
+    // What a machine brought, or why it brought nothing, is in its line, so no note says it again.
+    expect(preview.notes).toEqual([]);
   });
 
   it('keeps a machine named like a project on this device as its own workspace', async () => {
@@ -802,7 +803,7 @@ describe('onboarding scan preview', () => {
       { id: 'ws:build-server:machine', label: 'Builds', threadCount: 1 },
     ]);
     expect(preview.totals.userThreads).toBe(4);
-    expect(preview.notes).toContain('Includes the threads of Alpha, Build server, one workspace per machine.');
+    expect(preview.machines.map(({ name, threads }) => ({ name, threads })).slice(1)).toEqual([{ name: 'Alpha', threads: 2 }, { name: 'Build server', threads: 1 }]);
   });
 
   it('falls back to a plain thread list on an older T3, and to a sample without T3', async () => {
@@ -821,7 +822,9 @@ describe('onboarding scan preview', () => {
     const partial = await older.preview();
     expect(partial.source).toBe('live');
     expect(partial.totals.userThreads).toBe(1);
-    expect(partial.notes.join(' ')).toMatch(/buried asks are not counted/);
+    // Its messages cannot be read, so nobody knows how many asks are buried.
+    expect(partial.totals.buriedAsks).toBeNull();
+    expect(partial.notes).toEqual([]);
     expect(seen).toHaveLength(3);
 
     const offline = new OnboardingScanner({
@@ -862,7 +865,7 @@ describe('onboarding scan preview', () => {
       { id: 'ws:build-server:machine', label: 'Build server', threadCount: 1, buriedAskCount: 0 },
     ]);
     expect(preview.totals).toEqual({
-      userThreads: 3, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 1, total: 1 },
+      userThreads: 3, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 1, total: 1 },
     });
     // Each machine has the threads that count, without the ones hidden by their title.
     expect(preview.machines).toEqual([
@@ -870,14 +873,13 @@ describe('onboarding scan preview', () => {
       { id: 'env-lab', name: 'Home lab', thisDevice: false, threads: 2, state: 'read' },
       { id: 'env-idle', name: 'Laptop', thisDevice: false, threads: 0, state: 'sending' },
     ]);
-    expect(preview.notes.join(' ')).toMatch(/paired machines/);
+    expect(preview.notes).toEqual([]);
     // Merges still apply to the machines' clusters.
     const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:build-server', mergeInto: 'ws:home-lab' }] });
     expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab:machine', threadCount: 3, mergedFrom: ['ws:build-server:machine'] }]);
 
-    // The machine still sending is named beside the lists that arrived, and holds none of them back.
+    // The machine still sending holds none of the lists that arrived back.
     expect(preview.connecting).toBeUndefined();
-    expect(preview.notes).toContain('Laptop has not sent its threads yet. Scan again to include them.');
 
     // A paired machine that has listed nothing yet, however long it takes: its threads are on the way, never the sample.
     lists = [{ environmentId: 'env-idle', label: 'Laptop', state: 'sending', threads: [] }];
@@ -886,7 +888,7 @@ describe('onboarding scan preview', () => {
     // A connected T3 with no threads is an empty T3, not a reason to show the sample.
     lists = [{ environmentId: 'env-idle', label: 'Laptop', state: 'read', threads: [] }];
     const empty = await scanner.preview({ refresh: true });
-    expect(empty).toMatchObject({ source: 'live', t3Connected: true, clusters: [], totals: { userThreads: 0, buriedAsks: 0 } });
+    expect(empty).toMatchObject({ source: 'live', t3Connected: true, clusters: [], totals: { userThreads: 0, buriedAsks: null } });
     expect(empty.notes.join(' ')).toMatch(/no threads yet/);
   });
 
@@ -949,8 +951,8 @@ describe('onboarding scan preview', () => {
     });
     const waiting = await scanner.preview({ refresh: true });
     expect(waiting).toMatchObject({ source: 'live', connecting: true, t3Connected: false, clusters: [], totals: { userThreads: 0 } });
-    expect(waiting.notes.join(' ')).toMatch(/still sending its threads/);
-    expect(waiting.notes.join(' ')).not.toMatch(/sample/);
+    expect(waiting.machines).toEqual([{ id: 'env-new', name: 'Build server', thisDevice: false, threads: 0, state: 'sending' }]);
+    expect(waiting.notes).toEqual([]);
 
     // Its list arrives: the next read, even one that takes a cached answer, shows it.
     lists = [{ environmentId: 'env-new', label: 'Build server', state: 'read',
@@ -966,7 +968,7 @@ describe('onboarding scan preview', () => {
     const partial = await scanner.preview({ refresh: true });
     expect(partial).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
     expect(partial.connecting).toBeUndefined();
-    expect(partial.notes).toContain('Home lab has not sent its threads yet. Scan again to include them.');
+    expect(partial.machines).toMatchObject([{ name: 'Build server', threads: 1, state: 'read' }, { name: 'Home lab', threads: 0, state: 'sending' }]);
     // An ordinary read never reuses it either while the other still sends, nor once that one's list is here.
     expect(await scanner.preview()).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
     lists = [lists[0], { ...lists[1], state: 'read', threads: [{ id: 'b', title: 'Tune backups' }] }];
@@ -1037,7 +1039,7 @@ describe('onboarding scan preview', () => {
     lists = [{ environmentId: 'env-new', label: 'Build server', state: 'off', threads: [] }];
     const off = await scanner.preview();
     expect(off).toMatchObject({ source: 'live', t3Connected: false, clusters: [], totals: { userThreads: 0 } });
-    expect(off.notes).toContain('Build server is turned off in Connections. Turn it on to include its threads.');
+    expect(off.machines).toMatchObject([{ name: 'Build server', threads: 0, state: 'off' }]);
   });
 
   it('never keeps a scan that found a machine in another state than when it started', async () => {
@@ -1076,21 +1078,22 @@ describe('onboarding scan preview', () => {
       readerReads: async () => reads,
       machineThreads: () => lists,
     });
-    const pairAgain = 'Home lab must be paired again in Connections to include its threads.';
+    const others = (preview: Awaited<ReturnType<typeof scanner.preview>>) =>
+      preview.machines.filter((m) => !m.thisDevice).map(({ name, threads, state }) => ({ name, threads, state }));
     // Nothing more comes by itself, so the import step is not told to wait for it.
     const alone = await scanner.preview();
-    expect(alone).toMatchObject({ source: 'live', t3Connected: reads, totals: { userThreads: 0 } });
+    expect(alone).toMatchObject({ source: 'live', t3Connected: reads, totals: { userThreads: 0 }, notes: [] });
     expect(alone.connecting).toBeUndefined();
-    expect(alone.notes).toEqual([pairAgain]);
+    expect(others(alone)).toEqual([{ name: 'Home lab', threads: 0, state: 'signed_out' }]);
     lists = [machine('Home lab', 'signed_out'), machine('Build server', 'sending')];
-    const beside = await scanner.preview();
-    expect(beside.notes).toContain(pairAgain);
-    expect(beside.notes.join(' ')).not.toMatch(/Home lab(, Build server)? (has|have) not sent/);
-    // It sent its list before: its threads count, and the note on them would be wrong.
+    expect(others(await scanner.preview())).toEqual([
+      { name: 'Build server', threads: 0, state: 'sending' }, { name: 'Home lab', threads: 0, state: 'signed_out' },
+    ]);
+    // It sent its list before, so its threads count.
     lists = [machine('Home lab', 'signed_out', 2)];
     const before = await scanner.preview();
     expect(before.totals.userThreads).toBe(2);
-    expect(before.notes).not.toContain(pairAgain);
+    expect(others(before)).toEqual([{ name: 'Home lab', threads: 2, state: 'signed_out' }]);
   });
 
   it('refuses any statement that could write', () => {
