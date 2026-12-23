@@ -502,7 +502,9 @@ describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from H
     expect(settingsHtml).toContain('data-settings-view');
     expect(settingsHtml).toContain('data-settings-alerts');
     expect(settingsHtml).toContain('Alerts in this browser');
-    expect(settingsHtml).toContain('2 other browsers get alerts.');
+    // Which of the browsers with alerts are other ones shows once this one is checked.
+    expect(settingsHtml).toContain('Checking this browser…');
+    expect(settingsHtml).not.toContain('other browsers');
     expect(settingsHtml).toContain('data-settings-voice');
     expect(settingsHtml).toContain('Speak your answers');
     expect(settingsHtml).toContain('Ready');
