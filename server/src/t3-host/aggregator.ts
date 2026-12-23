@@ -60,7 +60,21 @@ function latestRun(state: Thread): RunRef {
   const { row } = state;
   return resolveRun({ id: row.latestRunId || null, startedAt: row.latestRunStartedAt || null }, runList(state));
 }
+/** What a thread shows as. `open` are the asks it waits on. */
+function statusOf({ row, queue }: Thread, open: readonly StoredAsk[]): Workstream['status'] {
+  if (open.length) return 'needs_you';
+  if ((row.activeRunId && active.has(row.status)) || queue.size || row.status === 'queued') return 'running';
+  return row.status === 'failed' ? 'failed' : 'idle';
+}
 type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
+/** A machine's thread, for a page that only links to it. */
+export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
+  nativeThreadId: string;
+  /** The machine's name while it is not connected: what is known of its threads can be old. */
+  offline: string | null;
+  /** This device's own T3, whose threads the store also lists when something reads its history. */
+  isThisDevice: boolean;
+};
 /** One machine's threads, as setup's import preview reads them. */
 export interface MachineThreadList {
   environmentId: string;
@@ -707,6 +721,22 @@ export class EnvironmentAggregator {
       } : { environmentId: adapter.host.id, label: adapter.host.name, connected: false, off: true, threads: [] });
   }
 
+  /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
+  liveThreads(passes: (thread: { id: string; title: string }) => boolean): LiveThread[] {
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).flatMap(({ adapter, threads }) => {
+      const { environmentId, environmentName, stale } = tags(adapter);
+      return [...threads.values()].filter(({ row }) => passes(row)).map((state) => {
+        const { row } = state;
+        const open = this.asks.open(environmentId, row.id).filter((ask) => !snoozed(ask, state) && this.wait(ask) === 0);
+        return {
+          threadId: scoped(environmentId, row.id), nativeThreadId: row.id, title: row.title, workspace: classifyWorkspace(this.config, row.title),
+          status: statusOf(state, open), threadLink: link(environmentId, row.id), lastActivityAt: row.updatedAt,
+          offline: stale ? environmentName : null, isThisDevice: environmentId === this.config.t3EnvironmentId,
+        };
+      });
+    });
+  }
+
   feed() {
     const cards: InboxCard[] = [];
     const workstreams: Workstream[] = [];
@@ -744,8 +774,7 @@ export class EnvironmentAggregator {
         if (activeRun) activeRunsByThread[threadId] = activeRun;
         workstreams.push({
           ...source, id: threadId, threadId, title: row.title, workspace: classifyWorkspace(this.config, row.title),
-          status: open.length ? 'needs_you' : activeRun || state.queue.size || row.status === 'queued' ? 'running'
-            : row.status === 'failed' ? 'failed' : 'idle',
+          status: statusOf(state, open),
           activeProvider: row.providerInstanceId, activeModel: row.modelSelection.model, lane: 'unknown',
           blockedOnMeCount: open.length, blockedOnMeSummary: open.map((ask) => this.worded(ask).content.summary),
           waitingOnOthersCount: 0, waitingOnOthersSummary: [], runningSummary: state.queue.size ? [state.queue.size + ' queued'] : [],
