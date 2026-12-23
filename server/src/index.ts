@@ -101,6 +101,7 @@ import { ruleMatchesCard } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
+  t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
 import { isValidPushEndpoint } from './services/push.js';
@@ -1698,15 +1699,19 @@ export async function createApp(opts?: {
   registerWhatsAppRoutes(app, { whatsapp, sync });
   registerCommsPeopleRoutes(app, { store, people: sync.people, contexts, config, liveThreads: environments.liveThreads });
 
-  // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
+  // One planner for setup's list and the runs, so the plan setup recommends is the one a run would try first.
   const maintenancePlanner = new MaintenancePlanner({
     profile: () => t3ProfileOnDisk(config),
-    getCatalog: async () => {
-      const { providers, changed } = await catalogService.getCatalog(store);
+    getCatalog: async (fresh, t3) => {
+      // T3's own answer over the paired connection names every plan, the ones it has by itself too.
+      if (t3?.length) return { providers: catalogService.fromT3(store, t3), live: true };
+      const { providers, changed, source } = await catalogService.getCatalog(store, { forceRefresh: fresh });
       if (changed) broadcastCatalog(providers);
-      return providers;
+      return { providers, live: source === 'live' };
     },
     t3Limits: () => environments.localProviderLimits(),
+    t3Connected: () => environments.localConnected(),
+    settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
@@ -1783,10 +1788,7 @@ export async function createApp(opts?: {
         return providers;
       },
       planner: maintenancePlanner,
-      currentMaintenance: () => {
-        const { provider, model, effort } = automation.settings;
-        return { provider, model, effort };
-      },
+      tidyingPlanInUse: () => automation.planInUse(),
     }),
     config,
     onCommit: async (preferences) => {
@@ -1794,7 +1796,7 @@ export async function createApp(opts?: {
       // Finishing setup is the operator's consent to add this device. It runs in the background:
       // T3 may still be starting, and the next tries wait for it.
       const registering = environments.registerLocal();
-      // Only a plan the person agreed to on the import step becomes their pick, and only while the
+      // Only a plan the person agreed to on the tidying step becomes their pick, and only while the
       // T3 profile it was read under is still the one on disk. Otherwise tidying waits and Needs You asks.
       const consent = consentFor(preferences.maintenanceConsent, preferences.maintenanceModel);
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
