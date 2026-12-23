@@ -15,6 +15,25 @@ An ask from a paired machine SHALL be a card in the same store, worded by the sa
 - **WHEN** a person answers in T3, or a later closing block replaces the ask
 - **THEN** the card closes and appears in Closed with the reason
 
+#### Scenario: Machine reached by two routes
+- **WHEN** one machine is reached by a second route, or paired again after it was removed
+- **THEN** there is one card for each ask
+
+#### Scenario: Removed machine
+- **WHEN** a person removes a machine that has open and snoozed cards
+- **THEN** the cards leave the list and Closed says that the machine was removed
+
+### Requirement: The History Reader May Come and Go
+An ask of this computer SHALL stay one card while the history reader stops, comes back and stops again. Done, Snooze, Hide, priority and typed text SHALL stay with it, and it SHALL NOT alert a second time.
+
+#### Scenario: Reader stops for an hour
+- **WHEN** this computer is paired, its history reader stops, and T3 still lists the ask
+- **THEN** the card stays with the same ID, a finished one stays in Closed, and no alert goes out
+
+#### Scenario: Reader comes back
+- **WHEN** a card was filed over the link and the history reader then files the same ask
+- **THEN** there is one card with the same ID and what the person did to it
+
 ### Requirement: What a Person Does to a Card Stays
 Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and with Select, whatever machine it came from and whether that machine can be reached. News from the machine about the same ask SHALL NOT undo them. A new ask on the thread SHALL show.
 
@@ -38,8 +57,8 @@ Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and
 An answer given in Dusk SHALL go to the thread and the ask the card shows, over that machine's own way. It SHALL be sent once, also when the browser asks a second time, and SHALL be refused with the reason when the ask changed, was answered or closed in T3 meanwhile. Text a person typed SHALL stay until the answer is sent.
 
 #### Scenario: Second try of the same answer
-- **WHEN** the connection drops while an answer is on its way and the browser sends it again
-- **THEN** T3 holds the message once and the card says it was sent
+- **WHEN** the connection drops while an answer is on its way
+- **THEN** the card says that it is not known yet whether the answer arrived and offers to send it again, and after that T3 holds the message once and the card says it was sent
 
 #### Scenario: Ask changed meanwhile
 - **WHEN** the thread asked something newer before the answer left
@@ -47,7 +66,11 @@ An answer given in Dusk SHALL go to the thread and the ask the card shows, over 
 
 #### Scenario: Machine asleep
 - **WHEN** a person answers a card whose machine cannot be reached
-- **THEN** the card says that the machine cannot be reached, nothing is sent then or later on its own, and the typed text stays
+- **THEN** the card says that the machine cannot be reached and that the answer was not sent, and the answer stays there to edit, remove or send
+
+#### Scenario: Ask older than the messages T3 lists
+- **WHEN** a thread has gone on so long that T3 no longer lists the message with the open ask
+- **THEN** the card can still be answered
 
 #### Scenario: Link that may only read
 - **WHEN** the link to the machine may read but not write
@@ -78,6 +101,10 @@ A run that failed SHALL make one card that says that the run failed and the reas
 #### Scenario: Failed closing block
 - **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED
 - **THEN** the thread has one card that says what failed
+
+#### Scenario: Failed run that ends with an ask
+- **WHEN** a run fails and its last message asks the person for something
+- **THEN** the turn has one card, with the ask, that also says that the run failed
 
 ### Requirement: Updating Keeps the Cards
 The first start of a version with one store SHALL file each open ask of a paired machine once, under the ID its card had. It SHALL NOT file an ask that closed before, change a card of this computer, or alert again for an ask that alerted.
