@@ -61,7 +61,7 @@ const optionSpecs = new Map<string, [string, string, string, string[]]>([
 
 const RETIRED_STATUSES = new Set(['retired', 'deprecated', 'hidden', 'legacy']);
 
-function formatOptionValueLabel(driver: string, value: string): string {
+export function formatOptionValueLabel(driver: string, value: string): string {
   if (value === 'xhigh') {
     return driver === 'antigravity' ? 'Extra' : 'Extra high';
   }
