@@ -6,6 +6,7 @@ import { OnThisPhone } from '@/components/access/HomeScreenSteps';
 import { PhoneCode } from '@/components/access/PhoneCode';
 import { onDevice } from '@/components/access/__tests__/browser';
 import { ToolList } from '../../connectors/ToolRow';
+import { ToolScan } from '../../connectors/ToolScan';
 import type { Tools, ToolsApi } from '../../connectors/useTools';
 import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
 import { ConnectorsStep, PREVIEW_TEXT, whatsappPlace } from '../ConnectorsStep';
@@ -425,7 +426,7 @@ describe('screen 5: connectors', () => {
   const github = (patch: Partial<ConnectorSetupService> = {}) =>
     service({ id: 'github', name: 'GitHub', methods: ['gh_cli', 'api_key'], ghLogin: 'dana-reyes', ...patch });
   const setupOf = (services: ConnectorSetupService[], patch: Partial<ConnectorSetupResponse> = {}): ConnectorSetupResponse => ({
-    services, scanDue: false, computer: { name: 'Studio', mac: true },
+    services, scanAllowed: true, scanDue: false, computer: { name: 'Studio', mac: true },
     lastCheck: { checkedAt: 'now', sources: [{ source: 'gh_cli', label: 'GitHub CLI', state: 'found', summary: 'Signed in as dana-reyes' }] },
     ...patch,
   });
@@ -444,15 +445,18 @@ describe('screen 5: connectors', () => {
     return { screen, onContinue, api, slot, whatsapp };
   }
 
-  it('scans by itself, and tells one story on both sides', async () => {
-    const { screen, api } = await mountConnectors([service(), service({ id: 'github', name: 'GitHub' })], { scanDue: true, lastCheck: null });
+  it('asks before it scans, and then tells one story on both sides', async () => {
+    const { screen, api } = await mountConnectors([service(), service({ id: 'github', name: 'GitHub' })], { scanAllowed: false, lastCheck: null });
+    expect(api.runMachineCheck).not.toHaveBeenCalled();
+    expect(screen.markup()).toContain('Find my tools');
+    await call((byType(screen.view(), ToolScan).tools as Tools).scan);
     expect(api.runMachineCheck).toHaveBeenCalledTimes(1);
     const html = screen.markup();
     // On the left by name, and on the right with the button that uses what was found.
     expect(html).toContain('data-onb-found="github"');
     expect(html).toContain('Signed in to GitHub as dana-reyes');
     expect(html).toContain('Use this sign-in');
-    expect(html).toContain('Pull requests, issues and messages that need you show up next to your agents&#x27; asks.');
+    expect(html).toContain('Pull requests, issues and email that need you show up next to your agents&#x27; asks.');
     expect(html).toContain('Connect any of these now or later in Settings.');
     // Nothing on this screen speaks of what T3 let Dusk read.
     expect(html).not.toContain('T3');

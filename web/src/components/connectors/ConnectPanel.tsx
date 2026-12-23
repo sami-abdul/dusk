@@ -37,7 +37,7 @@ export function ConnectPanel({
       {methods.length === 0 && <p className="onb-svc-sub">Sign-in for {service.name} is not available yet.</p>}
       {methods.includes('gh_cli') && (
         <button type="button" className="onb-btn" data-size="xs" data-variant="ink" data-onb-method="gh_cli" disabled={busy} onClick={() => onConnect({ method: 'gh_cli' })}>
-          Use the GitHub CLI, signed in as {service.ghLogin}
+          Use the GitHub CLI{service.ghLogin ? `, signed in as ${service.ghLogin}` : "'s sign-in"}
         </button>
       )}
       {methods.includes('settings_file') && (

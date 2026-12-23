@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { fontWeights } from '@/lib/font-weight';
 import type { Priority } from '@/lib/types';
 
-/** Ghost-span weight shift from Fluid Functionalism: zero reflow on active state. */
+/** Adapted from Fluid Functionalism: a hidden copy of the label in its heavy weight keeps the width, so nothing moves when it turns active. */
 export function FluidLabel({
   children,
   active,
