@@ -1,0 +1,25 @@
+## 1. Faults outside the rule
+
+- [x] 1.1 "The agent has finished" only for a closing block that says DONE
+- [x] 1.2 A request card that T3 lists again keeps its snooze or stays hidden
+- [ ] 1.3 A card removed by an action stays removed
+
+## 2. One ID, on the server
+
+- [ ] 2.1 Fixed command and message ID per request, stored before the send, for this device and linked machines
+- [ ] 2.2 A repeat looks for the message by ID, then checks the ask, then sends with the same ID
+- [ ] 2.3 Every failure says whether the message may have arrived and whether to repeat
+- [ ] 2.4 Text typed by hand in T3 is never taken for a message of ours
+
+## 3. One place, in the browser
+
+- [ ] 3.1 One store for the box and the messages, shared by every window
+- [ ] 3.2 One loop that sends and repeats, for every card
+- [ ] 3.3 The card's pane on the store; the old queue, unconfirmed record and check-then-retry go
+- [ ] 3.4 The linked machine's card on the same box and messages
+- [ ] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
+
+## 4. Proof
+
+- [ ] 4.1 Browser tests on the real pane for "Go back", a timeout, a moved ask, a reload and two windows
+- [ ] 4.2 Fifty cards in a row against two real T3 servers

@@ -45,6 +45,10 @@
       "types": "./dist/reply-context.d.ts",
       "default": "./dist/reply-context.js"
     },
+    "./restart": {
+      "types": "./dist/restart.d.ts",
+      "default": "./dist/restart.js"
+    },
     "./whatsapp": {
       "types": "./dist/whatsapp.d.ts",
       "default": "./dist/whatsapp.js"

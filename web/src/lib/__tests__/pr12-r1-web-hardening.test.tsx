@@ -6361,7 +6361,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(choicesFor(explicitRow)).toEqual(['default', 'override', 'hold']);
   });
 
-  it('16. restore-target.mjs & HealthView empty connectors: preserves saved Beta target+fields across Alpha Cancel->All reopen->Launch, and shows neutral No connector checks yet', async () => {
+  it('16. restore-target.mjs & HealthView empty connectors: preserves saved Beta target+fields across Alpha Close->All reopen->Launch, and shows neutral No connector checks yet', async () => {
     installSessionStorage();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     clearPendingWorkstreamLaunch();
@@ -6456,7 +6456,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       return null;
     }
 
-    // 1. Mount closed, open in Alpha, type an Alpha brief, then Cancel (closes modal and resets state)
+    // 1. Mount closed, open in Alpha, type an Alpha brief, then Close (keeps it for Alpha alone)
     await act(async () => root.render(<Harness />));
     await act(async () => setOpenState(true));
     await act(async () => {
@@ -6466,16 +6466,16 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
           | undefined
       )?.({ target: { value: 'A separate Alpha brief.' } });
     });
-    const cancelBtn = findElementByProp(
+    const closeBtn = findElementByProp(
       modalTree,
-      (p) => p.type === 'button' && typeof p.onClick === 'function' && String(p.children) === 'Cancel'
+      (p) => p.type === 'button' && typeof p.onClick === 'function' && String(p.children) === 'Close'
     );
-    expect(cancelBtn).toBeTruthy();
+    expect(closeBtn).toBeTruthy();
     await act(async () => {
-      (cancelBtn?.onClick as (() => void) | undefined)?.();
+      (closeBtn?.onClick as (() => void) | undefined)?.();
     });
     expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')).toBeUndefined();
-    expect(readNewWorkstreamDraft('ws-alpha')).toBeNull();
+    expect(readNewWorkstreamDraft('ws-alpha')).toMatchObject({ message: 'A separate Alpha brief.' });
     expect(readNewWorkstreamDraft('all')).toMatchObject({ projectId: 'proj-beta' });
 
     // 2. Return to 'all', reopen modal, and immediately submit Launch
