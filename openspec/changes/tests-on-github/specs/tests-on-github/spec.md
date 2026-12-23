@@ -15,6 +15,10 @@ While the repository is public, each push to a branch SHALL run the type check, 
 - **WHEN** the look at the built app in a browser fails twice
 - **THEN** the commit has a red `dusk/tests` status that names the flow that failed, and a picture of the page at that moment is with the run's results
 
+#### Scenario: A screen is still loading
+- **WHEN** the look at the app comes to a button that is not there yet
+- **THEN** it waits for the button up to eight seconds, as a person would, before it counts as missing
+
 #### Scenario: A test passes on the second try
 - **WHEN** a test file fails and then passes when it runs alone
 - **THEN** the status is green and the answer names the tests that needed a second try

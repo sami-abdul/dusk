@@ -22,3 +22,4 @@
 
 - [x] 4.1 `pnpm test:ui` in the job that already has the built app, with a second try and a picture of where it failed
 - [x] 4.2 A script's browser, its made-up Dusk and their folders end with the script, also when it is killed, with a test
+- [x] 4.3 The look waits for a button and for an open window before it presses anything, so a busy machine does not fail it, tried with a processor four and ten times slower

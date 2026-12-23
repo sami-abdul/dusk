@@ -155,22 +155,30 @@ export class CdpClient {
     throw new Error(`Timed out waiting for: ${label}\nPage text: ${bodyText}`);
   }
 
+  /** Runs a step on the page as soon as what it needs is there, as a person waits for a screen to load. */
+  async whenThere(step, label, timeoutMs = 8000) {
+    for (const deadline = Date.now() + timeoutMs; ; await sleep(80)) {
+      const done = await this.evalJs(step);
+      if (done) return done;
+      assert.ok(Date.now() < deadline, `Expected ${label}`);
+    }
+  }
+
   /** Clicks the first visible element the selector matches. */
   async click(selector, label = selector) {
-    const clicked = await this.evalJs(`(() => {
+    await this.whenThere(`(() => {
       const all = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
       const el = all.find((node) => node.getClientRects().length > 0) ?? null;
       if (!el) return false;
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       el.click();
       return true;
-    })()`);
-    assert.equal(clicked, true, `Expected a visible element to click: ${label}`);
+    })()`, `a visible element to click: ${label}`);
   }
 
   /** Clicks the first visible button, tab, radio or menu item whose text contains the needle. */
   async clickText(text, scopeSelector = 'body') {
-    const clicked = await this.evalJs(`(() => {
+    await this.whenThere(`(() => {
       const needle = ${JSON.stringify(text.toLowerCase())};
       const scope = document.querySelector(${JSON.stringify(scopeSelector)});
       if (!scope) return false;
@@ -183,21 +191,19 @@ export class CdpClient {
       found.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       found.click();
       return true;
-    })()`);
-    assert.equal(clicked, true, `Expected a visible control containing "${text}" inside ${scopeSelector}`);
+    })()`, `a visible control containing "${text}" inside ${scopeSelector}`);
   }
 
   /** A real pointer click at the centre of the element, for controls that listen to pointer events. */
   async pointerClick(selector, label = selector) {
-    const point = await this.evalJs(`(() => {
+    const point = await this.whenThere(`(() => {
       const all = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
       const el = all.find((node) => node.getClientRects().length > 0) ?? null;
       if (!el) return null;
       el.scrollIntoView({ block: 'center', inline: 'center' });
       const r = el.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
-    assert.ok(point, `Expected a visible element to click: ${label}`);
+    })()`, `a visible element to click: ${label}`);
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
     await this.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
@@ -220,7 +226,7 @@ export class CdpClient {
    * real pointer click. A tab draws its label once per weight, so its text can read doubled.
    */
   async selectTab(label, scopeSelector = 'body') {
-    const point = await this.evalJs(`(() => {
+    const point = await this.whenThere(`(() => {
       const needle = ${JSON.stringify(label.toLowerCase())};
       const scope = document.querySelector(${JSON.stringify(scopeSelector)});
       if (!scope) return null;
@@ -232,8 +238,7 @@ export class CdpClient {
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const r = el.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
-    assert.ok(point, `Expected a visible tab labelled "${label}" inside ${scopeSelector}`);
+    })()`, `a visible tab labelled "${label}" inside ${scopeSelector}`);
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
     await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
     await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
