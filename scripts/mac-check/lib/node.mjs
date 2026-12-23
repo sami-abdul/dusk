@@ -26,3 +26,9 @@ export async function installNodeFromItsSite(temp) {
   execFileSync('sudo', ['installer', '-pkg', file, '-target', '/'], { stdio: 'pipe' });
   return `${release.version}, in ${execFileSync('/bin/zsh', ['-c', 'ls -l /usr/local/bin/node'], { encoding: 'utf8' }).trim()}`;
 }
+
+/** Homebrew's folder: another one on Apple silicon than on Intel. */
+export const BREW = process.arch === 'arm64' ? '/opt/homebrew' : '/usr/local';
+/** The line Homebrew asks people to add to their profile, so new windows find what it installs. */
+export const BREW_PROFILE = `eval "$(${BREW}/bin/brew shellenv)"`;
+export const NVM_VERSION = 'v0.42.0';

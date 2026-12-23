@@ -1,9 +1,9 @@
 # Checks Dusk on a real, clean Mac of GitHub's: what it does is in scripts/mac-check/. The machines,
 # the logs and the results are public, so nothing here uses a secret, an account or a real name.
 #
-# GitHub mails the owner when a run fails. So a run ends green, and its outcome is the commit status
-# "dusk/mac" and the page of the run. Set the repository variable DUSK_RED_RUNS to "on" to get
-# ordinary red runs instead.
+# The answer is the commit status `dusk/mac` and the page of the run. GitHub mails the owner whenever
+# a run fails, so a run ends green unless the repository variable DUSK_RED_RUNS is `true`, as in
+# tests.yml.
 name: Mac check
 
 on:
@@ -13,24 +13,48 @@ on:
         description: The parts to run, separated by commas. Empty runs all.
         type: string
         default: ''
+      mac:
+        description: The kind of Mac for all parts, such as macos-26-intel. Empty takes each part's own.
+        type: string
+        default: ''
   push:
     branches: [test/real-mac]
 
 permissions: {}
 
 jobs:
+  plan:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    continue-on-error: ${{ vars.DUSK_RED_RUNS != 'true' }}
+    permissions:
+      contents: read
+    outputs:
+      machines: ${{ steps.plan.outputs.machines }}
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/mac-check
+      - id: plan
+        run: node scripts/mac-check/plan.mjs "$PARTS" "$MAC"
+        env:
+          PARTS: ${{ inputs.parts }}
+          MAC: ${{ inputs.mac || 'macos-26-intel' }}
+
   mac:
-    name: ${{ matrix.part }} on macOS ${{ matrix.macos }}
-    if: ${{ !github.event.repository.private }}
+    name: ${{ matrix.machine.name }} on ${{ matrix.machine.mac }}
+    needs: plan
+    if: needs.plan.outputs.machines != ''
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { part: readme, macos: 26 }
-          - { part: tests, macos: 15 }
-    runs-on: macos-${{ matrix.macos }}
-    timeout-minutes: 45
-    continue-on-error: ${{ vars.DUSK_RED_RUNS != 'on' }}
+        machine: ${{ fromJSON(needs.plan.outputs.machines) }}
+    runs-on: ${{ matrix.machine.mac }}
+    timeout-minutes: 60
+    continue-on-error: ${{ vars.DUSK_RED_RUNS != 'true' }}
     permissions:
       contents: read
     steps:
@@ -40,21 +64,22 @@ jobs:
       - name: About this Mac
         run: bash scripts/mac-check/about-this-mac.sh
       - name: Check
-        run: node scripts/mac-check/check.mjs ${{ matrix.part }} --out "$RUNNER_TEMP/mac-check"
+        run: node scripts/mac-check/check.mjs "$PARTS" --out "$RUNNER_TEMP/mac-check"
+        env:
+          PARTS: ${{ matrix.machine.parts }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:
-          name: mac-${{ matrix.part }}
+          name: mac-${{ matrix.machine.name }}
           path: ${{ runner.temp }}/mac-check
           retention-days: 14
 
   outcome:
-    name: Outcome
-    needs: mac
-    if: ${{ always() && needs.mac.result != 'skipped' }}
-    runs-on: ubuntu-latest
+    needs: [plan, mac]
+    if: ${{ always() && needs.plan.outputs.parts != '' }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
-    continue-on-error: ${{ vars.DUSK_RED_RUNS != 'on' }}
+    continue-on-error: ${{ vars.DUSK_RED_RUNS != 'true' }}
     permissions:
       contents: read
       statuses: write
@@ -69,8 +94,9 @@ jobs:
           path: results
           merge-multiple: true
       - name: Publish the outcome
-        run: node scripts/mac-check/outcome.mjs results readme,tests
+        run: node scripts/mac-check/outcome.mjs results "$PARTS"
         env:
+          PARTS: ${{ needs.plan.outputs.parts }}
           GH_TOKEN: ${{ github.token }}
           STATUS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

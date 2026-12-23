@@ -3,21 +3,13 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
+import { answers, BASE } from '../lib/dusk.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'The README, word for word';
-const BASE = 'http://127.0.0.1:8470';
-
-const answers = async (url = `${BASE}/api/health`) => {
-  try {
-    return (await fetch(url, { signal: AbortSignal.timeout(3000) })).ok;
-  } catch {
-    return false;
-  }
-};
 
 export default async function run(report, { repo, out, home, temp }) {
   const text = readme(path.join(repo, 'README.md'));
@@ -80,7 +72,8 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('Dusk answers on that address', async () => {
     const health = await (await fetch(`${BASE}/api/health`)).json();
     fs.writeFileSync(path.join(out, 'health.json'), JSON.stringify(health, null, 2));
-    return `status ${health.status}, finds ${JSON.stringify(health.capabilities ?? {})}`;
+    check(health.ok === true, JSON.stringify(health));
+    return `It finds ${JSON.stringify(health.capabilities ?? {})}`;
   }, { needs: 'pnpm start prints its address' });
 
   let browsers;

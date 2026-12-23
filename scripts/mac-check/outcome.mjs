@@ -27,8 +27,9 @@ let total = 0;
 for (const name of parts) {
   const result = results.get(name);
   if (!result) {
-    failed.push(`${name}: the part left no result`);
-    page.push(`## ${name}`, '', '❌ This part left no result. Its log says why.', '');
+    total += 1;
+    failed.push(`${name}: it left no result`);
+    page.push(`## ${name}`, '', '❌ This part left no result: GitHub had no free Mac for it, or it broke off. The run says which.', '');
     continue;
   }
   page.push(`## ${result.part}`, '', '| | Point | What was seen | Time |', '|---|---|---|---|');
