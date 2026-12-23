@@ -7,6 +7,7 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { api, ApiError, formatLocalTime, tomorrowMorningIso } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { closedReason } from '@/lib/closed-reason';
 import { askKey, environmentsApi, openThread, type Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard, Priority } from '@/lib/types';
 
@@ -64,11 +65,12 @@ function LinkedCardActions({ card, onSnapshot }: { card: LinkedCard; onSnapshot(
   }, { onError: failed('The priority was not changed') });
 
   if (card.status !== 'open') {
+    const reason = closedReason(card.resolutionNote);
     return <div data-reopen-bar className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-surface px-3 py-2 text-ink-secondary">
       <span>
         {{ snoozed: 'Snoozed', done: 'Done', hidden: 'Hidden' }[card.status]}
         {card.snoozedUntil ? ' until ' + formatLocalTime(card.snoozedUntil) : ''}
-        {card.resolutionNote ? ' · ' + card.resolutionNote.replaceAll('_', ' ') : ''}
+        {reason && ' · ' + reason}
       </span>
       <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw} loading={busy}
         onClick={() => void move('open', 'Card reopened')}>Reopen</Button>

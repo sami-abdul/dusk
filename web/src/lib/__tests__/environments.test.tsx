@@ -279,8 +279,11 @@ describe('Connections', () => {
       const closed = detail({}, { status: 'done', resolutionNote: 'answered_in_t3' });
       expect(buttons(closed)).toEqual([]);
       expect(closed).toContain('Reopen');
-      expect(closed).toContain('answered in t3');
+      expect(closed).toContain('Done · answered in T3');
       expect(closed).not.toContain('<textarea');
+      expect(detail({}, { status: 'done', resolutionNote: 'machine_removed' })).toContain('Done · its machine was taken out of Connections');
+      // The person's own press needs no reason.
+      expect(detail({}, { status: 'hidden', resolutionNote: 'hidden_by_operator' })).toContain('<span>Hidden</span>');
     });
 
     it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
