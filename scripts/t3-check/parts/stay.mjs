@@ -124,7 +124,7 @@ export async function run({ report, rig, scene, minutes, out }) {
       return `${rig.alerts().length} alerts`;
     });
   } finally {
-    watch.over = true;
+    watch.close();
     await page.close();
   }
 }

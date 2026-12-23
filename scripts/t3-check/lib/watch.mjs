@@ -2,6 +2,7 @@
  * Looks at what Dusk shows twice a second. Once a thread or a card is there it must not go away, not
  * for a moment, unless something in T3 or a person changed it.
  *
+ * Dusk is open all the while, as in a browser that a person leaves open, and reads T3 more often then.
  * Meanwhile T3's list is opened once a minute on every machine, as T3's own page does. T3 then reads its
  * repositories again and sends everybody a list without threads, which Dusk once took for "no threads".
  * A restart of T3 ends that, so a part with restarts goes without it.
@@ -24,6 +25,7 @@ export class Watch {
     /** The threads that were right since Dusk started. */
     this.right = new Set();
     this.stops = [];
+    this.leaving = new AbortController();
     /** How often T3 told of its repositories, by machine. */
     this.lists = {};
   }
@@ -32,7 +34,17 @@ export class Watch {
     this.from = Date.now();
     if (lists) for (const machine of this.scene.rig.machines) await this.#openLists(machine);
     this.loop = this.#look();
+    void this.#staysOpen();
     return this;
+  }
+
+  /** Holds the connection over which an open page gets its news, and opens it again when Dusk was away. */
+  async #staysOpen() {
+    const { signal } = this.leaving;
+    while (!this.over) {
+      await fetch(`${this.scene.rig.duskUrl}/api/events`, { signal }).then(({ body }) => body.pipeTo(new WritableStream(), { signal })).catch(() => undefined);
+      await sleep(500);
+    }
   }
 
   async #openLists(machine) {
@@ -87,11 +99,16 @@ export class Watch {
     check(!gaps.length, `${gaps.length} times something was gone:\n${gaps.slice(0, 20).join('\n')}`);
   }
 
+  close() {
+    this.over = true;
+    this.leaving.abort();
+    for (const stop of this.stops.splice(0)) stop();
+  }
+
   /** Ends the watch and says what it did. */
   async end() {
-    this.over = true;
+    this.close();
     await this.loop;
-    this.stops.forEach((stop) => stop());
     check(seconds(this.from) < 130 || Object.values(this.lists).every(Boolean), 'T3 never told of its repositories, so this watch shows less than it says.');
     const lists = Object.entries(this.lists).map(([machine, count]) => `${count} on ${label(machine)}`).join(' and ');
     return `${this.looks} looks in ${(seconds(this.from) / 60).toFixed(1)} minutes. T3 told of its repositories ${lists}`;
