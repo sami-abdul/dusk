@@ -13,7 +13,7 @@ Sources: Apple's release notes for macOS 27 (161835690, 184660124) and 27.3 (192
 ## Goals / Non-Goals
 
 **Goals:**
-- A person gets from Connect to their chats by following the cards, on macOS 15 to 27.3, without the word "restart" unless Dusk does it for them.
+- A person gets from Connect to their chats by following the steps, on macOS 15 to 27.3, without the word "restart" unless Dusk does it for them.
 - Nothing macOS shows can stop the server or its shutdown.
 
 **Non-Goals:**
@@ -28,7 +28,12 @@ Sources: Apple's release notes for macOS 27 (161835690, 184660124) and 27.3 (192
 - **The held read.** The first open of the file runs off the main thread, once at a time, and every check shares it. After 1.5 seconds the state is "macOS is asking". A refusal that came after a wait means the person pressed Don't Allow, so the timed checks leave the file alone for 30 seconds and cannot bring the question back at once. The person's own check opens it right away.
 - **Restart in place.** The server closes in order, then replaces itself with a new copy of the same command through `process.execve`. The process ID, terminal and environment stay, so a service manager sees no exit. Rejected: ending the process and waiting for the service manager, which leaves a terminal with nothing, and a helper process, which would lose the terminal. Node aborts when the replacement fails, so the program and the start file are checked before anything closes.
 - **A stop that ends.** Node waits at exit for a file open that macOS holds. After an orderly close, a process that is still alive after three seconds ends itself.
-- **What the page remembers.** The step number and whether the row was open, in the browser. Never the picked chats: a chat ID is a phone number.
+- **What the page remembers.** The step the person is on, in the browser, until Dusk can read. Setup opens the row by itself while one is kept. Never the picked chats: a chat ID is a phone number.
+- **Words on the page.** The server sends the state and facts. Only the page knows whether it is open on that Mac, and so whether a button can open System Settings there or the step has to say where to go.
+- **One open step.** Only the current step shows its words, drawing and button, and the others are one line each. In setup's card all six steps are in sight that way. Rejected: every step in full, where a person saw two of six and had to scroll to find theirs.
+- **Picks go along.** Continue and Enter in setup save chats that are picked and not saved, since the person sees them ticked. Rejected: a note next to Continue, and saving on Skip, which says that nothing here is wanted.
+- **Copy first.** The path is copied before System Settings opens, so a person changes windows once with the path ready to paste. Rejected: opening the settings first, which sends them back for the path.
+- **Names from strangers.** WhatsApp stores the name a person gave themselves. It shows with a `~`, as in WhatsApp, and never joins two people in Comms, because anyone can call themselves anything.
 
 ## Risks / Trade-offs
 

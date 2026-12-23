@@ -2720,7 +2720,7 @@ const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
 
 /** A message's text as the collector reads it: a very long one keeps its start and its end. */
-function asCollectedText(text: string): string {
+export function asCollectedText(text: string): string {
   const chars = Array.from(text);
   if (chars.length <= 24000) return text;
   return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;

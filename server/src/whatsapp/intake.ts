@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
-import { BRAND } from '@dusk/shared/brand';
 import {
-  FULL_DISK_ACCESS_SETTINGS_URL, WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey,
-  type FullDiskAccessHelp, type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
+  WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey,
+  type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
 } from '@dusk/shared/whatsapp';
+import { createMacOs, type MacOs } from '../adapters/macos.js';
 import {
   type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
 } from '../adapters/whatsapp-mac.js';
@@ -24,78 +24,6 @@ interface StoredSettings {
 
 const EMPTY: StoredSettings = { connectedAt: null, allChats: false, chatIds: [] };
 
-/** Bundle IDs and `TERM_PROGRAM` values of the apps people start a server from. */
-const KNOWN_APPS: Record<string, string> = {
-  'com.apple.Terminal': 'Terminal',
-  Apple_Terminal: 'Terminal',
-  'com.googlecode.iterm2': 'iTerm',
-  'iTerm.app': 'iTerm',
-  'com.microsoft.VSCode': 'Visual Studio Code',
-  vscode: 'Visual Studio Code',
-  'dev.warp.Warp-Stable': 'Warp',
-  WarpTerminal: 'Warp',
-  'com.mitchellh.ghostty': 'Ghostty',
-  ghostty: 'Ghostty',
-};
-
-/**
- * What macOS asks about: the app Dusk was started from, or, when it runs as a background service
- * with no app around it, the Node.js program itself.
- */
-export function fullDiskAccessHelp(env: NodeJS.ProcessEnv, executablePath: string): FullDiskAccessHelp {
-  const bundle = env.__CFBundleIdentifier?.trim();
-  const term = env.TERM_PROGRAM?.trim();
-  // Only an app people can find in Applications is named. Anything else, such as tmux or an unknown
-  // bundle ID, falls back to the Node.js program, which can always be added by its path.
-  const fromApp = (bundle && KNOWN_APPS[bundle]) || (term && KNOWN_APPS[term]) || '';
-  const name = BRAND.name;
-  if (fromApp) {
-    return {
-      appName: fromApp,
-      executablePath,
-      settingsUrl: FULL_DISK_ACCESS_SETTINGS_URL,
-      steps: [
-        'Open System Settings, then Privacy & Security, then Full Disk Access.',
-        `Turn on ${fromApp}. If it is not in the list, press the + button, add ${fromApp} from Applications, and turn it on.`,
-        `Quit ${fromApp} and open it again, then start ${name} again. macOS applies the change only to programs started after it.`,
-        'Come back here and press Try again.',
-      ],
-    };
-  }
-  return {
-    appName: 'Node.js',
-    executablePath,
-    settingsUrl: FULL_DISK_ACCESS_SETTINGS_URL,
-    steps: [
-      'Open System Settings, then Privacy & Security, then Full Disk Access.',
-      `Press the + button, press Command-Shift-G, paste ${executablePath} and press Open. This is the program that runs ${name}.`,
-      'Turn it on in the list.',
-      `Restart ${name}. macOS applies the change only to programs started after it.`,
-      'Come back here and press Try again.',
-    ],
-  };
-}
-
-function messageFor(state: WhatsAppStatusResponse['state'], missing: string[]): string {
-  const name = BRAND.name;
-  switch (state) {
-    case 'not_mac':
-      return `WhatsApp works only when ${name} runs on the Mac where the WhatsApp app is installed.`;
-    case 'not_installed':
-      return 'WhatsApp is not set up on this Mac. Install the WhatsApp app from the App Store, sign in, then try again.';
-    case 'not_connected':
-      return `Connect to let ${name} read the WhatsApp chats you choose on this Mac. It reads them and never sends.`;
-    case 'needs_full_disk_access':
-      return `macOS needs your permission before ${name} can read WhatsApp's messages on this Mac.`;
-    case 'schema_mismatch':
-      return `This version of WhatsApp stores messages differently from what ${name} knows, so nothing was read. Missing: ${missing.join(', ')}.`;
-    case 'unreadable':
-      return `${name} could not read WhatsApp's messages. It tries again on the next sync.`;
-    case 'ready':
-      return `${name} reads the chats you chose. Replies open in WhatsApp for you to send.`;
-  }
-}
-
 function itemId(chatId: string): string {
   return `comm_wamac_${crypto.createHash('sha1').update(chatId).digest('hex').slice(0, 14)}`;
 }
@@ -114,8 +42,7 @@ export class WhatsAppIntake {
     private readonly store: Store,
     private readonly config: RuntimeConfig,
     private readonly adapter: WhatsAppMacAdapter,
-    private readonly env: NodeJS.ProcessEnv = process.env,
-    private readonly executablePath: string = process.execPath
+    private readonly macos: MacOs = createMacOs()
   ) {}
 
   private settings(): StoredSettings {
@@ -137,57 +64,67 @@ export class WhatsAppIntake {
     this.store.setMeta(SETTINGS_KEY, JSON.stringify(settings));
   }
 
-  private build(
+  private async build(
     state: WhatsAppStatusResponse['state'], settings: StoredSettings, missing: string[] = []
-  ): WhatsAppStatusResponse {
+  ): Promise<WhatsAppStatusResponse> {
     return {
       state,
-      message: messageFor(state, missing),
       connected: settings.connectedAt !== null,
       connectedAt: settings.connectedAt,
       selection: { allChats: settings.allChats, chatIds: [...settings.chatIds] },
-      fullDiskAccess: state === 'needs_full_disk_access' ? fullDiskAccessHelp(this.env, this.executablePath) : null,
+      // The question on the screen names the program too.
+      fullDiskAccess: state === 'needs_full_disk_access' || state === 'asking' ? await this.macos.fullDiskAccess() : null,
       missing,
       lastReadAt: this.lastReadAt,
     };
   }
 
-  private fromFailure(failure: WhatsAppReadFailure, settings: StoredSettings): WhatsAppStatusResponse {
-    return this.build(failure.reason, settings, failure.reason === 'schema_mismatch' ? failure.missing : []);
+  private fromFailure(failure: WhatsAppReadFailure): Promise<WhatsAppStatusResponse> {
+    return this.build(failure.reason, this.settings(), failure.reason === 'schema_mismatch' ? failure.missing : []);
   }
 
   /**
    * Before the user connects, only the platform and whether WhatsApp is installed are looked at.
    * The database is opened only after Connect.
    */
-  status(): WhatsAppStatusResponse {
+  private async beforeConnect(): Promise<WhatsAppStatusResponse | null> {
     const settings = this.settings();
     if (!this.adapter.isMac()) return this.build('not_mac', settings);
-    if (settings.connectedAt === null) {
-      return this.build(this.adapter.installed() ? 'not_connected' : 'not_installed', settings);
+    if (settings.connectedAt !== null) return null;
+    return this.build(this.adapter.installed() ? 'not_connected' : 'not_installed', settings);
+  }
+
+  /** `now`: the user pressed for this check, so it opens the file even right after a refusal. */
+  async status(now = false): Promise<WhatsAppStatusResponse> {
+    const before = await this.beforeConnect();
+    if (before) return before;
+    const check = await this.adapter.check(now);
+    // The user can disconnect while macOS holds the read.
+    const gone = await this.beforeConnect();
+    if (gone) return gone;
+    return check.ok ? this.build('ready', this.settings()) : this.fromFailure(check);
+  }
+
+  async connect(): Promise<WhatsAppStatusResponse> {
+    const settings = this.settings();
+    if (this.adapter.isMac() && settings.connectedAt === null) {
+      this.save({ ...settings, connectedAt: new Date().toISOString() });
     }
-    const check = this.adapter.check();
-    if (!check.ok) return this.fromFailure(check, settings);
-    return this.build('ready', settings);
+    return this.status(true);
   }
 
-  connect(): WhatsAppStatusResponse {
-    const settings = this.settings();
-    if (!this.adapter.isMac()) return this.build('not_mac', settings);
-    if (settings.connectedAt === null) this.save({ ...settings, connectedAt: new Date().toISOString() });
-    return this.status();
+  async chats(now = false): Promise<WhatsAppChatsResponse> {
+    const before = await this.beforeConnect();
+    if (before) return { status: before, chats: [] };
+    const result = await this.adapter.listChats(now);
+    const gone = await this.beforeConnect();
+    if (gone) return { status: gone, chats: [] };
+    if (!result.ok) return { status: await this.fromFailure(result), chats: [] };
+    return { status: await this.build('ready', this.settings()), chats: result.value };
   }
 
-  chats(): WhatsAppChatsResponse {
-    const status = this.status();
-    if (status.state !== 'ready') return { status, chats: [] };
-    const result = this.adapter.listChats();
-    if (!result.ok) return { status: this.fromFailure(result, this.settings()), chats: [] };
-    return { status, chats: result.value };
-  }
-
-  /** Saves the choice and removes what Dusk stored from chats no longer chosen. */
-  setSelection(selection: WhatsAppSelection): WhatsAppStatusResponse {
+  /** Saves the choice and removes what the app stored from chats no longer chosen. */
+  async setSelection(selection: WhatsAppSelection): Promise<WhatsAppStatusResponse> {
     const settings = this.settings();
     if (settings.connectedAt === null) return this.status();
     const chatIds = [...new Set(selection.chatIds.map((id) => id.trim()).filter(Boolean))];
@@ -201,7 +138,7 @@ export class WhatsAppIntake {
   }
 
   /** The user withdrew their permission: stop reading and remove every stored WhatsApp chat. */
-  disconnect(): WhatsAppStatusResponse {
+  async disconnect(): Promise<WhatsAppStatusResponse> {
     this.store.deleteMeta(SETTINGS_KEY);
     this.store.deleteCommsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX, new Set());
     this.lastFailure = null;
@@ -210,13 +147,14 @@ export class WhatsAppIntake {
   }
 
   /** The chosen chats as Comms conversations. Nothing, and no error, when WhatsApp is not connected. */
-  collect(nowMs: number = Date.now()): WhatsAppCollectResult {
+  async collect(nowMs: number = Date.now()): Promise<WhatsAppCollectResult> {
     const settings = this.settings();
     if (!this.adapter.isMac() || settings.connectedAt === null) return { items: [], ok: false };
     if (!settings.allChats && settings.chatIds.length === 0) return { items: [], ok: true };
-    const result = this.adapter.readConversations(
+    const result = await this.adapter.readConversations(
       settings.allChats ? null : settings.chatIds, nowMs - WINDOW_MS, MESSAGES_PER_CHAT
     );
+    if (this.settings().connectedAt === null) return { items: [], ok: false };
     if (!result.ok) {
       if (this.lastFailure?.reason !== result.reason) {
         console.warn(`[whatsapp-mac] read failed: ${result.reason}`);

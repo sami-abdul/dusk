@@ -1,11 +1,11 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type RefObject } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { toolState } from '@dusk/shared';
 import { ToolList } from '../connectors/ToolRow';
 import { ToolScan } from '../connectors/ToolScan';
 import { computerWords, onDuskComputer } from '../connectors/tool-words';
 import { useTools, type ToolPlace, type ToolsApi } from '../connectors/useTools';
-import { WhatsAppSetupRow } from '../whatsapp/WhatsAppSetupRow';
+import { WhatsAppSetupRow, type Saver } from '../whatsapp/WhatsAppSetupRow';
 import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
@@ -35,12 +35,15 @@ export function ConnectorsStep({
   touch,
   onContinue,
   onBack,
+  saver,
   api,
 }: {
   mode: OnboardingMode;
   touch: boolean;
   onContinue: () => void;
   onBack: () => void;
+  /** Filled while something picked here is not saved yet. */
+  saver?: RefObject<Saver | null>;
   api?: ToolsApi;
 }) {
   const preview = mode === 'preview' ? PREVIEW_TEXT : null;
@@ -94,7 +97,7 @@ export function ConnectorsStep({
               place={place}
               slot={{
                 before: whatsappPlace(tools.places, whatsapp.atOpen),
-                node: <WhatsAppSetupRow previewText={preview} onConnectedChange={onWhatsApp} />,
+                node: <WhatsAppSetupRow previewText={preview} onConnectedChange={onWhatsApp} saver={saver} />,
               }}
             />
           )}
