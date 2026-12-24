@@ -410,34 +410,41 @@ export class Answering {
     return !this.work.apart.has(group) && by !== 'firm' && !(by === 'word' && !this.stood && this.clients.has(group));
   }
 
+  /** What a row is made of, or what goes along with a thread or a place when it leaves its row. */
   private partsOf(one: Asked): Things {
-    if (!isRow(one)) return { threads: one.kind === 'thread' ? [one.ref] : [], places: one.kind === 'place' ? [{ id: one.ref, part: null }] : [] };
-    const { threads, places } = this.was(one.stream) ?? one.stream;
-    return { threads, places: places.filter(this.isOwn) };
+    if (isRow(one)) {
+      const { threads, places } = this.was(one.stream) ?? one.stream;
+      return { threads, places: places.filter(this.isOwn) };
+    }
+    const { kind, ref, row } = one;
+    const its = row ? row.stream.threads.filter((key) => { const thread = this.work.threads.get(key); return thread && follows(row.stream, thread) === ref; }) : [];
+    return { threads: kind === 'thread' ? [...new Set([ref, ...its])] : its, places: kind === 'place' ? [{ id: ref, part: null }] : [] };
   }
 
   /**
-   * What of these is one owner's, or hangs together since something works for both owners. That is what `first` is in, or
-   * else what there is most of. Things that nobody knows the owner of go along, unless their tracker is another one.
+   * What of these can be one piece of work: what `first` is in, or else what there is most of, with all that is not another
+   * owner's. Things of two owners hang together only where something works for both.
    */
-  private ofOne(all: readonly Asked[], first: Asked | undefined): ReadonlySet<Asked> {
+  private ofOneOwner(all: readonly Asked[], first: Asked | undefined): ReadonlySet<Asked> {
     if (all.length < 2) return new Set(all);
-    const its = new Map(all.map((one) => { const parts = this.partsOf(one); const who = [...this.owners.of(parts)]; return [one, { parts, who, groups: new Set(who.flatMap((name) => this.groupSaid(name))) }]; }));
-    const areTwo = (one: Asked, other: Asked) => {
-      const [a, b] = [its.get(one)!, its.get(other)!];
-      // A plan or the person can call a group otherwise than the account in it is called.
-      return ![...a.groups].some((key) => b.groups.has(key)) && this.owners.areTwo(a.parts, b.parts);
+    const its = new Map(all.map((one) => { const parts = this.partsOf(one); return [one, { parts, groups: new Set([...this.owners.of(parts)].flatMap((name) => this.groupSaid(name))) }]; }));
+    // A plan or the person can call a group otherwise than the account in it is called.
+    const isOneGroup = (one: Asked, other: Asked) => [...its.get(one)!.groups].some((key) => its.get(other)!.groups.has(key));
+    const areTwo = (one: Asked, other: Asked) => !isOneGroup(one, other) && this.owners.areTwo(its.get(one)!.parts, its.get(other)!.parts);
+    const hangs = (one: Asked, other: Asked) => {
+      const [a, b] = [its.get(one)!.parts, its.get(other)!.parts];
+      return isOneGroup(one, other) || this.owners.areOne(a, b) || (this.owners.areOthers(a, b) && this.owners.areTied(a, b));
     };
-    const [known, unknown] = [true, false].map((isKnown) => all.filter((one) => its.get(one)!.who.length > 0 === isKnown));
     let sides: Asked[][] = [];
-    for (const one of known) {
-      const near = sides.filter((side) => side.some((other) => !areTwo(one, other)));
+    for (const one of all) {
+      const near = sides.filter((side) => side.some((other) => hangs(one, other)));
       sides = [...sides.filter((side) => !near.includes(side)), [...near.flat(), one]];
     }
-    const can = first ? sides.filter((side) => side.includes(first) || (unknown.includes(first) && !side.some((one) => areTwo(one, first)))) : sides;
-    const [lead = []] = can.sort((a, b) => sumOf(b) - sumOf(a));
-    const kept = new Set([...(first ? [first] : []), ...lead]);
-    for (const one of [...unknown].sort((a, b) => weigh(b) - weigh(a))) if (![...kept].some((other) => areTwo(one, other))) kept.add(one);
+    const leads = (side: readonly Asked[]) => Number(first !== undefined && side.includes(first));
+    const kept = new Set<Asked>();
+    for (const side of sides.sort((a, b) => leads(b) - leads(a) || sumOf(b) - sumOf(a))) {
+      if (!side.some((one) => [...kept].some((other) => areTwo(one, other)))) for (const one of side) kept.add(one);
+    }
     return kept;
   }
 
@@ -451,7 +458,7 @@ export class Answering {
       // Nor does it get a thread or a place from there, which would go along with it when they take their word back.
       ...(isBound ? all.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : all),
     ];
-    const kept = this.ofOne(can, first);
+    const kept = this.ofOneOwner(can, first);
     const isMost = sumOf(kept) >= MOST * sumOf(can);
     for (const one of can) if (!isMost || !kept.has(one)) for (const key of isRow(one) ? keysOf(one.stream) : [one.ref]) this.apart.add(key);
     const left = can.filter((one) => kept.has(one));

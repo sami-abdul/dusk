@@ -16,6 +16,7 @@ Every client has a website, an API and agents. Where two of them have something 
 
 ### Modified Capabilities
 - `found-workstreams`: what goes to the plan, how its answer is checked, and what of an earlier answer stands
+- `background-tidying`: the sentence beside the choice of a plan
 
 ## Impact
 
