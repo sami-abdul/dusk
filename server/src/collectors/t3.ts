@@ -3750,10 +3750,10 @@ const STEP_COLUMNS = [
 
 const INACTIVE_TURN_STATUSES = new Set(['deleted', 'rolled_back', 'cancelled', 'canceled']);
 
-/** Whether T3 ended a run before its agent began: its message was taken out of the queue, or the run failed at the start. */
+/** Whether T3 ended a run before its agent began: its message was taken out of the queue, or the run failed or was stopped at the start. */
 function neverBegan(run: { run_id: string; status: string; started_at: string | null; work_started_at: string | null } | null | undefined,
   messages: readonly { role: string; run_id?: string | null }[]): boolean {
-  return run != null && ['cancelled', 'canceled', 'failed'].includes(run.status.trim().toLowerCase()) &&
+  return run != null && ['cancelled', 'canceled', 'deleted', 'failed', 'interrupted'].includes(run.status.trim().toLowerCase()) &&
     nonEmptyString(run.started_at) === null && nonEmptyString(run.work_started_at) === null &&
     !messages.some((m) => m.role === 'assistant' && m.run_id === run.run_id);
 }
@@ -4322,7 +4322,7 @@ export interface ThreadReadingRules {
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
   /** Tells what the person's own words settle. Where it has read them, the rules on words pass over them. */
-  answers?: Pick<AnswerReader, 'isGone' | 'isMissed' | 'look'>;
+  answers?: Pick<AnswerReader, 'isGone' | 'isMissed' | 'isPutOff' | 'look'>;
   /** The context of the thread, which says whether a plan may read it. */
   workspace?: InboxCard['workspace'];
   /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox. */
@@ -4475,7 +4475,7 @@ export interface CollectFromT3Options {
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
   /** Reads the person's own words. It also hears which of them never reached the agent. */
-  answers?: Pick<AnswerReader, 'look' | 'gone' | 'isGone'>;
+  answers?: Pick<AnswerReader, 'look' | 'gone' | 'isGone' | 'isMissed' | 'isPutOff'>;
 }
 
 export interface DispatchedReplyRecord {
@@ -5685,7 +5685,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const { message_id: messageId, text, created_at } = messages[i];
     const at = wordedAt(messages[i]);
     const sentMs = at === created_at ? dispatches.get(i)?.createdAtMs ?? NaN : NaN;
-    return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at };
+    return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at, t3At: created_at };
   };
   const finishedAt = (i: number): string => messages[i].msg_updated_at ?? messages[i].created_at;
   /** These words together with what the agent had asked last by then, when that is not this ask. */
@@ -5698,6 +5698,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const { message_id: messageId, created_at: createdAt, text } = messages[i];
     return { ...words, to: { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) } };
   };
+  /** Whether the person moved this ask, or an item of it, to another day. It waits for that day then, whatever the agent does until it asks anew. */
+  const isPutOff = (ask: EvaluatedThreadAsk): boolean => answers?.isPutOff({ threadId, askMessageId: ask.messageId }) === true;
   /** Whether a plan has read what the person typed for this ask, or reads it now. The rules on words pass over it then. */
   const isLeftToPlan = (ask: EvaluatedThreadAsk, i: number): boolean => {
     if (!answers || dispatches.has(i) || !messages[i].text?.trim()) return false;
@@ -5741,7 +5743,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       (messages[0].run_id && messages[i].run_id ? inOneRun(0, i) : before < 0));
     const onItsOwn = !isCut && !answered.some(operatorTurn);
     for (const ask of [...leftOpen, ...openAsks]) {
-      if (!canResolveDone(ask, i, doneMs)) continue;
+      if (!canResolveDone(ask, i, doneMs) || isPutOff(ask)) continue;
       const inOneGo = ask.msgIdx >= 0 && inOneRun(ask.msgIdx, i) &&
         !userTurns.some((j) => j > ask.msgIdx && inOneRun(j, i));
       const dealtWith = ask.typedUnder !== undefined && hadRead(ask.typedUnder, i);
@@ -6066,7 +6068,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             isAuthoritativeInventory));
       if (shouldResetInventory) {
         for (const ask of [...leftOpen, ...openAsks]) {
-          if (ask.msgIdx < invIdx) {
+          if (ask.msgIdx < invIdx && !isPutOff(ask)) {
             resolveAsk(ask, msg.created_at);
             const cIdx = cycleAsks.indexOf(ask);
             if (cIdx !== -1) {
@@ -6122,7 +6124,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         settle(i, msgMs);
       } else if (!scopedReply) {
         for (const ask of [...openAsks]) {
-          if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask))) {
+          if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask)) && !isPutOff(ask)) {
             resolveAsk(ask, msg.created_at);
           }
         }
@@ -7484,12 +7486,17 @@ async function filterInactiveAndQueuedT3Messages(
         }
       }
       if (INACTIVE_TURN_STATUSES.has(tiStatus)) {
+        setApart('never');
         gone.add(messageKey(m.message_id, m.created_at)!);
         continue;
       }
 
       if (m.role === 'user') {
-        if (run && INACTIVE_TURN_STATUSES.has(runStatus)) continue;
+        if (run && INACTIVE_TURN_STATUSES.has(runStatus)) {
+          // The agent had one that it was stopped on.
+          if (runStatus === 'deleted') setApart('never');
+          continue;
+        }
         const deliveryState = classifyUserMessageDeliveryState({
           turnItem: ti
             ? {
@@ -7519,7 +7526,8 @@ async function filterInactiveAndQueuedT3Messages(
           threadHasActiveRun,
         });
         if (deliveryState === 'queued') {
-          setApart('waits');
+          // T3 can hold its queue back, after a run that failed or was stopped. Then nobody knows whether the agent ever gets it.
+          setApart(runStatus === 'queued' && Boolean(run?.queue_held) ? 'never' : 'waits');
           continue;
         }
         if (threadUsesTurnItems && !ti) {

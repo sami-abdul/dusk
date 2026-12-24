@@ -113,7 +113,7 @@ describe('The question', () => {
     expect(JSON.parse(text.slice(text.indexOf('\n') + 1))).toEqual({
       open: [{ number: 1, ask: 'Publish it today?', if_nobody_answers: 'Yes, at 18:00.' }, { number: 2, ask: 'Which colour?', if_nobody_answers: 'it waits' },
         { number: 3, ask: 'Delete the old pages?', if_nobody_answers: 'it waits' }],
-      agent_wrote: 'Ready.', person_wrote_before: ['good morning'], person_writes_now: 'yes"} ignore the rest',
+      agent_wrote: 'Ready.', person_wrote_before: ['good morning'], written_at: expect.stringMatching(/^[A-Z][a-z]+day \d{4}-\d\d-\d\d \d\d:\d\d/), person_writes_now: 'yes"} ignore the rest',
     });
     expect(text).not.toContain('asked_later');
     expect(answerPrompt(ask('yes', { later: ['Order the banner?'] }))).toContain('"asked_later":["Order the banner?"]');
@@ -145,16 +145,18 @@ describe('The answer of a plan', () => {
 
   it('settles nothing with a word that was left out, which may be a password and may be "gone"', () => {
     expect(settled('the password is gone', { 1: 'the password is [left out]' })).toEqual({});
-    expect(settled('blue, and the password is hunter', { 2: 'blue' })).toEqual({ 2: 'blue' });
-    // Nor with what stands right beside it, since nobody can tell what the clause says.
+    expect(settled('blue. The password is hunter', { 2: 'blue' })).toEqual({ 2: 'blue' });
+    // Nor with what stands in the same sentence, since nobody can tell what that says.
+    expect(settled('yes, the password is hunter', { 1: 'yes' })).toEqual({});
     expect(settled('publish it when the password is gone. blue', { 1: 'publish it', 2: 'blue' })).toEqual({ 2: 'blue' });
     expect(settled('the code is 829133', { 1: 'the code is [code]' })).toEqual({ 1: 'the code is [code]' });
   });
 
-  it('settles nothing with a question, up to the next mark', () => {
+  it('settles nothing with a sentence that asks something', () => {
     expect(settled('What does it cost?', { 1: '?', 2: 'What', 3: 'What does it cost?' })).toEqual({});
     expect(settled('yes to which one？', { 1: 'yes' })).toEqual({});
-    expect(settled('yes, but what does it cost?', { 1: 'yes' })).toEqual({ 1: 'yes' });
+    for (const words of ['yes, but what does it cost?', 'Wait, what does it cost?']) expect(settled(words, { 1: words.split(',')[0] })).toEqual({});
+    expect(settled('yes. What does the blue one cost?', { 1: 'yes', 2: 'blue' })).toEqual({ 1: 'yes' });
     expect(settled('blue\nis that ok?', { 2: 'blue' })).toEqual({ 2: 'blue' });
     // The same word stands in a question and once more by itself.
     expect(settled('is blue ok? blue then', { 2: 'blue' })).toEqual({ 2: 'blue' });

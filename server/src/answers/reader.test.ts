@@ -78,7 +78,7 @@ it('leaves open what the agent asked for the first time after the words were wri
   }
   // Something else that it asks then has nothing to do with them, also when it is the only thing.
   const third = file('ask-3', { items: MORE.slice(3), askCreatedAt: soonAfter() });
-  expect(answers.look(third, [words])).toEqual({ answered: null, closed: null, words: new Map([[words.messageId, 'read']]) });
+  expect(answers.look(third, [words])).toEqual({ answered: null, closed: null, keepsOpen: false, words: new Map([[words.messageId, 'read']]) });
   // Nobody can tell what words were about that no plan had read by then.
   expect(answers.look(second, [wrote('and yes to that', { at: words.at })])).toMatchObject({ answered: null, closed: null });
   expect(asked).toHaveLength(1);
@@ -428,6 +428,89 @@ it('leaves a card closed that the person closed by hand before the rules came to
   says({});
   await soon(() => expect(how(answers, card, { messageId: 'words-1', text: 'one moment', at })).toEqual(['read']));
   expect(now(card)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox' });
+});
+
+it('opens a card whose words settle nothing only when these very words had closed it', async () => {
+  const later = () => soonAfter();
+  const ways: [string, (one: ReturnType<typeof reader>, card: InboxCard, words: PersonsWords) => void, string][] = [
+    ['the rules, at the time that T3 has for them', ({ store }, card, words) =>
+      store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt: words.t3At }), 'open'],
+    ['a newer answer, or a DONE of the agent', ({ store }, card) =>
+      store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt: later() }), 'done'],
+    ['the link, by these words', ({ store }, card, words) => {
+      store.updateCardMetadata(card.id, { closedByThread: { note: 'answered_in_t3', status: 'open', snoozedUntil: null, by: words.messageId } });
+      store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3' });
+    }, 'open'],
+    ['the link, by newer ones', ({ store }, card) => {
+      store.updateCardMetadata(card.id, { closedByThread: { note: 'answered_in_t3', status: 'open', snoozedUntil: null, by: 'words-later' } });
+      store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3' });
+    }, 'done'],
+  ];
+  for (const [what, closes, status] of ways) {
+    const one = reader({ waitMs: 5 });
+    const card = one.file('ask-1');
+    const words = wrote('look at the lights first');
+    words.t3At = new Date(Date.parse(words.at) + 5).toISOString();
+    one.answers.look(card, [words]);
+    await soon(() => expect(how(one.answers, card, words)).toEqual(['rules']));
+    closes(one, card, words);
+    one.says({});
+    await soon(() => expect(how(one.answers, card, words)).toEqual(['read']));
+    expect(one.now(card).status, what).toBe(status);
+  }
+});
+
+it('opens a card that slow words had closed for a Hold and for a question back from before they got there', async () => {
+  for (const goesOn of ['holds', 'asks'] as const) {
+    const { answers, asked, says, store, file, now, folded, press } = reader();
+    const card = file('ask-1');
+    const [written, since, sent] = [soonAfter(), soonAfter(), new Date(Date.now() + 60_000).toISOString()];
+    answers.begin(card, 'yes to all of it', written, { closes: false, close: () => {} }).sent('slow', sent);
+    says({ 1: 'yes', 2: 'yes to all', 3: 'yes to all of it' });
+    await soon(() => expect(now(card)).toMatchObject({ status: 'done', resolvedAt: sent, metadata: { closedByWords: { writtenAt: written } } }));
+    if (goesOn === 'holds') press(card, 2, since);
+    else {
+      answers.begin(now(card), 'Wait, what does 2 cost?', since, { closes: false, close: () => {} }).sent('question', sent);
+      expect(asked.at(-1)!.question.items.map(({ settledBy }) => settledBy)).toEqual(['yes', 'yes to all', 'yes to all of it']);
+      says({}, { again: [2] });
+    }
+    await soon(() => expect(now(card).status).toBe('open'));
+    expect(folded(card)).toEqual(['yes', 'yes to all of it']);
+    // An ask without a list of items has nothing else that says when.
+    const bare = file('ask-2', { items: [], askCreatedAt: soonAfter() });
+    store.updateCardStatus(bare.id, 'done', { resolutionNote: 'yes', resolvedAt: sent });
+    store.updateCardMetadata(bare.id, { closedByWords: { at: sent, writtenAt: written, words: 'yes', said: 'slow-too' } });
+    answers.begin(now(bare), 'Wait, what does it cost?', since, { closes: false, close: () => {} }).sent('question-too', sent);
+    expect(asked.at(-1)!.question.items).toMatchObject([{ settledBy: 'yes' }]);
+    asked.at(-1)!.answer(null);
+    await soon(() => expect(now(bare).status).toBe('open'));
+  }
+});
+
+it('keeps what older words answered when a later message only did not speak of it', async () => {
+  const { answers, says, file, folded, now } = reader();
+  const card = file('ask-1');
+  const [first, second] = [wrote('1. Use A'), wrote('and I am signed in')];
+  // This one went out from here, and the first was typed in T3 a moment before.
+  answers.begin(card, second.text, second.at, { closes: false, close: () => {} }).sent(second.messageId, second.at);
+  says({ 3: 'I am signed in' });
+  await soon(() => expect(folded(card)).toEqual(['I am signed in']));
+  answers.look(card, [first, second]);
+  await soon(() => expect(folded(card)).toEqual(['Use A', 'I am signed in']));
+  expect(now(card).status).toBe('open');
+});
+
+it('takes back an answer that somebody put on Hold on another computer, without a plan', async () => {
+  const { answers, asked, file, folded, now } = reader({ canRead: () => false });
+  const card = file('ask-1', { items: MORE.slice(0, 2) });
+  const [first, held] = [wrote('1. Use A\n2. yes'), wrote('1. Defer for now. Do not act on this yet.')];
+  answers.look(card, [first]);
+  await soon(() => expect(now(card).status).toBe('done'));
+  expect(how(answers, { ...now(card), said: first.messageId } as InboxCard, first, held)).toEqual(['read', 'read']);
+  await soon(() => expect(now(card).status).toBe('open'));
+  expect(folded(card)).toEqual(['yes']);
+  expect(answers.look(card, [first, held])).toMatchObject({ closed: null, answered: { items: { 1: { text: 'yes' } } } });
+  expect(asked).toHaveLength(0);
 });
 
 it('tells the plan what earlier words had settled when the person writes on, also after a start', async () => {

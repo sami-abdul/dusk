@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { momentOn } from '../answers/question.js';
+import { endOfPersonDay, personToday } from '../person-time.js';
 import { SyncEngine } from '../sync.js';
 import type { InboxCard } from '../types.js';
 import { askCard, item, plan } from './fixtures/answers.js';
@@ -38,7 +40,14 @@ function about(inbox: Inbox, id: string) {
   const undo = () => inbox.app.inject({ method: 'POST', url: '/api/cards/batch-restore', payload: { entries: [{
     id, status: 'open', expectedStatus: 'done', expectedResolutionNote: now().resolutionNote, expectedAskMessageId: now().askMessageId }] } });
   const closedBy = () => (now().metadata.closedByWords as ClosedByWords | undefined)?.words;
-  return { id, now, answered, reply, press, defersAndTypes, shown, undo, closedBy };
+  /** The day that the person gave each item, as its row says it. */
+  const days = () => now().items.map(({ needed }) => (needed?.saidBy === 'person' ? needed.day : null));
+  /** Gives an item its old day back, as the page asks for it. */
+  const undoMove = (index: number, over: object = {}) => {
+    const { day, messageId } = now().items[index].needed ?? {};
+    return inbox.post(`${url}/undo-move`, { index, day, messageId, ...over });
+  };
+  return { id, now, answered, reply, press, defersAndTypes, shown, undo, closedBy, days, undoMove };
 }
 const soon = (check: () => void) => vi.waitFor(check, { timeout: 3000 });
 
@@ -137,7 +146,12 @@ describe('What a person writes folds what it settles, at once', () => {
 
 const FIVE = ['Which colour?', 'Rename the folder?', 'Which day?', 'Keep the logo?', 'How many seats?'];
 const LINES = ['1. blue', '2. yes', '3. Tuesday', '4. no', '5. 12'];
-const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', '3. Move to 31 Dec.'];
+const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
+const [TUESDAY, LAST] = [dayIn(5), dayIn(7)];
+const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
+const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', `3. Move to ${LAST}.`];
+/** What a plan reads in the first two lines. */
+const TO_TUESDAY = Object.fromEntries([1, 2].map((number) => [number, { words: 'Move to Tuesday next week.', day: TUESDAY }]));
 
 describe('Lines with the numbers of the items', () => {
   const ASKED = { kind: 'decision' as const, items: FIVE.map((ask) => item(ask)) };
@@ -171,7 +185,8 @@ describe('Lines with the numbers of the items', () => {
     expect(t3.answers()[1]).toMatch(/\n\n1\. blue\n3\. Tuesday\n4\. no\n5\. 12$/);
     expect(t3.answers()[1]).not.toContain('Defer');
     expect(now().status).toBe('done');
-    expect(reads.asked).toHaveLength(0);
+    // Only a plan can say what "later" is.
+    expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual([[1, 3, 4, 5]]);
   });
 
   it('count more than a button also when they ask something or put the item off, and leave it open then', async () => {
@@ -188,6 +203,84 @@ describe('Lines with the numbers of the items', () => {
     expect(await approves('Take your time.\n1. blue')).toMatchObject({ status: 200, allResolved: false });
     expect(t3.answers()[2]).toMatch(/\n1\. Override: red\n\nTake your time\.\n1\. blue$/);
     expect(answered()).toEqual([[1, 'override', 'red']]);
+  });
+});
+
+describe('An item that the person moves to another day', () => {
+  // The agent wants the first one today, and calls it urgent.
+  const today = new Date(Date.now() + 60_000).toISOString();
+  const DUE = { kind: 'decision' as const, items: TASKS.map((ask, index) => ({ ...item(ask), ...(index ? {} : { deadlinePkt: 'today', deadlineAt: today, priority: 'urgent' as const }) })) };
+
+  it('stands under that day and is not due before, with the words as they were typed, until Undo', async () => {
+    const { t3, reads, reply, now, days, undoMove, shown } = await laptop(DUE);
+    const before = now();
+    expect(await reply(MOVED.join('\n'))).toMatchObject({ status: 200, keptOpen: true });
+    expect(t3.answers()[0].split('\n').slice(-3)).toEqual(MOVED);
+    reads.says({}, { moved: TO_TUESDAY });
+    await soon(() => expect(days()).toEqual([TUESDAY, TUESDAY, LAST]));
+    const [first, , third] = (await shown()).items;
+    expect(first).toMatchObject({ deadlineAt: endOfPersonDay(TUESDAY), deadlinePkt: expect.stringMatching(/^\d{1,2} [A-Z][a-z]{2}$/), needed: {
+      day: TUESDAY, at: null, is: 'from', quote: 'Move to Tuesday next week.', messageId: t3.answerIds()[0], saidBy: 'person' } });
+    expect(third).toMatchObject({ deadlineAt: endOfPersonDay(LAST) });
+    expect(await shown()).toMatchObject({ status: 'open', dueAt: endOfPersonDay(TUESDAY) });
+
+    // Undo names the move that the person sees. Another one stays.
+    expect(await undoMove(0, { day: LAST })).toMatchObject({ status: 409 });
+    expect(await undoMove(0, { messageId: 'another' })).toMatchObject({ status: 409 });
+    expect(await undoMove(0)).toMatchObject({ status: 200, ok: true, snapshot: { cards: expect.any(Array) } });
+    expect(days()).toEqual([null, TUESDAY, LAST]);
+    expect(now().items[0]).toEqual(before.items[0]);
+    expect(now().dueAt).toBe(before.dueAt);
+    expect(await undoMove(0)).toMatchObject({ status: 409 });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('has a time only when they name one, stays put off for a Hold, and an answer ends it', async () => {
+    const { reads, reply, press, now, days, answered } = await laptop(DUE);
+    await reply('the first one on Tuesday next week at 09:30, and the hall is signed');
+    reads.says({ 2: 'the hall is signed' }, { moved: { 1: { words: 'on Tuesday next week at 09:30', day: TUESDAY, time: '09:30' } } });
+    await soon(() => expect(days()).toEqual([TUESDAY, null, null]));
+    expect(answered()).toEqual([[2, 'words', 'the hall is signed']]);
+    const at = new Date(momentOn(TUESDAY, '09:30')).toISOString();
+    expect(now().items[0]).toMatchObject({ deadlineAt: at, deadlinePkt: expect.stringMatching(/ 09:30$/), needed: { at } });
+    expect(await press(0, 'hold', 0)).toMatchObject({ status: 200 });
+    expect(days()).toEqual([TUESDAY, null, null]);
+    expect(await press(0, 'override', 0)).toMatchObject({ status: 200 });
+    expect(days()).toEqual([null, null, null]);
+    expect(answered().map(([number]) => number)).toEqual([1, 2]);
+  });
+
+  it('stays as it was for a day that is over or that no calendar has, and for words that nobody wrote', async () => {
+    const { reads, reply, days, now, shown } = await laptop(DUE);
+    for (const move of [{ words: 'move the first one', day: dayIn(-1) }, { words: 'move the first one', day: '2027-02-31' }, { words: 'move the first one', day: '' },
+      { words: 'move the first one', day: dayIn(400) }, { words: 'on Friday', day: TUESDAY }]) {
+      await reply('move the first one, tomorrow or so', { markDone: false });
+      reads.says({}, { moved: { 1: move } });
+      await vi.waitFor(async () => expect(await shown()).not.toHaveProperty('reading'));
+      expect([now().status, days()]).toEqual(['open', [null, null, null]]);
+    }
+  });
+
+  it('opens again under its day when the person had answered it', async () => {
+    const { reads, reply, now, days, answered } = await laptop(DUE);
+    await reply('all three are done');
+    reads.says({ 1: 'all three are done', 2: 'all three are done', 3: 'all three are done' });
+    await soon(() => expect(now().status).toBe('done'));
+    await reply('sorry, move the first one to Tuesday');
+    reads.says({}, { rest: 'unsure', moved: { 1: { words: 'move the first one to Tuesday', day: TUESDAY } } });
+    await soon(() => expect(now().status).toBe('open'));
+    expect(days()).toEqual([TUESDAY, null, null]);
+    expect(answered().map(([number]) => number)).toEqual([2, 3]);
+  });
+
+  it('stays for a card with one item too, where the word rules would close it', async () => {
+    for (const withPlan of [true, false]) {
+      const { reads, reply, now, days } = await laptop({ ...DUE, items: DUE.items.slice(0, 1) }, withPlan);
+      expect(await reply('Move it to Tuesday next week')).toMatchObject({ status: 200, keptOpen: true });
+      if (withPlan) reads.says({}, { moved: { 1: { words: 'Move it to Tuesday next week', day: TUESDAY } } });
+      await soon(() => expect(days()).toEqual([withPlan ? TUESDAY : null]));
+      expect(now().status).toBe('open');
+    }
   });
 });
 
@@ -387,15 +480,17 @@ describe('A card of a linked computer', () => {
     expect(reads.asked).toHaveLength(0);
   });
 
-  it('closes it for such lines that were typed beside Defer', async () => {
-    const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
-    const { t3, inbox, defersAndTypes, now } = await studio(numbered(TASKS), 3);
+  it('keeps it under its new days for lines that move its items, typed beside Defer', async () => {
+    const { t3, inbox, reads, defersAndTypes, now, days } = await studio(numbered(TASKS), 3);
     await inbox.shows(TASKS[0]);
-    expect(await defersAndTypes(MOVED.join('\n'))).toMatchObject({ status: 200, allResolved: true });
-    expect(now().status).toBe('done');
-    await inbox.shows();
-    expect(t3.answers()).toEqual([expect.stringMatching(/1\. Move to Tuesday next week\.\n2\. Move to Tuesday next week\.\n3\. Move to 31 Dec\.$/)]);
+    expect(await defersAndTypes(MOVED.join('\n'))).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()[0].split('\n').slice(-3)).toEqual(MOVED);
     expect(t3.answers()[0]).not.toContain('Defer');
+    reads.says({}, { moved: TO_TUESDAY });
+    await soon(() => expect(days()).toEqual([TUESDAY, TUESDAY, LAST]));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect([now().status, days()]).toEqual(['open', [TUESDAY, TUESDAY, LAST]]);
+    await inbox.shows(TASKS[0]);
   });
 
   it('opens it again, on the link too, for a question back after the words that closed it', async () => {
