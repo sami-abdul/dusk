@@ -63,6 +63,15 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
 /** What an open page met, without what a restart cuts off: it asks for that again. Each once for a point. */
 export const realFaults = (faults) => [...new Set(faults)].filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
 
+/**
+ * Takes out of `faults` what the page met since `from` as it asked for a conversation that the check itself had put
+ * out of reach: 404 from an inbox that does not know the thread, 503 while its T3 is away.
+ */
+export function passOver(faults, from, status) {
+  const answer = new RegExp(`^${status} GET /api/threads/|status of ${status} `);
+  faults.push(...faults.splice(from).filter((one) => !answer.test(one)));
+}
+
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
 
 /** The button that leads on: the main one, or without a T3 to connect the one that goes on without. */

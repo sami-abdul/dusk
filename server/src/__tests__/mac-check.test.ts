@@ -18,7 +18,7 @@ const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
 const { download, insist, installWith } = await load('outside.mjs');
-const { openPage } = await load('browsers.mjs');
+const { openPage, passOver } = await load('browsers.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
@@ -236,6 +236,13 @@ describe('the parts of the Mac check', () => {
     const { faults } = await openPage({ newContext: async () => ({ newPage: async () => page }) });
     await new Report('A part', folder).point('Start over', () => void page.emit('pageerror', new Error('gone')));
     expect(faults).toEqual(['error on the page: gone, in "Start over"']);
+
+    // Of what came after a certain moment, only the answer it could not help is taken out.
+    const thread = '/api/threads/%40studio%2Flaunch/messages';
+    const notFound = 'console: Failed to load resource: the server responded with a status of 404 (Not Found)';
+    faults.push(`404 GET ${thread}`, `503 GET ${thread}`, notFound, '404 GET /api/snapshot');
+    passOver(faults, 2, 404);
+    expect(faults.slice(1)).toEqual([`404 GET ${thread}`, `503 GET ${thread}`, '404 GET /api/snapshot']);
     fs.rmSync(folder, { recursive: true });
   });
 

@@ -11,7 +11,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { APP } from '../../lib/product.mjs';
 import { api, BASE, job, listener, waitFor } from '../lib/app.mjs';
-import { answerCard, installBrowsers, openPage, realFaults, walkSetup } from '../lib/browsers.mjs';
+import { answerCard, installBrowsers, openPage, passOver, realFaults, walkSetup } from '../lib/browsers.mjs';
 import { agree, build, said, takeAway, watchSilence } from '../lib/commands.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
@@ -318,8 +318,8 @@ export default async function run(report, { repo, out, home, temp }) {
     undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
     check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    // The page was open until now, and an empty inbox does not know the thread it asked about. That is no fault.
-    faults.push(...faults.splice(met).filter((one) => !/^404 GET \/api\/threads\/|status of 404 /.test(one)));
+    // The page was open until now, and an empty inbox does not know the thread it asked about.
+    passOver(faults, met, 404);
     await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
     await shot('8-started-over');
     return `$ ${command}\n${said(answer)}`;
