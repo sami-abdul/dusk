@@ -20,7 +20,8 @@
 - **"Sorting" stands in the bar, not above the list.** A context starts a new look. A line above the list would push every row down just after the person wrote.
 - **Dismiss goes on to the next row, a merge to the one it went into.** Whoever dismisses goes through a list. Whoever merges wants to see the result.
 - **A merged one stands among the dismissed ones, too.** It can be brought back there weeks later, when the note with its Undo is long gone.
-- **The older board until the first look.** The page needs a list. On an install where nothing was looked for yet, the board of tracker projects stays, so nobody loses what they have today.
+- **The older board left last.** It stood for as long as nothing was looked for yet, so nobody lost what they had while the finding was on its way. Every start looks by itself now, and the page has a state of its own for an install where nothing is connected.
+- **A line for what a search finds outside the workstreams.** A group can hold hundreds of such tasks. A row for each match would bury the workstreams that match, so the group has one line, and its panel goes on with the same words.
 
 ## Risks
 
