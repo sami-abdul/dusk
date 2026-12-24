@@ -153,9 +153,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /** The machines this device's T3 links to, as its `t3` command listed them. Null until it has. */
   let listed: Linked[] | null = null;
   let listing: Promise<void> | undefined;
-  let listedAt = -Infinity;
-  /** The command gave no list when it last ran, so running it again is no reason for setup to wait. */
-  let listFailed = false;
+  /** When the command may run again. */
+  let nextList = -Infinity;
+  /** T3 cannot be asked through its command here, so there is nothing for setup to wait for. */
+  let cannotList = false;
   /** Every machine T3 has linked to in this run, by ID, with its name. */
   const seen = new Map<string, string>();
 
@@ -180,19 +181,27 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     }
   }
 
-  /** Lists the links through the `t3` command, in the background and seldom, while T3's interface does not say where they are. */
+  /**
+   * Lists the links through the `t3` command, in the background and seldom, while T3's interface does
+   * not say where they are. A run that failed on the way says nothing about them, so another follows soon.
+   */
   function listLinks() {
     const adapter = localAdapter();
     const streamed = adapter?.linked();
-    if (listing || Date.now() - listedAt < LIST_MS || adapter?.host.enabled === false || (streamed?.read && streamed.detailed)) return;
-    listedAt = Date.now();
+    if (listing || Date.now() < nextList || adapter?.host.enabled === false || (streamed?.read && streamed.detailed)) return;
+    let pause = LIST_MS;
+    nextList = Infinity;
     listing = listT3Links(config, closing.signal).then((entries) => {
-      listFailed = !entries;
+      cannotList = !entries;
       if (!entries || closing.signal.aborted) return;
       listed = readPeerLinks(entries).flatMap((link) => readLinked(link, config.allowInsecureLan) ?? []);
       shareLinks();
       publish(config.t3EnvironmentId);
-    }).finally(() => { listing = undefined; });
+    }).catch(() => { pause = LINKS_MS; }).finally(() => {
+      listing = undefined;
+      // A press that found the links changed meanwhile has asked for the next run at once.
+      nextList = Math.min(nextList, Date.now() + pause);
+    });
   }
 
   const connector = new Connector({
@@ -205,8 +214,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (closing.signal.aborted) return;
       if (linksToo) {
         void localAdapter()?.refreshLinks(true);
-        listedAt = -Infinity;
-        listFailed = false;
+        nextList = -Infinity;
         listLinks();
         shareLinks();
       }
@@ -398,7 +406,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   /** No T3 lets a session end itself, and none ends one on another machine. There the operator does it. */
   function whereToRevoke(machine: string) {
-    return `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${machine} and revoke ${BRAND.name}.`;
+    return `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${machine} and revoke ${BRAND.name}, or Inbox from an earlier version.`;
   }
 
   /** What a pairing answers. A pairing code gives what the person chose for it in T3, which may be reading alone. */
@@ -565,7 +573,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       here: { environmentId: config.t3EnvironmentId, label: connector.hereName ?? deviceName(), connection },
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
-      found, elsewhere: connector.elsewhere(), scannedAt, looking: !known && !listFailed && listing !== undefined,
+      found, elsewhere: connector.elsewhere(), scannedAt,
+      looking: !known && !cannotList && localAdapter()?.host.enabled !== false,
     });
   }
 

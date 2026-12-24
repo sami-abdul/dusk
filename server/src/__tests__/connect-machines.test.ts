@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 // Waits that are long for a person's network are short here. The usual ones are checked with a clock of the test's own.
-const usual = { route: { ...ROUTE_BOUNDS }, press: { ...PRESS_BOUNDS } };
+const usual = { route: { ...ROUTE_BOUNDS }, press: { ...PRESS_BOUNDS }, command: { ...t3Links.T3_COMMAND_BOUNDS } };
 beforeEach(() => {
   Object.assign(ROUTE_BOUNDS, { answerMs: [400, 300] });
   Object.assign(PRESS_BOUNDS, { reachMs: 700 });
@@ -38,6 +38,7 @@ beforeEach(() => {
 afterEach(() => {
   Object.assign(ROUTE_BOUNDS, usual.route);
   Object.assign(PRESS_BOUNDS, usual.press);
+  Object.assign(t3Links.T3_COMMAND_BOUNDS, usual.command);
 });
 
 const TAILSCALE = 'https://studio.example.ts.net';
@@ -46,7 +47,7 @@ const LAN = 'https://studio.local:3773';
 const PATIENT = { timeout: 8000, interval: 40 };
 /** What a disconnect says when only the person can end this app's access in T3. */
 const revokeOn = (where: string) =>
-  `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}.`;
+  `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}, or Inbox from an earlier version.`;
 /** A promise that a test settles. */
 const held = () => {
   let settle!: () => void;
@@ -234,6 +235,44 @@ describe('One press connects a machine', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
     expect((await dusk.map()).looking).toBe(false);
     expect(lists).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    // It waits for words that never come, as on a computer where T3 needs longer than the limit.
+    ['runs out of time', 'read -r never'],
+    ['fails on the way', `printf 'T3 is starting. Try again.' >&2; exit 1`],
+  ])('keeps looking when the command of T3 %s, and asks it again', async (_, does) => {
+    Object.assign(t3Links.T3_COMMAND_BOUNDS, { listMs: 400 });
+    const d = await desk();
+    await d.link('studio', [TAILSCALE]);
+    const command = readFileSync(d.cli, 'utf8');
+    writeFileSync(d.cli, `#!/bin/sh\n${does}\n`);
+    const lists = vi.spyOn(t3Links, 'listT3Links');
+    const dusk = await d.open();
+    expect(await dusk.map()).toMatchObject({ looking: true, machines: [{ environmentId: 'laptop' }] });
+    await vi.waitFor(() => expect(lists.mock.settledResults[0].type).toBe('rejected'), PATIENT);
+    expect((await dusk.map()).looking).toBe(true);
+    expect(lists).toHaveBeenCalledTimes(1);
+
+    Object.assign(t3Links.T3_COMMAND_BOUNDS, usual.command);
+    writeFileSync(d.cli, command);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11_000 });
+    await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({
+      looking: false, machines: [{ environmentId: 'laptop' }, { environmentId: 'studio' }],
+    }), PATIENT);
+    expect(lists).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops looking on a T3 from before it linked machines, whose command does not know the words', async () => {
+    const d = await desk();
+    // As T3 0.1.3 answers: its help, what is wrong, and a failure.
+    writeFileSync(d.cli, `#!/bin/sh
+printf 'DESCRIPTION\\n  Run the T3 Code server.\\n'
+printf '\\nERROR\\n  Unrecognized flag: --json in command t3\\n' >&2
+exit 1
+`);
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({ looking: false, machines: [{ environmentId: 'laptop' }] }), PATIENT);
   });
 
   it('takes only machines it was told of', async () => {

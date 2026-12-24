@@ -377,6 +377,19 @@ describe('step 2 in setup', () => {
     expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
   });
 
+  it('stays until T3 has said which machines it links to, however long that takes', async () => {
+    const { flow, state, set } = await atConnect([newHere], { looking: true });
+    await call(main(flow).onContinue);
+    set('env-here', { ...joined, route: 'local' });
+    await later(90_000);
+    expect(step(flow)).toBe(2);
+    expect(main(flow).plan).toEqual({ main: { kind: 'wait', label: 'Looking for machines…' }, without: 'Go on without looking' });
+    state.map = { ...state.map, looking: false, machines: [...state.map.machines, studio] };
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(2);
+    expect(main(flow).plan.main.label).toBe('Connect Studio');
+  });
+
   it('keeps what failed on screen with its reason, and goes on without it only by the button that says so', async () => {
     const { flow, set, presses } = await atConnect([newHere, studio, attic]);
     expect(main(flow).plan.main.label).toBe('Connect 3 machines');
