@@ -52,6 +52,7 @@ describe('how a workstream stands', () => {
     expect(next(`**Approve ${link}** and run \`pnpm release\`, *not* 2 * 3 * 4\n${link}`)).toBe('Answer: Approve #12 and run pnpm release, not 2 * 3 * 4');
     expect(next(`## ${'Is this right? '.repeat(9)}`)).toBe(`Answer: ${'Is this right? '.repeat(7)}Is this right?…`);
     expect(stand([['NW-1', 'Rename `cart` to **basket**', { by: 'Dana Reyes' }]]).next!.text).toBe('Rename cart to basket');
+    expect(next('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Answer: Delete *.log, tmp/* and **/old?');
   });
 
   it('waits on the others by their first names', () => {

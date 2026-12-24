@@ -36,11 +36,11 @@ export function dismissed(kept: Kept, rows: readonly Listed[], id: string, { why
   return sayOf(kept, id, { pinned: null, stays: null, backSince: null, own: ownOf(row, rows, kept), dismissed: { why, of, group, until, at: new Date(now).toISOString() } });
 }
 
-/** Brings one back with what it had. Nobody who got some of it meanwhile keeps that. */
-export function restored(kept: Kept, id: string): Kept {
+/** Brings one back with what it had. Nobody who got some of it meanwhile keeps that, but `isTaken` says that another one has its name. */
+export function restored(kept: Kept, id: string, isTaken = false): Kept {
   const its = new Set(kept.flatMap((one) => (one.id === id && one.given?.own ? keysOf(one.given.own) : [])));
   return kept.map((one) => {
-    if (one.id === id) return say(one, { dismissed: null, stays: true });
+    if (one.id === id) return say(one, { dismissed: null, stays: true, ...(isTaken ? { name: null } : {}) });
     return one.given?.own && one.given.dismissed?.of !== id ? say(one, { own: without(one.given.own, its) }) : one;
   });
 }

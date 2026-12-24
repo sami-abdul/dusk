@@ -55,6 +55,11 @@ class Standing {
     return this.list.rows.map(({ one }) => one.name).sort();
   }
 }
+/** The same life with one more thread of the person's. */
+const withThread = (title: string, project: string): Sight => {
+  const { machines, ...rest } = busy();
+  return atOnce(looking({ ...rest, machines: machines.map((one) => (one.label === 'Studio' ? machine('Studio', [...one.projects], [...one.threads, thread(project, title, { id: 'later', made: 5, moved: 0 })]) : one)) }));
+};
 const begin = (seen: Sight) => new Standing(listOf(seen, { kept: [], groups: [], rows: [], away: away(), asked: true }));
 const first = begin(sight);
 
@@ -168,11 +173,13 @@ describe('the list that a plan gets', () => {
 describe('a look that cuts the rows in another way', () => {
   const named = (sorted: Sorted, name: string) => sorted.workstreams.find((row) => row.name === name)!;
   /** As the rules sorted it, with these rows in place of the ones of these names. */
-  const otherwise = (gone: string[], ...rows: SortedWorkstream[]): Sight => ({ ...sight, sorted: { ...sight.sorted, workstreams: [...sight.sorted.workstreams.filter(({ name }) => !gone.includes(name)), ...rows] } });
-  const joined = (name: string, ...names: string[]): Sight => {
-    const rows = names.map((one) => named(sight.sorted, one));
-    return otherwise(names, { ...rows[0], name, others: names, threads: [...new Set(rows.flatMap(({ threads }) => threads))], places: rows.flatMap(({ places }) => places).filter(({ id, part }, i, all) => all.findIndex((one) => one.id === id && one.part?.text === part?.text) === i) });
+  const cutIn = (seen: Sight, gone: string[], ...rows: SortedWorkstream[]): Sight => ({ ...seen, sorted: { ...seen.sorted, workstreams: [...seen.sorted.workstreams.filter(({ name }) => !gone.includes(name)), ...rows] } });
+  const otherwise = (gone: string[], ...rows: SortedWorkstream[]) => cutIn(sight, gone, ...rows);
+  const joinedIn = (seen: Sight, name: string, ...names: string[]): Sight => {
+    const rows = names.map((one) => named(seen.sorted, one));
+    return cutIn(seen, names, { ...rows[0], name, others: names, threads: [...new Set(rows.flatMap(({ threads }) => threads))], places: rows.flatMap(({ places }) => places).filter(({ id, part }, i, all) => all.findIndex((one) => one.id === id && one.part?.text === part?.text) === i) });
   };
+  const joined = (name: string, ...names: string[]) => joinedIn(sight, name, ...names);
 
   it('keeps the ID and all that the person said when it only has another name', () => {
     const now = first.then(say('Billing', { name: 'Money in', context: 'Invoices.', pinned: true }));
@@ -233,6 +240,16 @@ describe('a look that cuts the rows in another way', () => {
     expect(later.row('Data cleanup')).toMatchObject({ id: now.id('Data cleanup'), places: expect.arrayContaining([expect.objectContaining({ id: RETURNS })]) });
     expect(later.row('Shop').places.map(({ id }) => id)).not.toContain(RETURNS);
   });
+
+  it('leaves a thread where it went with its repository, also when it has no row for the one that had it', () => {
+    const hangs = withThread('Why does it hang?', 'pa');
+    const steps = [say('Shop', { name: 'Store' }), say('Patient app', { pinned: true }), move('repository:github.com/northwind/patient-app', 'Patient app', 'Lisbon trip')];
+    const now = steps.reduce((all, step) => all.then(step, hangs), begin(hangs));
+    const threads = (all: Standing) => ['Lisbon trip', 'Patient app'].map((name) => all.row(name).threads.map((ref) => hangs.work.threads.get(ref)!.title).sort());
+    expect(threads(now)).toEqual([['Lisbon trip', 'Why does it hang?'], ['HQ: Northwind Patient app', 'Patient app / iOS']]);
+    const later = now.then(undefined, joinedIn(hangs, 'Everything', 'Shop', 'Patient app'));
+    expect([later.names, threads(later), threads(later.then(undefined, hangs))]).toEqual([now.names, threads(now), threads(now)]);
+  });
 });
 
 describe('two that each have some tasks of one project', () => {
@@ -268,15 +285,10 @@ describe('two that each have some tasks of one project', () => {
 });
 
 describe('new work after one that was wrong', () => {
-  /** The same life with one more thread of the person's. */
-  const more = (title: string, project = 'pf'): Sight => {
-    const { machines, ...rest } = busy();
-    return atOnce(looking({ ...rest, machines: machines.map((one) => (one.label === 'Studio' ? machine('Studio', [...one.projects], [...one.threads, thread(project, title, { id: 'later', made: 5, moved: 0 })]) : one)) }));
-  };
   const now = first.then(dismiss('Billing', 'wrong'));
 
   it('is a workstream when its title says the name, without anything of the old one', () => {
-    const seen = more('Northwind: Billing for the kitchen');
+    const seen = withThread('Northwind: Billing for the kitchen', 'pf');
     let later = now.then(undefined, seen);
     for (let i = 0; i < 3; i++, later = later.then(undefined, seen)) {
       expect(later.names.filter((name) => !now.names.includes(name))).toEqual(['Billing']);
