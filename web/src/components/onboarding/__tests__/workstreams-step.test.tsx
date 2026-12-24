@@ -339,7 +339,7 @@ describe('putting the list right in setup', () => {
     places = ['menu work:w1', 'menu work:w2', 'menu work:w3', 'menu work:w4', 'dismiss work:w3', 'dismiss work:w4', 'away'];
     const screen = await openStep();
     await openMenu(screen, 'menu work:w1');
-    expect(menu(screen)).toMatchObject({ without: ['pin'], menu: { kind: 'work', id: 'w1', page: 'all', at: { left: 300, top: 200, width: 30, height: 30 }, end: true } });
+    expect(menu(screen)).toMatchObject({ without: ['pin', 'about'], menu: { kind: 'work', id: 'w1', page: 'all', at: { left: 300, top: 200, width: 30, height: 30 }, end: true } });
     expect([at(screen, 'menu work:w1')['aria-expanded'], at(screen, 'dismiss work:w1')['aria-expanded'], at(screen, 'menu work:w2')['aria-expanded']]).toEqual([true, false, false]);
     // The menu has the keyboard now, and gives it back to its button.
     expect(went).toEqual([]);
