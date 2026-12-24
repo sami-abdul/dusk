@@ -3,7 +3,7 @@ import { MessageCircleQuestion } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail';
 import { openCardFor, type ListPlace } from '@/components/inbox/queue-place';
-import { findReplacementCard, handleInboxQueueNavigationKey } from '@/components/InboxView';
+import { findReplacementCard, handleInboxQueueNavigationKey, linkedCard } from '@/components/InboxView';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { cardHeadline } from '@/lib/card-kinds';
@@ -93,7 +93,7 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
     tab: asks,
     chosenId: isHere(wanted) ? wanted : picked,
     place: places.get(of),
-    replacementFor: (gone, { ids }) => findReplacementCard(gone, asks, new Set(ids)),
+    replacementFor: (gone, { ids }) => linkedCard(asks, gone.id) ?? findReplacementCard(gone, asks, new Set(ids)),
   });
   /** Every card that was in the list, to say how many of them are dealt with. */
   const seen = useRef(new Set<string>());
