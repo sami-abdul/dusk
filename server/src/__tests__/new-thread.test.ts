@@ -712,10 +712,11 @@ describe('The plans of one machine', () => {
     const [laptop, studio] = [await machine('laptop'), await machine('studio')];
     const work = { ...catalog, instanceId: 'work', driver: 'claudeAgent', displayName: 'Work', models: [{ slug: 'big', name: 'Big', isCustom: false }],
       usageLimits: { windows: [{ id: 'seven_day', kind: 'weekly', label: 'Week', usedPercent: 70, resetsAt: '2099-01-01T00:00:00.000Z' }] } };
-    studio.state.plans = [work];
+    studio.state.plans = [work, { ...work, instanceId: 'home', auth: { status: 'unauthenticated' } }];
     const inbox = await dusk([laptop, studio]);
-    const named = async (url: string) => (await inbox.ask('GET', url)).providers.map((one: { providerInstanceId: string }) => one.providerInstanceId);
-    expect(await named('/api/providers/catalog?environment=studio')).toEqual(['work']);
+    const plans = async (url: string): Promise<{ providerInstanceId: string; status: string }[]> => (await inbox.ask('GET', url)).providers;
+    const named = async (url: string) => (await plans(url)).map((one) => one.providerInstanceId);
+    expect((await plans('/api/providers/catalog?environment=studio')).map((one) => [one.providerInstanceId, one.status])).toEqual([['work', 'unknown'], ['home', 'signed_out']]);
     expect(await named('/api/providers/catalog?environment=laptop')).toEqual(['provider']);
     expect((await inbox.ask('GET', '/api/providers/room?environment=studio')).rooms).toMatchObject({ work: { headroomPct: 30, exhausted: false } });
     expect((await inbox.ask('GET', '/api/providers/catalog?environment=attic')).status).toBe(404);
@@ -724,6 +725,117 @@ describe('The plans of one machine', () => {
     studio.state.hangsUp = true;
     studio.drop();
     await vi.waitFor(async () => expect((await inbox.ask('GET', '/api/providers/room?environment=studio')).rooms).toEqual({}), PATIENT);
-    expect(await named('/api/providers/catalog?environment=studio')).toEqual(['work']);
+    expect(await named('/api/providers/catalog?environment=studio')).toEqual(['work', 'home']);
+  });
+});
+
+describe('What a thread on another machine runs on', () => {
+  const work = { ...catalog, instanceId: 'work', driver: 'claudeAgent', displayName: 'Work', models: [
+    { slug: 'big', name: 'Big', isCustom: false, capabilities: { optionDescriptors: [
+      { id: 'effort', label: 'Effort', type: 'select', options: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High', isDefault: true }] },
+    ] } },
+    { slug: 'small', name: 'Small', isCustom: false },
+  ] };
+  const thread = '@studio/same-thread';
+  /** Dusk with Studio, whose thread runs on one of its two plans, and a person who sets what that runs on. */
+  async function studioWith(shell: object = {}, options: Parameters<typeof dusk>[1] = {}) {
+    const studio = await machine('studio');
+    studio.state.plans = [catalog, work];
+    studio.state.shell = shell;
+    const inbox = await dusk([studio], options);
+    const runOn = (provider: string, model: string, more: object = {}, id = thread) =>
+      inbox.ask('POST', `/api/threads/${encodeURIComponent(id)}/configure`, { provider, model, ...more });
+    const shown = (snapshot = inbox.sync.buildSnapshot()) => {
+      const { activeProvider, activeModel, activeOptions } = snapshot.workstreams.find((one: { threadId: string }) => one.threadId === thread)!;
+      return [activeProvider, activeModel, activeOptions];
+    };
+    await vi.waitFor(() => shown(), PATIENT);
+    return { studio, inbox, runOn, shown, sent: () => studio.state.runOn.map(({ threadId, modelSelection }) => [threadId, modelSelection]) };
+  }
+
+  it('is set in its T3, and the page shows it with the answer, before the list of that T3 says so', async () => {
+    const { studio, inbox, runOn, shown, sent } = await studioWith();
+    expect(shown()).toEqual(['provider', 'model-1', undefined]);
+    let goOn = () => {};
+    studio.state.runOnGate = new Promise((resolve) => { goOn = resolve; });
+    const { status, snapshot } = await runOn('work', 'big', { options: { effort: 'high' } });
+    expect([status, shown(snapshot)]).toEqual([200, ['work', 'big', { effort: 'high' }]]);
+    expect(sent()).toEqual([['same-thread', { instanceId: 'work', model: 'big', options: [{ id: 'effort', value: 'high' }] }]]);
+    expect(inbox.store.listRecentAudit()).toContainEqual(expect.objectContaining({ action: 'switch_subscription', targetId: thread, summary: 'Switched thread to work (big)' }));
+    // Nobody wrote anything there.
+    expect(studio.state.sent).toEqual([]);
+    goOn();
+    // That list stays the one that counts: a person sets the model in T3 itself.
+    studio.update(SHELL, { kind: 'thread.updated', thread: { ...studio.state.shell, modelSelection: { model: 'small' } } });
+    await vi.waitFor(() => expect(shown()).toEqual(['work', 'small', undefined]), PATIENT);
+  });
+
+  it('keeps what else is set, such as the fast mode, as long as the model stays', async () => {
+    const options = [{ id: 'effort', value: 'low' }, { id: 'fastMode', value: true }, { id: 'contextWindow', value: '1m' }];
+    const { runOn, sent } = await studioWith({ providerInstanceId: 'work', modelSelection: { model: 'big', options } });
+    await runOn('work', 'big', { options: { effort: 'high' } });
+    await runOn('work', 'small');
+    expect(sent().map(([, { model, options }]) => [model, options])).toEqual([['big', [...options.slice(1), { id: 'effort', value: 'high' }]], ['small', []]]);
+  });
+
+  it('goes back to all that was set before, also on a model that T3 no longer lists', async () => {
+    const before = { instanceId: 'work', model: 'last-year', options: [{ id: 'fastMode', value: true }, { id: 'effort', value: 'high' }] };
+    const { studio, runOn, shown, sent } = await studioWith({ providerInstanceId: 'work', modelSelection: before });
+    expect((await runOn('provider', 'model-1')).status).toBe(200);
+    expect((await runOn('work', 'last-year', { options: { effort: 'high' } })).status).toBe(200);
+    expect(sent().at(-1)).toEqual(['same-thread', before]);
+    // A person set another one in T3 since then, so the one from before is as gone as any that T3 does not list.
+    studio.update(SHELL, { kind: 'thread.updated', thread: { ...studio.state.shell, modelSelection: { model: 'small' } } });
+    await vi.waitFor(() => expect(shown()[1]).toBe('small'), PATIENT);
+    expect(await runOn('work', 'last-year')).toMatchObject({ status: 400, error: 'Studio no longer has the plan or the model you picked. Pick another one.' });
+    expect(sent()).toHaveLength(2);
+  });
+
+  it('goes back to an effort that nobody had set', async () => {
+    const { runOn, shown } = await studioWith({ providerInstanceId: 'work', modelSelection: { model: 'big' } });
+    await runOn('work', 'big', { options: { effort: 'low' } });
+    expect(shown()).toEqual(['work', 'big', { effort: 'low' }]);
+    await runOn('work', 'big');
+    expect(shown()).toEqual(['work', 'big', undefined]);
+  });
+
+  it('changes its plan only once the agent is done, and says so', async () => {
+    const { studio, runOn, shown, sent } = await studioWith({ providerInstanceId: 'work', modelSelection: { model: 'big' }, status: 'running', latestRunId: 'run-9', activeRunId: 'run-9' });
+    expect(await runOn('provider', 'model-1')).toEqual({ status: 409, error: 'The agent is at work in this thread. Change the plan or the model when it is done.' });
+    expect(shown()).toEqual(['work', 'big', undefined]);
+    // T3 takes another model of the same plan at any time.
+    expect((await runOn('work', 'small')).status).toBe(200);
+    studio.update(SHELL, { kind: 'thread.updated', thread: { ...studio.state.shell, status: 'completed', activeRunId: null } });
+    expect((await runOn('provider', 'model-1')).status).toBe(200);
+    expect(sent()).toHaveLength(2);
+  });
+
+  it('stays as it is when T3 does not take it, and the page says why', async () => {
+    const { studio, inbox, runOn, shown, sent } = await studioWith();
+    // T3 has turned that plan off a moment ago.
+    studio.state.plans = [catalog, { ...work, enabled: false }];
+    expect(await runOn('work', 'big')).toEqual({ status: 502, error: 'T3 on Studio did not take that. Set it there.' });
+    expect(await runOn('work', 'big', { options: { effort: 'enormous' } })).toMatchObject({ status: 400 });
+    expect(await runOn('work', 'big', {}, '@studio/another-thread')).toEqual({ status: 404, error: 'Thread unavailable.' });
+    expect(await runOn('work', 'big', {}, '@attic/same-thread')).toEqual({ status: 409, error: 'That machine is no longer in Connections.' });
+    studio.state.hangsUp = true;
+    studio.drop();
+    await vi.waitFor(async () => expect(await runOn('work', 'big')).toEqual({ status: 503, error: 'Studio cannot be reached right now.' }), PATIENT);
+    expect([sent(), shown()]).toEqual([[], ['provider', 'model-1', undefined]]);
+    expect(inbox.store.listRecentAudit().filter(({ action }) => action === 'switch_subscription')).toEqual([]);
+  });
+
+  it('is not known when the answer gets lost, and the page then shows what T3 has', async () => {
+    const { studio, inbox, runOn, shown } = await studioWith();
+    studio.state.loses = 'answer';
+    expect(await runOn('work', 'big')).toEqual({ status: 503, error: 'Studio cannot be reached right now.' });
+    await inbox.online(studio);
+    await vi.waitFor(() => expect(shown()).toEqual(['work', 'big', undefined]), PATIENT);
+  });
+
+  it('is only shown while this device may read that T3, and not answer', async () => {
+    const { runOn, sent } = await studioWith({}, { scopes: ['orchestration:read'] });
+    expect(await runOn('work', 'big')).toMatchObject({ status: 403, error: expect.stringContaining('Studio can be read, but not answered.') });
+    expect(sent()).toEqual([]);
   });
 });

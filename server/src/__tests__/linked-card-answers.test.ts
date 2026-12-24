@@ -551,13 +551,9 @@ describe('The card of a linked machine', () => {
     expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
   });
 
-  it('has its plan, its model and its lane in the T3 of its machine, and says so to a page that sets them here', async () => {
+  it('has its lane in the T3 of its machine, and says so to a page that sets it here', async () => {
     const { t3, inbox } = await studio();
-    const thread = `/api/threads/${encodeURIComponent(THREAD)}`;
-    expect(await inbox.post(thread + '/configure', { provider: 'claudeAgent', model: 'claude-sonnet-5' })).toMatchObject({
-      status: 409, error: 'The plan and model of this thread are set in T3, on the computer that runs it. Nothing was changed.',
-    });
-    expect(await inbox.post(thread + '/lane', { lane: 'max' })).toMatchObject({
+    expect(await inbox.post(`/api/threads/${encodeURIComponent(THREAD)}/lane`, { lane: 'max' })).toMatchObject({
       status: 409, error: 'The lane of this thread is set in T3, on the computer that runs it. Nothing was changed.',
     });
     expect(t3.answers()).toEqual([]);

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readT3Options } from '../actions/t3-dispatch.js';
 import { localHistoryState } from '../adapters/t3-history.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
@@ -22,7 +23,8 @@ import { listedProject, setupOf } from './new-thread.js';
 import type { MachinePlans } from './plan-checks.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import {
-  says, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type Run, type ShellThread, type StreamEvent,
+  says, type ForCards, type ModelSelection, type NewThreadSettings, type Project, type Projection, type Provider, type Run,
+  type ShellThread, type StreamEvent,
 } from './types.js';
 import type { MachineWork, WorkProject } from './work-list.js';
 
@@ -638,6 +640,12 @@ export class EnvironmentAggregator {
 
   lookup(id: string, threadId: string) { return this.threads(id).get(threadId); }
 
+  /** A thread was just set to run on this. T3's list says so too in a moment. */
+  runsOn(id: string, threadId: string, { instanceId, ...modelSelection }: ModelSelection) {
+    const state = this.lookup(id, threadId);
+    if (state) state.row = { ...state.row, providerInstanceId: instanceId, modelSelection };
+  }
+
   /**
    * Records the asks each changed thread waits on, and closes stored ones that T3 shows were dealt
    * with. `listed` names every thread of a full thread list: a stored ask whose thread is missing from
@@ -1127,7 +1135,8 @@ export class EnvironmentAggregator {
         workstreams.push({
           ...source, id: threadId, threadId, title: row.title, workspace: classifyWorkspace(this.config, row.title),
           status: statusOf(state, open.length > 0),
-          activeProvider: row.providerInstanceId, activeModel: row.modelSelection.model, lane: 'unknown',
+          activeProvider: row.providerInstanceId, activeModel: row.modelSelection.model,
+          activeOptions: readT3Options(row.modelSelection.options), lane: 'unknown',
           blockedOnMeCount: open.length, blockedOnMeSummary: open.map((card) => card.summary),
           waitingOnOthersCount: 0, waitingOnOthersSummary: [], runningSummary: state.queue.size ? [state.queue.size + ' queued'] : [],
           runningWorkersCount: row.runningSubagentCount ?? 0, activeRun, hasActiveRun: Boolean(activeRun),
@@ -1219,7 +1228,8 @@ export class EnvironmentAggregator {
       else delete activeRunsByThread[w.threadId];
       return {
         ...original, activeRun: current.activeRun, hasActiveRun: current.hasActiveRun,
-        activeModel: current.activeModel, activeProvider: current.activeProvider, lastActivityAt: current.lastActivityAt,
+        activeModel: current.activeModel, activeProvider: current.activeProvider, activeOptions: current.activeOptions,
+        lastActivityAt: current.lastActivityAt,
         // The history reader does not look again for each helper that comes or goes.
         runningWorkersCount: here!.threads.get(w.threadId)?.row.runningSubagentCount ?? w.runningWorkersCount,
         status: w.blockedOnMeCount ? w.status : current.status,

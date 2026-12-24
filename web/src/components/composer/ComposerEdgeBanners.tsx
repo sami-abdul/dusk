@@ -51,6 +51,8 @@ export function resolveActiveSubBannerState(
 export interface ComposerEdgeBannersProps {
   /** Active provider/subscription serving this thread. */
   activeSub?: ActiveSubscriptionLike | null;
+  /** The other computer that this plan is on, or null for one of this computer. */
+  elsewhere?: string | null;
   /** Opens `ModelEffortPicker` directly so the operator can switch provider/model in one click. */
   onSwitchProvider?: () => void;
   /** Navigates to Health view so the operator can inspect/re-authenticate a signed-out account. */
@@ -65,6 +67,7 @@ export interface ComposerEdgeBannersProps {
  */
 export function ComposerEdgeBanners({
   activeSub,
+  elsewhere = null,
   onSwitchProvider,
   onOpenHealth,
   waits = false,
@@ -92,7 +95,7 @@ export function ComposerEdgeBanners({
             <Banner status="warning" contrast="high" size="compact" icon={WifiOff} data-edge-banner="away">
               <BannerTitle>
                 {waits
-                  ? `What you send waits here, and goes out when ${BRAND.name} answers again.`
+                  ? `What you send waits here. It goes out once ${BRAND.name} answers again, while this page is open.`
                   : `What you type here is kept. You can send it when ${BRAND.name} answers again.`}
               </BannerTitle>
             </Banner>
@@ -110,19 +113,20 @@ export function ComposerEdgeBanners({
           >
             <Banner status="error" contrast="high" size="compact" icon={KeyRound} data-edge-banner="signed_out">
               <BannerTitle>
-                {sub.accountName} is signed out — re-authenticate or switch provider
+                {sub.accountName} is signed out{elsewhere && ` on ${elsewhere}`}
               </BannerTitle>
               <BannerDescription>
-                Replies on this provider cannot run until the session is restored or moved to another slot.
+                The agent cannot answer until you sign in {elsewhere ? 'there' : 'again'} or pick another plan.
               </BannerDescription>
               {(onSwitchProvider || onOpenHealth) && (
                 <BannerActions>
                   {onSwitchProvider && (
                     <BannerAction variant="primary" onClick={onSwitchProvider}>
-                      Switch provider
+                      Pick another plan
                     </BannerAction>
                   )}
-                  {onOpenHealth && (
+                  {/* Health tells of the plans of this computer. */}
+                  {onOpenHealth && !elsewhere && (
                     <BannerAction variant="secondary" onClick={onOpenHealth}>
                       Open Health
                     </BannerAction>

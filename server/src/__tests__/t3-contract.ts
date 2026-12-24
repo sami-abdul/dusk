@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import WebSocket from 'ws';
 import { z } from 'zod';
 
@@ -30,10 +31,11 @@ export const LIVE_STATES = ['preparing', 'queued', 'starting', 'running', 'waiti
 export const UNDONE = 'rolled_back';
 const RUN_STATES = [...LIVE_STATES, 'completed', 'interrupted', 'failed', 'cancelled', UNDONE] as const;
 
+/** A plan, one of its models and what is set of that, such as the effort. */
+const plan = z.object({ instanceId: id, model: id, options: z.array(z.object({ id, value: z.union([text, z.boolean()]) })).optional() });
 /** What T3 says about a thread wherever it names one. */
 const thread = z.object({
-  id, projectId: id, title: text, createdBy: creator, creationSource: source,
-  providerInstanceId: id, modelSelection: z.object({ instanceId: id, model: id }),
+  id, projectId: id, title: text, createdBy: creator, creationSource: source, providerInstanceId: id, modelSelection: plan,
   lineage: z.object({
     parentThreadId: id.nullable(), relationshipToParent: z.enum(['fork', 'subagent']).nullable(), rootThreadId: id,
   }),
@@ -161,7 +163,6 @@ export const provider = z.object({
   auth: z.object({ status: z.enum(['authenticated', 'unauthenticated', 'unknown']) }), checkedAt: moment,
   models: z.array(z.object({ slug: id, name: id, isCustom: z.boolean() })),
 });
-const plan = z.object({ instanceId: id, model: id, options: z.array(z.object({ id, value: z.union([text, z.boolean()]) })).optional() });
 /** What a new thread starts with. A project can have a choice of its own for each of these. */
 const startsWith = z.object({
   defaultModelSelection: plan.nullable(), fallbackModelSelection: plan.nullable(),
@@ -251,6 +252,8 @@ export interface T3UnderTest {
   set(change: { defaultThreadEnvMode?: 'local' | 'worktree' | null; defaultRuntimeMode?: z.infer<typeof settings>['defaultRuntimeMode'] }): Promise<void>;
   /** Goes back in a thread to before its last turns, as a person does in T3 to write something else there. */
   goBack(threadId: string, turns: number): Promise<void>;
+  /** Adds a second plan, and names it with one of its models. */
+  secondPlan(): Promise<{ instanceId: string; model: string }>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
   /** Adds what months of work leave behind: a done subagent of a settled thread, and 26 threads settled after that. Names the first of those. */
@@ -263,6 +266,8 @@ export const SHELL = 'orchestration.subscribeShell';
 export const WATCH = 'orchestration.subscribeThread';
 export const THREAD = 'orchestration.getThreadProjection';
 export const COMMAND = 'orchestration.dispatchCommand';
+/** The command that sets what a thread runs on. */
+export const RUN_ON = 'thread.model-selection.set';
 export const LAUNCH = 'orchestration.launchThread';
 export const FOLDER = 'vcs.refreshStatus';
 export const SETTINGS = 'subscribeServerConfig';
@@ -849,6 +854,38 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       await over(line, line.request(WATCH, { threadId: sent.threadId, acceptBoundedSnapshot: true }), sent.initialMessage.messageId);
       const { thread: made } = fits(threadRead, await line.value(THREAD, readOf(sent.threadId)), 'the new thread');
       assert.ok(made.worktreePath && made.worktreePath !== cwd && made.branch && made.branch !== refName, JSON.stringify(made));
+    }),
+  },
+  {
+    name: 'sets a thread to another plan, model or effort as it was sent, in place of all that was set before, but to no other plan while a turn runs',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const second = await t3.secondPlan();
+      const { thread: other } = await line.value(THREAD, readOf(t3.threads.open));
+      const sent = start(other, 'Water the plants, please.');
+      const { threadId, modelSelection: first } = sent;
+      const runOn = (modelSelection: Json) => ({ type: RUN_ON, commandId: randomUUID(), threadId, modelSelection });
+      await t3.script(threadId, [{ say: 'The tall ones first.' }, { wait: 3000 }, { say: 'All of them have water.' }]);
+      await line.value(LAUNCH, sent);
+      const { rows, stream } = await follow(line, threadId);
+      await line.until('the first answer', () => line.values(stream).flatMap(({ projection, event }) => projection?.messages ?? [event.payload])
+        .some((one) => one.text === 'The tall ones first.'), 60_000);
+      const { _tag, error } = await line.refusal(COMMAND, runOn(second));
+      assert.deepEqual([_tag, error._tag], ['Fail', 'OrchestrationV2DispatchCommandError']);
+      assert.match(error.message, / has an active turn\b/);
+      await over(line, stream, sent.initialMessage.messageId);
+      const effort = (value: string) => ({ id: 'reasoningEffort', value });
+      for (const wanted of [{ ...second, options: [effort('high'), { id: 'fastMode', value: true }] }, { ...second, options: [effort('low')] }, first]) {
+        await line.value(COMMAND, runOn(wanted));
+        const row = await line.until(`${JSON.stringify(wanted)} in the list`, () => rowsOf(line, rows, threadId)
+          .find((one) => isDeepStrictEqual(one.modelSelection, wanted)));
+        assert.equal(row.providerInstanceId, wanted.instanceId);
+      }
+      const unknown = await line.refusal(COMMAND, runOn({ instanceId: 'no-such-plan', model: 'any' }));
+      assert.deepEqual([unknown._tag, unknown.error._tag], ['Fail', 'OrchestrationV2DispatchCommandError']);
+      await t3.script(threadId, says('The small ones too.'));
+      const again = message(threadId, 'And the small ones?');
+      await line.value(COMMAND, again);
+      assert.equal((await over(line, stream, again.messageId)).status, 'completed', 'it goes on after that');
     }),
   },
   {

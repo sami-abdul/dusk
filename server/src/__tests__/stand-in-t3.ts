@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
 import {
-  COMMAND, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
+  COMMAND, FOLDER, LAUNCH, LIVE_STATES, REFRESH, RUN_ON, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
   settingsItem, threadItem, threadRead, type AgentStep,
 } from './t3-contract.js';
 
@@ -221,8 +221,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   const state = { reads: 0, reject: false, sockets: 0, acks: 0,
     pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[],
-    /** Every start that made a thread. */
-    started: [] as Fields[],
+    /** Every start that made a thread, and every command that set what one runs on. */
+    started: [] as Fields[], runOn: [] as Fields[],
     /**
      * What gets lost of the next message or start: T3's answer to it, or the command before T3 has it. The connection breaks with
      * it. Or the reason: T3 made the thread, and says only that something failed.
@@ -265,6 +265,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     set links(value: Link[]) { links = value; saveLinks(); },
     /** Linking machines is turned off in this T3. */
     linksOff: false,
+    /** Holds back what its list says of a command that set what a thread runs on, until it settles, when a test sets it. */
+    runOnGate: null as Promise<void> | null,
     /** Holds every linked-machine answer until it settles, when a test sets it. */
     linksGate: null as Promise<void> | null,
     /** How long T3 waits for a linked machine that does not answer. */
@@ -668,18 +670,29 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /** What each command was answered. T3 takes a command's ID once. */
   const taken = new Map<string, number>();
-  /** The answer to a command, which is always somebody's message here. */
+  /** The answer to a command, which is somebody's message or sets what a thread runs on. */
   function take(command: Fields): object {
     const refused = (message: string) => fail('OrchestrationV2DispatchCommandError', { message });
     const before = taken.get(command.commandId);
     if (before !== undefined) return success({ sequence: before });
-    if (command.text.length > 120_000) return refused('A message can have at most 120,000 characters.');
-    const { threadId } = command;
-    const place = threads.get(threadId)?.place;
-    if (!place) return refused(`No orchestration projection exists for thread ${threadId}.`);
-    if (place !== 'list') return refused(`Thread ${threadId} is ${place}.`);
-    state.sent.push(command);
-    write(command);
+    const { type, threadId, text, modelSelection } = command;
+    if (text?.length > 120_000) return refused('A message can have at most 120,000 characters.');
+    const held = threads.get(threadId);
+    if (!held) return refused(`No orchestration projection exists for thread ${threadId}.`);
+    if (held.place !== 'list') return refused(`Thread ${threadId} is ${held.place}.`);
+    if (type === RUN_ON) {
+      const { instanceId: providerInstanceId } = modelSelection;
+      if (!state.plans.some((one) => one.instanceId === providerInstanceId && one.enabled !== false)) return refused('Failed to dispatch orchestration V2 command');
+      if (providerInstanceId !== held.told.providerInstanceId && isLive(rowOf(held).status)) {
+        return refused(`Thread ${threadId} has an active turn. Wait for it to finish, then retry the provider selection change.`);
+      }
+      state.runOn.push(command);
+      hold({ ...held.told, providerInstanceId, modelSelection, updatedAt: next(held) });
+      void Promise.resolve(state.runOnGate).then(() => tell(SHELL, undefined, complete(SHELL, { kind: 'thread.updated', thread: held.told })));
+    } else {
+      state.sent.push(command);
+      write(command);
+    }
     taken.set(command.commandId, ++sequence);
     return success({ sequence });
   }
@@ -769,7 +782,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { tag, payload } = frame;
       state.calls.push(tag);
       if (!knows(tag)) return exit(die('Unknown request tag: ' + tag));
-      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [COMMAND]: ['commandId', 'threadId', 'messageId', 'text'], [FOLDER]: ['cwd'],
+      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [FOLDER]: ['cwd'],
+        [COMMAND]: ['commandId', 'threadId', ...(payload.type === RUN_ON ? [] : ['messageId', 'text'])],
         [LAUNCH]: ['commandId', 'projectId', 'title', 'runtimeMode', 'interactionMode'], 'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
         if (typeof payload[field] === 'string') continue;
         return exit(die(`${field in payload ? `Expected string, got ${payload[field]}` : 'Missing key'}\n  at ["${field}"]`));

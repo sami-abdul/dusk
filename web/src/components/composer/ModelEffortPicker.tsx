@@ -120,7 +120,8 @@ export function resolveWorkstreamEffort(
         return { effort: val.trim(), effortOptionId: key };
       }
     }
-    for (const [key, val] of Object.entries(opts)) {
+    // Where the plan names its effort, another choice, such as the size of the context, is none.
+    for (const [key, val] of catalogOpt ? [] : Object.entries(opts)) {
       if (typeof val === 'string' && val.trim()) {
         return { effort: val.trim(), effortOptionId: key };
       }
@@ -673,8 +674,8 @@ export function ModelEffortPicker({
   const selectedModelObj = useMemo(() => {
     if (!activeEntry) return null;
     if (activeEntry.providerId === providerId && model) {
-      const exact = activeEntry.models.find((m) => m.id === model);
-      if (exact) return exact;
+      // T3 leaves older models out of its list. An effort for one of those would set another model with it.
+      return activeEntry.models.find((m) => m.id === model) ?? { id: model, label: model };
     }
     const def = activeEntry.defaultModel
       ? activeEntry.models.find((m) => m.id === activeEntry.defaultModel)

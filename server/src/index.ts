@@ -4248,13 +4248,28 @@ export async function createApp(opts?: {
     }
   });
 
-  /** A paired machine takes answers from here, and what its threads run on is set in its own T3. */
-  const setInItsT3 = (reply: FastifyReply, threadId: string, what: string) => threadId.startsWith('@') &&
-    reply.code(409).send({ error: `${what} set in T3, on the computer that runs it. Nothing was changed.` });
+  /** What a person picked for a thread that goes on. */
+  const runsOn = z.object({
+    provider: z.string().refine(isValidProviderOrModel, 'Invalid provider identifier'),
+    model: z.string().refine(isValidProviderOrModel, 'Invalid model identifier'),
+    options: modelOptions,
+    skipSync: z.boolean().optional().default(false),
+  });
+  const noteRunsOn = (threadId: string, { provider, model }: z.infer<typeof runsOn>) => store.recordAudit({
+    action: 'switch_subscription', targetType: 'thread', targetId: threadId, summary: `Switched thread to ${provider} (${model})`, detail: null,
+  });
 
   app.post('/api/threads/:threadId/configure', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    if (setInItsT3(reply, threadId, 'The plan and model of this thread are')) return reply;
+    const [, environmentId, thread] = /^@([^/]+)\/(.+)$/.exec(threadId) ?? [];
+    if (environmentId && thread) {
+      // Its own T3 takes the change, for the plans of that machine.
+      const picked = runsOn.parse(req.body);
+      await environments.setModel(environmentId, thread, picked, (plans) =>
+        validateOptionsAgainstCatalog(plansOn(environmentId, plans), picked.provider, picked.model, picked.options).ok);
+      noteRunsOn(threadId, picked);
+      return { ok: true, snapshot: sync.emitSnapshot() };
+    }
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
@@ -4269,14 +4284,7 @@ export async function createApp(opts?: {
     if (cfgExclusion === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
-    const body = z
-      .object({
-        provider: z.string().refine(isValidProviderOrModel, 'Invalid provider identifier'),
-        model: z.string().refine(isValidProviderOrModel, 'Invalid model identifier'),
-        options: modelOptions,
-        skipSync: z.boolean().optional().default(false),
-      })
-      .parse(req.body);
+    const body = runsOn.parse(req.body);
 
     const cfgOptsCheck = await catalogService.validateOptions(
       store,
@@ -4293,20 +4301,16 @@ export async function createApp(opts?: {
       return reply.code(502).send({ error: res.stderr || 'Failed to configure thread' });
     }
     store.updateWorkstreamProvider(threadId, body.provider, body.model, body.options);
-    store.recordAudit({
-      action: 'switch_subscription',
-      targetType: 'thread',
-      targetId: threadId,
-      summary: `Switched thread to ${body.provider} (${body.model})`,
-      detail: null,
-    });
+    noteRunsOn(threadId, body);
     const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
 
   app.post('/api/threads/:threadId/lane', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    if (setInItsT3(reply, threadId, 'The lane of this thread is')) return reply;
+    if (threadId.startsWith('@')) {
+      return reply.code(409).send({ error: 'The lane of this thread is set in T3, on the computer that runs it. Nothing was changed.' });
+    }
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }

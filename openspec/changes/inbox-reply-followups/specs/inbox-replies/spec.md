@@ -28,7 +28,7 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **THEN** it is back in its place and goes out as before
 
 ### Requirement: One Send Is One Message In T3
-A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID, and at once when the machine or Dusk is back. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
+A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and, while a page of Dusk is open in it, SHALL send it again on its own with the same ID, and at once when the machine or Dusk is back. The message SHALL say that this needs an open page. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
 
 #### Scenario: T3 took the message but its answer was lost
 - **WHEN** T3 stores a message and the connection breaks before Dusk gets the answer
@@ -41,6 +41,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 #### Scenario: The machine is back
 - **WHEN** an answer waits for a machine that was away for an hour, and Dusk reaches that machine again
 - **THEN** the answer goes out then, and not only after the time between two tries
+
+#### Scenario: The page is closed before the machine is back
+- **WHEN** a person answers a card of a machine that is asleep and closes Dusk before the machine is back
+- **THEN** the message had said that it goes out while Dusk is open there, the browser keeps it, and it goes out once Dusk is opened in that browser again
 
 #### Scenario: The ask moves while T3 is slow
 - **WHEN** a try got no answer, T3 does not show the message, and the ask moves before it can go out again
@@ -121,7 +125,7 @@ When a card closes while it holds unsent text, the text SHALL move to the box of
 - **THEN** the card stays open with a notice that the reply is on its way, and closes by itself once T3 there has the answer
 
 ### Requirement: Cards Of Linked Machines Use The Same Reply Box
-A card of a linked machine SHALL have the same reply box, decisions, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. The card SHALL name the machine that the answer goes to. It SHALL offer no plan, model or lane, which are set in the T3 of that machine, and it SHALL take files only for an agent on this device. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
+A card of a linked machine SHALL have the same reply box, decisions, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. The card SHALL name the machine that the answer goes to. It SHALL name the plan, the model and the effort its thread runs on, and SHALL set others in the T3 of that machine, from the plans that T3 names. It SHALL offer no lane, which is set on that machine, and it SHALL take files only for an agent on this device. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
 
 #### Scenario: Three questions of a linked machine
 - **WHEN** the card of a linked machine asks three things, two of them with a default
@@ -131,9 +135,21 @@ A card of a linked machine SHALL have the same reply box, decisions, messages an
 - **WHEN** a person pastes or drops a file on the card of another computer
 - **THEN** nothing is attached, the page says that files stay on this computer, and the typed text stays
 
-#### Scenario: A plan or a lane for a linked thread
-- **WHEN** a page asks to change the plan, the model or the lane of a linked thread
-- **THEN** nothing changes, and the answer says that they are set in T3, on the computer that runs the thread
+#### Scenario: Another plan for a thread on another computer
+- **WHEN** a person picks another plan, model or effort beside the box of a linked card
+- **THEN** the list held the plans of that computer alone, with the room left in them there, its T3 runs the thread on the picked one from the next turn, and every window shows it at once
+
+#### Scenario: Another plan while the agent works
+- **WHEN** a person picks another plan while a turn of that thread runs
+- **THEN** nothing changes, and the page says to change it when the agent is done
+
+#### Scenario: Another effort, and back
+- **WHEN** a person sets another effort for a thread that runs in the fast mode, and presses Undo in the notice
+- **THEN** the thread keeps the fast mode both times, and runs on all that was set before, also when nobody had set an effort or T3 no longer lists the model
+
+#### Scenario: A lane for a linked thread
+- **WHEN** a page asks to change the lane of a linked thread
+- **THEN** nothing changes, and the answer says that it is set in T3, on the computer that runs the thread
 
 #### Scenario: The link becomes read-only while the person types
 - **WHEN** a machine takes no more answers from here, and the box of one of its cards holds typed text

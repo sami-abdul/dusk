@@ -8,8 +8,8 @@ import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
   AuthError, HostError, UnknownOutcome, dispatchPayload, message, newThreadSettings, notGiven, project, projection, provider, run,
-  runtimeRequest, sequence, shellThread, threadId, threadPart, type AuthSession, type Dispatch, type NewThreadSettings, type ShellThread,
-  type StreamEvent,
+  runtimeRequest, sequence, shellThread, threadId, threadPart, type AuthSession, type Dispatch, type ModelSelection, type NewThreadSettings,
+  type ShellThread, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -723,6 +723,13 @@ export class RpcClient {
     const part = threadPart.safeParse(answer?.data).data;
     if (!part) throw notGiven();
     return part;
+  }
+
+  /** Sets what a thread runs on from its next turn: the plan, the model and all that is set of it. */
+  async setModel(id: string, modelSelection: ModelSelection): Promise<void> {
+    await this.call('orchestration.dispatchCommand', {
+      type: 'thread.model-selection.set', commandId: randomUUID(), threadId: id, modelSelection,
+    }, { waits: SLOW_WAITS });
   }
 
   /** Writes a message. An error without an answer from T3 is an `UnknownOutcome`. */

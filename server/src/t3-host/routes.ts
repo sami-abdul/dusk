@@ -24,7 +24,7 @@ import type { Conversation } from './conversation.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
 import { SILENT_MS as AWAY_MS, t3Health } from './machine-health.js';
-import type { NewThread } from './new-thread.js';
+import type { NewThread, PickedPlan } from './new-thread.js';
 import { PlanChecks } from './plan-checks.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import type { ReplyIds, StartIds } from './reply-ids.js';
@@ -1212,6 +1212,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         return { machine: name, project: project.title, threadId: await adapter.startThread(asked, ids, project, offers) };
       } catch (error) {
         throw error instanceof HostError && !(error instanceof UnknownOutcome) && error.status === 503 ? unreachable(name) : error;
+      }
+    },
+    /** Sets what a thread of a machine runs on from its next turn. `offers` says whether these plans have the picked one. */
+    async setModel(environmentId: string, thread: string, picked: PickedPlan, offers: (plans: readonly T3ProviderLimits[]) => boolean) {
+      const adapter = hosts.get(environmentId);
+      if (!adapter) throw new HostError('That machine is no longer in Connections.', 409);
+      try {
+        aggregate.runsOn(environmentId, thread, await adapter.setModel(thread, picked, offers));
+      } catch (error) {
+        throw error instanceof HostError && error.status === 503 ? unreachable(adapter.host.name) : error;
       }
     },
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */

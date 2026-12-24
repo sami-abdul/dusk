@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, Check, Clock, Loader2, Pencil, RotateCw, X, type LucideIcon } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import { localClock } from '@/components/chat/grouping';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { RichContent } from '@/components/rich/RichContent';
@@ -43,7 +44,8 @@ export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now:
     const slow = since !== undefined && now - since >= SLOW_MS;
     return { state: 'sending', label: slow ? `Sending, still waiting for ${machine ?? 'T3'}` : 'Sending', busy: true };
   }
-  const next = mayHaveArrived ? 'It goes out again by itself, and arrives only once.' : 'It goes out by itself.';
+  const open = `by itself while ${BRAND.name} is open here`;
+  const next = mayHaveArrived ? `It goes out again ${open}, and arrives only once.` : `It goes out ${open}.`;
   return { state: 'queued', label: busy ? 'Sending' : 'Waiting', why: `${why} ${next}`, busy };
 }
 

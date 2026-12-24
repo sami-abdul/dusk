@@ -26,13 +26,20 @@ export interface Launch {
   initialMessage: { messageId: string; text: string; attachments: [] };
 }
 
+/** A plan, a model and what is set of it, such as the effort, as the page names them. */
+export interface PickedPlan {
+  provider: string;
+  model: string;
+  options?: Readonly<Record<string, string>>;
+}
+
 /** What the person asked for. */
 export interface NewThread {
   projectId: string;
   message: string;
   title?: string;
   /** Left out when T3 picks the plan. */
-  plan?: { provider: string; model: string; options?: Readonly<Record<string, string>> };
+  plan?: PickedPlan;
   /** Where a worktree of its own starts, such as a branch, or `HEAD` for the one the project is on. Without it the thread works in the project's folder. */
   worktree?: string;
   branch?: string;
@@ -144,9 +151,22 @@ export function launchOf(asked: NewThread, plan: ModelSelection, ids: StartIds, 
   };
 }
 
-/** The plan a person picked, as T3 names it. */
-export const pickedPlan = ({ provider, model, options = {} }: NonNullable<NewThread['plan']>): ModelSelection => ({
-  instanceId: provider, model, options: Object.entries(options).map(([id, value]) => ({ id, value })),
+const choicesIn = (options: unknown): { id: string; value?: unknown }[] => (Array.isArray(options) ? options.filter((one) => typeof one?.id === 'string') : []);
+
+/** Whether this is the plan and the model a person picked, with all they said of it. */
+export const isPicked = ({ provider, model, options = {} }: PickedPlan, plan: ModelSelection): boolean =>
+  plan.instanceId === provider && plan.model === model
+  && Object.entries(options).every(([id, value]) => choicesIn(plan.options).some((one) => one.id === id && one.value === value));
+
+/**
+ * The plan a person picked, as T3 names it. T3 puts it in place of all that was set, so `before` is what a thread had on
+ * this model: what no page shows of it, such as the fast mode, stays.
+ */
+export const pickedPlan = ({ provider, model, options = {} }: PickedPlan, before?: unknown): ModelSelection => ({
+  instanceId: provider, model, options: [
+    ...choicesIn(before).filter(({ id }) => !Object.hasOwn(options, id)),
+    ...Object.entries(options).map(([id, value]) => ({ id, value })),
+  ],
 });
 
 /**

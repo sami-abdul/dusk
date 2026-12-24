@@ -46,6 +46,13 @@ describe('the list of plans', () => {
     expect(row('claude_work').html).toContain('lucide-check');
     expect(row('codex').html).not.toContain('lucide-check');
   });
+
+  it('offers no effort for a model that T3 no longer lists, because that would set another model with it', () => {
+    const choices = [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }];
+    const entries = [{ ...plans[0], models: [{ id: 'new', label: 'New', options: [{ id: 'effort', label: 'Effort', choices }] }] }];
+    const shows = (model: string) => show({ mode: 'inline', entries, model }).includes('data-picker-effort-choice');
+    expect([shows('new'), shows('last-year')]).toEqual([true, false]);
+  });
 });
 
 describe('the room left in each plan', () => {

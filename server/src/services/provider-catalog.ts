@@ -489,8 +489,10 @@ function namedBy(t3: readonly T3ProviderLimits[], manifest: Json = {}) {
 }
 
 /** The plans of another machine, as its T3 names them. No file and no check on this computer is about those. */
-export const machineCatalog = (t3: readonly T3ProviderLimits[]): ProviderCatalogEntry[] =>
-  mergeCatalogEntries({}, {}, { listSubscriptions: () => [] }, namedBy(t3));
+export function machineCatalog(t3: readonly T3ProviderLimits[]): ProviderCatalogEntry[] {
+  const signedOut = t3.filter(({ auth }) => auth === 'unauthenticated').map(({ instanceId }) => ({ providerId: instanceId, state: 'signed_out' as const }));
+  return mergeCatalogEntries({}, {}, { listSubscriptions: () => signedOut }, namedBy(t3));
+}
 
 /** Only the fields constructed here can cross the API boundary. */
 export function getProviderCatalog(config: Config, store: StatusReader): ProviderCatalogEntry[] {

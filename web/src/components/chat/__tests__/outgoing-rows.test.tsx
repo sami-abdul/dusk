@@ -59,12 +59,12 @@ describe('what a message on its way says', () => {
 
   it('while it waits, and it can be changed between two tries alone', () => {
     const reason = 'Studio cannot be reached right now.';
-    expect(say({ tries: 1, reason })).toEqual({ state: 'queued', label: 'Waiting', why: `${reason} It goes out by itself.`, busy: false });
+    expect(say({ tries: 1, reason })).toEqual({ state: 'queued', label: 'Waiting', why: `${reason} It goes out by itself while Dusk is open here.`, busy: false });
     expect(say({ tries: 1, reason, since: now - 1_000 })).toMatchObject({ label: 'Sending', busy: true });
     expect(say({ tries: 1, reason, since: now - TURN_MS })).toMatchObject({ label: 'Waiting', busy: false });
     expect(say({ tries: 1, reason: 'T3 did not answer.', mayHaveArrived: true }).why)
-      .toBe('T3 did not answer. It goes out again by itself, and arrives only once.');
-    expect(say({}, undefined, false)).toMatchObject({ state: 'queued', why: 'Dusk does not answer. It goes out by itself.' });
+      .toBe('T3 did not answer. It goes out again by itself while Dusk is open here, and arrives only once.');
+    expect(say({}, undefined, false)).toMatchObject({ state: 'queued', why: 'Dusk does not answer. It goes out by itself while Dusk is open here.' });
   });
 
   it('while another one has to go first', () => {

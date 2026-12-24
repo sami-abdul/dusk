@@ -34,8 +34,10 @@
 - [x] 3.4 The linked machine's card on the same box and messages, where every answer names the text its page showed
 - [ ] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
 - [ ] 3.6 The text in the box shared by every window
+- [x] 3.7 The plan, the model and the effort of a linked thread, set in the T3 of its machine from the plans there
+- [x] 3.8 A message that waits says that it goes out while Dusk is open in that browser
 
 ## 4. Proof
 
 - [ ] 4.1 Browser tests on the real pane for "Go back", a timeout, a moved ask, a reload and two windows
-- [ ] 4.2 Fifty cards in a row against two real T3 servers
+- [x] 4.2 Fifty cards in a row against two real T3 servers

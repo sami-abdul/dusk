@@ -9,6 +9,7 @@ import {
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
 import { Menu, MenuContent } from '@/components/Menu';
+import { useMachinePlans } from '@/components/new-thread/useMachinePlans';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
@@ -36,6 +37,7 @@ import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
 import { fileKey, type CardReplyState } from './useCardReply';
+import { usePlanRooms } from './usePlanRooms';
 
 const PILL =
   'relative inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 @max-[22rem]/composer:px-2 pointer-coarse:ml-1 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
@@ -371,31 +373,31 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     [reply, elsewhere, refuseFiles]
   );
 
-  // The plan and the lane of a paired machine's thread are set in its own T3.
   const workstream: Workstream | null = useMemo(
-    () => (card.threadId && !source ? (snapshot.workstreams.find((w) => w.threadId === card.threadId) ?? null) : null),
-    [card.threadId, source, snapshot.workstreams]
+    () => (card.threadId ? (snapshot.workstreams.find((w) => w.threadId === card.threadId) ?? null) : null),
+    [card.threadId, snapshot.workstreams]
   );
+  /** The machine in whose T3 the thread is set, to one of the plans there. Undefined for one that is set on this computer. */
+  const machine = workstream && source && source.threadId !== card.threadId ? source.environmentId : undefined;
+  const onMachine = useMachinePlans(true, machine);
+  const roomsThere = usePlanRooms(pickerOpen && Boolean(machine), machine);
 
-  const catalogEntries = useMemo(
-    () =>
-      providerCatalog.length > 0
-        ? providerCatalog
-        : buildFallbackProviderCatalog(snapshot.subscriptions, {
-            activeProviderId: workstream?.activeProvider,
-            activeModel: workstream?.activeModel,
-          }),
-    [providerCatalog, snapshot.subscriptions, workstream?.activeProvider, workstream?.activeModel]
-  );
+  const catalogEntries = useMemo(() => {
+    // A plan of this computer can have the ID of another one there.
+    if (machine) return onMachine.plans ?? [];
+    return providerCatalog.length > 0
+      ? providerCatalog
+      : buildFallbackProviderCatalog(snapshot.subscriptions, {
+          activeProviderId: workstream?.activeProvider,
+          activeModel: workstream?.activeModel,
+        });
+  }, [machine, onMachine.plans, providerCatalog, snapshot.subscriptions, workstream?.activeProvider, workstream?.activeModel]);
 
   const activeSub = useMemo(() => {
     if (!workstream) return null;
-    return (
-      snapshot.subscriptions.find((s) => s.providerId === workstream.activeProvider) ??
-      catalogEntries.find((e) => e.providerId === workstream.activeProvider) ??
-      null
-    );
-  }, [workstream, catalogEntries, snapshot.subscriptions]);
+    const listed = catalogEntries.find((e) => e.providerId === workstream.activeProvider) ?? null;
+    return machine ? listed : snapshot.subscriptions.find((s) => s.providerId === workstream.activeProvider) ?? listed;
+  }, [workstream, machine, catalogEntries, snapshot.subscriptions]);
 
   const resolvedWorkstreamEffort = useMemo(
     () => resolveWorkstreamEffort(workstream, catalogEntries),
@@ -487,6 +489,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       <ComposerEdgeBanners
         waits={reply.waits}
         activeSub={activeSub}
+        elsewhere={elsewhere}
         onSwitchProvider={workstream ? () => setPickerOpen(true) : undefined}
         onOpenHealth={onOpenHealth}
       />
@@ -699,13 +702,14 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   align="start"
                   open={pickerOpen}
                   onOpenChange={setPickerOpen}
-                  onRefreshCatalog={() => onRefreshCatalog?.(false)}
+                  rooms={machine ? roomsThere : undefined}
+                  onRefreshCatalog={() => (machine ? onMachine.read() : onRefreshCatalog?.(false))}
                   saving={savingModel}
                   onSelect={(sel) => void applyModelEffort(sel)}
                 />
               )}
 
-              {snapshot.lanes && workstream && (
+              {snapshot.lanes && workstream && !source && (
                 <Menu size="compact">
                   <DropdownTrigger
                     render={

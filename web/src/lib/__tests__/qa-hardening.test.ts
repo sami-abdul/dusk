@@ -224,6 +224,12 @@ describe('PR #11 QA hardening helpers', () => {
         activeOptions: null,
       })
     ).toEqual({ effort: 'max', effortOptionId: 'effort' });
+
+    // The size of the context is no effort, once the plan says what its effort is called.
+    const plan = { providerId: 'claude_work', provider: 'claudeAgent', label: 'Work', status: 'ok' as const,
+      models: [{ id: 'big', options: [{ id: 'effort', label: 'Effort', choices: [{ value: 'high', label: 'High' }] }] }] };
+    const runsOn = { activeProvider: 'claude_work', activeModel: 'big', activeOptions: { contextWindow: '1m' } };
+    expect(resolveWorkstreamEffort(runsOn, [plan])).toEqual({ effort: null, effortOptionId: 'effort' });
   });
 
   it('preserves stored ask when known askMessageId is off-page and keeps closing-block-only asks non-empty', () => {

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ask, date, inSight, installCommand, row, standInT3 } from './stand-in-t3.js';
+import { ask, catalog, date, inSight, installCommand, row, standInT3 } from './stand-in-t3.js';
 import { SHELL, SHORT_LIST, WATCH, contract, onLine, type T3UnderTest } from './t3-contract.js';
 
 /*
@@ -27,6 +27,11 @@ async function underTest(): Promise<T3UnderTest> {
     answer: async (threadId, text) => t3.answer(threadId, text),
     set: async (change) => { t3.set(change); },
     goBack: async (threadId, turns) => t3.goBack(threadId, turns),
+    secondPlan: async () => {
+      const instanceId = 'second-plan';
+      t3.state.plans = [...t3.state.plans, { ...catalog, instanceId }];
+      return { instanceId, model: catalog.models[0].slug };
+    },
     readRepositories: async () => { t3.readRepositories(); },
     oldWork: async () => {
       const settledAt = (minute: number) => new Date(Date.parse(date) + minute * 60_000).toISOString();

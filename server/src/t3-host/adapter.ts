@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { z } from 'zod';
 import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { isFile } from '../adapters/files.js';
@@ -14,7 +14,7 @@ import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
 import { inOrder } from './asks.js';
 import { Conversation } from './conversation.js';
-import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
+import { isPicked, launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread, type PickedPlan } from './new-thread.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import type { StartIds } from './reply-ids.js';
@@ -26,8 +26,8 @@ import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus, RouteHint } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
-  type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project, type Projection,
-  type Route, type RouteKind, type ShellThread, type StreamEvent } from './types.js';
+  type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type ModelSelection, type Patch, type Project,
+  type Projection, type Route, type RouteKind, type ShellThread, type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way, and how long the machine keeps its page. */
 const RECONNECT_MS = 60_000;
@@ -149,6 +149,8 @@ const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
 export const cannotAnswer = (name: string) =>
   new HostError(`${name} can be read, but not answered. Open Settings, Connections to allow replies.`, 403);
 
+const planGone = (name: string) => new HostError(`${name} no longer has the plan or the model you picked. Pick another one.`, 400);
+
 /** Who gave an address of a machine: this device's T3 in its link, or the machine's own T3. */
 export type AddressSource = 'link' | 'machine' | 'connect';
 
@@ -164,6 +166,8 @@ export class T3HostAdapter {
   readonly manager: RouteManager;
   /** The projects and threads of this machine, an agent's too. They stay while it is away. */
   readonly work = new WorkList();
+  /** The last change from here to what each thread runs on, for a person who takes it back. */
+  private readonly setHere = new Map<string, { from: ModelSelection; to: ModelSelection }>();
   /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
   private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
@@ -831,7 +835,7 @@ export class T3HostAdapter {
     if (listed?.auth === 'unauthenticated') {
       throw new HostError(`${listed.displayName ?? listed.instanceId} is signed out on ${name}. Sign in there, or pick another plan.`, 409);
     }
-    if (now && asked.plan && !offers(now.providers)) throw new HostError(`${name} no longer has the plan or the model you picked. Pick another one.`, 400);
+    if (now && asked.plan && !offers(now.providers)) throw planGone(name);
     // T3's own window names the branch too: a start from `HEAD` would leave out what is new at the remote.
     const start = asked.worktree === 'HEAD' && project.workspaceRoot
       ? { ...asked, worktree: await client.branch(project.workspaceRoot) ?? 'HEAD' } : asked;
@@ -847,6 +851,37 @@ export class T3HostAdapter {
       // T3 may have made the thread and failed on its first message. Then the same start goes on where that one stopped.
       throw new UnknownOutcome(`T3 on ${name} stopped before the thread was ready, and gave no reason.`, 502);
     }
+  }
+
+  /**
+   * Sets what one of its threads runs on from the next turn, and returns that as T3 has it now. `offers` says whether
+   * the plans T3 names have the picked one. T3 leaves older models out of those, so what the thread ran on before the
+   * last change from here goes without it, and comes back with all that was set of it.
+   */
+  async setModel(id: string, picked: PickedPlan, offers: (plans: readonly T3ProviderLimits[]) => boolean): Promise<ModelSelection> {
+    const { name } = this.host;
+    const row = this.host.enabled ? this.held().get(id)?.row : undefined;
+    if (!row) throw new HostError('Thread unavailable.', 404);
+    if (this.status === 'sign_in') throw new HostError(`Pair ${name} again in Connections first.`, 409);
+    const { client, sentLimits: plans } = this;
+    if (!client || !plans) throw offline();
+    if (!this.canReply) throw cannotAnswer(name);
+    const now: ModelSelection = { instanceId: row.providerInstanceId, ...row.modelSelection };
+    const last = this.setHere.get(id);
+    const back = last && isDeepStrictEqual(last.to, now) && isPicked(picked, last.from) ? last.from : null;
+    if (!back && !offers(plans)) throw planGone(name);
+    const next = back ?? pickedPlan(picked, now.model === picked.model ? now.options : undefined);
+    try {
+      await client.setModel(id, next);
+    } catch (error) {
+      if (!(error instanceof HostError) || error.status !== 502) throw error;
+      // T3 changes the plan only between two turns, and so it does with a model that needs a new session.
+      throw / has an active turn\b/.test(error.said ?? '')
+        ? new HostError('The agent is at work in this thread. Change the plan or the model when it is done.', 409)
+        : new HostError(`T3 on ${name} did not take that. Set it there.`, 502);
+    }
+    this.setHere.set(id, { from: now, to: next });
+    return next;
   }
 
   stop() {

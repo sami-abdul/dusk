@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { OutgoingRows, type OutgoingRowsProps } from '@/components/chat/OutgoingRows';
+import { ModelEffortPicker, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
 import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
@@ -575,7 +576,7 @@ describe('an answer to the card of a paired machine', () => {
     const page = await openPage(plain({}, { stale: true }));
     await write(page, 'The dark one.');
     await press(page);
-    expect(rows(page)).toEqual([`The dark one. Waiting ${AWAY} It goes out by itself. Edit Remove`]);
+    expect(rows(page)).toEqual([`The dark one. Waiting ${AWAY} It goes out by itself while Dusk is open here. Edit Remove`]);
     await write(page, 'By Friday.');
     await edit(page);
     expect([rows(page), box(page).reply.note]).toEqual([[], 'The dark one.\n\nBy Friday.']);
@@ -590,7 +591,7 @@ describe('an answer to the card of a paired machine', () => {
     const page = await openPage(plain());
     await write(page, 'The dark one.');
     await press(page);
-    const says = `The dark one. Waiting ${AWAY} It goes out by itself.`;
+    const says = `The dark one. Waiting ${AWAY} It goes out by itself while Dusk is open here.`;
     for (const card of [plain({}, { request: true }), plain({ status: 'done' })]) {
       await page.show(card);
       expect(rows(page)).toEqual([`${says} Copy Remove`]);
@@ -633,6 +634,51 @@ describe('an answer to the card of a paired machine', () => {
     await write(page, '');
     expect(page.markup()).toContain('Studio can be read, but not answered from here.');
     expect(page.markup()).not.toContain('data-prompt-composer');
+  });
+
+  it('names the plan its thread runs on, and sets another in the T3 of its machine', async () => {
+    const plan = (providerId: string, label: string, more: object = {}) => ({ providerId, provider: 'codex', label, status: 'ok',
+      models: [{ id: 'gpt-5.6', options: [{ id: 'reasoningEffort', label: 'Effort', choices: ['low', 'high'] }] }], ...more });
+    const talk = read;
+    const asked: string[] = [];
+    read = (url) => {
+      if (!url.startsWith('/api/providers/')) return talk(url);
+      asked.push(url);
+      return json(url.includes('/room') ? { rooms: {} } : { providers: [plan('shop', 'Shop', { status: 'signed_out' }), plan('home', 'Home')] });
+    };
+    // A plan of this computer has the same ID, and nothing of it is about that thread.
+    const subscriptions = [{ providerId: 'shop', name: 'Plan of this computer', state: 'can_serve' }];
+    const workstreams = [{ threadId: '@studio/colours', activeProvider: 'shop', activeModel: 'gpt-5.6', activeOptions: { reasoningEffort: 'high' }, lane: 'max' }];
+    const card = plain();
+    now = card;
+    const page = await open(card, { onSnapshot: shown, snapshot: { ...snapshotOf([card]), lanes: true, workstreams, subscriptions } as unknown as DashboardSnapshot });
+    const { render } = PromptComposer as unknown as { render(props: PromptComposerProps, ref: null): ReactNode };
+    const composer = await mount(() => render(box(page), null));
+    await settle();
+    const html = composer.markup();
+    expect(asked).toEqual(['/api/providers/catalog?environment=studio']);
+    expect(html).toContain('aria-label="Shop · gpt-5.6 · High"');
+    expect(words(html)).toContain('Shop is signed out on Studio');
+    expect(html).not.toMatch(/Open Health|data-lane-pill|Plan of this computer/);
+
+    // The room is read when the list opens, and it is that of the plans there.
+    const list = () => {
+      const row = byType(composer.view(), InputMessage).leftSlot as (slot: object) => ReactNode;
+      return byType(row({}), ModelEffortPicker) as unknown as ModelEffortPickerProps;
+    };
+    await act(async () => list().onOpenChange!(true));
+    await settle();
+    expect(asked.slice(1)).toEqual(['/api/providers/room?environment=studio']);
+
+    const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
+    answer = () => json({ ok: true, snapshot: snapshotOf([card]) });
+    await act(async () => list().onSelect({ providerId: 'home', model: 'gpt-5.6', effort: 'low', effortOptionId: 'reasoningEffort' }));
+    await settle();
+    await call(told.mock.calls[0][1]!.action!.onAction);
+    expect(sent).toEqual([['home', 'low'], ['shop', 'high']].map(([provider, reasoningEffort]) => ({
+      to: '/api/threads/@studio/colours/configure', body: expect.objectContaining({ provider, model: 'gpt-5.6', options: { reasoningEffort } }),
+    })));
+    expect(shown).toHaveBeenCalledTimes(2);
   });
 
   it('can be long, and takes no file to another computer', async () => {

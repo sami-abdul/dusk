@@ -614,19 +614,24 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
       )
     );
     expect(html).not.toContain('Usage limit reached');
-    expect(html).not.toContain('Switch provider');
+    expect(html).not.toContain('Pick another plan');
     expect(html).not.toContain('data-edge-banner');
   });
 
   it('keeps authentication actions visible even if the signed-out account is over quota', () => {
-    const html = renderToStaticMarkup(createElement(FluidProvider, null, createElement(ComposerEdgeBanners, {
-      activeSub: makeSub({ state: 'signed_out', canServe: false, fiveHourPct: 100 }),
+    const banner = (elsewhere?: string) => renderToStaticMarkup(createElement(FluidProvider, null, createElement(ComposerEdgeBanners, {
+      activeSub: makeSub({ name: 'Slot Alpha', state: 'signed_out', canServe: false, fiveHourPct: 100 }), elsewhere,
       onSwitchProvider: () => undefined, onOpenHealth: () => undefined,
     })));
+    const html = banner();
     expect(html).toContain('data-edge-banner="signed_out"');
-    expect(html).toContain('Switch provider');
+    expect(html).toContain('Slot Alpha is signed out<');
+    expect(html).toContain('Pick another plan');
     expect(html).toContain('Open Health');
     expect(html).not.toContain('Usage limit reached');
+    // Health knows nothing of the plans of another computer.
+    expect(banner('Studio')).toMatch(/Slot Alpha is signed out on Studio<.*sign in there or.*Pick another plan/s);
+    expect(banner('Studio')).not.toContain('Open Health');
   });
 
   it('hides quota warnings for missing, partial, serving and unknown readings', () => {
