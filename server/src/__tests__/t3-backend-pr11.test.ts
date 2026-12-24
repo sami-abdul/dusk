@@ -896,6 +896,28 @@ describe('follow-up chat replies', () => {
     expect(store.getCardById(card.id)?.status).toBe('open');
   });
 
+  it.each([
+    ['gives the agent a lane', '', 'max lane\n\n'],
+    ['leaves out a lane without the kit whose agents know lanes', 'no-kit', ''],
+  ])('%s, in a reply, in a decision and by itself', async (_, folder, lane) => {
+    config.wattsonDir = file(folder);
+    const { app, card, post, store } = await seeded('decision');
+    store.upsertCard({ ...card, items: [{
+      ask: 'Start the count', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+    }] });
+    expect((await post({ message: 'Use the blue one.', markDone: false, lane: 'max' })).statusCode).toBe(200);
+    const decided = await app.inject({
+      method: 'POST', url: `/api/cards/${card.id}/decide`,
+      payload: { decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }], expectedAskMessageId: 'ask-one', lane: 'max' },
+    });
+    expect(decided.statusCode).toBe(200);
+    const alone = await app.inject({ method: 'POST', url: `/api/threads/${threadId}/lane`, payload: { lane: 'min' } });
+    expect(alone.statusCode).toBe(lane ? 200 : 409);
+    expect(calls().map(({ input }) => input)).toEqual([
+      `${lane}Use the blue one.`, `${lane}Approved. Please proceed.`, ...(lane ? ['min lane'] : []),
+    ]);
+  });
+
   it('binds the exact sent text and CLI echo to the selected card even after closure', async () => {
     const { app, post, card, store } = await seeded('decision');
     const sibling = store.upsertCard({

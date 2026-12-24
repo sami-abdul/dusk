@@ -424,6 +424,7 @@ export const dashboardSnapshotSchema = z.object({
     model: z.string(),
     warm: z.boolean().optional(),
   }),
+  lanes: z.boolean().optional(),
 }) satisfies z.ZodType<DashboardSnapshot>;
 
 export const timelineUpdatedEventSchema = z.object({
@@ -463,6 +464,7 @@ export const hostCapabilitiesSchema = z.object({
   watch: capability,
   vault: capability,
   voice: capability,
+  lanes: capability,
 } satisfies Record<(typeof HOST_CAPABILITY_NAMES)[number], z.ZodBoolean>) satisfies z.ZodType<HostCapabilities>;
 
 /** `GET /api/health`. */
