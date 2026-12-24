@@ -54,6 +54,8 @@ describe('An ask in the middle of a run that goes on', () => {
     // Answered in T3 while the agent worked on: sent for after the run, or straight into it.
     t3.hold(row('answered', 5), [...work('answered'), sent('answered', 5), next('answered')]);
     t3.hold(row('steered', 5), [...work('steered'), { ...sent('steered', 5), runId: 'run:1' }]);
+    // The agent went on in the very moment it had asked.
+    t3.hold(row('quick', 5), [...work('quick').map((m) => (m.id === 'quick-on' ? { ...m, createdAt: at(2) } : m)), sent('quick', 5), next('quick')]);
     // This T3 does not say when a person wrote.
     t3.hold(row('unsaid', 5, { latestUserAuthoredMessageAt: undefined }), [...work('unsaid'), sent('unsaid', 5), next('unsaid')]);
     // Nobody answered these: nothing came, or it was sent before the agent had asked, or another agent sent it.
@@ -118,12 +120,13 @@ describe('An ask in the middle of a run that goes on', () => {
     t3.hold(row('before', 1.5), [...work('before'), sent('before', 1.5)]);
     const inbox = await dusk(t3);
     await settle(async () => expect(await inbox.cards()).toEqual(['agent', 'before']));
-    // Of the run with the ask only its last words are left, or nothing but what had to wait for it.
+    // Of the run with the ask only its last words are left, or nothing at all: then what waited for its end comes first.
+    t3.state.runs.set('before', [{ id: 'run:1', status: 'completed', startedAt: at(0) }, { id: 'run:2', status: 'completed', startedAt: at(9.1) }]);
     t3.hold(row('agent', 0, { updatedAt: at(15) }), [...work('agent').slice(-1), sent('agent', 9.5, 'agent'), ...more('agent')]);
     t3.hold(row('before', 1.5, { updatedAt: at(15) }), [sent('before', 1.5), ...more('before')]);
     const reads = t3.state.reads.length;
     t3.send(t3.updated(t3.rows.get('agent')!), t3.updated(t3.rows.get('before')!));
-    await settle(async () => expect(t3.state.reads.length).toBe(reads + 2));
+    await settle(async () => expect(t3.state.reads.slice(reads)).toEqual(expect.arrayContaining(['agent', 'before'])));
     await later();
     expect(inbox.asks()).toEqual(open('agent', 'before'));
   }, 20_000);

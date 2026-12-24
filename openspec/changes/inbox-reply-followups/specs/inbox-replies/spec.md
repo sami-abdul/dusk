@@ -144,7 +144,7 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 - **THEN** nothing is sent, and the card says that replies are not allowed there and where to allow them
 
 ### Requirement: An Ask Counts From When The Agent Finished It
-An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. What a person sends after that SHALL answer the ask. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. When T3 no longer returns an ask, only messages of the agent SHALL show that it was removed.
+An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. What a person sends after that SHALL answer the ask. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. When T3 no longer returns an ask, a message that was sent before it and waited for its run to end SHALL NOT show that it was removed.
 
 #### Scenario: Asked and answered before Dusk was connected
 - **WHEN** a person answered an ask in T3 while the agent went on, its run has ended since, and Dusk sees the thread for the first time

@@ -573,10 +573,11 @@ export interface ThreadEvidence {
   /** The messages seen, oldest first. */
   marks: MessageMark[];
   /**
-   * The span of the last full window T3 sent: from the oldest message of the agent in it to the newest
-   * message. What a person wrote does not begin it, since T3 lists that after the run it waited for. A
-   * window longer than the size limit keeps its span, since T3 sent every message in it. Both are null
-   * once a message that arrived on its own pushed marks out, since what the window no longer holds then
+   * The span of the last full window T3 sent: the times of the oldest and the newest of its newest
+   * messages, which `inOrder` tells from the older one T3 adds. A message that waited for its run counts
+   * there from when that run started, since T3 lists it after the run before. A window longer than the size
+   * limit keeps its span, since T3 sent every message in it. Both are null once
+   * a message that arrived on its own pushed marks out, since what the window no longer holds then
    * shows nothing.
    */
   windowStart: number | null;
@@ -609,13 +610,14 @@ export function newestOf(messages: readonly { updatedAt: string }[]): number {
 
 /**
  * A read of a thread, oldest first. T3 sends the newest messages, and after them the last one the agent was
- * sent when that one is older. Here it comes first: nothing is known of what came between.
+ * sent when that one is older. Here it comes first, and the newest ones begin at `from`: nothing is known of
+ * what came between.
  */
-export function inOrder(messages: readonly Message[]): readonly Message[] {
+export function inOrder(messages: readonly Message[]): { messages: readonly Message[]; from: number } {
   const last = messages.at(-1);
   const written = (m: Message) => time(m.createdAt ?? m.updatedAt);
-  if (last?.role !== 'user' || !(written(last) < written(messages[0]))) return messages;
-  return [last, ...messages.slice(0, -1)];
+  if (last?.role !== 'user' || !(written(last) < written(messages[0]))) return { messages, from: 0 };
+  return { messages: [last, ...messages.slice(0, -1)], from: 1 };
 }
 
 export function emptyEvidence(): ThreadEvidence {
@@ -641,11 +643,11 @@ export function markOf(message: Message): MessageMark {
  * message after the other, so it had finished each of them when it began the next.
  */
 function finishedInTurn(marks: readonly MessageMark[]): MessageMark[] {
-  const begun = new Map(marks.filter((m) => m.agent).map((m) => [time(m.writtenAt), m.writtenAt]));
-  const order = [...begun.keys()].sort((a, b) => a - b);
+  const agent = marks.filter((m) => m.agent).sort((a, b) => time(a.writtenAt) - time(b.writtenAt));
+  const next = new Map(agent.map((mark, index) => [mark, agent[index + 1]?.writtenAt]));
   return marks.map((mark) => {
-    const next = mark.agent ? order[order.indexOf(time(mark.writtenAt)) + 1] : undefined;
-    return next !== undefined && next < mark.at ? { ...mark, updatedAt: begun.get(next)!, at: next } : mark;
+    const updatedAt = next.get(mark);
+    return updatedAt && time(updatedAt) < mark.at ? { ...mark, updatedAt, at: time(updatedAt) } : mark;
   });
 }
 
@@ -711,10 +713,11 @@ export function noteMessage(evidence: ThreadEvidence, message: Message): void {
  * it holds. Messages newer than its newest one stay: a read that T3 answered before they arrived
  * never takes them back, and a copy of a message older than the one already held never replaces it.
  * Every message T3 sent is read before the oldest are dropped, so an ask that a long run of progress
- * followed is still found. `limit` is how many marks to keep.
+ * followed is still found. `runs` are the runs of the same read, and `limit` is how many marks to keep.
  */
-export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[], limit = MAX_MARKS): void {
-  const window = inOrder(messages).map(markOf);
+export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[], runs: Iterable<RunStart> = [], limit = MAX_MARKS): void {
+  const { messages: ordered, from } = inOrder(messages);
+  const window = ordered.map(markOf);
   if (!window.length) return;
   const end = newestOf(window);
   const held = new Map(evidence.marks.map((m) => [m.id, m]));
@@ -729,7 +732,9 @@ export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[
   // T3 sent every message of the span, so an ask missing from it was removed, even when the oldest
   // marks were then dropped to the size limit. A dropped ask is older than the latest closing block,
   // which stays and replaces it either way.
-  evidence.windowStart = window.reduce((min, m) => (m.agent ? Math.min(min, m.at) : min), Infinity);
+  const started = new Map([...runs].map((run) => [run.id, time(run.startedAt)]));
+  const since = (m: MessageMark) => Math.max(m.at, started.get(m.runId ?? '') ?? -Infinity);
+  evidence.windowStart = window.slice(from).reduce((min, m) => Math.min(min, since(m)), Infinity);
   evidence.windowEnd = end;
 }
 
@@ -987,7 +992,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     // A full window that spans the ask's time but no longer holds it: T3 removed the message. A
     // window older than the ask, or one cut short by the size limit since, shows nothing about it.
     const { windowStart, windowEnd } = evidence;
-    if (windowStart !== null && windowEnd !== null && askAt >= windowStart && askAt <= windowEnd) return { note: 'superseded_in_t3' };
+    if (windowStart !== null && windowEnd !== null && askAt > windowStart && askAt <= windowEnd) return { note: 'superseded_in_t3' };
     for (const mark of marks) {
       if (mark.human && mark.at > askAt) return answered(mark, askAt, null);
       if (!mark.streaming && mark.closing && mark.at >= askAt) return { note: 'superseded_in_t3' };
@@ -1040,14 +1045,14 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
   const evidence = emptyEvidence();
-  noteWindow(evidence, messages, Infinity);
+  noteWindow(evidence, messages, runs, Infinity);
   const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);
   if (own) return ask.content?.body === undefined || own.text === ask.content.body ? null : REWORDED;
   if (ask.kind === 'failed') return null;
   if (bare) return MAYBE_ASKED_SINCE;
-  const sent = inOrder(messages).findLast((m) => m.role === 'user');
+  const sent = inOrder(messages).messages.findLast((m) => m.role === 'user');
   if (!sent) return OUT_OF_SIGHT;
   const last = markOf(sent);
   if (last.human) return null;
