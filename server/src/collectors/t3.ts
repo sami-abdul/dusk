@@ -3312,27 +3312,25 @@ export const TOP_THREAD_SQL = `(
   AND t.thread_id NOT LIKE 'thread:subagent:%'
 )`;
 
+/** The person opened it in T3. A scheduled task of theirs opens a thread in their name each time, and nobody was there. */
+export const OPENED_IN_T3_SQL = `(json_extract(t.payload_json, '$.createdBy') = 'user' AND t.thread_id NOT LIKE 'thread:project:%')`;
+/** Or they opened it with T3's command. Then the first message has the thread's own name, and says of nobody that they sent it. */
+const OPENED_SQL = `(${OPENED_IN_T3_SQL} OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
+  WHERE own.message_id = t.thread_id AND own.thread_id = t.thread_id AND own.role = 'user'
+    AND json_extract(own.payload_json, '$.senderThreadId') IS NULL
+    AND json_extract(own.payload_json, '$.linkedSender') IS NULL
+    AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL))`;
 /**
- * One of those that is the person's: they opened it in T3, they wrote in it, or they opened it with T3's command. The
- * first message of the last kind has the thread's name and nobody who sent it. T3 writes some messages in the person's
- * name by itself, and marks them: those of a scheduled task, and the one that makes a long conversation shorter.
+ * The messages the person wrote in a thread. T3 writes some in their name by itself, and marks them: those of a
+ * scheduled task, and the one that makes a long conversation shorter.
  */
-export const OWN_THREAD_SQL = `(
-  ${TOP_THREAD_SQL}
-  AND (
-    (json_extract(t.payload_json, '$.createdBy') = 'user' AND t.thread_id NOT LIKE 'thread:project:%')
-    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
-      WHERE own.thread_id = t.thread_id AND own.role = 'user'
-        AND json_extract(own.payload_json, '$.createdBy') = 'user'
-        AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL
-        AND json_extract(own.payload_json, '$.idleCompaction') IS NULL)
-    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
-      WHERE own.message_id = t.thread_id AND own.thread_id = t.thread_id AND own.role = 'user'
-        AND json_extract(own.payload_json, '$.senderThreadId') IS NULL
-        AND json_extract(own.payload_json, '$.linkedSender') IS NULL
-        AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL)
-  )
-)`;
+const OWN_MESSAGES_SQL = `FROM orchestration_v2_projection_messages own
+  WHERE own.thread_id = t.thread_id AND own.role = 'user'
+    AND json_extract(own.payload_json, '$.createdBy') = 'user'
+    AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL
+    AND json_extract(own.payload_json, '$.idleCompaction') IS NULL`;
+/** A thread that is the person's: they opened it, or they wrote in it. */
+export const OWN_THREAD_SQL = `(${TOP_THREAD_SQL} AND (${OPENED_SQL} OR EXISTS (SELECT 1 ${OWN_MESSAGES_SQL})))`;
 
 interface RawThreadRow {
   has_active_run: number;
@@ -3351,6 +3349,8 @@ interface RawThreadRow {
   deleted_at?: string | null;
   msg_count: number;
   total_threads: number;
+  /** When the person first wrote in a thread that they did not open. What it asked before that was not for them. */
+  own_since?: string | null;
   /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
   last_event?: number | null;
   /** The number of the last change T3 made to its own tables, as an update of T3 brings. */
@@ -3358,7 +3358,7 @@ interface RawThreadRow {
 }
 const THREAD_COLUMNS = [
   'thread_id', 'project_id', 'title', 'provider_instance_id', 'default_provider', 'updated_at', 'payload_json', 'archived_at', 'deleted_at',
-  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'last_event', 'tables_version',
+  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'own_since', 'last_event', 'tables_version',
 ] as const satisfies readonly (keyof RawThreadRow)[];
 
 interface RawMsgRow {
@@ -7046,6 +7046,7 @@ async function readT3History(
         OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
       ) AS has_unread,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count,
+      CASE WHEN NOT ${OPENED_SQL} THEN (SELECT MIN(own.created_at) ${OWN_MESSAGES_SQL}) END AS own_since,
       ${numbers}
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
@@ -7548,7 +7549,7 @@ async function readT3History(
     }
     const workspace = classifyWorkspace(config, th.title, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
-    const threadMsgs = msgsByThread.get(th.thread_id) ?? [];
+    const threadMsgs = (msgsByThread.get(th.thread_id) ?? []).filter((m) => !th.own_since || m.created_at >= th.own_since);
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
     const activeProvider = String(

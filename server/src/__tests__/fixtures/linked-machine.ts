@@ -334,7 +334,7 @@ export function ownHistory(id = 'studio') {
  * Pairs the inbox of a database with a machine, as Connections does: over this computer, over the
  * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
  */
-export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, addedAt = at(0)) {
+export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Machine, 'id' | 'name' | 'origin' | 'session'>>>, addedAt = at(0)) {
   const t3 = (by.local ?? by.lan)!;
   const routes = (['local', 'lan'] as const).flatMap((kind) => (by[kind] ? [{ kind, origin: by[kind].origin, latencyMs: null,
     mode: 'rpc' as const, health: 'unknown' as const, successes: 0, checkedAt: null, lastSuccessAt: null }] : []));

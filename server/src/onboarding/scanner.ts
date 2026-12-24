@@ -1,6 +1,6 @@
 import os from 'node:os';
 import type { ScanMachine } from '@dusk/shared/types';
-import { checkLocalHistory, OWN_THREAD_SQL, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
+import { checkLocalHistory, OPENED_IN_T3_SQL, OWN_THREAD_SQL, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import { resolveProviderHomePath } from '../services/provider-catalog.js';
@@ -219,8 +219,7 @@ export class OnboardingScanner {
     const since = new Date(this.now().getTime() - BURIED_WINDOW_DAYS * 86_400_000).toISOString();
     const eligible = `t.deleted_at IS NULL
         AND t.archived_at IS NULL
-        AND NOT ${SETTLED_THREAD_SQL}
-        AND ${OWN_THREAD_SQL}`;
+        AND NOT ${SETTLED_THREAD_SQL}`;
     const lastMessage = (role: string, extra = '') =>
       `(SELECT MAX(m.created_at) FROM orchestration_v2_projection_messages m
           WHERE m.thread_id = t.thread_id AND m.role = '${role}' AND m.created_at >= '${since}'${extra})`;
@@ -230,19 +229,19 @@ export class OnboardingScanner {
         ${lastMessage('assistant')} AS last_assistant_at,
         ${lastMessage('user')} AS last_user_at
       FROM orchestration_v2_projection_threads t
-      WHERE ${eligible}
+      WHERE ${eligible} AND ${OWN_THREAD_SQL}
       ORDER BY t.updated_at DESC
       LIMIT ${MAX_ROWS}`,
       MAX_ROWS
     );
     let estimated = true;
     if (rows.error) {
-      // Older T3 builds lack a column the estimate reads. Count the threads without it.
+      // Messages that cannot be read say neither what waits nor where else the person wrote. The threads still count.
       estimated = false;
       rows = await this.runSql<ThreadRow>(
         `SELECT t.thread_id, t.title
         FROM orchestration_v2_projection_threads t
-        WHERE ${eligible}
+        WHERE ${eligible} AND ${TOP_THREAD_SQL} AND ${OPENED_IN_T3_SQL}
         ORDER BY t.updated_at DESC
         LIMIT ${MAX_ROWS}`,
         MAX_ROWS

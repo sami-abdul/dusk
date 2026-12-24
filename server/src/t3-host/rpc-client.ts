@@ -385,7 +385,8 @@ export class RpcClient {
     if (!read) return { id };
     const thread = { ...read, byCommand: this.options.openers?.get(read.id) };
     const owner = this.options.owner(thread);
-    if (owner === 'person' || (owner === 'agent' && thread.pendingRuntimeRequest)) return { id, thread };
+    if (owner === 'person') return { id, thread };
+    if (owner === 'agent' && thread.pendingRuntimeRequest) return { id, thread: { ...thread, isAgents: true } };
     if (owner !== 'agent' || thread.byCommand === false || !leavesOpen(thread)) return { id, left: true };
     this.unopened.set(read.id, { raw, sequence });
     return { id };

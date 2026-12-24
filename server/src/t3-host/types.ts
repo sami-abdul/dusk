@@ -70,8 +70,6 @@ export const shellThread = z.object({
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
   createdBy: z.string().nullish(), creationSource: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(), handoff: z.object({ state: z.string() }).nullish().catch(undefined),
-  /** Not of the row: whether T3's own command opened the thread, once T3 said so. */
-  byCommand: z.boolean().optional(),
   activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
   latestRunStartedAt: z.string().nullish(), latestRunCompletedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
@@ -80,7 +78,11 @@ export const shellThread = z.object({
   archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
   snoozedUntil: z.string().nullish(),
 });
-export type ShellThread = z.infer<typeof shellThread>;
+/**
+ * A row of T3's list, with what it does not say itself: whether T3's own command opened the thread, once T3 said so, and
+ * whether the thread is an agent's. The inbox holds one of those only while T3 waits for a person in it.
+ */
+export type ShellThread = z.infer<typeof shellThread> & { byCommand?: boolean; isAgents?: boolean };
 export type Message = z.infer<typeof message>;
 export const provider = z.object({
   instanceId: z.string(), driver: z.string(), displayName: z.string().optional(),

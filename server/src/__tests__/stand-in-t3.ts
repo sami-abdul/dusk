@@ -7,8 +7,8 @@ import { vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
-import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
-  threadItem, threadRead, type AgentStep } from './t3-contract.js';
+import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, STEP, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, messageStep,
+  settingsItem, threadItem, threadRead, type AgentStep } from './t3-contract.js';
 
 /*
  * A stand-in for T3's server and its `t3` command. What it allows, refuses and answers is what T3
@@ -229,6 +229,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     set shell(fields: Fields) { hold({ ...row, ...fields }); },
     /** Runs while T3 answers a full read, before the answer goes out. */
     beforeRead: null as (() => void) | null,
+    /** How many of the next reads of a single step fail. */
+    failSteps: 0,
+    /** How long T3 gets a folder ready for the turn of a new message, before its agent starts. */
+    preparesMs: 0,
     /** What T3 says it can do. Before 0.1.12 it only lists linked machines, which is `peerLinks` alone. An older T3 knows none. */
     capabilities: { peerLinks: true, linkClientPairing: true } as Record<string, unknown> | null,
     /** The name the descriptor gives this T3. */
@@ -513,17 +517,21 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       latestRunId: id, latestRunStartedAt: startedAt ?? null, latestRunCompletedAt: completedAt ?? null, ...more } }));
   }
 
-  /** A person's message starts a turn, or waits for the one that runs. It brings a settled or snoozed thread back. */
-  function write({ threadId, messageId, text }: Fields) {
+  /** A message starts a turn, or waits for the one that runs. A person's brings a settled or snoozed thread back. An `agent`'s says who sent it. */
+  function write({ threadId, messageId, text }: Fields, agent?: Fields) {
     const held = threads.get(threadId)!;
     const waits = isLive(rowOf(held).status);
     const at = next(held);
     const run = { id: `run:${messageId}`, userMessageId: messageId, requestedAt: at };
-    happened(held, 'run.created', { ...run, status: waits ? 'queued' : 'starting' });
-    happened(held, 'message.updated', { id: messageId, role: 'user', text, updatedAt: at });
-    inList(held, at, { latestUserMessageAt: at, latestUserAuthoredMessageAt: at, settledAt: null, settledOverride: null, snoozedUntil: null });
-    if (!waits) void work(held, run.id);
+    happened(held, 'run.created', { ...run, status: waits ? 'queued' : state.preparesMs ? 'preparing' : 'starting' });
+    happened(held, 'message.updated', { id: messageId, role: 'user', text, updatedAt: at, ...agent });
+    inList(held, at, { latestUserMessageAt: at, ...(!agent && { latestUserAuthoredMessageAt: at, settledAt: null, settledOverride: null, snoozedUntil: null }) });
+    if (waits) return;
+    if (state.preparesMs) setTimeout(() => void work(held, run.id), state.preparesMs);
+    else void work(held, run.id);
   }
+  /** What T3 notes of a message that came through its command, or through the tool of an agent that works in the thread `from`. */
+  const sentBy = (from?: string): Fields => ({ createdBy: 'agent', creationSource: 'mcp', ...(from && { senderThreadId: from }) });
 
   /** The agent works on a turn. Without a step that takes time, all of it has happened when this returns. */
   async function work(held: Held, id: string) {
@@ -562,7 +570,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         const resolvedAt = next(held);
         happened(held, 'message.updated', { id: `answer:${id}`, role: 'user', creationSource: 'server', runId: id, text: `${question}\n${answer}`, updatedAt: resolvedAt });
         happened(held, 'runtime-request.updated', { ...request, status: 'resolved', resolvedAt });
-        inList(held, resolvedAt, { pendingRuntimeRequest: null });
+        inList(held, resolvedAt, { pendingRuntimeRequest: null, latestUserMessageAt: resolvedAt, latestUserAuthoredMessageAt: resolvedAt });
         steps.unshift(...then);
       }
     }
@@ -597,6 +605,18 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (link.refuses) return unsupported(link.refuses);
     const credential = link.peer.makeCode(asking.scopes.filter((scope) => T3_SCOPES.includes(scope)));
     return success({ type: 'credential', environmentId, label, urls, credential, expiresAt: new Date(Date.now() + 180_000).toISOString() });
+  }
+
+  /** A message as one step of its thread, with who sent it. T3 answers null for a step or a thread that is not there, and until the message's turn begins. */
+  function step({ threadId, itemId }: Fields): Fields {
+    const held = threads.get(threadId);
+    const message = held?.messages.find((one) => one.role === 'user' && itemId === `turn-item:message:${encodeURIComponent(one.id)}`);
+    const itsRun = held?.runs.find((one) => one.userMessageId === message?.id);
+    if (!held || !message || ['queued', 'preparing'].includes(itsRun?.status)) return { item: null };
+    const { id: messageId, ...rest } = written(threadId, message, turnsOf(held));
+    const item = { ...rest, id: itemId, type: 'user_message', status: 'completed', messageId };
+    fits(messageStep, { item }, 'a step');
+    return { item };
   }
 
   /** What each command was answered. T3 takes a command's ID once. */
@@ -669,8 +689,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { tag, payload } = frame;
       state.calls.push(tag);
       if (!knows(tag)) return exit(die('Unknown request tag: ' + tag));
-      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [COMMAND]: ['commandId', 'threadId', 'messageId', 'text'],
-        'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
+      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [STEP]: ['threadId', 'itemId'],
+        [COMMAND]: ['commandId', 'threadId', 'messageId', 'text'], 'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
         if (typeof payload[field] === 'string') continue;
         return exit(die(`${field in payload ? `Expected string, got ${payload[field]}` : 'Missing key'}\n  at ["${field}"]`));
       }
@@ -703,6 +723,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         return exit(success({ providers: plans() }));
       }
       if (tag === COMMAND) return exit(take(payload));
+      if (tag === STEP && state.failSteps) {
+        state.failSteps--;
+        return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId: payload.threadId, message: 'Failed to load turn item' }));
+      }
+      if (tag === STEP) return exit(success(step(payload)));
       const { threadId } = payload;
       if (threadId && !['list', 'archived'].includes(threads.get(threadId)?.place ?? '')) {
         return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId }));
@@ -742,6 +767,21 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     readRepositories,
     /** Writes down what the agent will do in the next turn of a thread. After that the turn is over. */
     script(threadId: string, steps: AgentStep[]) { scripts.set(threadId, steps); },
+    /**
+     * Opens a thread whose agent does these steps, and names it. T3's own command does that, or the tool of an agent
+     * that works in the thread `from`. Its title is its first message.
+     */
+    open(title: string, steps: AgentStep[], from?: string): string {
+      const id = `mcp:${randomUUID()}`;
+      scripts.set(id, steps);
+      hold({ ...row, id, title, status: 'idle', latestVisibleMessage: null, createdBy: 'agent', creationSource: 'mcp' });
+      write({ threadId: id, messageId: id, text: title }, sentBy(from));
+      return id;
+    },
+    /** A person writes in a thread, in T3 itself. */
+    write(threadId: string, text: string) { write({ threadId, messageId: randomUUID(), text }); },
+    /** The agent of the thread `from` writes in another one. */
+    send(threadId: string, text: string, from: string) { write({ threadId, messageId: randomUUID(), text }, sentBy(from)); },
     /** A person answers the question that a thread waits on, in T3 itself. */
     answer(threadId: string, text: string) { questions.get(threadId)!(text); },
     /** A person goes back in a thread to before its last turns. T3 ends all of them at that moment. */

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { classifyWorkspace, isOperatorRootThread } from '../config.js';
+import { classifyWorkspace } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
@@ -310,8 +310,8 @@ function leftToRun(state: Thread, report: MessageMark): boolean {
   return status === 'failed' || active.has(status ?? '');
 }
 
-/** The asks a thread waits on now, from what T3 has sent. In one that is not the person's `own`, only T3 itself asks them. */
-function liveAsks(adapter: T3HostAdapter, state: Thread, own: boolean): AskInput[] {
+/** The asks a thread waits on now, from what T3 has sent. In an agent's thread only T3 itself asks a person. */
+function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -324,7 +324,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, own: boolean): AskInput
       cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
     });
   });
-  if (asks.length || !own) return asks;
+  if (asks.length || row.isAgents) return asks;
   const closing = openClosingAsk(state.evidence);
   /** How far the agent went on after a message, and when it wrote it. */
   const wrote = (mark: MessageMark) => ({ writtenAt: mark.writtenAt,
@@ -593,7 +593,7 @@ export class EnvironmentAggregator {
       // filed later is the newer one when both were written the same moment.
       const newest = this.asks.newestReport(environmentId, threadId);
       const latest = latestRun(state);
-      const found = liveAsks(host.adapter, state, isOperatorRootThread(this.config, state.row)).flatMap((ask): AskInput[] => {
+      const found = liveAsks(host.adapter, state).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];

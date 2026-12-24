@@ -38,6 +38,8 @@ const thread = z.object({
     parentThreadId: id.nullable(), relationshipToParent: z.enum(['fork', 'subagent']).nullable(), rootThreadId: id,
   }),
   delegatedFrom: z.object({ environmentId: id, threadId: id, title: text }).optional(),
+  /** Of a thread that a person moves to another machine. Once it has departed, it goes on over there, and this is its old copy. */
+  handoff: z.object({ state: z.enum(['pending', 'departing', 'departed', 'failed']), environmentId: id, label: text }).optional(),
   createdAt: moment, updatedAt: moment, archivedAt: moment.nullable(), settledAt: moment.nullable(),
   snoozedUntil: moment.nullable(), deletedAt: moment.nullable(),
 });
@@ -76,9 +78,17 @@ const listChange = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('project.removed'), sequence: count, projectId: id }),
 ]);
 
+/** Who sent a message that no person wrote: a thread, one of another machine, or a scheduled task. T3's own command names nobody. */
+const sender = {
+  senderThreadId: id.optional(), linkedSender: z.object({ environmentId: id, threadId: id, title: text }).optional(), scheduledTaskId: id.optional(),
+};
 export const threadMessage = z.object({
   id, threadId: id, runId: id.nullable(), role: z.enum(['user', 'assistant', 'system']), text, streaming: z.boolean(),
-  attachments: list, createdBy: creator, creationSource: source, createdAt: moment, updatedAt: moment,
+  attachments: list, createdBy: creator, creationSource: source, createdAt: moment, updatedAt: moment, ...sender,
+});
+/** A single step of a thread, here somebody's message to the agent. Null when there is no such step, or no such thread. */
+export const messageStep = z.object({
+  item: z.object({ id, type: z.literal('user_message'), messageId: id, text, createdBy: creator, creationSource: source, ...sender }).nullable(),
 });
 /** Whether each message of the agent names its turn. It does everywhere but in the thread of a subagent. */
 const namesTurns = (messages: { role: string; runId: string | null }[]) => messages.every((one) => one.role !== 'assistant' || one.runId !== null);
@@ -228,6 +238,8 @@ export interface T3UnderTest {
   answer(threadId: string, text: string): Promise<void>;
   /** Goes back in a thread to before its last turns, as a person does in T3 to write something else there. */
   goBack(threadId: string, turns: number): Promise<void>;
+  /** Opens a thread whose agent has done its first turn, with T3's own command or as the agent of another thread does. Names it. */
+  opens(by: 'command' | 'agent'): Promise<string>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
   /** Adds what months of work leave behind: a done subagent of a settled thread, and 26 threads settled after that. Names the first of those. */
@@ -239,6 +251,7 @@ const OPERATE = 'orchestration:operate';
 export const SHELL = 'orchestration.subscribeShell';
 export const WATCH = 'orchestration.subscribeThread';
 export const THREAD = 'orchestration.getThreadProjection';
+export const STEP = 'orchestration.getTurnItem';
 export const COMMAND = 'orchestration.dispatchCommand';
 export const SETTINGS = 'subscribeServerConfig';
 export const REFRESH = 'server.refreshProviders';
@@ -246,7 +259,7 @@ export const REFRESH = 'server.refreshProviders';
 export const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** The methods this app uses, and the scope each needs. Another scope is not enough, and the refusal names this one. */
 export const SCOPE_FOR: Record<string, string> = {
-  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, 'peerLinks.names': READ,
+  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, [STEP]: READ, 'peerLinks.names': READ,
   [COMMAND]: OPERATE, 'peerLinks.list': 'access:read', 'peerLinks.pairClient': 'access:write',
 };
 const GRANT = {
@@ -406,8 +419,13 @@ const message = (threadId: string, words: string, more: object = {}) => ({
 });
 /** What a request has to say, for T3 to look at who asks at all. */
 const ASKED: Record<string, object> = {
-  [REFRESH]: { instanceId: 'any' }, [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
+  [REFRESH]: { instanceId: 'any' }, [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [STEP]: { threadId: 'any', itemId: 'any' },
+  [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
 };
+
+/** What T3 says of a message as a step of its thread. */
+const stepOf = async (line: Line, threadId: string, messageId: string) =>
+  fits(messageStep, await line.value(STEP, { threadId, itemId: `turn-item:message:${encodeURIComponent(messageId)}` }), 'a step').item;
 
 /** Waits until the turn that a message started is over, and says how it ended. The one before it can still have news then. */
 const over = (line: Line, stream: string, messageId: string): Promise<Json> => line.until('the end of the turn', () => line.values(stream)
@@ -713,7 +731,9 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.deepEqual([queued.status, queued.userMessageId, waiting.messages.at(-1)!.id], ['queued', sent.messageId, sent.messageId]);
       const row = await line.until('the message that waits in the list', () => rowsOf(line, rows, open).find((one) => one.status === 'queued'));
       assert.deepEqual([row.latestRunId, row.activeRunId], [queued.id, running.id], 'the list tells of the newest turn, and names the one that runs');
+      assert.equal(await stepOf(line, open, sent.messageId), null, 'a message that waits is no step of its thread yet');
       await over(line, stream, sent.messageId);
+      assert.equal((await stepOf(line, open, sent.messageId))?.messageId, sent.messageId);
       const { messages } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after both turns');
       assert.deepEqual(messages.slice(-5).map((one) => one.text), ['Which chairs are there?', 'The big ones.', 'And the small ones.', 'And how many?', 'Four.']);
       assert.ok(messages.at(-2)!.createdAt < messages.at(-3)!.createdAt, 'it keeps the time it was written');
@@ -757,6 +777,29 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const answered = await asked();
       assert.ok(answered?.status === 'resolved' && answered.resolvedAt);
       await line.until('the end of the question in the list', () => rowsOf(line, rows, open).at(-1)?.pendingRuntimeRequest === null);
+      const list = rowsOf(line, rows, open);
+      const { latestUserAuthoredMessageAt } = list[list.findLastIndex((one) => one.pendingRuntimeRequest) + 1];
+      assert.ok(latestUserAuthoredMessageAt! > asking.pendingRuntimeRequest.createdAt, 'the answer counts as something the person wrote, from the same moment on');
+    }),
+  },
+  {
+    name: 'tells the threads its own command opened from those an agent did by who sent the first message, and says when a person wrote there',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const [byCommand, byAgent] = [await t3.opens('command'), await t3.opens('agent')];
+      const rows = line.request(SHELL, SHORT_LIST);
+      const { snapshot } = fits(wholeList, await line.until('the list', () => line.values(rows)[0]), 'the list');
+      const first = (threadId: string) => stepOf(line, threadId, threadId);
+      for (const threadId of [byCommand, byAgent]) {
+        const { createdBy, creationSource, latestUserAuthoredMessageAt } = snapshot.threads.find((one) => one.id === threadId)!;
+        assert.deepEqual([/^mcp:[^:]+$/.test(threadId), createdBy, creationSource, latestUserAuthoredMessageAt], [true, 'agent', 'mcp', null], 'its row says the same of both');
+        const { messageId, senderThreadId, linkedSender, scheduledTaskId } = (await first(threadId))!;
+        assert.deepEqual([messageId, Boolean(senderThreadId), linkedSender, scheduledTaskId], [threadId, threadId === byAgent, undefined, undefined]);
+      }
+      assert.deepEqual([await first(t3.threads.open), await first(randomUUID())], [null, null], 'a thread of a person has no such message, and neither has one that is not there');
+
+      await t3.script(byAgent, says('Those too.'));
+      await line.value(COMMAND, message(byAgent, 'And the stools, please.'));
+      await line.until('that a person wrote there', () => rowsOf(line, rows, byAgent).some((one) => one.latestUserAuthoredMessageAt));
     }),
   },
   {
