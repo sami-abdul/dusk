@@ -22,7 +22,7 @@ export function madeWithKey(sub: Pick<PushSubscription, 'options'>, publicKey: s
 }
 
 /** Kept in this browser while the person has alerts turned off here. */
-const TURNED_OFF_KEY = 'command-inbox-alerts-off';
+export const TURNED_OFF_KEY = 'command-inbox-alerts-off';
 
 /** Whether the person turned alerts off here. A sign-up the browser could not drop counts for nothing then. */
 export function alertsTurnedOff(): boolean {
