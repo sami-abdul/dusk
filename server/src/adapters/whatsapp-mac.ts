@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp';
+import { isoTime, latestTime } from '../person-time.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
 
 /**
@@ -114,9 +115,8 @@ function fileSignature(file: string): string {
 }
 
 function coreDataToIso(value: unknown): string | null {
-  const seconds = typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : NaN;
-  if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  return new Date((seconds + CORE_DATA_EPOCH_S) * 1000).toISOString();
+  const seconds = num(value);
+  return seconds > 0 ? isoTime((seconds + CORE_DATA_EPOCH_S) * 1000) : null;
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
@@ -137,6 +137,15 @@ function phoneLabel(jid: string): string {
 function namelessLabel(jid: string, kind: WhatsAppChat['kind']): string {
   const end = jid.split('@')[0].slice(-4);
   return kind === 'group' ? `Unnamed group ${end}` : `Unknown contact ${end}`;
+}
+
+type Row = Record<string, unknown>;
+
+/** Every whole number comes as a bigint: SQLite holds larger ones than JavaScript, and one of those would end the read. */
+function rowsOf(db: DatabaseSync, sql: string, ...values: (number | bigint)[]): Row[] {
+  const statement = db.prepare(sql);
+  statement.setReadBigInts(true);
+  return statement.all(...values) as Row[];
 }
 
 type Columns = Map<string, Set<string>>;
@@ -169,32 +178,27 @@ export function missingColumns(columns: Columns): string[] {
 const has = (columns: Columns, table: string, column: string) => columns.get(table)?.has(column) ?? false;
 
 interface ChatRow {
-  pk: number;
+  pk: number | bigint;
   chat: WhatsAppChat;
 }
 
 /** The names people gave themselves, by chat ID. */
 function readOwnNames(db: DatabaseSync, columns: Columns): Map<string, string> {
   if (!has(columns, 'ZWAPROFILEPUSHNAME', 'ZJID') || !has(columns, 'ZWAPROFILEPUSHNAME', 'ZPUSHNAME')) return new Map();
-  const rows = db
-    .prepare('SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (SELECT ZCONTACTJID FROM ZWACHATSESSION)')
-    .all() as Record<string, unknown>[];
+  const rows = rowsOf(db, 'SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (SELECT ZCONTACTJID FROM ZWACHATSESSION)');
   return new Map(rows.map((row) => [str(row.jid).trim(), nameOf(row.name)]));
 }
 
 function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   const optional = (column: string) => (has(columns, 'ZWACHATSESSION', column) ? column : '0');
   const ownNames = readOwnNames(db, columns);
-  const rows = db
-    .prepare(
-      `SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name, ZLASTMESSAGEDATE AS last,
-              ZSESSIONTYPE AS type, ${optional('ZARCHIVED')} AS archived,
-              ${optional('ZHIDDEN')} AS hidden, ${optional('ZREMOVED')} AS removed
-       FROM ZWACHATSESSION
-       WHERE ZSESSIONTYPE IN (${SESSION_PERSON}, ${SESSION_GROUP})
-       ORDER BY ZLASTMESSAGEDATE DESC`
-    )
-    .all() as Record<string, unknown>[];
+  const rows = rowsOf(db,
+    `SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name, ZLASTMESSAGEDATE AS last,
+            ZSESSIONTYPE AS type, ${optional('ZARCHIVED')} AS archived,
+            ${optional('ZHIDDEN')} AS hidden, ${optional('ZREMOVED')} AS removed
+     FROM ZWACHATSESSION
+     WHERE ZSESSIONTYPE IN (${SESSION_PERSON}, ${SESSION_GROUP})
+     ORDER BY ZLASTMESSAGEDATE DESC`);
   const chats: ChatRow[] = [];
   for (const row of rows) {
     const jid = str(row.jid).trim();
@@ -204,7 +208,7 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
     const own = kind === 'person' && (!name || isNumber(name)) ? ownNames.get(jid) : '';
     const alias = own ? `~${own}` : null;
     chats.push({
-      pk: num(row.pk),
+      pk: row.pk as number | bigint,
       chat: {
         id: jid,
         name: name || alias || namelessLabel(jid, kind),
@@ -224,7 +228,7 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
  * archived. Which chats are read at all is decided by their recent activity.
  */
 function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): WhatsAppMessage[] {
-  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at'];
+  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at', 'm.ZMESSAGEDATE > ? AS late'];
   const joins: string[] = [];
   if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) select.push('m.ZMESSAGETYPE AS type');
   if (has(columns, 'ZWAMESSAGE', 'ZSTANZAID')) select.push('m.ZSTANZAID AS stanza');
@@ -243,16 +247,22 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
       select.push('pn.ZPUSHNAME AS pushName');
     }
   }
-  const rows = db
-    .prepare(
-      `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
-       WHERE m.ZCHATSESSION = ?
-       ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`
-    )
-    .all(chat.pk, limit) as Record<string, unknown>[];
+  const newest = rowsOf(db,
+    `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
+     WHERE m.ZCHATSESSION = ?
+     ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`, latestTime() / 1000 - CORE_DATA_EPOCH_S, chat.pk, limit);
+  const rows = newest.filter((row) => !num(row.late)).reverse();
+  // SQLite counts a broken date as later than every other, for good. Its message goes behind the one that was there before
+  // it, and is left out when that one is too old to be among these.
+  const olderExist = rows.length > 0 && newest.length === limit;
+  const isBefore = (a: Row, b: Row) => (a.pk as bigint) < (b.pk as bigint);
+  for (const odd of newest.filter((row) => num(row.late)).sort((a, b) => (isBefore(a, b) ? -1 : 1))) {
+    const at = rows.findLastIndex((row) => isBefore(row, odd));
+    if (at >= 0 || !olderExist) rows.splice(at + 1, 0, odd);
+  }
 
   const messages: WhatsAppMessage[] = [];
-  for (const row of rows.reverse()) {
+  for (const row of rows) {
     const type = num(row.type);
     if (SKIPPED_TYPES.has(type)) continue;
     // Media keeps its note in front of a caption, so a reader knows a photo or voice note came with it.
@@ -268,7 +278,7 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
           phoneLabel(str(row.memberJid)) || 'Group member'
         : chat.chat.name;
     messages.push({
-      id: `wa:${str(row.stanza) || num(row.pk)}`,
+      id: `wa:${str(row.stanza) || String(row.pk)}`,
       fromMe,
       sender,
       text,
@@ -353,13 +363,23 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
         key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
         const conversations: WhatsAppConversation[] = [];
-        for (const chat of readChats(db, columns)) {
+        const chats = readChats(db, columns);
+        let undated = false;
+        for (const chat of chats) {
           if (wanted && !wanted.has(chat.chat.id)) continue;
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
           if (Number.isFinite(lastMs) && lastMs < sinceMs) continue;
           const messages = readMessages(db, columns, chat, perChat);
-          const recent = messages.some((message) => message.sentAt !== null && Date.parse(message.sentAt) >= sinceMs);
+          const last = messages.at(-1);
+          if (!last) continue;
+          // A broken date does not make the newest message old, as long as its chat or another message has one that can be read.
+          const recent = last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt);
           if (recent) conversations.push({ chat: chat.chat, messages });
+          else undated ||= !last.sentAt;
+        }
+        // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
+        if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {
+          throw new Error('No message has a date that can be read');
         }
         return conversations;
       });

@@ -44,22 +44,22 @@ interface Found {
 /** A reader that keeps the pages it has when a later one fails, and says what is missing. `one` is what an item is called. */
 const collect = (one: string, read: (found: Found, ...asked: Parameters<LinkedReader>) => Promise<void>): LinkedReader => async (cred, ctx) => {
   const found: Found = { items: new Map(), odd: new Set(), unnamed: 0, pages: 0, truncated: false, longer: false };
-  let stopped = false;
+  let stopped: ReadStopped | null = null;
   try {
     await read(found, cred, ctx);
   } catch (err) {
     if (!(err instanceof ReadStopped)) throw err;
     if (err.kind === 'missing') return { items: [], unavailable: true };
     if (err.kind === 'refused') return { items: [], authFailed: true };
-    if (found.pages === 0) return { items: [], error: err.message };
-    stopped = true;
+    if (found.pages === 0) return { items: [], error: err.message, waitMs: err.waitMs };
+    stopped = err;
   }
   const { items, unnamed, truncated, longer, scope } = found;
   const keepIds = [...found.odd].filter((id) => !items.has(id));
   const notes = [missingWords(keepIds.length + unnamed, one), stopped ? CUT_SHORT_WORDS : null].filter((note) => note !== null);
   return {
     items: [...items.values()], keepIds, scope,
-    truncated: truncated || stopped,
+    truncated: truncated || stopped !== null, waitMs: stopped?.waitMs,
     // An item with no name can be any of those that did not come.
     unsure: longer || unnamed > 0,
     ...(notes.length > 0 ? { note: notes.join(' '), partial: true } : {}),
