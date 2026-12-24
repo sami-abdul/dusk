@@ -252,7 +252,7 @@ async function update(p, given) {
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
-    say(`Dictation needs newer packages. Run: cd "${path.join(p.root, 'voice')}" && uv sync`);
+    say(`Dictation needs newer packages. Run: cd "${p.root}" && uv run --project voice voice/transcribe.py --prepare`);
   }
   say('To return to the version before, run: sh scripts/update.sh --back');
 }
