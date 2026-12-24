@@ -17,7 +17,6 @@ import {
   Plug,
   RefreshCw,
   SlidersHorizontal,
-  Trash2,
   XCircle,
 } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -25,6 +24,7 @@ import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { RulesSection } from '@/components/settings/RulesSection';
 import { SignedInSection } from '@/components/settings/SignedInSection';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { VoiceSection } from '@/components/settings/VoiceSection';
@@ -34,7 +34,7 @@ import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
+import { ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { lazyPart } from '@/lib/chunk-recovery';
 import { readGroups } from '@/lib/groups';
@@ -460,7 +460,7 @@ export interface AutomationSettingsViewProps {
  *   and the recent runs
  * - Connectors: the tools, the same list as in setup
  * - Alerts: this browser, the kinds of alert and quiet hours
- * - Priority & Noise Rules management, and whether answers can be spoken
+ * - The rules for cards, and whether answers can be spoken
  */
 export function AutomationSettingsView({
   snapshot,
@@ -1042,88 +1042,7 @@ export function AutomationSettingsView({
           </>
         ) : null}
 
-        {/* Learned priority and noise rules */}
-        <section
-          aria-label="Priority and noise rules"
-          data-settings-rules
-          className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
-        >
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-            <SlidersHorizontal className="size-4 text-[var(--brand)]" aria-hidden />
-            Priority &amp; Noise Rules ({snapshot.rules.length})
-          </h2>
-          {snapshot.rules.length === 0 ? (
-            <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
-              No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
-              inbox.
-            </p>
-          ) : (
-            <div className="mt-3 divide-y divide-[var(--hairline)]">
-              {snapshot.rules.map((r) => (
-                <div
-                  key={r.id}
-                  data-rule-row={r.id}
-                  className="flex items-center justify-between gap-2 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
-                          r.ruleType === 'suppress'
-                            ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
-                            : r.ruleType === 'boost'
-                              ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
-                              : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
-                        }`}
-                      >
-                        {r.ruleType}
-                      </span>
-                      <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
-                    </div>
-                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
-                      {r.matchField} = &ldquo;{r.matchValue}&rdquo;
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-pressed={r.active}
-                      aria-label={`${r.active ? 'Disable' : 'Enable'} rule ${r.reason}`}
-                      data-rule-toggle={r.id}
-                      onClick={async () => {
-                        try {
-                          const res = await api.toggleRule(r.id, !r.active);
-                          onSnapshot(res.snapshot);
-                        } catch (err) {
-                          toast.error('Rule update failed', { description: (err as Error).message });
-                        }
-                      }}
-                      className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-                    >
-                      {r.active ? 'On' : 'Off'}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete rule ${r.reason}`}
-                      data-rule-delete={r.id}
-                      onClick={async () => {
-                        try {
-                          const res = await api.deleteRule(r.id);
-                          onSnapshot(res.snapshot);
-                        } catch (err) {
-                          toast.error('Rule delete failed', { description: (err as Error).message });
-                        }
-                      }}
-                      className="grid cursor-pointer place-items-center rounded p-1 text-[var(--ink-tertiary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-                    >
-                      <Trash2 className="size-3.5" aria-hidden />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <RulesSection snapshot={snapshot} onSnapshot={onSnapshot} />
 
         <VoiceSection available={snapshot.voiceStatus.available} />
         </TabsPanel>
