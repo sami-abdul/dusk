@@ -4,7 +4,7 @@ import { installBrowser, mount } from '@/components/comms/__tests__/harness';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { ASK_EVERY_MS, awayNow, watchDusk, type DuskWatch } from '@/lib/away';
 import { canAutoReloadOnChunkError } from '@/lib/chunk-recovery';
-import { BUSY_MS, microphoneWords, noRecordingWords, useWriting, whyNoRecording, writeDown } from '@/lib/dictation';
+import { awaitsWords, BUSY_MS, microphoneWords, noRecordingWords, useAwaitsWords, useWriting, whyNoRecording, writeDown } from '@/lib/dictation';
 
 const json = (body: unknown, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 const written = () => Promise.resolve(json({ ok: true, text: ' Yes, correct them. ' }));
@@ -319,6 +319,37 @@ describe('the microphone', () => {
     up = true;
     await pass(60_000);
     expect(recordings).toBe(0);
+  });
+
+  it('tells its card until the words are there, or it is clear that none come', async () => {
+    const card = await mount(() => useAwaitsWords('card'));
+    const { now, onTranscript, unmount } = await open();
+    const speak = async () => {
+      await act(() => now().start());
+      expect(card.now()).toBe(true);
+    };
+    // They are in the box before the card may go on.
+    onTranscript.mockImplementation(() => expect(awaitsWords('card')).toBe(true));
+    await speak();
+    await act(async () => now().stop());
+    await pass(1);
+    expect([onTranscript.mock.calls.length, card.now()]).toEqual([1, false]);
+
+    await speak();
+    await act(async () => now().cancel());
+    expect(card.now()).toBe(false);
+
+    up = false;
+    await speak();
+    await act(async () => now().stop());
+    await pass(10_000);
+    expect(card.now()).toBe(true);
+    await act(async () => now().cancel());
+    expect(card.now()).toBe(false);
+
+    await speak();
+    await unmount();
+    expect([card.now(), onTranscript.mock.calls.length]).toEqual([false, 1]);
   });
 
   it('can be used again after the recording was thrown away', async () => {

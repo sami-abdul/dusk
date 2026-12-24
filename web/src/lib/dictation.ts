@@ -95,12 +95,11 @@ export async function writeDown(recording: Blob, place: string): Promise<string 
     if (isHere()) put(place, null);
   };
   const say = (waits: boolean) => { if (isHere() && writings.get(place)?.waits !== waits) put(place, { waits, discard }); };
+  // Whoever waits for the words hears of it at once, and not after the pause between two tries.
+  const thrownAway = new Promise<null>((done) => stopped.signal.addEventListener('abort', () => done(null)));
   put(place, { waits: false, discard });
   try {
-    return await sendUntilWritten(recording, stopped.signal, say);
-  } catch (error) {
-    if (stopped.signal.aborted) return null;
-    throw error;
+    return await Promise.race([thrownAway, sendUntilWritten(recording, stopped.signal, say)]);
   } finally {
     if (isHere()) put(place, null);
   }

@@ -1,10 +1,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import { changeDraft, useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import type { CameAs } from '@/components/inbox/card-actions';
 import { api } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
-import { hasUnsentComposerInput, sha256Hex } from '@/lib/draft-store';
+import { fileKey, hasUnsentComposerInput, setStagedCardAttachments, sha256Hex } from '@/lib/draft-store';
 import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
@@ -32,14 +33,14 @@ let root: Root;
 /** The pane of a card, with everything it does with an answer. */
 let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string) => void };
 
-function Pane({ shown }: { shown: InboxCard }) {
+function Pane({ shown, came }: { shown: InboxCard; came?: CameAs }) {
   const decision = useDecisionDraft(useAnswersOnTheirWay(shown));
   const { send, edit } = useOutbox(shown, decision);
-  const reply = useCardReply({ card: shown, decision, send, lanes: true });
+  const reply = useCardReply({ card: shown, decision, send, lanes: true, came });
   pane = { decision, reply, edit: (id) => edit(id, reply) };
   return null;
 }
-const show = (shown: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} />));
+const show = (shown: InboxCard, came?: CameAs) => act(async () => root.render(<Pane key={shown.id} shown={shown} came={came} />));
 const on = <Result,>(what: () => Result) => act(async () => what());
 const write = (note: string) => on(() => pane.reply.setNote(note));
 const press = () => on(() => pane.reply.submit());
@@ -182,6 +183,31 @@ describe('Send', () => {
     now += LOOK_MS;
     await press();
     expect(outgoing()).toMatchObject([{ ask: askOf(one({ body: 'Red or green?' })) }]);
+  });
+
+  it.each<[string, CameAs, string]>([
+    ['the next ask of its thread', 'along', 'The ask changed'],
+    ['another card', 'instead', 'This is another card now'],
+  ])('sends nothing right after %s took the place of the card on the screen', async (_what, came, says) => {
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    changeDraft(one(), (draft) => ({ ...draft, note: 'Red' }));
+    await show(one(), came);
+    expect(await press()).toBe(false);
+    expect(vi.mocked(cardToast.warning).mock.calls).toEqual([[says, expect.objectContaining({ description: 'Nothing was sent. Look at what it asks now.' })]]);
+    now += LOOK_MS;
+    expect([await press(), outgoing().length]).toEqual([true, 1]);
+  });
+
+  it('sends no more files than go out at once, when those of an earlier ask joined', async () => {
+    const files = Array.from({ length: 9 }, (_, i) => new File(['plan'], `${i}.pdf`));
+    const uploads = Object.fromEntries(files.map((file) => [fileKey(file), { status: 'ready' as const, path: `/uploads/${file.name}` }]));
+    setStagedCardAttachments('card-1', { ask: askOf(one()), files, uploads, lane: null });
+    await show(one());
+    expect([await press(), outgoing()]).toEqual([false, []]);
+    expect(vi.mocked(cardToast.warning)).toHaveBeenCalledWith('Too many files for one reply', expect.objectContaining({ description: 'Up to 8 go out at once. Remove some first.' }));
+    await on(() => pane.reply.setFiles(files.slice(1)));
+    expect([await press(), outgoing()[0].request.options.attachments?.length]).toEqual([true, 8]);
   });
 
   it('sends at once on a card that was opened again, whose closed text was cut short', async () => {

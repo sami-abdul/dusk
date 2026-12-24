@@ -8,10 +8,12 @@ import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer } from '@/components/composer/PromptComposer';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { byAttr, findAll, hasAttr } from '@/components/onboarding/__tests__/harness';
+import { CopyAction } from '@/components/rich/CopyAction';
 import { api, ApiError } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
-import { clearAllScopedDrafts } from '@/lib/draft-store';
-import { outgoing, take } from '@/lib/outgoing';
+import { clearAllScopedDrafts, setStagedCardAttachments } from '@/lib/draft-store';
+import { change, outgoing, take } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -144,6 +146,46 @@ describe('an answer that the server refuses', () => {
     await edit();
     // The ask is the same, so no line says that it changed.
     expect(box()).toEqual({ note: '1. Dark green.', rows: { 1: expect.objectContaining({ choice: 'override', text: 'Keep the old logo.' }) }, line: null });
+  });
+});
+
+describe('a card that closed before its text was sent', () => {
+  const closed = (more: Partial<InboxCard> = {}) => snapshotOf(asked('ask-a', undefined, { status: 'done', resolutionNote: 'answered_in_t3', ...more }));
+  /** What the bar of a card that is not open says of the box, and the text that it gives for copying. */
+  const bar = () => {
+    const { children } = byAttr(view, 'data-reopen-bar');
+    const [copy] = findAll(children, (el) => el.type === CopyAction);
+    return [hasAttr(children, 'data-not-sent-here') ? byAttr(children, 'data-not-sent-here').children : null, copy ? (copy.props.getText as () => string)() : null];
+  };
+
+  it('says so, and gives the text for copying', async () => {
+    await open(asked('ask-a'));
+    await type(1, 'Keep the old logo.', 'And tell Dana.');
+    expect(hasAttr(view, 'data-reopen-bar')).toBe(false);
+    await act(async () => show(closed()));
+    expect(bar()).toEqual(['Your text was not sent.', '2. Keep the old logo.\nAnd tell Dana.']);
+    // A card that is put off has a box again when its time comes.
+    await act(async () => show(closed({ status: 'snoozed', resolutionNote: null })));
+    expect(bar()).toEqual([null, null]);
+    // Its answers stand by their questions again when it is opened.
+    await act(async () => show(snapshotOf(asked('ask-a'))));
+    expect(box()).toEqual({ note: 'And tell Dana.', rows: { 1: expect.objectContaining({ text: 'Keep the old logo.' }) }, line: null });
+  });
+
+  it('says when it may have arrived all the same, and names files', async () => {
+    await open(asked('ask-a'));
+    await type(1, 'Keep the old logo.');
+    await sendTo(asked('ask-a'), MOVED);
+    await act(async () => void change(outgoing()[0].id, (message) => ({ ...message, mayHaveArrived: true })));
+    await act(async () => show(snapshotOf(asked('ask-b'))));
+    await edit();
+    await act(async () => show(closed({ askMessageId: 'ask-b' })));
+    expect(bar()).toEqual(['Your text may already have reached the agent.', '2. Keep the old logo.']);
+    await act(async () => composer().setNote(''));
+    await act(async () => setStagedCardAttachments('card-1', { ask: null, files: [new File([''], 'a.png'), new File([''], 'b.png')], uploads: {}, lane: null }));
+    expect(bar()).toEqual(['Your files were not sent.', null]);
+    await act(async () => setStagedCardAttachments('card-1', { ask: null, files: [], uploads: {}, lane: 'max' }));
+    expect(bar()).toEqual([null, null]);
   });
 });
 
