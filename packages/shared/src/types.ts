@@ -5,6 +5,7 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
+import type { AskItem, AskReading } from './contracts/asks.js';
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
@@ -14,6 +15,7 @@ import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
 export * from './contracts/access.js';
+export * from './contracts/asks.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
@@ -67,13 +69,15 @@ export interface NeedsOperatorItem {
   context?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** The agent's default line when it proposes no action but says more than "wait", such as why. */
+  /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
+  /** What the picked plan read of this item. Only on a card with `askReading`. */
+  reading?: AskItem;
 }
 
 export interface InboxCard {
@@ -124,6 +128,10 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
+  askReading?: AskReading;
+  /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
+  askReadSince?: string;
 }
 
 /** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
@@ -216,6 +224,14 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The address a mail in a shared inbox came from. Elsewhere it stands in `sender`. */
+  address?: string;
+  /** With `isOperator`: the tool did not say that the person wrote it. They were known by this, and it is looked at again when more is known. */
+  knownBy?: 'name' | 'address';
+  /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
+  keyText?: string;
+  /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
+  speaksTo?: 'you' | 'others';
 }
 
 /**
@@ -224,7 +240,7 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
@@ -540,6 +556,8 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** When tidying last ran or was changed. A page with older settings of it reads them again. */
+  tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
   subscriptions: SubscriptionStatus[];

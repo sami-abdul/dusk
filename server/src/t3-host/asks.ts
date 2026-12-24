@@ -7,6 +7,7 @@ import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { ToldAnswer } from '@dusk/shared/t3-asks';
+import type { CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { KeptQuestion } from './questions.js';
 import type { Message } from './types.js';
 
@@ -27,7 +28,7 @@ export type AskKind = 'closing' | 'plain' | 'request' | 'failed';
 
 /** What the card shows. Stored with the ask, so the card survives the message leaving T3's window. */
 export interface AskContent {
-  cardKind: 'decision' | 'failed_run';
+  cardKind: 'decision' | 'failed_run' | 'auth_grant';
   title: string;
   threadTitle: string;
   summary: string;
@@ -58,10 +59,14 @@ export interface AskContent {
   runFailed?: boolean;
   /** Why the run failed. An older T3 never says it, and then this is left out. */
   failure?: RunFailure;
+  /** For a request: it came in an agent's thread, which is here only while T3 waits for a person in it. */
+  inAgents?: boolean;
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
   offer?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
+  /** For a sign-in that T3 waits on: which one it is. Its words are never stored. Null while T3 has only named it. */
+  signIn?: Omit<CardSignIn, 'words'> | null;
 }
 
 /** What a card says of a run that failed without a word of its agent. */
@@ -131,8 +136,8 @@ const REOPENABLE = new Set(['superseded_in_t3']);
 /** Closures that say a person dealt with a failed run, in T3 or through a reply from this inbox. */
 const ANSWERED = ['answered_in_t3', 'answered_in_dusk'];
 /**
- * How an ask closes when its thread is missing from T3's list: archived, settled or deleted. An earlier
- * version took T3's repository details for a list with no threads, and closed every ask this way.
+ * How an ask closes when its thread left T3's list or moved to another machine: archived, settled, deleted or moved.
+ * An earlier version took T3's repository details for a list with no threads, and closed every ask this way.
  */
 export const LEFT_LIST = 'archived_or_deleted';
 /** How a failed run closes when T3 no longer says that its thread failed. */

@@ -807,7 +807,7 @@ describe('The first list of a machine', () => {
     const lists: string[][] = [];
     const reads: string[] = [];
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => {
         if (event.type === 'snapshot') lists.push(event.threads.map((t) => t.id).sort());
         if (event.type === 'projection') reads.push(event.threadId);
@@ -1124,7 +1124,7 @@ describe('Reads of idle threads', () => {
     };
     const events: StreamEvent[] = [];
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => events.push(event), onChange: () => {}, readAgainMs: [200, 200],
     });
     cleanup.push(() => client.stop());
@@ -1140,7 +1140,7 @@ describe('Reads of idle threads', () => {
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     t3.state.failReads = Infinity;
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: () => {}, onChange: () => {}, readAgainMs: [20, 40],
     });
     cleanup.push(() => client.stop());
@@ -1157,7 +1157,7 @@ describe('Reads of idle threads', () => {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => { if (event.type === 'projection') throw new Error('database or disk is full'); },
       onChange: () => {}, readAgainMs: [20, 40],
     });

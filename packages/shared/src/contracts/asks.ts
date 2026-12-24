@@ -1,0 +1,129 @@
+/**
+ * What the picked plan reads in a message that asks the person for something, as the page gets it.
+ *
+ * The plan only points: at the words of the message that hold an ask, an answer or a default, and at the place in the
+ * thread where a text stands. Code checks that they are there, cuts them out, and writes what a button says and sends.
+ * Only `title`, `ask` and `about` are the plan's own words: plain text of one line, with no link, and with no number or
+ * address that the thread does not hold. A reading that breaks these rules is thrown away, and the card stays as the
+ * rules made it.
+ */
+
+import type { Priority } from '../types.js';
+
+/**
+ * What an answer sets off, as far as the plan can tell. `here`: work that can be taken back. `outside`: it reaches a
+ * person, money or an access. `final`: it cannot be taken back. `unsure` counts as `outside`.
+ */
+export const ANSWER_EFFECTS = ['none', 'here', 'outside', 'final', 'unsure'] as const;
+export type AnswerEffect = (typeof ANSWER_EFFECTS)[number];
+
+/** What goes to the agent for an answer that needs no words of its own. */
+export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', noToAll: 'No to all.', done: 'Done.' } as const;
+
+/** An answer of one press. */
+export interface OfferedAnswer {
+  /**
+   * On the button: the agent's own words for this answer, up to 40 characters and cut at the end of a word, or "Yes",
+   * "No", "Yes to all", "No to all", "Done" or "I sent it".
+   */
+  label: string;
+  /** What the agent gets, word for word. It stands beside the button when the label does not say all of it. */
+  says: string;
+  effect: AnswerEffect;
+  /**
+   * The press asks once more, because the plan or the rules say that this goes outside or cannot be taken back. Code
+   * sets it, never the plan. That press shows the agent's own words (`quote`) and what goes out (`says`), never the
+   * plan's sentence, which a text in the message can bend. The server refuses the answer without `confirmed`.
+   */
+  confirm: boolean;
+  /** It says that the person sent the message in `brings`. Only with this one can the text be changed first. */
+  sent?: true;
+}
+
+/** What the agent does when nobody answers. Its button is "Approve default". */
+export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent'> {
+  /** The agent's own words for it, as they stand in the message. */
+  does: string;
+  /** It only waits. Approving that leaves things as they are, and the item is answered all the same. */
+  waits: boolean;
+}
+
+/** What an item can point at, and what a card calls it: "The agent did not give the text.", "Ask for the text". */
+export const BROUGHT_NAMES = { message: 'text', question: 'question', text: 'text', link: 'link', file: 'file' } as const;
+export type BroughtKind = keyof typeof BROUGHT_NAMES;
+
+/** The longest text that a card brings. The one who sends it may add a little. */
+export const LONGEST_BROUGHT = 8_000;
+
+/** Something that an item points at, cut out of the thread by code, so each word, number and address is the real one. */
+export interface Brought {
+  /** `message`: words for a person, to be sent by the person who reads the card. `link`: `text` is the whole address. */
+  what: BroughtKind;
+  /** Who gets a message, as the thread names them. */
+  to: string | null;
+  /** Which way, as the thread says it, such as "WhatsApp". */
+  via: string | null;
+  /** The newest one that counts. One that the agent replaced later is not here. */
+  text: string;
+  /** The message of T3 it stands in, and when that was written. */
+  messageId: string;
+  writtenAt: string | null;
+  /** The draft in Comms that holds this very text, once somebody made one. Found by code. */
+  draftId?: string | null;
+  /** The conversation in Comms with the one who gets it, for "Open the chat". Found by code, and null when Comms knows none. */
+  commsId?: string | null;
+}
+
+/** What an item points at and the thread does not hold. The item stays open when the person asks for it. */
+export interface MissingThing {
+  what: BroughtKind;
+  to: string | null;
+  /** What goes to the agent, such as "Give me the exact text for Nora, ready to copy." */
+  says: string;
+}
+
+/** `ask`: the agent waits. `offer`: it proposes more work, and nothing waits. `do`: only the person can do it, such as a sign-in or a message to somebody. */
+export const ASK_ITEM_KINDS = ['ask', 'offer', 'do'] as const;
+export type AskItemKind = (typeof ASK_ITEM_KINDS)[number];
+
+/**
+ * What was read of one item of a card. The item itself has the rest: `ask` is one sentence that stands alone, `context`
+ * is `about`, `defaultAction` is what `default` does, and `deadlineAt` the moment that code made of the words in
+ * `deadlinePkt`.
+ */
+export interface AskItem {
+  kind: AskItemKind;
+  /** The number the message gives it. Null when it gives none: the agent knows no other, so the card shows none. */
+  number: number | null;
+  /** The message asks for more than this, as the plan or the rules see it, so an answer says which item it is for. */
+  oneOfSeveral: boolean;
+  /** What it is about, in one or two sentences that stand alone, or ''. */
+  about: string;
+  /** The words of the message it was read from. No two items of a card have the same `itemPrefix`. */
+  quote: string;
+  /** It wants words or a value, which no button can give. */
+  open: boolean;
+  /** Up to four, in the order of the message. */
+  answers: OfferedAnswer[];
+  default: OfferedDefault | null;
+  /** Up to three, each no longer than `LONGEST_BROUGHT`. At most one is a `message`: texts for two people are two items. */
+  brings: Brought[];
+  missing: MissingThing | null;
+  priority: Priority;
+}
+
+/** What was read of the message behind a card. Its `items` are the ones that were read, each with its part in `reading`. */
+export interface AskReading {
+  /** Names exactly this reading. An `offered` answer brings it, and gets a 409 when the card has another one by then. */
+  id: string;
+  /** What it is about, in one plain line that stands alone. */
+  title: string;
+  /** False for a report, in which nothing waits for the person. */
+  needsYou: boolean;
+  /** The plan that read it, as the person knows it from T3. */
+  by: string;
+  at: string;
+}
+
+/** How long the buttons of a card wait for its reading. After that they show what the rules know. */
+export const ASK_READ_WAIT_MS = 8000;

@@ -41,7 +41,7 @@ A group is an area of work, such as one client or one product. Dusk finds the gr
 
 A card or a draft stands in the group of its thread's workstream, and follows when you move that. What is in no workstream goes by the patterns, and what no pattern names to the entry with `"fallback": true`, or to the second one when none has it. `venture` is the older name of `context` and still works. When an entry has both, `context` wins.
 
-**Settings** lists every group, each with a switch that shows or hides it. Hiding one takes its cards, conversations, projects and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
+**Settings** lists every group, each with a switch that shows or hides it. The menu of a group in **Workstreams** hides it too, and the foot of that page lists the hidden ones. Hiding one takes its cards, conversations, workstreams and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
 
 ## Linear, Jira, Plane and GitLab
 
@@ -53,9 +53,9 @@ A key still works, behind **Use a key instead**. You need one for Plane or GitLa
 
 ## Workstreams
 
-Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. Until you connect one there, Dusk uses the key in its key file.
+Connect Linear and Plane in **Settings** under **Connectors**, and their issues stand under the work they belong to. Until you connect one there, Dusk uses the key in its key file.
 
-A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or get a row for the repository. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
+A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the workstream their repository belongs to. When several workstreams use that repository, they stand in one line at the end of the group. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
 
 | Setting | Goes in | Holds |
 |---|---|---|
@@ -68,7 +68,7 @@ A GitHub account that you connect there adds the open pull requests that wait on
 | `linearTeams`, `linearProjects`, `linearInitiatives` | an entry of `workspaces` | Linear teams, projects or initiatives that belong to it |
 | `githubRepos`, `githubOrgs` | an entry of `workspaces` | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
 
-`operatorEmail` and `operatorNames` also say which messages in your [vault](#optional-tools) are yours. With `operatorEmail` set, mail there counts as yours only when it came from that address. The list in `operatorNames` takes the place of `me` and `you`, as some files call you, so keep these two in it.
+`operatorEmail` and `operatorNames` also say which messages in [Comms](features.md#comms) are yours, next to the names Dusk learns by itself. A full name fits a longer one that begins with it, except on a mail in the vault. With `operatorEmail` set, mail counts as yours only when it came from that address or from an account you connected. The list in `operatorNames` takes the place of `me` and `you`, as some files in a [vault](#optional-tools) call you, so keep these two in it.
 
 The lists for Plane and Linear take names, keys or IDs. An item that no list names goes to the first entry that uses its tracker and has no such list. Dusk reads each source at most every two minutes while the screen is open.
 

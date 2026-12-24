@@ -37,6 +37,10 @@ export const readFoundWorkstream = (id: string, signal?: AbortSignal) => opened<
 /** What belongs to a group and to none of its workstreams. */
 export const readWorkGroup = (id: string, signal?: AbortSignal) => opened<WorkGroupDetail>(id, at('groups', id), signal);
 
+/** Has GitHub, Linear and Plane read now. What they say is in the list from then on. */
+export async function readToolsNow(): Promise<void> {
+  await apiFetch(at('tracker', 'refresh'), { method: 'POST', body: '{}' });
+}
 /** Looks again. It answers at once, and `finding.state` moves on from there. */
 export const findWorkstreams = () => send('POST', at('find'));
 export const changeWorkstream = (id: string, change: WorkstreamChange) => send('PATCH', at(id), change);

@@ -74,6 +74,25 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - T3 deletes no message. When a person goes back in a thread, each turn after that point becomes `rolled_back`, with that moment as its end, and the list says so of the newest one. Until another turn begins, a read has the newest such turn, with what it began with and its last word, and nothing of the others. The last turn that stands is there too. So what the agent wrote between the ends of those two is undone, whichever turn it was in.
 - The steps of a turn: `run.created` with starting, the person's `message.updated`, `run.updated` with running, the agent's `message.updated` while it writes and when it is done, `run.updated` with completed. `checkpoint.captured` and one more `run.updated` with completed follow up to a second later, also when the next turn has begun by then.
 
+### Who opened a thread
+
+A row of the list says `createdBy: 'user'` and `creationSource: 'web'` of a thread that a person opened in T3, and `agent` and `mcp` of every other one below. What tells these apart is the first message, whose ID is the ID of the thread. `orchestration.getTurnItem` with `turn-item:message:<that ID>` brings it alone, in a few milliseconds and however long the thread is.
+
+| Opened by | ID of the thread | First message |
+|---|---|---|
+| T3's command, `t3 thread start`, whoever types it | `mcp:<uuid>` | names nobody |
+| `t3_thread_launch` of an agent | `mcp:<uuid>`, or `mcp:launch:<hash>` with a request ID | `senderThreadId` |
+| `create_threads` of an agent | `thread:mcp:<uuid>:<uuid>:<number>` | another ID, `senderThreadId` |
+| an agent of a linked machine | `mcp:<uuid>` or `mcp:launch:<hash>` | `linkedSender`, and a delegated task has `delegatedFrom` in its row |
+| a scheduled task | `thread:project:<uuid>:<uuid>` | another ID, `scheduledTaskId`. A person's own task opens it as `user` |
+| `delegate_task` | `thread:delegated-task:<...>` | has a parent of the kind `subagent` |
+| a fork | `mcp:<uuid>:fork` | has a parent of the kind `fork` |
+
+- `latestUserAuthoredMessageAt` in a row is the newest message that a person wrote themselves, in T3 or in Dusk. It counts neither the prompt of a scheduled task nor T3's own command. An answer to a question of T3 counts, and allowing a command does not.
+- T3 notes such an answer as a person's when it came from its page or over a connection. One that its command or its tool `t3_pending_request` brought is an agent's to it, and Dusk answers the T3 of its own computer that way. So Dusk itself notes in which of those threads a person answered from it, and since when.
+- A message has no item before its turn begins, so while a turn is `queued` or `preparing` the answer is `null`, as for a thread that is not there.
+- A thread that a person moved to another machine stays in the list of the first one, with `handoff.state: 'departed'`. The new one is `thread:import:<hash>`, opened by `agent`, with the person's old messages.
+
 ### Commands
 
 - The same `commandId` again gives the same `sequence` and no second message, whatever the second command says.

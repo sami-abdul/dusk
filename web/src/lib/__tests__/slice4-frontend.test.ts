@@ -7,7 +7,7 @@ import {
   ModelEffortPicker,
   reconcileSelectionWithCatalog,
 } from '@/components/composer/ModelEffortPicker';
-import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { safeHttpUrl } from '@/lib/api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { T3State } from '@/lib/open-in-t3';
@@ -310,11 +310,11 @@ describe('Slice 4: Live catalog normalization & retired-model cleanup without re
 });
 
 describe('Slice 4: capability boundaries of what T3 asks', () => {
-  it('keeps permission approvals and secret requests clearly bounded to Open in T3 without breaking safeHttpUrl', () => {
+  it('keeps permission approvals clearly bounded to Open in T3 without breaking safeHttpUrl', () => {
     expect(safeHttpUrl('t3-thread://v2/env-test/thread-42')).toBeNull();
     expect(safeHttpUrl('https://sso.example.test/device')).toBe('https://sso.example.test/device');
 
-    const approval = parseT3RuntimeRequest({
+    const approval = parseT3Approval({
       t3RuntimeRequest: {
         turnItemId: 'ti-appr',
         requestId: 'req-appr',
@@ -322,23 +322,9 @@ describe('Slice 4: capability boundaries of what T3 asks', () => {
         prompt: 'Approve shell command',
       },
     })!;
-    const approvalHtml = inTheApp(createElement(SecretRequestBanner, { request: approval, threadLink: 't3-thread://v2/env-test/thread-42' }));
+    const approvalHtml = inTheApp(createElement(ApprovalRequestBanner, { request: approval, threadLink: 't3-thread://v2/env-test/thread-42' }));
     expect(approvalHtml).toContain('Open in T3 to approve or deny');
     expect(approvalHtml).toContain('href="https://app.t3.codes/threads/env-test/thread-42"');
-
-    const secret = parseT3RuntimeRequest({
-      t3RuntimeRequest: {
-        turnItemId: 'ti-sec',
-        type: 'secret_request',
-        label: 'Cloud SSO login',
-        url: 'https://sso.example.test/device',
-        deviceCode: 'ABCD-1234',
-      },
-    })!;
-    const secretHtml = inTheApp(createElement(SecretRequestBanner, { request: secret, threadLink: 't3-thread://v2/env-test/thread-42' }));
-    expect(secretHtml).toContain('direct action in T3');
-    expect(secretHtml).toContain('Open in T3 to save securely');
-    expect(secretHtml).toContain('href="https://app.t3.codes/threads/env-test/thread-42"');
   });
 });
 
@@ -375,7 +361,6 @@ describe('Slice 4: Move alerts, spoken answers and the rules for cards from Heal
         createElement(AutomationSettingsView, {
           snapshot,
           onSnapshot: () => undefined,
-          onOpenHealth: () => undefined,
         })
       )
     );
