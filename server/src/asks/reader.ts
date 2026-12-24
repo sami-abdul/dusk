@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { AskRead, InboxCard, Needed } from '@dusk/shared/types';
-import { asksForPassword, itemsOf } from '../answers/question.js';
+import type { AskRead, InboxCard } from '@dusk/shared/types';
+import { itemsOf } from '../answers/question.js';
 import type { Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
-import { askQuestion, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
+import { askQuestion, givesAccess, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
 import { readAnswer, type ReadAsk } from './reading.js';
 import { AskReadings, type ReadingNote } from './readings.js';
 import { short } from './words.js';
@@ -32,8 +32,8 @@ export interface AskReaderDeps {
   /** Which cards a plan may read about now. None of a group that the person hid. */
   mayRead: () => (card: InboxCard) => boolean;
   read: ReadAskWithPlan;
-  /** The newest messages of a thread, together with the one that asks, the oldest first. */
-  conversation: (threadId: string, askMessageId: string) => Promise<{ messages: ThreadMessage[]; isRunning: boolean }>;
+  /** The newest messages of a thread, together with the one that asks, the oldest first. `isCut`: without the one that the agent writes now. */
+  conversation: (threadId: string, askMessageId: string) => Promise<{ messages: ThreadMessage[]; isRunning: boolean; isCut?: boolean }>;
   /** By the thread as a card names it, as far as anybody knows it. */
   activity: (threadIds: ReadonlySet<string>) => ReadonlyMap<string, ThreadActivity>;
   /** Whether the person acts on a card now, or a plan reads what they wrote to it. That comes first. */
@@ -246,7 +246,8 @@ export class AskReader {
     }
     // The days that a plan read before are none that the rules know.
     const found = asksOf({ ...card, items: this.deps.store.filedItems(id) });
-    const question = askQuestion(thread.messages, askMessageId, found);
+    const isAccess = givesAccess(card);
+    const question = askQuestion(thread.messages, askMessageId, found, { isAccess });
     if (!question) return 'later';
     this.askedAt.set(threadId, [...lately, Date.now()]);
     const { workspace, groupId = null } = card;
@@ -255,9 +256,10 @@ export class AskReader {
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
     const reading = 'data' in answer ? readAnswer(answer.data, question, found) : null;
-    const read = reading && 'items' in reading ? (givesAccess(card) ? withoutPersonsWords(reading, question) : reading) : null;
+    const read = reading && 'items' in reading ? (isAccess ? withoutPersonsWords(reading, question) : reading) : null;
     const by = 'data' in answer ? answer.by : '';
-    this.readings.put({ threadId, askMessageId, asks, upTo, activity: activity?.at ?? null, readAt, by }, read);
+    // What the agent writes now is read once it stops, also when T3 then names no later time.
+    this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? null, readAt, by }, read);
     if (read) this.write(card, read, { by, readAt });
     return 'done';
   }
@@ -306,21 +308,22 @@ export class AskReader {
   }
 }
 
-/** Whether the person's answer can be an access, such as a password. */
-const givesAccess = (card: InboxCard): boolean => card.kind === 'auth_grant' || asksForPassword(itemsOf(card));
-
-/** A reading that quotes nothing of what the person wrote, for a card whose answer can be an access: nobody keeps that. */
+/**
+ * A reading with nothing of what the person wrote, for a card whose answer can be an access: nobody keeps that. A sentence of the
+ * plan can say it again, so what the agent wrote takes its place.
+ */
 function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadAsk {
-  const isTheirs = (messageId: string | null) => messages.some(({ id, by }) => id === messageId && by === 'person');
-  const day = <T extends Needed>(one: T): T => (one.saidBy === 'person' ? { ...one, quote: '' } : one);
+  const isAgents = (messageId: string) => messages.some(({ id, by }) => id === messageId && by === 'agent');
   return {
-    ...reading,
+    ...reading, title: '', finished: null, next: null,
     gone: reading.gone.map((one) => (one.settledBy?.by === 'person' ? { ...one, settledBy: { ...one.settledBy, quote: '' } } : one)),
-    items: reading.items.map((item) => ({
-      ...item, ...(item.needed && { needed: day(item.needed) }),
-      reading: item.reading && { ...item.reading, brings: item.reading.brings.filter(({ messageId }) => !isTheirs(messageId)) },
-    })),
-    next: reading.next && day(reading.next),
+    items: reading.items.map(({ context: _context, ...item }) => {
+      const { reworded: _reworded, ...read } = item.reading!;
+      return {
+        ...item, ask: read.quote, ...(item.needed?.saidBy === 'person' && { needed: { ...item.needed, quote: '' } }),
+        reading: { ...read, about: '', missing: null, brings: read.brings.filter(({ messageId }) => isAgents(messageId)) },
+      };
+    }),
   };
 }
 

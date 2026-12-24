@@ -19,13 +19,13 @@ import { parseArgs } from 'node:util';
 import type { InboxCard, Needed, NeedsOperatorItem } from '@dusk/shared/types';
 import { readClosingAsk, readPlainQuestion } from '../collectors/closing-card.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
-import { collectFromT3, parseClosingBlock } from '../collectors/t3.js';
+import { collectFromT3, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
 import type { RuntimeConfig } from '../types.js';
 import { namedDay } from './needed.js';
 import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
-import { ANSWER_SCHEMA, answerValidator, askQuestion, wall, type ThreadMessage } from './question.js';
+import { ANSWER_SCHEMA, answerValidator, askQuestion, givesAccess, wall, type ThreadMessage } from './question.js';
 import { readAnswer, type Reading } from './reading.js';
 import { short } from './words.js';
 
@@ -102,7 +102,7 @@ async function fromT3(config: RuntimeConfig): Promise<Ask[]> {
       .filter(({ messageId }) => messageId && (!cards || cards.byMessage.has(messageId)))
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
     const thread = messages.filter(({ text }) => text?.trim()).map((one): ThreadMessage => ({
-      id: one.message_id, by: one.role === 'assistant' ? 'agent' : one.created_by === 'user' ? 'person' : 'other', text: one.text!, at: one.created_at,
+      id: one.message_id, by: one.role === 'assistant' ? 'agent' : one.created_by === 'user' && !isScheduledPrompt(one.message_id) ? 'person' : 'other', text: one.text!, at: one.created_at,
     }));
     const newer = new Map<string, Card>();
     waiting.forEach((ask, index) => {
@@ -189,7 +189,7 @@ async function main() {
   const next = asks.entries();
   const worker = async () => {
     for (const [index, ask] of next) {
-      const question = askQuestion(ask.thread, ask.askedId, ask.rules);
+      const question = askQuestion(ask.thread, ask.askedId, ask.rules, { isAccess: givesAccess(ask.card) });
       if (!question) continue;
       const from = performance.now();
       const result = await runStructuredLlm(config, plan, question.prompt, ANSWER_SCHEMA, answerValidator);

@@ -43,6 +43,8 @@ export type Said = {
   /** The thread whose agent sent it, on this machine, or on another one. */
   senderThreadId?: string;
   linkedSender?: object;
+  /** T3 wrote it itself, to make a long conversation shorter once the person came back. */
+  idleCompaction?: string;
 };
 export const said = (id: string, role: Said['role'], text: string, minute: number): Said => ({
   id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
@@ -220,7 +222,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     const item = { threadId, status: 'completed', startedAt: time, completedAt: time, updatedAt: time };
     return [
       { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text,
-        ...(m.role === 'user' ? { createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender } : {}) },
+        ...(m.role === 'user' ? { createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction } : {}) },
       ...Array.from({ length: state.work.get(m.id) ?? 0 }, (_, i) => ({ ...item, id: `turn-item:command:${m.id}:${i}`, type: 'command_execution', output: 'ok' })),
     ];
   }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))
@@ -528,7 +530,7 @@ export function ownHistory(id = 'studio') {
       for (const m of messages) {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
           .run(m.id, row.id, m.role, m.createdAt, m.updatedAt,
-            JSON.stringify({ createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender,
+            JSON.stringify({ createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction,
               text: m.text, updatedAt: m.updatedAt, streaming: m.streaming }));
       }
       db.exec('COMMIT');

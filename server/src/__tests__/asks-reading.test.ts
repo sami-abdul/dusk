@@ -27,7 +27,7 @@ const brings = (lines: number[], more: Partial<Item['brings'][number]> = {}): It
 
 /** The message with the ask is the last one of the agent, else the one at `card`. */
 const askAbout = (thread: ThreadMessage[], { rules = [], card }: Asked = {}): AskQuestion =>
-  askQuestion(thread, thread[card ?? thread.findLastIndex(({ by }) => by === 'agent')].id, rules, Date.parse('2026-12-24T16:00:00Z'))!;
+  askQuestion(thread, thread[card ?? thread.findLastIndex(({ by }) => by === 'agent')].id, rules, { now: Date.parse('2026-12-24T16:00:00Z') })!;
 function answered(thread: ThreadMessage[], says: (at: At) => Partial<PlanAnswer> | Item[], more: Asked = {}) {
   const question = askAbout(thread, more);
   return readAnswer(answerTo(question, says), question, more.rules);

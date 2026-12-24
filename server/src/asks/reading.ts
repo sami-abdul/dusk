@@ -22,7 +22,7 @@ import { citedParts, hidesSomething, isMasked, isWhole, loose, plainWords, short
 /** Words of the thread, with the message they stand in. */
 export interface Quoted { messageId: string; quote: string }
 
-/** Later words that settle an ask, whose they are, and when they were written. */
+/** Later words that settle an ask, whose they are, and when they were written. The quote is empty where the person gave only a link or a code. */
 export interface SettlingWords extends Quoted { by: 'agent' | 'person'; at: string | null }
 
 /** An ask of the rules that waits no more. */
@@ -469,7 +469,11 @@ export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'senten
   const { reported, doubtful } = theirParts(message.text);
   if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
   const quote = short(quoted(message, message.text.slice(span.start, span.end)), MOST.quote);
-  return quote ? { messageId: message.id, quote, by: message.by, at: message.at } : null;
+  const left = quote.replace(/\[(?:link|redacted)\]/g, '');
+  // Of an answer that is a link or a code alone nothing is left to show.
+  const isBare = left !== quote && !/[\p{L}\p{N}]/u.test(left);
+  if (!quote || (isBare && message.by === 'agent')) return null;
+  return { messageId: message.id, quote: isBare ? '' : quote, by: message.by, at: message.at };
 }
 
 const answer = (label: string, says: string, effect: AnswerEffect, more: Pick<OfferedAnswer, 'sent'> = {}): OfferedAnswer =>
