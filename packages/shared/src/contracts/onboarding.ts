@@ -192,7 +192,7 @@ export interface MaintenanceModelCandidate {
     note: string | null;
     /** When a plan that is out of room has room again, as far as T3 or the kit says. */
     resetsAt?: string | null;
-    /** Some of its models have less room than `headroomPct`. Only the list where a person picks a plan says so. */
+    /** Some of its models have less room than `headroomPct`. Only a list of whole plans says so, in the reply box and on Health. */
     someLess?: boolean;
     /** Only this model is out of room: the plan has some left for its others. */
     oneModel?: boolean;
@@ -204,6 +204,26 @@ export interface MaintenanceModelCandidate {
   /** The thinking levels of `recommendedModel`. A page an earlier build left open still reads them here. */
   effortOptionId: string | null;
   effortChoices: { value: string; label: string }[];
+}
+
+/** A plan of the T3 on this computer with the room it has as a whole, whether or not tidying can run on it. */
+export type T3Plan = Pick<
+  MaintenanceModelCandidate, 'providerInstanceId' | 'displayName' | 'shortBadge' | 'accentColor' | 'driver' | 'quota'
+>;
+
+/** `GET /api/plans`: the plans that are turned on in the T3 on this computer, in T3's own order. */
+export interface T3Plans {
+  plans: T3Plan[];
+  /** T3 named them itself just now. Otherwise they are what it said before, and may be out of date. */
+  live: boolean;
+}
+
+/** The plan picked for tidying while T3 says that it cannot run, on an install whose tidying runs on a schedule. */
+export interface TidyingFault {
+  /** The plan, whose quota says why, or null when T3 no longer has it. */
+  plan: Pick<T3Plan, 'providerInstanceId' | 'displayName' | 'driver' | 'quota'> | null;
+  /** Another plan does the tidying meanwhile. */
+  covered: boolean;
 }
 
 /** The plans tidying can run on, as setup and Settings list them. */

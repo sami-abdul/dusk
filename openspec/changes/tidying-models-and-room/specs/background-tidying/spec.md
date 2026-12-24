@@ -24,6 +24,8 @@ The room a card shows, and whether tidying can run on that plan, SHALL go by the
 
 While the model a plan starts with has no room and another model of the plan has some, the plan SHALL start with that other one, the next in T3's list first. A model picked under "Change model" SHALL show its own room at once. When only that model is out of room, the card SHALL say so, and SHALL NOT call the plan out of room.
 
+Health SHALL go by the same limits. The plan picked for tidying is out of room there only while the model picked has none. A plan in Health's list SHALL show what is left of the plan as a whole, and SHALL say when some of its models have less.
+
 #### Scenario: Another model's week is full
 - **WHEN** T3 says a Claude plan has used 45% of its week and 100% of the week for Fable
 - **THEN** its card says "Claude Opus 5.6 · Medium effort" and "55% left", and tidying can run on it
@@ -35,6 +37,11 @@ While the model a plan starts with has no room and another model of the plan has
 #### Scenario: The picked model is out of room
 - **WHEN** the person picks Claude Fable 5.2 under "Change model" and its week is used up until Sunday
 - **THEN** the card says "This model is out of room" and when it has room again, and tidying uses another of the person's plans until then
+
+#### Scenario: Health while another model's week is full
+- **WHEN** tidying runs on Claude Opus 5.6, 45% of the plan's week is used and the week for Fable is used up
+- **THEN** Health does not list the plan as something that needs a look
+- **AND** the row of the plan says "Up to 55% left" and that some of its models have less
 
 #### Scenario: The whole plan is full
 - **WHEN** the five hours of the plan are used up

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   INSTALL_KINDS, ONBOARDING_STATUSES,
   type AlertRefusal, type AlertSettings, type MaintenanceModelConfig, type OnboardingPreferences,
-  type OnboardingStateDto, type QuietHoursConfig,
+  type OnboardingStateDto, type QuietHoursConfig, type TidyingFault,
 } from './onboarding.js';
 
 /*
@@ -24,6 +24,27 @@ const quietHoursRecord = z.object({
   end: z.string(),
   timezone: z.string().nullable(),
 }) satisfies z.ZodType<QuietHoursConfig>;
+
+export const tidyingFaultSchema = z.object({
+  plan: z.object({
+    providerInstanceId: z.string(),
+    displayName: z.string(),
+    driver: z.string(),
+    quota: z.object({
+      headroomPct: z.number().nullable(),
+      fiveHourUsedPct: z.number().nullable(),
+      sevenDayUsedPct: z.number().nullable(),
+      exhausted: z.boolean(),
+      healthy: z.boolean(),
+      source: z.enum(['t3', 'kit']).nullable(),
+      note: z.string().nullable(),
+      resetsAt: z.string().nullable().optional(),
+      someLess: z.boolean().optional(),
+      oneModel: z.boolean().optional(),
+    }),
+  }).nullable(),
+  covered: z.boolean(),
+}) satisfies z.ZodType<TidyingFault>;
 
 export const alertSettingsSchema = z.object({
   quietHours: quietHoursRecord,

@@ -26,7 +26,7 @@ On a Mac, Health SHALL show as used what Activity Monitor calls Memory Used, whi
 
 #### Scenario: A healthy Mac with a full cache
 - **WHEN** programs and the system hold 3.2 of 14 GiB, and files that were read fill most of the rest
-- **THEN** Health shows 3.2 of 14 GiB as used, and the host as healthy
+- **THEN** Health shows 3 of 14 GB as used, and the host as healthy
 
 #### Scenario: A Mac that swaps
 - **WHEN** a program fills the memory, and macOS compresses and swaps to make room

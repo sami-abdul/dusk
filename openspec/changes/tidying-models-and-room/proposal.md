@@ -13,6 +13,7 @@ Two things are wrong on the cards where a person picks the plan for tidying.
 - The room on a card is the room of the model on that card: what is left of the plan as a whole, and of the week which T3 counts for this model alone. This is T3's own rule.
 - While that model has no room and another model of the plan does, the card offers the other one instead of a plan that is out of room.
 - "Change model" shows the room of the model picked there. A model without room says "This model is out of room", and when it has room again.
+- Health goes by the same limits, for the plan picked for tidying and for its list of plans.
 - An answer may take three minutes instead of 45 seconds, because a larger model thinks longer.
 
 ## Capabilities
@@ -29,3 +30,4 @@ Two things are wrong on the cards where a person picks the plan for tidying.
 - `server/src/services/automation.ts`, `server/src/services/automation-llm.ts`: the words for a full model, and how long an answer may take.
 - `packages/shared/src/contracts/onboarding.ts`: a model may have a room of its own.
 - `web/src/components/tidying/`: the card shows the room of the model on it.
+- `web/src/components/health/health-words.ts`: the words for a full model, and for a plan whose models do not all have the same room.

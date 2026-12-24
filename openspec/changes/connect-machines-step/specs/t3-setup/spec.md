@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Connect Screen Says What Pairing Does
-Step 2 SHALL keep the title `Connect your T3` and SHALL say `Dusk reads your threads and sends your replies through T3. Connect this device and the machines your T3 links to.` The list head SHALL say how many of the listed machines are connected. The main button SHALL name what it does, such as `Connect 2 machines`, `Connect this device`, `Connect Studio`, `Allow replies on Studio`, `Try again` or `Continue`, on a touch screen too.
+Step 2 SHALL keep the title `Connect your T3` and SHALL say `Dusk pairs with the T3 on this machine so it can read your threads and send your replies. Machines your T3 links to show up here too.` The list head SHALL say how many of the listed machines are connected. The main button SHALL name what it does, such as `Connect 2 machines`, `Connect this device`, `Connect Studio`, `Allow replies on Studio`, `Try again` or `Continue`, on a touch screen too.
 
 #### Scenario: First visit
 - **WHEN** a first run opens step 2 with nothing connected and T3 links to one other machine

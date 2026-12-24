@@ -146,8 +146,8 @@ export function EnvironmentsMapView() {
         <p>{mode === 0 ? 'A green line is the route in use.'
           : `${BRAND.name} finds a machine's addresses by itself and uses the best that answers: Tailscale, then LAN, then T3 Connect.`}</p>
         <div className="flex flex-wrap gap-x-5 gap-y-2">
-          <button type="button" className="env-link" disabled={scanning} onClick={machines.scan}>
-            {scanning ? 'Looking on your tailnet…' : 'Look for more on my tailnet'}</button>
+          {machines.tailscale && <button type="button" className="env-link" disabled={scanning} onClick={machines.scan}>
+            {scanning ? 'Looking through Tailscale…' : 'Look for more through Tailscale'}</button>}
           <button type="button" className="env-link" onClick={() => setModal({ several: true })}>Add several links…</button>
         </div>
       </div>

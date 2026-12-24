@@ -116,4 +116,5 @@ export function linkedMachine(label: string, connection: Partial<MachineConnecti
 }
 
 /** `GET /api/environments/setup-map`: this device connected and nothing else, unless told otherwise. */
-export const setupMap = (machines: SetupMapMachine[] = [machine()], looking = false): SetupMap => ({ machines, scannedAt: null, looking });
+export const setupMap = (machines: SetupMapMachine[] = [machine()], looking = false, tailscale = true): SetupMap =>
+  ({ machines, scannedAt: null, looking, tailscale });
