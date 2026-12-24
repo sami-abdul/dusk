@@ -416,7 +416,8 @@ export function hasNewerAssistantReply(
 }
 
 export interface CardOutboxBadge {
-  status: 'sending' | 'queued' | 'failed';
+  /** `unconfirmed`: one of them stopped, and may have arrived. */
+  status: 'sending' | 'queued' | 'failed' | 'unconfirmed';
   count: number;
 }
 

@@ -22,9 +22,10 @@ async function underTest(): Promise<T3UnderTest> {
   t3.putAway('thrown-away', 'deleted');
   return {
     origin: t3.origin, linked: studio.id, threads: { open: row.id, archived: 'in-the-archive', deleted: 'thrown-away' },
-    code: async (scopes) => t3.makeCode([...scopes]),
+    code: async (scopes) => t3.makeCode([...scopes], 'Contract'),
     script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),
+    set: async (change) => { t3.set(change); },
     goBack: async (threadId, turns) => t3.goBack(threadId, turns),
     readRepositories: async () => { t3.readRepositories(); },
     oldWork: async () => {
