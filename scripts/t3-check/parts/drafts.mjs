@@ -107,7 +107,7 @@ export async function run({ report, rig, scene, out }) {
         await page.askForChange(who, change, `change-${machine}`);
         await rig.settled(machine, id, 1);
         await waits(who, [better]);
-        const found = await scene.arrivals(change);
+        const found = await scene.arrivals(`Revise the draft for ${who}: ${change}`);
         check(found.length === 1 && found[0] === id, `${found.length} threads got the change, ${found.filter((one) => one === id).length} times the right one.`);
         await scene.shows(name, 'thread');
       }, { needs: shown(machine, tells) });

@@ -14,6 +14,8 @@ The rule on `main` stays, for both ways:
 
 `thread-drafts.ts` holds what was inside the reader's loop: the name of a draft, which drafts of a thread still wait, the facts a card keeps about its draft, and what came after a draft. The reader and the link give it the same thing: the thread's messages, oldest first, and what the shared evaluator found in them. The formula of a draft's ID does not change, so stored drafts keep theirs.
 
+So the rules of `draft-confirm-followups` about older versions of a draft hold on a linked machine too. A draft the agent is done with brings no older version back. A draft whose card was answered in other words goes with the agent's next DONE. An older version that somebody was just asked about closes once the time to answer is over. The store keeps a mark for the last rule, and the mark names its thread, because the link looks at one thread at a time.
+
 One difference stays, and it is not about drafts: a thread on a linked machine has one open question at a time, its newest, while the reader keeps older ones too (`one-kind-of-card`). When an agent writes two drafts and asks about each, the linked thread has a card for the second one, and the first waits under "Drafts" in Comms.
 
 ## Reading drafts over the link
