@@ -8,7 +8,9 @@ This is the inbox. Every question an agent asks you is a card here, and so is a 
 
 Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
 
-The reply field is always there. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread.
+The reply field is always there. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
+
+An answer to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the answer goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
@@ -48,7 +50,7 @@ Hold `Space` or press the microphone and speak. Dusk turns speech into text on t
 uv run --project voice voice/transcribe.py --prepare
 ```
 
-It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart. The plain reply field on the cards of your other computers has none yet.
+It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart.
 
 ## Workspaces
 

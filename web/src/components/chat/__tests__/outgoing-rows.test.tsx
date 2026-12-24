@@ -1,0 +1,186 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { card } from '@/components/composer/__tests__/card-harness';
+import { byAttr, call, click, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { cardToast } from '@/lib/cardToast';
+import { arrived, askOf, change, noteArrival, noteShown, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
+import type { InboxCard } from '@/lib/types';
+import { deliveryOf, OutgoingRows, type OutgoingRowsProps } from '../OutgoingRows';
+
+const { scrollToEnd } = vi.hoisted(() => ({ scrollToEnd: vi.fn() }));
+vi.mock('@/components/ui/message-scroller', () => ({ useMessageScroller: () => ({ atEnd: false, scrollToEnd }) }));
+vi.mock('@/lib/cardToast', async (load) => ({ ...(await load<object>()), cardToast: { info: vi.fn() } }));
+
+const shown = card('card-1', 'ask-1');
+const write = (text: string, more: Partial<Outgoing> = {}) => send({
+  cardId: 'card-1', title: 'Alpha', machine: 'Studio', ask: askOf(shown), text, draft: '',
+  request: { to: 'reply', message: text, options: { expectedAskMessageId: 'ask-1' } }, ...more,
+});
+const later = (id: string, more: Partial<Outgoing>) => act(async () => void change(id, (message) => ({ ...message, ...more })));
+
+let props: OutgoingRowsProps;
+const open = async (more: Partial<OutgoingRowsProps> = {}) => {
+  props = { card: shown, shown: [], onEdit: vi.fn(), ...more };
+  return mount(() => OutgoingRows(props));
+};
+type Page = Awaited<ReturnType<typeof open>>;
+/** Each row as a person reads it: its text, how far it is, why, and what can be done. */
+const rows = (page: Page) => page.markup().split(/<div[^>]*data-chat-row/).slice(1).map((row) =>
+  `<div ${row}`.replace(/<[^>]*>/g, '|').split('|').map((word) => word.trim()).filter((word) => word && !/^\d+:\d\d/.test(word)));
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  stubWindow({ location: { hostname: 'dusk.example', search: '', href: 'http://dusk.example/' } });
+  vi.stubGlobal('navigator', { onLine: true });
+});
+afterEach(async () => {
+  await unmountAll();
+  for (const { id } of outgoing()) {
+    change(id, (message) => ({ ...message, since: undefined }));
+    take(id);
+  }
+  noteShown(new Set(arrived().map(({ messageId }) => messageId)));
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('what a message on its way says', () => {
+  const now = Date.parse('2026-01-01T10:00:00Z');
+  const message = (more: Partial<Outgoing> = {}) => ({ id: 'm', at: now, tries: 0, nextAt: 0, machine: 'Studio', ...more }) as Outgoing;
+  const say = (more: Partial<Outgoing> = {}, before?: Partial<Outgoing>, online = true) =>
+    deliveryOf(message(more), before && message(before), now, online);
+
+  it('while it goes out for the first time', () => {
+    expect(say()).toEqual({ state: 'sending', label: 'Sending', busy: true });
+    expect(say({ since: now - 11_999 }).label).toBe('Sending');
+    expect(say({ since: now - 12_000 }).label).toBe('Sending, still waiting for Studio');
+    expect(say({ since: now - 12_000, machine: null }).label).toBe('Sending, still waiting for T3');
+  });
+
+  it('while it waits, and it can be changed between two tries alone', () => {
+    const reason = 'Studio cannot be reached right now.';
+    expect(say({ tries: 1, reason })).toEqual({ state: 'queued', label: 'Waiting', why: `${reason} It goes out by itself.`, busy: false });
+    expect(say({ tries: 1, reason, since: now - 1_000 })).toMatchObject({ label: 'Sending', busy: true });
+    expect(say({ tries: 1, reason, since: now - TURN_MS })).toMatchObject({ label: 'Waiting', busy: false });
+    expect(say({ tries: 1, reason: 'T3 did not answer.', mayHaveArrived: true }).why)
+      .toBe('T3 did not answer. It goes out again by itself, and arrives only once.');
+    expect(say({}, undefined, false)).toMatchObject({ state: 'queued', why: 'Dusk does not answer. It goes out by itself.' });
+  });
+
+  it('while another one has to go first', () => {
+    expect(say({}, {})).toEqual({ state: 'queued', label: 'Waiting', why: 'It goes out after the one above.' });
+    expect(say({}, { stopped: true }).why).toBe('It waits for the one above.');
+  });
+
+  it('once it stopped', () => {
+    expect(say({ stopped: true, reason: 'This card is no longer open.' })).toEqual({ state: 'failed', label: 'Not sent', why: 'This card is no longer open.' });
+    expect(say({ stopped: true, mayHaveArrived: true, reason: 'Connect Studio again.' }))
+      .toEqual({ state: 'failed', label: 'It may have arrived', why: 'Connect Studio again. Look in T3 before you send it again.' });
+    const already = 'An earlier try may already have reached the agent. Check the thread before you send it again.';
+    expect(say({ stopped: true, mayHaveArrived: true, reason: already }).why).toBe(already);
+  });
+});
+
+describe('the messages under a conversation', () => {
+  it('are those of its card, in their order, until the conversation has them', async () => {
+    const page = await open();
+    await call(() => { write('Red'); write('Elsewhere', { cardId: 'card-2' }); write('And bold'); });
+    expect(rows(page)).toEqual([['Red', 'Sending'], ['And bold', 'Waiting', 'It goes out after the one above.', 'Edit', 'Remove']]);
+    const [first, second] = outgoing().filter(({ cardId }) => cardId === 'card-1');
+    // T3 has it, and the conversation does not show it yet.
+    await call(() => noteArrival(first, 't3-red'));
+    expect(rows(page)).toEqual([['Red', 'Sent'], ['And bold', 'Sending']]);
+    props = { ...props, shown: [{ id: 't3-red' }] };
+    await call(() => noteArrival(second, 't3-bold'));
+    await settle();
+    expect([rows(page), arrived().map(({ text }) => text)]).toEqual([[['And bold', 'Sent']], ['And bold']]);
+  });
+
+  it('are not there twice while the page still waits for an answer', async () => {
+    const id = write('Red');
+    const page = await open({ shown: [{ id: 't3-red', dispatchedRequestId: id }] });
+    expect(rows(page)).toEqual([]);
+  });
+
+  it('leave the browser once the conversation has one that stopped, so the next one goes out', async () => {
+    const id = write('Red');
+    write('And bold');
+    change(id, (message) => ({ ...message, stopped: true, mayHaveArrived: true, reason: 'Connect Studio again.' }));
+    const page = await open({ shown: [{ id: 't3-red', dispatchedRequestId: id }] });
+    await settle();
+    expect([rows(page), outgoing().map(({ text }) => text)]).toEqual([[['And bold', 'Sending']], ['And bold']]);
+  });
+
+  it('wait for no message of another ask that is held back itself', async () => {
+    const page = await open();
+    let id = '';
+    await call(() => { id = write('Red'); write('And bold'); write('Thursday', { ask: 'ask-2' }); });
+    await later(id, { stopped: true, reason: 'Not now.' });
+    expect(rows(page).slice(1)).toEqual([['And bold', 'Waiting', 'It waits for the one above.', 'Edit', 'Remove'], ['Thursday', 'Sending']]);
+  });
+
+  it('are no longer waited for once the conversation has them under either ID, or after ten minutes', async () => {
+    const page = await open();
+    await call(() => { write('Red'); write('And bold'); });
+    const [first, second] = outgoing();
+    await call(() => { noteArrival(first, 't3-red'); noteArrival(second, 't3-bold'); });
+    props = { ...props, shown: [{ id: 'native-item:1', dispatchedRequestId: first.id }] };
+    await call(() => write('More'));
+    await settle();
+    expect(rows(page).map(([text]) => text)).toEqual(['And bold', 'More']);
+    expect(arrived().map(({ text }) => text)).toEqual(['And bold']);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000);
+    expect(arrived()).toEqual([]);
+    vi.mocked(Date.now).mockRestore();
+  });
+
+  it('come into view when they are sent, and not when the card opens', async () => {
+    write('Red');
+    await open();
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    await call(() => write('And bold'));
+    expect(scrollToEnd).toHaveBeenCalledOnce();
+  });
+
+  it('can be sent again for the same ask, changed while the card is open, and removed', async () => {
+    const id = write('Red');
+    const page = await open();
+    await later(id, { stopped: true, reason: 'Not now.' });
+    expect(rows(page)).toEqual([['Red', 'Not sent', 'Not now.', 'Send again', 'Edit', 'Remove']]);
+    await click(byAttr(page.view(), 'data-edit-message', id));
+    expect(props.onEdit).toHaveBeenCalledWith(id);
+    await click(byAttr(page.view(), 'data-retry-message', id));
+    expect([outgoing()[0].stopped, rows(page)]).toEqual([false, [['Red', 'Sending']]]);
+
+    await later(id, { stopped: true, reason: 'Not now.' });
+    props = { ...props, card: { ...shown, body: 'Red or green?' } };
+    await later(id, { reason: 'The agent asks something else.' });
+    expect(rows(page)).toEqual([['Red', 'Not sent', 'The agent asks something else.', 'Edit', 'Remove']]);
+    // A closed card has no box to change it in.
+    props = { ...props, card: { ...shown, status: 'done' } as InboxCard, onEdit: undefined };
+    await later(id, { reason: 'This card is no longer open.' });
+    expect(rows(page)).toEqual([['Red', 'Not sent', 'This card is no longer open.', 'Copy', 'Remove']]);
+  });
+
+  it('come back with Undo after they were removed', async () => {
+    const id = write('Red');
+    const page = await open();
+    await later(id, { tries: 1, reason: 'Studio cannot be reached right now.', mayHaveArrived: true });
+    const message = outgoing()[0];
+    await click(byAttr(page.view(), 'data-cancel-queued', id));
+    expect([outgoing(), rows(page)]).toEqual([[], []]);
+    const [said, { description, action }] = vi.mocked(cardToast.info).mock.calls[0];
+    expect([said, description]).toEqual(['Message removed', 'It may already have reached the agent.']);
+    await call(() => (action as unknown as { onAction: () => void }).onAction());
+    expect(outgoing()).toEqual([message]);
+  });
+
+  it('keep their buttons in place while they are tried again', async () => {
+    const id = write('Red');
+    const page = await open();
+    await later(id, { tries: 1, reason: 'Studio cannot be reached right now.', since: Date.now() });
+    expect(findAll(page.view(), (el) => el.props['data-edit-message'] === id || el.props['data-cancel-queued'] === id).map(({ props: { disabled } }) => disabled))
+      .toEqual([true, true]);
+    expect(hasAttr(page.view(), 'data-retry-message')).toBe(false);
+  });
+});

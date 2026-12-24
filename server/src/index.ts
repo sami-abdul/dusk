@@ -4257,8 +4257,13 @@ export async function createApp(opts?: {
     }
   });
 
+  /** A paired machine takes answers from here, and what its threads run on is set in its own T3. */
+  const setInItsT3 = (reply: FastifyReply, threadId: string, what: string) => threadId.startsWith('@') &&
+    reply.code(409).send({ error: `${what} set in T3, on the computer that runs it. Nothing was changed.` });
+
   app.post('/api/threads/:threadId/configure', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
+    if (setInItsT3(reply, threadId, 'The plan and model of this thread are')) return reply;
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
@@ -4310,6 +4315,7 @@ export async function createApp(opts?: {
 
   app.post('/api/threads/:threadId/lane', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
+    if (setInItsT3(reply, threadId, 'The lane of this thread is')) return reply;
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
@@ -5269,7 +5275,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.accountChanged(item.source);
+      void sync.checkAgain(`linked:${item.source}`);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -5518,7 +5524,7 @@ export async function createApp(opts?: {
     onChecked: (connectorId) => {
       if (!readsAtOnce) return;
       toolReads.again(connectorId);
-      void sync.accountChanged(connectorId);
+      void sync.checkAgain(`linked:${connectorId}`);
     },
     // Every tool in the old file now asks to be connected again, so all are looked at together.
     onNewFile: () => {

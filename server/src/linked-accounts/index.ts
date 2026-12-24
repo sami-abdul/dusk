@@ -72,10 +72,9 @@ export function createLinkedAccountsProvider(
   const { signIn } = runtime;
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
-  const messages = messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages);
   const readers: Record<string, LinkedReader> = {
     ...(signIn ? withSignIns(CODE_HOST_READERS, signIn) : CODE_HOST_READERS),
-    ...messages.readers,
+    ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
     ...opts.readers,
   };
   const closed: LinkedAccountsProvider['closed'] = () => {
@@ -177,7 +176,6 @@ export function createLinkedAccountsProvider(
     },
     askAgain(connectorId) {
       signIn?.askAgain(connectorId);
-      messages.askAgain(connectorId);
     },
     generation(connectorId) {
       return runtime.connectorStore.getGeneration(connectorId);
