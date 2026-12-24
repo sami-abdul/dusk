@@ -46,6 +46,12 @@ export interface StoredAnsweredDecision {
   by?: 'words';
 }
 
+/** `metadata.closedByWords` of a card that is done because the plan read that the person's own words settled what was left. */
+export interface ClosedByWords {
+  at: string;
+  words: string;
+}
+
 export interface StoredAnsweredDecisionsState {
   askMessageId: string | null;
   items: Record<string, StoredAnsweredDecision>;

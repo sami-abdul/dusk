@@ -124,8 +124,8 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
-  /** `answer`: the picked plan reads right now which of the items the person's own words settle. Gone after about ten seconds at most. */
-  reading?: 'answer';
+  /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
+  reading?: { since: string };
 }
 
 export interface OpenPullRequest {
