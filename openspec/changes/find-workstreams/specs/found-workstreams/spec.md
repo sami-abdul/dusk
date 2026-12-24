@@ -81,7 +81,7 @@ A workstream SHALL be called what the person would call it: by their own thread'
 - **THEN** the workstream is called "Patient app"
 
 ### Requirement: The Same List At Every Look
-Dusk SHALL keep the list, and SHALL show it right after a start, before any machine or tool answered. A workstream that shares its threads and places with one of the last look SHALL be that one and SHALL keep its ID, and so SHALL a group. A workstream SHALL keep the name that the person knows as long as anything still calls it so, until the person looks again themself. No two workstreams SHALL have the same name. Dusk SHALL keep what each machine and each tool last said, and SHALL sort by that as long as one of them has sent nothing since the start, so the list is the same whichever of them is away. It SHALL NOT say of a machine that is away that an agent is at work there. Nothing SHALL be kept of a machine or a tool that is taken out of Dusk. A workstream that comes back within 90 days SHALL have its ID again. A group SHALL leave the list when nothing stands in it, unless the settings file names it or the person made, named, described or hid it, and so SHALL "Work" and "Personal" of a fresh copy once other groups were found. Work that nothing places SHALL NOT stand in a group that the person hid.
+Dusk SHALL keep the list, and SHALL show it right after a start, before any machine or tool answered. A workstream that shares its threads and places with one of the last look SHALL be that one and SHALL keep its ID, and so SHALL a group. A workstream SHALL keep the name that the person knows as long as anything still calls it so, until the person looks again themself. No two workstreams SHALL have the same name. Dusk SHALL keep what each machine and each tool last said, and SHALL sort by that as long as one of them has sent nothing since the start, so the list is the same whichever of them is away. It SHALL NOT say of a machine that is away that an agent is at work there. Nothing SHALL be kept of a machine or a tool that is taken out of Dusk, nor the title of a thread that the settings file keeps out of it. What a tool said with another account SHALL end as soon as the new one was asked, whether it answered or not. A workstream that comes back within 90 days SHALL have its ID again. A group SHALL leave the list when nothing stands in it, unless the settings file names it or the person made, named, described or hid it, and so SHALL "Work" and "Personal" of a fresh copy once other groups were found. Work that nothing places SHALL NOT stand in a group that the person hid.
 
 #### Scenario: A restart while a machine is off
 - **WHEN** Dusk starts again and the machine "Studio" cannot be reached
@@ -90,6 +90,10 @@ Dusk SHALL keep the list, and SHALL show it right after a start, before any mach
 #### Scenario: What one of them alone cannot tell
 - **WHEN** three titles that begin with "Northwind:" make a group, two of them on "Studio", and Dusk starts again without "Studio"
 - **THEN** the group and all three workstreams stand as they stood
+
+#### Scenario: Another account
+- **WHEN** the person connects another account of a tracker, and the first read with it fails
+- **THEN** nothing that the account before it brought is in the list
 
 #### Scenario: The person hid "Personal"
 - **WHEN** "Personal" of a fresh copy is hidden and a thread has no group that anything tells
@@ -100,7 +104,7 @@ Dusk SHALL keep the list, and SHALL show it right after a start, before any mach
 - **THEN** the workstream is called "Porto trip" and has the ID it had
 
 ### Requirement: How A Workstream Stands
-Each workstream SHALL say in one sentence how it stands, name one next step, and name by first name the people it waits on, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task that they have begun. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
+Each workstream SHALL say in one sentence how it stands, name one next step, and name by first name the people it waits on, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task of theirs, one that they have begun before any other, and none of the backlog. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
 
 #### Scenario: Something waits for the person
 - **WHEN** one thread of a workstream asks a question and one of its pull requests waits for the person's review

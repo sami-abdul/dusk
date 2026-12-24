@@ -1,6 +1,6 @@
 import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
+import { away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
@@ -39,14 +39,14 @@ const names = (found: FoundWorkstreams) => {
 const ids = (found: FoundWorkstreams) => new Map(found.answer().workstreams.map(({ id, name }) => [name, id]));
 const called = (found: FoundWorkstreams, name: string) => found.answer().workstreams.find((one) => one.name === name)!;
 /** The same facts before these machines and tools said anything. Only GitHub knows the pull requests that the tasks of the trackers carry. */
-function without(given: WorkFacts, ...away: string[]): Partial<WorkFacts> {
-  const isMissing = ({ tracker }: { tracker: string }) => away.includes(tracker);
-  const pulls = away.includes('github') ? [] : given.board.filter((one) => isMissing(one)).flatMap(pullsOf);
-  const board = given.board.filter((one) => !isMissing(one)).map((one) => (!away.includes('github') ? one
+function without(given: WorkFacts, ...these: string[]): Partial<WorkFacts> {
+  const isMissing = ({ tracker }: { tracker: string }) => these.includes(tracker);
+  const pulls = these.includes('github') ? [] : given.board.filter((one) => isMissing(one)).flatMap(pullsOf);
+  const board = given.board.filter((one) => !isMissing(one)).map((one) => (!these.includes('github') ? one
     : { ...one, unmatchedPrs: [], issues: one.issues.map((issue) => ({ ...issue, pullRequests: [] })) }));
   return {
-    ...given, me: away.includes('github') ? { ...given.me, logins: [] } : given.me,
-    machines: given.machines.map((one) => (away.includes(one.environmentId) ? { ...one, projects: [], threads: [] } : one)),
+    ...given, me: these.includes('github') ? { ...given.me, logins: [] } : given.me,
+    machines: given.machines.map((one) => (these.includes(one.environmentId) ? { ...one, projects: [], threads: [] } : one)),
     board: [...board, ...(pulls.length ? [reviews(pulls)] : [])],
   };
 }
@@ -58,7 +58,7 @@ async function pass(ms: number) {
 }
 const freeze = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.parse('2026-12-24T09:00:00.000Z') });
 const missing = (...all: string[]): Partial<WorkSource> => ({
-  away: () => ({ machines: new Set(all.filter((one) => /^[A-Z]/.test(one))), tools: new Set(all.filter((one) => /^[a-z]/.test(one))) }),
+  away: () => away({ machines: new Set(all.filter((one) => /^[A-Z]/.test(one))), tools: new Set(all.filter((one) => /^[a-z]/.test(one))) }),
 });
 
 describe('the list', () => {
@@ -140,11 +140,11 @@ describe('the list', () => {
     const { groups, workstreams } = first.answer();
     const details = workstreams.map(({ id }) => first.detail(id));
     first.stop();
-    for (const away of [['Studio'], ['Laptop'], ['linear'], ['plane'], ['github'], ['linear', 'github'], ['Studio', 'Laptop'], ['Studio', 'Laptop', 'linear', 'plane', 'github']]) {
-      const from = source(without(life, ...away), missing(...away));
+    for (const these of [['Studio'], ['Laptop'], ['linear'], ['plane'], ['github'], ['linear', 'github'], ['Studio', 'Laptop'], ['Studio', 'Laptop', 'linear', 'plane', 'github']]) {
+      const from = source(without(life, ...these), missing(...these));
       const found = start(from);
       await look(found);
-      expect([away, found.answer().workstreams]).toEqual([away, workstreams]);
+      expect([these, found.answer().workstreams]).toEqual([these, workstreams]);
       expect(found.answer().groups).toEqual(groups);
       expect(found.answer().workstreams.map(({ id }) => found.detail(id))).toEqual(details);
       // A second look goes on with the same, and so does the next start.
@@ -208,10 +208,10 @@ describe('the list', () => {
     const first = start(source(life));
     await look(first);
     first.stop();
-    const away = missing('Studio').away!();
-    const from = source(without(life, 'Studio'), { away: () => away });
+    const machines = new Set(['Studio']);
+    const from = source(without(life, 'Studio'));
     // It arrives as soon as the facts were read.
-    const found = start({ ...from, facts: () => { queueMicrotask(() => (away.machines as Set<string>).clear()); return from.facts(); }, away: () => ({ ...away, machines: new Set(away.machines) }) });
+    const found = start({ ...from, facts: () => { queueMicrotask(() => machines.clear()); return from.facts(); }, away: () => away({ machines: new Set(machines) }) });
     await look(found);
     expect(ids(found)).toEqual(ids(first));
   });
@@ -410,13 +410,13 @@ describe('what each machine and tool last said', () => {
     const found = start(from);
     found.start();
     await pass(1_100);
-    expect(sources()).toEqual(['board', 'logins', 'machine:Laptop', 'machine:Studio']);
+    expect(sources()).toEqual(['accounts', 'board', 'logins', 'machine:Laptop', 'machine:Studio']);
     const board = () => JSON.stringify(store.db.prepare(`SELECT seen FROM work_seen WHERE source = 'board'`).get());
     expect(board()).toContain('Product photos');
     from.now({ machines: [studio], board: life.board.filter(({ tracker }) => tracker !== 'plane') });
     found.noticed();
     await pass(60_000);
-    expect(sources()).toEqual(['board', 'logins', 'machine:Studio']);
+    expect(sources()).toEqual(['accounts', 'board', 'logins', 'machine:Studio']);
     expect(board()).not.toContain('Product photos');
     // A thread more is written later, and at the latest when Dusk stops.
     const stored = () => String((store.db.prepare(`SELECT seen FROM work_seen WHERE source = 'machine:Studio'`).get() as { seen: string }).seen);
@@ -427,6 +427,75 @@ describe('what each machine and tool last said', () => {
     found.stop();
     expect(stored()).toContain('Garden shed');
     expect(laptop.threads).toHaveLength(2);
+  });
+
+  it('has the login of the person for a day without pull requests, when GitHub names nobody', async () => {
+    const life = scattered();
+    const first = start(source(life));
+    await look(first);
+    const { groups, workstreams } = first.answer();
+    first.stop();
+    const found = start(source({ ...life, me: { ...life.me, logins: [] } }, { away: () => away({ isNameless: true }) }));
+    await look(found);
+    expect(found.answer()).toMatchObject({ groups, workstreams });
+  });
+
+  it('has no title in it that the settings file keeps out of Dusk', async () => {
+    const life = busy();
+    const [studio, laptop] = life.machines;
+    const found = start(source({ ...life, machines: [{ ...studio, threads: [...studio.threads, thread('home', 'private diary')] }, laptop] }));
+    const stored = () => {
+      const all = JSON.stringify(store.db.prepare('SELECT seen FROM work_seen').all());
+      return ['Lisbon trip', 'private diary'].map((title) => all.includes(title));
+    };
+    await look(found);
+    await vi.waitFor(() => expect(sources()).toContain('machine:Laptop'));
+    expect(stored()).toEqual([true, false]);
+    found.stop();
+    expect(stored()).toEqual([true, false]);
+  });
+
+  it('stands in for a tool with the account that said it, and with another one only until that was asked', async () => {
+    const life = busy();
+    const asked = (account: string) => ({ away: () => away({ accounts: new Map([['plane', account]]) }) });
+    const first = start(source(life, asked('linked:1')));
+    await look(first);
+    const { workstreams } = first.answer();
+    first.stop();
+    const inStore = (text: string) => JSON.stringify(store.db.prepare('SELECT seen FROM work_seen').all()).includes(text);
+    const from = source(without(life, 'plane'));
+    const found = start(from);
+    // Plane is down, and then the person signs in again. Nobody can say yet whether that is the account from before.
+    for (const accounts of [[['plane', 'linked:1']], []] as [string, string][][]) {
+      Object.assign(from, { away: () => away({ tools: new Set(['plane']), accounts: new Map(accounts) }) });
+      await look(found);
+      expect(found.answer().workstreams).toEqual(workstreams);
+    }
+    expect(inStore('Product photos')).toBe(true);
+    // It was asked with that one, and does not answer.
+    Object.assign(from, { away: () => away({ tools: new Set(['plane']), accounts: new Map([['plane', 'linked:2']]) }) });
+    await look(found);
+    expect(called(found, 'Shop').counts.tasks).toBeLessThan(workstreams.find(({ name }) => name === 'Shop')!.counts.tasks);
+    await vi.waitFor(() => expect(inStore('Product photos')).toBe(false));
+  });
+
+  it('takes no pull request of another GitHub account back', async () => {
+    const life = scattered();
+    const first = start(source(life, { away: () => away({ accounts: new Map([['github', 'linked:1']]) }) }));
+    await look(first);
+    const pulls = (found: FoundWorkstreams) => found.answer().workstreams.map(({ name, counts }) => [name, counts.pullRequests]);
+    const all = pulls(first);
+    first.stop();
+    const say = async (account: string, isAway = true) => {
+      const found = start(source(without(life, 'github'), { away: () => away({ tools: new Set(isAway ? ['github'] : []), accounts: new Map([['github', account]]) }) }));
+      await look(found);
+      return pulls(found);
+    };
+    expect(await say('linked:1')).toEqual(all);
+    const another = await say('linked:2');
+    // As if GitHub had said that there is none.
+    expect(another).not.toEqual(all);
+    expect(await say('linked:2', false)).toEqual(another);
   });
 
   it('is as if it was never there when it cannot be read', async () => {
@@ -619,6 +688,20 @@ describe('when it looks', () => {
     found.noticed();
     await pass(3_700_000);
     expect([facts.mock.calls.length, vi.getTimerCount()]).toEqual([4, 0]);
+  });
+
+  it('looks when somebody opens the list, since nobody said what the machines sent while no window was open', async () => {
+    const from = source(busy());
+    const facts = vi.fn(from.facts);
+    const found = start({ ...from, facts });
+    found.start();
+    await pass(60_000);
+    from.now({});
+    await pass(60_000);
+    expect(facts).toHaveBeenCalledTimes(1);
+    found.look();
+    await pass(1_100);
+    expect(facts).toHaveBeenCalledTimes(2);
   });
 
   it('never looks by itself while there is no machine and no tool, and says what the first look does', async () => {

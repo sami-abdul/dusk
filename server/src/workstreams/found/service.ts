@@ -98,6 +98,8 @@ export class FoundWorkstreams {
   /** For someone who opens the list: the tools are read again meanwhile, and open windows hear when that is done. */
   look(): WorkstreamsAnswer {
     this.deps.tools.read().catch(() => undefined);
+    // While no window was open, nobody said here what the machines sent.
+    this.finder.noticed();
     return this.answer();
   }
 

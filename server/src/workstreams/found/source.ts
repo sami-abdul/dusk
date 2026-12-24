@@ -3,16 +3,20 @@ import { isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, ORIGINA
 import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
-import type { RuntimeConfig, WorkstreamSource } from '../../types.js';
-import type { SourceSnapshot } from '../service.js';
+import type { RuntimeConfig } from '../../types.js';
+import type { AskedSources, SourceSnapshot } from '../service.js';
 import { projectPlace, type WorkFacts } from './facts.js';
-import { pullsOf } from './seen.js';
+import { unasked } from './seen.js';
 import type { OpenAsk } from './standing.js';
 
 /** The machines, by their environment, and the tools that sent nothing since the start. Their work is not gone, only nobody knows how it is now. */
 export interface Away {
   machines: ReadonlySet<string>;
   tools: ReadonlySet<string>;
+  /** The account that each tool was asked with, by a name that holds no secret. One that nobody asked yet is not there. */
+  accounts: ReadonlyMap<string, string>;
+  /** GitHub said nothing of who the person is. It does so only along with a pull request, and there can be none. */
+  isNameless: boolean;
 }
 
 /** All that the finding reads, from what the server holds anyway. Nothing here asks a machine or a tool. */
@@ -36,7 +40,7 @@ interface Dependencies {
   config: RuntimeConfig;
   store: Pick<Store, 'listTrackerItems'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
-  tools: { held: () => SourceSnapshot; logins: () => readonly string[] };
+  tools: { held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[] };
   machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'projectOf' | 'openAsks'>;
 }
 
@@ -55,14 +59,11 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
     if (last?.rows !== rows) last = { rows, says: createHash('sha1').update(JSON.stringify(rows)).digest('hex') };
     return last.says;
   };
-  const awayTools = ({ configured, unavailable, workstreams, syncedAt }: SourceSnapshot) => {
-    const read = new Set<string>(workstreams.flatMap((row) => [row.tracker, ...(pullsOf(row).length ? ['github'] : [])]));
-    // The GitHub CLI brings pull requests without an account.
-    const all: WorkstreamSource[] = configured.length ? ['github', ...configured] : [];
-    return new Set<string>(all.filter((tool) => !read.has(tool) && (syncedAt === null || unavailable.includes(tool))));
-  };
+  /** The machines that went away after they sent their threads. */
+  const lost = () => new Set(machines.threadLists().filter(({ state, arrived }) => arrived && (state === 'offline' || state === 'signed_out')).map(({ environmentId }) => environmentId));
   return {
     facts() {
+      const gone = lost();
       const [items, names] = [own(), config.operatorNames.map((name) => name.trim()).filter((name) => name && !ANYBODY.test(name))];
       // A task that several people share names all of them.
       const assigned = items.flatMap(({ assigneeName }) => (assigneeName && !assigneeName.includes(',') ? assigneeName.trim() : []));
@@ -72,25 +73,32 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
           names: [...new Set([...names.filter((name) => !name.startsWith('@')), ...assigned])],
           logins: [...new Set([...names.filter((name) => name.startsWith('@')).map((name) => name.slice(1)), ...tools.logins()])],
         },
-        machines: machines.workLists(), board: placed(tools.held()), mine: new Set(items.map(({ issueKey }) => issueKey)),
+        machines: machines.workLists().map((one) => (gone.has(one.environmentId) ? unasked(one) : one)), board: placed(tools.held()), mine: new Set(items.map(({ issueKey }) => issueKey)),
         started: (thread) => isOperatorRootThread(config, thread),
         leftOut: (title) => isMetaThreadTitle(config, title) || isExcludedThreadTitle(config, title),
         now: Date.now(),
       };
     },
     stamp() {
-      const held = tools.held();
+      const [held, gone] = [tools.held(), lost()];
+      const cutOff = gone.size ? machines.workLists().filter(({ environmentId, threads }) => gone.has(environmentId) && threads.some(({ running }) => running)).map(({ environmentId }) => environmentId) : [];
       return JSON.stringify([
-        machines.workStamp(), says(held), [...awayTools(held)], placed(held).map(({ id, contextId }) => [id, contextId]), own().map(({ issueKey }) => issueKey), tools.logins(),
+        machines.workStamp(), cutOff, says(held), held.configured, [...tools.asked()], placed(held).map(({ id, contextId }) => [id, contextId]), own().map(({ issueKey }) => issueKey), tools.logins(),
       ]);
     },
-    away: () => ({
-      machines: new Set(machines.threadLists().filter(({ state, arrived }) => state !== 'off' && !arrived).map(({ environmentId }) => environmentId)),
-      tools: awayTools(tools.held()),
-    }),
+    away() {
+      const [{ configured }, asked] = [tools.held(), tools.asked()];
+      return {
+        machines: new Set(machines.threadLists().filter(({ state, arrived }) => state !== 'off' && !arrived).map(({ environmentId }) => environmentId)),
+        // The GitHub CLI brings pull requests without an account.
+        tools: new Set(configured.length ? (['github', ...configured] as const).filter((tool) => !asked.get(tool)?.hasAnswered) : []),
+        accounts: new Map([...asked].map(([tool, { account }]) => [tool, account])),
+        isNameless: configured.length > 0 && !tools.logins().length,
+      };
+    },
     isRead() {
-      const { configured, unavailable, syncedAt } = tools.held();
-      return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && (syncedAt !== null || configured.every((tool) => unavailable.includes(tool)));
+      const asked = tools.asked();
+      return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && tools.held().configured.every((tool) => asked.has(tool));
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
     asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, text: card.summary || card.title })),
