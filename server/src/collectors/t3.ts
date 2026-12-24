@@ -15,7 +15,7 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
-import { readTogether, type Row } from './t3-joined-reads.js';
+import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
 import { asCollectedText } from '@dusk/shared/long-text';
 import type {
@@ -3161,6 +3161,8 @@ export class T3KeptReads {
 }
 
 const keptReadScope = new AsyncLocalStorage<T3KeptReads | null>();
+/** For a pass over T3's history: whether the reader ran out of time for a part of it, and whether it goes on all the same. */
+const passScope = new AsyncLocalStorage<{ late: boolean; insists: boolean }>();
 
 /** Runs `fn` with its T3 history reads answered from `kept` where it holds them, and kept there. */
 export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T>): Promise<T> {
@@ -3178,10 +3180,11 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   const profile = readerProfileKey(config);
   if (!profile) return null;
   const query = t3ChangeMarkSql(watched);
-  const { rows, error } = along
-    ? { rows: await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true }), error: null }
+  const answer = along
+    ? await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true })
     : await withT3KeptReads(null, () => runT3SqlDetailed<Row>(config, query, 1));
-  if (!rows) return null;
+  if (!answer) return null;
+  const { rows, error } = answer;
   const parts = error || rows.length !== 1 ? [] : T3_CHANGE_MARK_COLUMNS.map((column) => rows[0][column])
     .filter((value) => typeof value === 'string' || typeof value === 'number');
   const worked = parts.length === T3_CHANGE_MARK_COLUMNS.length;
@@ -3189,20 +3192,13 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   return worked ? `${profile}\0${JSON.stringify(parts)}` : null;
 }
 
-interface T3Answer<T> {
-  rows: T[];
-  error: string | null;
-  stderr: string;
-}
-
 /** Reads in one start with the others of the same moment. Null when this one has to go alone. */
 const readWithOthers = (config: RuntimeConfig, read: Parameters<typeof readTogether>[1], ms = READER_BOUNDS.runMs) =>
-  readTogether(config, read, async (all, maxRows) => {
-    const { rows, error } = await startReader(config, all, maxRows, ms);
-    if (error === null) return rows;
+  readTogether(config, read, async (query, maxRows) => {
+    const answer = await startReader(config, query, maxRows, ms);
     // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
-    noteHistoryRead(config, false);
-    return null;
+    if (answer.error !== null) noteHistoryRead(config, false);
+    return answer;
   });
 
 /**
@@ -3219,14 +3215,18 @@ async function runT3SqlDetailed<T>(
   // A host without the reader reads T3 through its own interface. Starting a missing program on
   // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
   if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
+  const pass = passScope.getStore();
+  // A pass that lacks a part changes nothing, so it asks a busy computer for nothing more.
+  if (pass?.late && !pass.insists) return outOfTime();
   // Inside a watch tick or the 30-second sync, an answer read under the same fingerprint is reused.
   // The check of the reader always runs: it tests the reader, not T3.
   const kept = query === LOCAL_HISTORY_CHECK ? null : keptReadScope.getStore() ?? null;
   const keptKey = `${clampedMaxRows}\0${query}`;
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
-  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
-  const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
+  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows, insists: pass?.insists }, ms);
+  const answer = together || await startReader(config, query, clampedMaxRows, ms);
+  if (pass && answer.late) pass.late = true;
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
   } else {
@@ -3240,13 +3240,14 @@ async function runT3SqlDetailed<T>(
 async function startReader(config: RuntimeConfig, query: string, maxRows: number, ms: number): Promise<T3Answer<Row>> {
   const failed = (error: string, stderr = '') => ({ rows: [], error, stderr });
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
-  const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
+  const seconds = Math.max(1, Math.floor(ms / 1000) - 3);
+  const started = performance.now();
   const run = await runReader(
     config,
-    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', seconds, query],
+    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', String(seconds), query],
     ms
   );
-  if (run.failure) return failed(run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed');
+  if (run.failure) return run.failure === 'timeout' ? outOfTime() : failed('t3-history sql failed');
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
@@ -3259,6 +3260,8 @@ async function startReader(config: RuntimeConfig, query: string, maxRows: number
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
   if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
+  // At its own limit the reader ends with an error in its own words, so the clock tells.
+  if (performance.now() - started >= seconds * 1000) return { ...outOfTime(), stderr };
   // Errors can include a CLI command or a fragment of the response.
   return failed('t3-history sql failed', stderr);
 }
@@ -3301,9 +3304,9 @@ export async function runT3Sql<T>(
   query: string,
   maxRows = 400,
   columns?: readonly (keyof T & string)[]
-): Promise<{ rows: T[]; error: string | null }> {
-  const res = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
-  return { rows: res.rows, error: res.error };
+): Promise<Omit<T3Answer<T>, 'stderr'>> {
+  const { rows, error, late } = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
+  return { rows, error, late };
 }
 
 function isLegacyRunsSchemaError(stderr: string): boolean {
@@ -3798,6 +3801,9 @@ export async function getThreadTimelineMessagesWithMeta(
   return { messages: messages.reverse(), activeRun: activeRun ?? null, partial };
 }
 
+/** The threads whose runs the reader had no time for when they were read last. */
+const withoutRuns = new Set<string>();
+
 async function readTimelineBatch(
   config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string
 ) {
@@ -3899,7 +3905,14 @@ async function readTimelineBatch(
       1, ['present']
     ),
   ]);
-  if (res.error) return null;
+  // Without its steps a message that was taken back would show again.
+  if (res.error || turnItemsRes.late || presenceRes.late) return null;
+  // Without its runs an agent at work would show at rest, so the thread is read again first.
+  if (!runsRes.late) withoutRuns.delete(threadId);
+  else if (!withoutRuns.has(threadId)) {
+    withoutRuns.add(threadId);
+    return null;
+  }
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
@@ -4178,6 +4191,8 @@ export async function findInactiveThreadIds(
       FROM orchestration_v2_projection_threads t
       WHERE thread_id IN (${idList})`
     );
+    // A computer that has no time for one of them has none for the next.
+    if (res.late) break;
     if (res.error) continue;
     for (const r of res.rows) {
       const title = r.title ?? '';
@@ -4330,6 +4345,8 @@ export interface T3CollectionResult {
   readWhole?: Set<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
+  /** The reader ran out of time. Nothing is here then, except from a pass that insists. */
+  late?: boolean;
 }
 
 export interface LocallyClosedCardMeta {
@@ -4362,6 +4379,8 @@ export interface CollectFromT3Options {
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
+  /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
+  insists?: boolean;
 }
 
 export interface DispatchedReplyRecord {
@@ -7255,8 +7274,12 @@ async function filterInactiveAndQueuedT3Messages(
  * reader as broken and keeps every stored card, and never throws.
  */
 export async function collectFromT3(...args: Parameters<typeof readT3History>): Promise<T3CollectionResult> {
+  const pass = { late: false, insists: args[4]?.insists ?? false };
   try {
-    return await readT3History(...args);
+    const result = await passScope.run(pass, () => readT3History(...args));
+    if (!pass.late) return result;
+    // Without a part of it agents would show at rest and helpers gone, so such a pass changes nothing. The next one gets further.
+    return { ...pass.insists ? result : failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
@@ -7417,7 +7440,7 @@ async function readT3History(
     threads.clear();
     for (let offset = 0; ; offset += pageSize) {
       const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`, pageSize, { columns: THREAD_COLUMNS });
-      if (page.error) return { error: page.error, stderr: page.stderr };
+      if (page.error) return page;
       for (const row of page.rows) threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
@@ -7475,11 +7498,12 @@ async function readT3History(
   ]);
   let failure = unread;
   if (failure) {
-    withEventLog.clear();
+    // A computer that was only busy still has the same T3. One that never gets to the end may have a T3 that lost its index.
+    if (!failure.late || options?.insists) withEventLog.clear();
     // T3 updated itself and has other tables now. The threads can still be read without the numbers.
     if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
-  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
+  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error!);
   // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
   const keptReads = keptReadScope.getStore();
   const reusedBefore = keptReads?.reused;
@@ -7887,6 +7911,8 @@ async function readT3History(
     initialBatchResults.map(({ stepsRes }) => stepsRes),
     liveRuns.runsMetadataError
   );
+  // What follows only works through what was read.
+  if (passScope.getStore()?.late && !options?.insists) return failedRead(coverage, pullRequestsByThread, outOfTime().error!);
   if (filterMeta.metadataUnavailable) {
     console.warn(
       '[t3] turn_items/projection_runs metadata unavailable; withholding unverified user replies:',
