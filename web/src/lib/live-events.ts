@@ -77,6 +77,8 @@ export function notifyLiveSnapshot(snapshot: DashboardSnapshot): void {
 }
 
 export const SSE_HEARTBEAT_WATCHDOG_MS = 35_000;
+/** The stream opens without the newest state when that takes longer than this to load. */
+const STATE_WAIT_MS = 3_000;
 
 export interface EventSourceLike {
   readonly readyState: number;
@@ -92,7 +94,6 @@ export interface ManagedSseStreamOptions {
   watchdogMs?: number;
   initialRetryDelayMs?: number;
   maxRetryDelayMs?: number;
-  closedReadyState?: number;
   createEventSource?: (url: string) => EventSourceLike;
   /** The newest state the page has. The server then sends what changed since, and not all of it again. */
   knownState?: () => DashboardSnapshot | null;
@@ -101,6 +102,7 @@ export interface ManagedSseStreamOptions {
   onTimelineUpdatedData?: (rawData: string) => void;
   onWorkstreamsUpdatedData?: (rawData: string) => void;
   onCatalogData?: (rawData: string) => void;
+  /** Loads the state, before each connection. The stream then sends what changed since. */
   onFetchSnapshot: () => Promise<void> | void;
   onDisconnectedChange: (disconnected: boolean) => void;
   onActivity?: () => void;
@@ -116,9 +118,6 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
   const watchdogMs = opts.watchdogMs ?? SSE_HEARTBEAT_WATCHDOG_MS;
   const initialRetryDelayMs = opts.initialRetryDelayMs ?? 2_000;
   const maxRetryDelayMs = opts.maxRetryDelayMs ?? 15_000;
-  const closedReadyState =
-    opts.closedReadyState ??
-    (typeof EventSource !== 'undefined' ? EventSource.CLOSED : 2);
   const createEventSource =
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
@@ -146,11 +145,9 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     watchdogTimer = null;
     if (!active) return;
     opts.onDisconnectedChange(true);
-    clearReconnectTimer();
     es?.close();
     es = null;
-    connect();
-    void opts.onFetchSnapshot();
+    start();
   };
 
   const armWatchdog = () => {
@@ -159,16 +156,28 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     watchdogTimer = setTimeout(handleStall, watchdogMs);
   };
 
+  /**
+   * Loads the state and opens the stream, which leads on from there. An answer is compressed for a page
+   * on another device and the stream is not, so what a page missed comes with the answer. The stream does
+   * not wait for one that takes long: then it brings the state itself.
+   */
+  const start = () => {
+    clearReconnectTimer();
+    const waiting = (reconnectTimer = setTimeout(connect, STATE_WAIT_MS));
+    void Promise.resolve(opts.onFetchSnapshot()).finally(() => {
+      if (reconnectTimer === waiting) connect();
+    });
+  };
+
   const connect = ({ whole = false } = {}) => {
     if (!active) return;
     clearReconnectTimer();
     disarmWatchdog();
     es?.close();
-    const start = whole ? null : opts.knownState?.() ?? null;
-    const since = start && stateName(start);
+    /** The last state this stream sent, and at first the one the page has. Its changes lead on from there. */
+    let latest = whole ? null : opts.knownState?.() ?? null;
+    const since = latest && stateName(latest);
     const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
-    /** The last state this stream sent. Its changes lead on from there. */
-    let latest = start;
     es = source;
     armWatchdog();
 
@@ -202,8 +211,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
         opts.onDisconnectedChange(true);
         return;
       }
-      // A browser that connects again by itself uses the first address, so its changes lead on from `start`.
-      const state = stateFrom(message, [latest, start]);
+      const state = stateFrom(message, latest);
       if (state === null) {
         connect({ whole: true });
         return;
@@ -236,25 +244,18 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     source.onerror = () => {
       if (!active || es !== source) return;
       opts.onDisconnectedChange(true);
-      // Browsers permanently close EventSource on non-200 responses (e.g. HTTP 503); explicitly reconnect with backoff.
-      if (source.readyState === closedReadyState) {
-        disarmWatchdog();
-        source.close();
-        es = null;
-        clearReconnectTimer();
-        const delay = retryDelayMs;
-        retryDelayMs = Math.min(maxRetryDelayMs, Math.round(retryDelayMs * 1.6));
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null;
-          if (!active) return;
-          void opts.onFetchSnapshot();
-          connect();
-        }, delay);
-      }
+      // The browser gives up after some errors. After others it connects again with the same address,
+      // which names the state the page had back then, so the page does it itself.
+      disarmWatchdog();
+      source.close();
+      es = null;
+      clearReconnectTimer();
+      reconnectTimer = setTimeout(start, retryDelayMs);
+      retryDelayMs = Math.min(maxRetryDelayMs, Math.round(retryDelayMs * 1.6));
     };
   };
 
-  connect();
+  start();
 
   return () => {
     active = false;

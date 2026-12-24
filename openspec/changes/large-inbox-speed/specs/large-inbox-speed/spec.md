@@ -61,8 +61,8 @@ A connected page SHALL get the full state once and after that only the parts tha
 - **THEN** it asks for the full state and goes on from there
 
 #### Scenario: A page comes back
-- **WHEN** a phone wakes after a few minutes and its page connects again
-- **THEN** the page gets what changed meanwhile, and shows the same as after a reload
+- **WHEN** a phone wakes within a few hours and its page connects again
+- **THEN** the page gets what changed meanwhile and nothing twice, and shows the same as after a reload
 
 #### Scenario: Dusk started again
 - **WHEN** a page connects to a server that never gave it the state it names

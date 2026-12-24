@@ -73,7 +73,7 @@ describe('the live stream', () => {
     readyState = 1;
     onopen = null;
     onmessage = null;
-    onerror = null;
+    onerror: (() => void) | null = null;
     private readonly listeners = new Map<string, EventListener>();
     constructor(readonly url: string) {}
     addEventListener(type: string, listener: EventListener) { this.listeners.set(type, listener); }
@@ -86,8 +86,10 @@ describe('the live stream', () => {
   let shown: DashboardSnapshot[];
   let disconnected: boolean[];
   let stop: () => void;
+  /** Loads the state, as the page does before each connection. */
+  let load: () => Promise<void> | void;
 
-  function open() {
+  async function open() {
     sources = [];
     shown = [];
     disconnected = [];
@@ -100,20 +102,24 @@ describe('the live stream', () => {
         shown.push(next);
         return true;
       },
-      onFetchSnapshot: () => {},
+      onFetchSnapshot: () => load(),
       onDisconnectedChange: (value) => disconnected.push(value),
     });
+    await vi.advanceTimersByTimeAsync(0);
   }
-  beforeEach(() => { vi.useFakeTimers(); });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    load = () => {};
+  });
   afterEach(() => {
     stop();
     vi.useRealTimers();
   });
 
-  it('leads on from the state the page has, one change after the other', () => {
+  it('leads on from the state the page has, one change after the other', async () => {
     const [first, second, third] = [state(1, ['a', 'b']), state(2, ['a', 'x', 'b']), state(3, ['b'])];
-    noteState(first);
-    open();
+    load = () => noteState(first);
+    await open();
     expect(sources[0].url).toBe('/api/events?changes=1&since=boot%3A1');
     sources[0].emit('changes', changes(first, second));
     sources[0].emit('changes', changes(shown[0], third));
@@ -122,18 +128,18 @@ describe('the live stream', () => {
     expect(shown[1].cards[0]).toBe(first.cards[1]);
   });
 
-  it('leads on from its own last state, not from a newer one an answer brought', () => {
+  it('leads on from its own last state, not from a newer one an answer brought', async () => {
     const [first, second, third] = [state(1, ['a']), state(2, ['a', 'b']), state(3, ['a', 'b', 'c'])];
     noteState(first);
-    open();
+    await open();
     noteState(second);
     sources[0].emit('changes', changes(first, third));
     expect(shown.map(titles)).toEqual([['a', 'b', 'c']]);
     expect(sources).toHaveLength(1);
   });
 
-  it('asks for the whole state when the page has none, and when a change does not lead on from what it has', () => {
-    open();
+  it('asks for the whole state when the page has none, and when a change does not lead on from what it has', async () => {
+    await open();
     expect(sources[0].url).toBe('/api/events?changes=1');
     sources[0].emit('snapshot', state(1, ['a']));
     sources[0].emit('changes', changes(state(7, ['x']), state(8, ['y'])));
@@ -144,20 +150,34 @@ describe('the live stream', () => {
     expect(shown.map(titles)).toEqual([['a'], ['y']]);
   });
 
-  it('goes on when the browser connected again by itself, which names the first state again', () => {
-    const [first, second, third] = [state(1, ['a']), state(2, ['a', 'b']), state(3, ['c'])];
-    noteState(first);
-    open();
-    sources[0].emit('changes', changes(first, second));
-    sources[0].emit('changes', changes(first, third));
-    expect(shown.map(titles)).toEqual([['a', 'b'], ['c']]);
+  it('does not wait for a state that takes long to load, and opens once', async () => {
+    let loaded!: () => void;
+    load = () => new Promise((resolve) => { loaded = resolve; });
+    await open();
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(sources).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1']);
+    noteState(state(1, ['a']));
+    loaded();
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(sources).toHaveLength(1);
   });
 
-  it('keeps the last state when a message cannot be read, and goes on from it', () => {
+  it('does not open when the page left while the state loads', async () => {
+    let loaded!: () => void;
+    load = () => new Promise((resolve) => { loaded = resolve; });
+    await open();
+    stop();
+    loaded();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sources).toHaveLength(0);
+  });
+
+  it('keeps the last state when a message cannot be read, and goes on from it', async () => {
     const [first, second] = [state(1, ['a']), state(2, ['a', 'b'])];
     noteState(first);
-    open();
+    await open();
     sources[0].emit('changes', '{"from":');
     expect(disconnected.at(-1)).toBe(true);
     sources[0].emit('changes', changes(first, second));
@@ -165,11 +185,35 @@ describe('the live stream', () => {
     expect(shown.map(titles)).toEqual([['a', 'b']]);
   });
 
-  it('connects again from the newest state after it went silent', () => {
+  it.each([['went silent', () => vi.advanceTimersByTimeAsync(36_000)], ['ended', async () => {
+    sources[0].onerror?.();
+    expect(sources[0].readyState).toBe(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+  }]])('loads what it missed after it %s, and leads on from there', async (_what, away) => {
     noteState(state(1, ['a']));
-    open();
+    await open();
     sources[0].emit('changes', changes(state(1, ['a']), state(2, ['b'])));
-    vi.advanceTimersByTime(36_000);
-    expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1&since=boot%3A1', '/api/events?changes=1&since=boot%3A2']);
+    load = () => noteState(state(7, ['c']));
+    await away();
+    expect(disconnected.at(-1)).toBe(true);
+    expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1&since=boot%3A1', '/api/events?changes=1&since=boot%3A7']);
+    sources[1].emit('changes', changes(state(7, ['c']), state(8, ['c', 'd'])));
+    expect(titles(shown.at(-1)!)).toEqual(['c', 'd']);
+    expect(disconnected.at(-1)).toBe(false);
+  });
+
+  it('tries less often while the server is away, and at once as often again after it was back', async () => {
+    await open();
+    const tries = async (ms: number) => {
+      const before = sources.length;
+      sources.at(-1)!.onerror?.();
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(sources).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sources).toHaveLength(before + 1);
+    };
+    for (const ms of [2_000, 3_200, 5_120]) await tries(ms);
+    sources.at(-1)!.emit('snapshot', state(1, ['a']));
+    await tries(2_000);
   });
 });

@@ -238,8 +238,6 @@ function NavItem({
 }
 
 export const BOOT_STALL_TIMEOUT_MS = 12_000;
-/** The live stream opens without the first state after this long. */
-const STREAM_WAIT_MS = 3_000;
 
 export function resolveWorkspaceFilter(selected: string, workspaces?: DashboardSnapshot['workspaces']): string {
   return selected === 'all' || !workspaces || workspaces.some((ws) => ws.id === selected) ? selected : 'all';
@@ -585,9 +583,9 @@ export function App() {
       setBootStalled(false);
     };
 
-    const loadSnapshot = (signal?: AbortSignal) =>
+    const loadSnapshot = () =>
       api
-        .getSnapshot(signal)
+        .getSnapshot(snapshotController.signal)
         .then((snap) => {
           if (active) {
             markSnapshotDelivered();
@@ -614,11 +612,11 @@ export function App() {
           }
         });
 
-    const openStream = () => startManagedSseStream({
+    const stopSse = startManagedSseStream({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
       knownState: newestState,
-      onFetchSnapshot: () => loadSnapshot(),
+      onFetchSnapshot: loadSnapshot,
       onDisconnectedChange: (disconnected) => {
         if (active) setSseDisconnected(disconnected);
       },
@@ -697,21 +695,11 @@ export function App() {
       },
     });
 
-    // The stream leads on from the state the page has, so it opens once the first one is here. It
-    // does not wait for an answer that takes long: then it brings the state itself.
-    let stopStream: (() => void) | null = null;
-    const startStream = () => {
-      if (active && !stopStream) stopStream = openStream();
-    };
-    const streamTimer = window.setTimeout(startStream, hasSnapshotRef.current ? 0 : STREAM_WAIT_MS);
-    void loadSnapshot(snapshotController.signal).finally(startStream);
-
     return () => {
       active = false;
       snapshotController.abort();
-      window.clearTimeout(streamTimer);
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
-      stopStream?.();
+      stopSse();
     };
   }, [authNonce, authRequired, setSnapshot, takeSnapshot, refreshProviderCatalog]);
 

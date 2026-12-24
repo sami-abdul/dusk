@@ -20,19 +20,15 @@ export function forgetState(): void {
   newest = null;
 }
 
-/**
- * The state that `message` leads to: a whole one as it is, or changes to one of `bases`. Null when
- * the changes lead on from a state that is none of these.
- */
-export function stateFrom(message: unknown, bases: readonly (DashboardSnapshot | null)[]): unknown {
+/** The state that `message` leads to: a whole one as it is, or changes to `base`. Null when they lead on from another. */
+export function stateFrom(message: unknown, base: DashboardSnapshot | null): unknown {
   if (!isStateChanges(message)) return message;
-  const base = bases.find((state) => state && stateName(state) === message.from);
-  return base ? withChanges(base, message) : null;
+  return base && stateName(base) === message.from ? withChanges(base, message) : null;
 }
 
 /** An answer with the whole state in it, also when the server sent only what changed since `base`. */
 export function withWholeState(answer: unknown, base: DashboardSnapshot | null): unknown {
-  if (isStateChanges(answer)) return stateFrom(answer, [base]);
+  if (isStateChanges(answer)) return stateFrom(answer, base);
   const inside = (answer as { snapshot?: unknown } | null)?.snapshot;
-  return isStateChanges(inside) ? { ...(answer as object), snapshot: stateFrom(inside, [base]) } : answer;
+  return isStateChanges(inside) ? { ...(answer as object), snapshot: stateFrom(inside, base) } : answer;
 }

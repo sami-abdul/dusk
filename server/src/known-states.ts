@@ -2,9 +2,9 @@ import { changesBetween, keepUnchanged, stateName } from '@dusk/shared/state-cha
 import type { DashboardSnapshot } from './types.js';
 
 /** A page that was away this long gets the whole state again. */
-const REMEMBER_MS = 10 * 60_000;
+const REMEMBER_MS = 4 * 60 * 60_000;
 /** At most this many states are remembered. They share every row that is the same in both. */
-const REMEMBER = 24;
+const REMEMBER = 100;
 
 function isState(value: unknown): value is DashboardSnapshot {
   return typeof value === 'object' && value !== null && Array.isArray((value as DashboardSnapshot).cards)

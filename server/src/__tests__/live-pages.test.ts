@@ -356,7 +356,7 @@ describe('open pages', () => {
       page.destroy();
       titles = ['x', 'a', 'c'];
       pages.changed();
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
       const back = open(false, { changes: true, since: stateName(had) });
       await vi.advanceTimersByTimeAsync(0);
       const missed = back.messages();
@@ -384,7 +384,7 @@ describe('open pages', () => {
         const page = open(false, { changes: true });
         await vi.advanceTimersByTimeAsync(0);
         page.destroy();
-        await vi.advanceTimersByTimeAsync(11 * 60_000);
+        await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
         pages.changed();
         const back = open(false, { changes: true, since });
         await vi.advanceTimersByTimeAsync(0);
@@ -441,7 +441,7 @@ describe('open pages', () => {
       const page = open(false, { changes: true });
       await vi.advanceTimersByTimeAsync(0);
       page.destroy();
-      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
       pages.changed();
       const { states } = pages as unknown as { states: { latest: unknown; given: Map<string, unknown> } };
       expect(states.given.size).toBe(0);
