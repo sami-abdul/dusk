@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
+import { BRAND, brandPageTitle, conversationsIn, findCommsPerson, inGroup } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -57,7 +57,7 @@ import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api'
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { cardOfThread } from '@/lib/card-search';
-import { forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import {
   followDusk,
@@ -85,7 +85,8 @@ import {
   isSnapshotStale,
 } from '@/lib/badges';
 import { HealthStrip } from '@/components/health/HealthStrip';
-import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
+import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
+import { resolveFilter, shownGroups } from '@/lib/groups';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
@@ -254,8 +255,10 @@ function NavItem({
 
 export const BOOT_STALL_TIMEOUT_MS = 12_000;
 
-export function resolveWorkspaceFilter(selected: string, workspaces?: DashboardSnapshot['workspaces']): string {
-  return selected === 'all' || !workspaces || workspaces.some((ws) => ws.id === selected) ? selected : 'all';
+/** Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same. */
+function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
+  if (!areAllContextsHidden(snapshot)) return false;
+  return view === 'workstreams' || (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
 }
 
 export function App() {
@@ -308,19 +311,19 @@ export function App() {
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
-  // A link opens its card in whichever workspace it is. A reload comes back to the last one.
+  // One of the groups of Workstreams, or all of them. A link opens its card in whichever it is. A reload comes back to the last one.
   const [selectedWorkspace, setWorkspaceFilter] = useState(() =>
     new URLSearchParams(window.location.search).has('card') ? 'all' : (recallList().workspace ?? 'all')
   );
   useEffect(() => rememberList({ workspace: selectedWorkspace }), [selectedWorkspace]);
   // Derive the effective filter before children render so they never see a transient empty queue.
-  const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
+  const workspaceFilter = resolveFilter(selectedWorkspace, snapshot);
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
   useLayoutEffect(() => {
     if (snapshot && previousSnapshot.current) preserveRetiredWorkspaceDrafts(previousSnapshot.current, snapshot);
     if (snapshot) forgetEndedAnswers(snapshot);
     previousSnapshot.current = snapshot;
-    if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter('all');
+    if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter(workspaceFilter);
   }, [snapshot, selectedWorkspace, workspaceFilter]);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -363,6 +366,10 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
+  useLayoutEffect(() => {
+    // A window that is open goes on writing where it began. Its text follows once it is closed.
+    if (snapshot && !newWorkstreamOpen) followGroups(snapshot);
+  }, [snapshot, newWorkstreamOpen]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [inboxBusy, setInboxBusy] = useState(false);
   const [commsBusy, setCommsBusy] = useState(false);
@@ -742,6 +749,8 @@ export function App() {
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
       if (isOverlayTarget(target) || target?.closest('[role="slider"]')) return;
       if (undo) {
+        // The Workstreams page took its own last change back with this press
+        if (e.defaultPrevented) return;
         if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
         return;
       }
@@ -799,9 +808,7 @@ export function App() {
     (cardId: string) => {
       if (snapshot) {
         const card = snapshot.cards.find((c) => c.id === cardId);
-        if (card && workspaceFilter !== 'all' && card.workspace !== workspaceFilter) {
-          setWorkspaceFilter('all');
-        }
+        if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
       }
       setView('inbox');
       setSelectedCardId(cardId);
@@ -842,9 +849,10 @@ export function App() {
   const handleJumpToComms = useCallback(
     (commsId: string, tab?: CommsJump['tab']) => {
       if (snapshot) {
-        const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
-          ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
-        if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
+        const person = findCommsPerson(snapshot.people ?? [], commsId)?.person;
+        const item = snapshot.comms.find((c) => c.id === commsId);
+        const listed = person ? conversationsIn(person, workspaceFilter).length > 0 : !item || inGroup(item, workspaceFilter);
+        if (!listed) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
@@ -856,18 +864,12 @@ export function App() {
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
-  const workspaceTabs = useMemo(() => {
-    const base = [
-      { value: 'all', label: allWorkspacesLabel(snapshot) },
-    ];
-    if (!snapshot) return base;
-    return [
-      ...base,
-      ...snapshot.workspaces.map((w) => ({
-        value: w.id,
-        label: w.label,
-      })),
-    ];
+  /** The groups to choose from. None while there is only one, which shows everything anyway. */
+  const groupTabs = useMemo(() => {
+    const all = { value: 'all', label: allGroupsLabel(snapshot) };
+    if (!snapshot) return [all];
+    const groups = shownGroups(snapshot);
+    return groups.length < 2 ? [] : [all, ...groups.map(({ contextId, label }) => ({ value: contextId, label }))];
   }, [snapshot]);
 
   const [clockMs, setClockMs] = useState(() => Date.now());
@@ -1021,7 +1023,7 @@ export function App() {
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row"
         >
         {isDesktop ? (
-          /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
+          /* Fog sidebar: brand, search, the four destinations, the groups, utilities */
           <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-[max(12px,var(--edge-top,env(safe-area-inset-top)))] pb-[max(10px,env(safe-area-inset-bottom))]">
             <div className="flex h-8 shrink-0 items-center px-1.5">{brand}</div>
 
@@ -1038,7 +1040,7 @@ export function App() {
                   {!touch && <KeyCaps keys="⌘K" />}
                 </button>
 
-                {/* With enough room only the workspaces scroll. In a low window all of these rows do, so a
+                {/* With enough room only the groups scroll. In a low window all of these rows do, so a
                     notice covers none of them. */}
                 <div data-sidebar-rows className="mt-3 flex min-h-10 grow shrink-[99] flex-col overflow-y-auto">
                   <nav aria-label="Primary navigation" className="shrink-0">
@@ -1048,12 +1050,12 @@ export function App() {
                     </div>
                   </nav>
 
-                  <div className="mt-5 min-h-16 grow basis-16 overflow-y-auto">
+                  <div hidden={groupTabs.length === 0} className="mt-5 min-h-16 grow basis-16 overflow-y-auto">
                     <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
-                      Workspace
+                      Groups
                     </div>
-                    <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
-                      {workspaceTabs.map((tab) => {
+                    <div role="radiogroup" aria-label="Groups" className="flex flex-col gap-0.5">
+                      {groupTabs.map((tab) => {
                         const on = workspaceFilter === tab.value;
                         return (
                           <button
@@ -1115,7 +1117,7 @@ export function App() {
             </div>
           </aside>
         ) : (
-          /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
+          /* Phone: a slim top bar, the groups under it, the tab bar at the foot */
           <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pb-1.5">
             <div className="flex min-h-8 items-center justify-between gap-2 px-1">
               {brand}
@@ -1128,14 +1130,14 @@ export function App() {
                 {utilities}
               </span>
             </div>
-            {!authRequired && (
+            {!authRequired && groupTabs.length > 0 && (
               <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
                 <GlassTabs
-                  aria-label="Workspace filter"
+                  aria-label="Groups"
                   size={touch ? 'lg' : 'sm'}
                   value={workspaceFilter}
                   onValueChange={setWorkspaceFilter}
-                  options={workspaceTabs}
+                  options={groupTabs}
                 />
               </div>
             )}
@@ -1202,7 +1204,7 @@ export function App() {
                   setAuthNonce((n) => n + 1);
                 }}
               />
-            ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
+            ) : hidesEverything(snapshot, view) ? (
               <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
@@ -1238,7 +1240,6 @@ export function App() {
                     onOpenCard={handleJumpToCard}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
-                    onOpenSettings={() => openSettingsAt('general')}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
                   />
@@ -1330,7 +1331,7 @@ export function App() {
           <>
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
-                label="Command Palette"
+                label="search"
                 inline
                 resetKey={String(paletteOpen)}
                 onDismiss={() => {
@@ -1343,7 +1344,7 @@ export function App() {
                     paletteOpen ? (
                       <ViewSkeleton
                         view="overlay"
-                        label="Command Palette"
+                        label="search"
                         onCancel={() => {
                           setPaletteOpen(false);
                           setPaletteEverOpened(false);
@@ -1370,7 +1371,7 @@ export function App() {
             )}
             {(activityEverOpened || activityOpen) && (
               <ChunkErrorBoundary
-                label="Activity Drawer"
+                label="recent activity"
                 inline
                 resetKey={String(activityOpen)}
                 onDismiss={() => {
@@ -1383,7 +1384,7 @@ export function App() {
                     activityOpen ? (
                       <ViewSkeleton
                         view="drawer"
-                        label="Activity Drawer"
+                        label="recent activity"
                         onCancel={() => {
                           setActivityOpen(false);
                           setActivityEverOpened(false);
@@ -1418,7 +1419,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="Start a new thread"
+                        label="the new thread window"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);
@@ -1483,6 +1484,8 @@ export function App() {
                     mode={onboarding.mode}
                     fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
+                    pushStatus={snapshot.pushStatus}
+                    alerts={alerts}
                     dark={dark}
                     onToggleTheme={toggleTheme}
                     onDone={onboarding.finish}

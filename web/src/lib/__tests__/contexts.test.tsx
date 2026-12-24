@@ -3,15 +3,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
-import { resolveWorkspaceFilter } from '@/App';
 import { AutomationSettingsView } from '@/components/AutomationSettingsView';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
 import { ContextsSection } from '@/components/settings/ContextsSection';
 import { isValidDashboardSnapshot } from '@/lib/api';
 import { computeRailBadges } from '@/lib/badges';
-import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
+import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { resolveFilter } from '@/lib/groups';
 import type { ContextVisibilityEntry, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const context = (contextId: string, extra: Partial<ContextVisibilityEntry>): ContextVisibilityEntry => ({
@@ -127,16 +127,16 @@ function holdResponse() {
   return async (res: Response) => act(async () => release(res));
 }
 
-describe('Workspaces in Settings', () => {
+describe('Groups in Settings', () => {
   it('lists each one with what it holds, and names no context', async () => {
     await mount(snapshotWith('Studio'));
     const html = markup();
     for (const text of [
-      '>Workspaces</h2>',
+      '>Groups</h2>',
       'Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.',
-      'Alpha', 'Client delivery', '2 waiting', 'Studio: Services, Studio: Launch', '2 workspaces',
+      'Alpha', 'Client delivery', '2 waiting', 'Studio: Services, Studio: Launch',
     ]) expect(html).toContain(text);
-    expect(html).not.toContain('1 workspace');
+    expect(html).not.toMatch(/workspace/i);
     expect(html).not.toContain('0 waiting');
     expect([html.match(/>Hidden</g), html.match(/>Shown</g)]).toMatchObject([{ length: 1 }, { length: 1 }]);
     expect(html).not.toMatch(/>[^<]*context/i);
@@ -151,9 +151,9 @@ describe('Workspaces in Settings', () => {
       markup(<AutomationSettingsView snapshot={snapshot} onSnapshot={() => {}} />);
     const html = settings(snapshotWith());
     expect(html).toContain('data-context="alpha"');
-    expect(html.indexOf('>Workspaces</h2>')).toBeLessThan(html.indexOf('ci-skeleton'));
+    expect(html.indexOf('>Groups</h2>')).toBeLessThan(html.indexOf('ci-skeleton'));
     // A server from before this setting sends none.
-    expect(settings({ ...snapshotWith(), contextVisibility: undefined })).not.toContain('>Workspaces</h2>');
+    expect(settings({ ...snapshotWith(), contextVisibility: undefined })).not.toContain('>Groups</h2>');
   });
 
   it('shows a choice at once and keeps it when the save succeeds', async () => {
@@ -259,14 +259,14 @@ describe('Workspaces in Settings', () => {
     await mount();
     expect(control('data-show-all-contexts', true)).toBeUndefined();
     await act(async () => receive(snapshotWith('alpha', 'Studio')));
-    expect(control('data-show-all-contexts', true)?.children).toBe('Show all workspaces');
+    expect(control('data-show-all-contexts', true)?.children).toBe('Show all groups');
     const release = holdResponse();
     await press('data-show-all-contexts');
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([true, true]);
     expect(control('data-show-all-contexts', true)).toBeUndefined();
     await release(Response.json({ error: 'Rejected' }, { status: 400 }));
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([false, false]);
-    expect(markup()).toContain('Could not show all workspaces. Rejected');
+    expect(markup()).toContain('Could not show all groups. Rejected');
 
     http.mockResolvedValueOnce(saved());
     await press('data-show-all-contexts');
@@ -285,10 +285,9 @@ describe('Workspaces in Settings', () => {
 });
 
 describe('the rest of the app', () => {
-  it('falls back to every visible workspace when the selected one is hidden', () => {
-    expect(resolveWorkspaceFilter('services', snapshotWith().workspaces)).toBe('services');
-    expect(resolveWorkspaceFilter('services', snapshotWith('Studio').workspaces)).toBe('all');
-    expect(resolveWorkspaceFilter('alpha', snapshotWith('Studio').workspaces)).toBe('alpha');
+  it('falls back to every visible group when the selected one is hidden', () => {
+    expect(resolveFilter('Studio', snapshotWith())).toBe('Studio');
+    expect(resolveFilter('Studio', snapshotWith('Studio'))).toBe('all');
   });
 
   it('counts only visible contexts in the badges, and all of them again once shown', () => {
@@ -300,11 +299,10 @@ describe('the rest of the app', () => {
     expect([snapshotWith(), snapshotWith('Studio'), snapshotWith('alpha', 'Studio')].map(areAllContextsHidden))
       .toEqual([false, false, true]);
     expect(areAllContextsHidden({ ...snapshotWith(), contextVisibility: undefined })).toBe(false);
-    expect([null, snapshotWith(), snapshotWith('Studio'), snapshotWith('alpha', 'Studio')].map(allWorkspacesLabel))
-      .toEqual(['All', 'All', 'All visible', 'None visible']);
+    expect([null, snapshotWith(), snapshotWith('Studio')].map(allGroupsLabel)).toEqual(['All', 'All', 'All visible']);
     const openSettings = vi.fn();
     const empty = AllContextsHidden({ onOpenSettings: openSettings });
-    expect(markup(empty)).toContain('All workspaces are hidden');
+    expect(markup(empty)).toContain('All groups are hidden');
     control('onClick', openSettings, empty)!.onClick!();
     expect(openSettings).toHaveBeenCalledOnce();
   });

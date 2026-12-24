@@ -4,7 +4,7 @@ import { useAgainWhenBack } from '@/lib/away';
 import { errorWords } from '@/lib/comms-words';
 import { findWorkstreams, readFoundWorkstreams } from '@/lib/found-workstreams-api';
 import { subscribeWorkstreamsFound } from '@/lib/live-events';
-import type { WorkstreamsAnswer } from '@/lib/types';
+import type { WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
 import { fetchWorkstreams } from '@/lib/workstreams-api';
 
 /** Draws a change of the list. The page keeps the row under the mouse where it is while it does. */
@@ -32,6 +32,8 @@ export interface FoundWork {
   /** Has the work sorted again. */
   sort: () => void;
   asking: boolean;
+  /** Sends a change and shows the list that it answers with. `also` is drawn together with that list. */
+  change: (send: () => Promise<WorkstreamsChanged>, also?: (changed: WorkstreamsChanged) => void) => Promise<WorkstreamsChanged>;
 }
 
 /** The person's work as the server found it, read again whenever the server says that it changed. */
@@ -43,12 +45,15 @@ export function useFoundWork(commit: RefObject<Commit | null>): FoundWork {
   const [asking, setAsking] = useState(false);
   const mounted = useRef(false);
   const read = useRef(() => {});
+  /** Counts the changes that went out and those that were answered. */
+  const changes = useRef(0);
 
-  const put = useCallback((next: WorkstreamsAnswer) => {
+  const put = useCallback((next: WorkstreamsAnswer, also?: () => void) => {
     kept = { answer: next, round: kept.round + 1 };
     const draw = () => {
       setShown(kept);
       setFailed(false);
+      also?.();
     };
     if (commit.current) commit.current(draw);
     else draw();
@@ -70,8 +75,11 @@ export function useFoundWork(commit: RefObject<Commit | null>): FoundWork {
       do {
         owed = false;
         try {
+          const before = changes.current;
           const next = await readFoundWorkstreams(controller.signal);
-          if (!controller.signal.aborted) put(next);
+          // A change came in between, so this list may be the one from before it
+          if (before !== changes.current) owed = true;
+          else if (!controller.signal.aborted) put(next);
         } catch {
           if (!controller.signal.aborted) setFailed(true);
         }
@@ -119,5 +127,16 @@ export function useFoundWork(commit: RefObject<Commit | null>): FoundWork {
     setAsking(false);
   }, [put]);
 
-  return { answer, round, failed, reading, again, checkNow: () => void checkNow(), checking, sort: () => void sort(), asking };
+  const change = useCallback(async (send: () => Promise<WorkstreamsChanged>, also?: (changed: WorkstreamsChanged) => void) => {
+    changes.current += 1;
+    try {
+      const changed = await send();
+      put(changed, () => also?.(changed));
+      return changed;
+    } finally {
+      changes.current += 1;
+    }
+  }, [put]);
+
+  return { answer, round, failed, reading, again, checkNow: () => void checkNow(), checking, sort: () => void sort(), asking, change };
 }

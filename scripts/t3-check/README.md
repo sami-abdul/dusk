@@ -37,6 +37,7 @@ watches for ten minutes instead of four.
 | `stay` | Dusk is looked at twice a second. Answers are typed on its page and have to arrive once, in the right thread, also long after the agent asked. Runs fail, cards are snoozed, projects are added, and nothing else may change. |
 | `update` | An older Dusk that alerted for its asks is updated to the commit. Threads and cards stay, a card that was done or snoozed stays away, and nothing alerts again. |
 | `contract` | Both T3 servers are asked for all that Dusk relies on in T3's own interface: who may do what, what is refused and in which words, and what comes in which order. The list is `server/src/__tests__/t3-contract.ts`, from the same branch as the rest of the check. |
+| `workstreams` | The person's work is found on both machines, and a repository that both have is one workstream. One of the linked machine is dismissed as out of date. It stays away while an agent works there, after a restart and while that machine is gone, and comes back with its name when the person writes in its thread there. |
 
 Each part is one file in `parts/`: a list of points, each with a title, what to do and what must be
 true. A point that fails stops no other. `lib/jobs.mjs` says which parts share a rig. `lib/scene.mjs` knows what Dusk has to show of every thread, and

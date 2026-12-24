@@ -36,6 +36,11 @@ export type Said = {
   id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean;
   /** The run it belongs to. Left out, as by an older T3, the message names none. */
   runId?: string;
+  /** The schedule that sent it. T3 names the person who made that schedule as the one who wrote it. */
+  scheduledTaskId?: string;
+  /** The thread whose agent sent it, on this machine, or on another one. */
+  senderThreadId?: string;
+  linkedSender?: object;
 };
 export const said = (id: string, role: Said['role'], text: string, minute: number): Said => ({
   id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
@@ -488,14 +493,16 @@ export function ownHistory(id = 'studio') {
 /**
  * Pairs the inbox of a database with a machine, as Connections does: over this computer, over the
  * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
+ * `firstAddedAt` is when a machine that was connected again was so for the first time.
  */
-export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Machine, 'id' | 'name' | 'origin'> & { session: AuthSession }>>, addedAt = at(0)) {
+export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Machine, 'id' | 'name' | 'origin'> & { session: AuthSession }>>,
+  addedAt = at(0), firstAddedAt?: string) {
   const t3 = (by.local ?? by.lan)!;
   const routes = (['local', 'lan'] as const).flatMap((kind) => (by[kind] ? [{ kind, origin: by[kind].origin, latencyMs: null,
     mode: 'rpc' as const, health: 'unknown' as const, successes: 0, checkedAt: null, lastSuccessAt: null }] : []));
   const machine: Environment = {
     id: t3.id, name: t3.name, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: false,
-    linkOut: 'app', addedAt, t3Version: null, switchedAt: 0, routes,
+    linkOut: 'app', addedAt, firstAddedAt, t3Version: null, switchedAt: 0, routes,
   };
   const seed = new Store(dbPath);
   const environments = new EnvironmentStore(seed.db, dbPath);

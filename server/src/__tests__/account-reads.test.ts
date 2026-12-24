@@ -234,8 +234,7 @@ describe('each connected account is read on its own', () => {
     bench.services.fill();
     await bench.connect('github');
     await bench.connect('linear');
-    // A field no reader checks yet: the database cannot store it.
-    bench.services.linear.mine = [make.linearIssue(1, { assignee: { id: 'linear-me', name: { odd: true } } })];
+    vi.spyOn(bench.store, 'replaceTrackerItems').mockImplementation(() => { throw new Error('The database cannot store it'); });
     await bench.tick();
     expect(await bench.until(shows('Pull request 1'))).toBe(true);
     t3.cards = [ask('Choose a colour')];

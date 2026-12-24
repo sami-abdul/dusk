@@ -627,12 +627,12 @@ it('hides a context on every paired machine while their feeds keep running, and 
   expect(raw.cards.map((c: InboxCard) => c.threadId)).toEqual(['@workstation-alpha/same-thread']);
   expect(raw.activeRuns).toEqual([]);
 
-  // A machine to pair again holds up every context, so its card shows wherever it was filed.
+  // A machine to pair again holds up every context, so its card shows wherever it was filed, and names no group.
   other.state.reject = true;
   await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
-  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'alpha' });
+  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ groupId: null });
   expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'auth_grant')).toMatchObject([
-    { title: 'Connect workstation-alpha again', workspace: 'alpha' },
+    { title: 'Connect workstation-alpha again', groupId: null },
   ]);
 
   const restored = await setHidden(false);

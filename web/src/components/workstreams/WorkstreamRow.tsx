@@ -140,7 +140,6 @@ export function WorkstreamRow({ row, index, registerItem, expanded, onToggle, co
   const id = useId();
   const tracker = { plane: 'Plane', linear: 'Linear', github: 'GitHub' }[row.tracker];
   const { reviews, states } = summarize(row);
-  const origin = [row.workspaceLabel !== row.contextLabel && row.workspaceLabel, row.parent].filter(Boolean).join(' · ');
   return (
     <section data-workstream-id={row.id} className="relative min-w-0">
       <div ref={ref} className="relative flex items-start gap-2.5 px-3 py-5 sm:gap-3 sm:px-4">
@@ -161,7 +160,7 @@ export function WorkstreamRow({ row, index, registerItem, expanded, onToggle, co
               <ToneBadge tone="neutral" icon={<ToolLogo id={row.tracker} name={tracker} size={14} />}>{tracker}</ToneBadge>
               <ContextPicker row={row} contexts={contexts} onAssign={onAssign} />
             </div>
-            {origin && <p className="text-caption text-ink-secondary [overflow-wrap:anywhere]">{origin}</p>}
+            {row.parent && <p className="text-caption text-ink-secondary [overflow-wrap:anywhere]">{row.parent}</p>}
             {row.issues.length > 0 && (
               <p className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-ink-secondary tabular-nums">
                 <span className="font-medium">{row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}</span>

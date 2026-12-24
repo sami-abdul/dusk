@@ -104,7 +104,7 @@ import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { tidyingProblem } from './services/automation-llm.js';
+import { askVersions, tidyingProblem } from './services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -177,6 +177,7 @@ import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
+import type { GroupSources } from './contexts/grouping.js';
 import { ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -700,7 +701,8 @@ export async function createApp(opts?: {
   }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
-  const contexts = new ContextService(store, config);
+  let groupSources: GroupSources | null = null;
+  const contexts = new ContextService(store, config, () => groupSources);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
@@ -2192,13 +2194,14 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
+    refiled: () => sync.announce(),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
 
-  // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
+  // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
@@ -2211,7 +2214,7 @@ export async function createApp(opts?: {
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {
     store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
-    hiddenWorkspaces: () => contexts.getState().hiddenWorkspaceIds,
+    hiddenGroups: () => contexts.hiddenGroups(),
   };
   registerCommsPeopleRoutes(app, comms);
 
@@ -2231,6 +2234,7 @@ export async function createApp(opts?: {
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
     problem: (id) => tidyingProblem(config, id),
+    look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
@@ -3485,6 +3489,7 @@ export async function createApp(opts?: {
       const rule = store.addRule({
         ruleType: 'suppress',
         workspace: card.workspace,
+        groupId: contexts.groupSeen(card),
         matchField: body.rememberRule.matchField,
         matchValue: body.rememberRule.matchValue,
         priorityOverride: null,
@@ -3499,6 +3504,7 @@ export async function createApp(opts?: {
         : (body.note ?? 'hidden_by_operator');
     }
 
+    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
@@ -3517,7 +3523,7 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: pressed(body.status, card.title),
+      summary: pressed(body.status, title),
       detail: createdRuleId
         ? 'Cards like it are hidden from now on. The rule is in Settings.'
         : body.snoozedUntil ?? body.note ?? null,
@@ -3580,6 +3586,9 @@ export async function createApp(opts?: {
               expectedUpdatedAt: state?.updatedAt,
               expectedAskMessageId: state?.askMessageId,
             })) return null;
+      }
+      if (body.status === 'done') {
+        for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
       }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
@@ -5390,7 +5399,7 @@ export async function createApp(opts?: {
       try {
         sync.accountRouted(connectorId);
       } catch (err) {
-        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+        app.log.warn({ err }, 'The messages of an account could not move to the group chosen for it. Its next read moves them');
       }
       if (readsAtOnce) void sync.accountChanged(connectorId);
     },
@@ -5416,6 +5425,11 @@ export async function createApp(opts?: {
       ...opts?.connectors?.setup,
     },
   });
+  // From here on everything stands in the groups of Workstreams, and what comes in from an account in the one chosen for it.
+  groupSources = {
+    list: () => foundWorkstreams.filing(),
+    routeOf: (id) => connectorRuntime.connectorStore.getWorkspaceRoute(id),
+  };
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   // An account that waits for a new sign-in keeps its items, as after any other failed read.

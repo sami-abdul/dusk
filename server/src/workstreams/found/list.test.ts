@@ -4,7 +4,7 @@ import { away, busy, machine, many, project, pull, reviews, row, scattered, sour
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
-import type { WorkFacts } from './facts.js';
+import type { BoardRow, WorkFacts } from './facts.js';
 import { pullsOf } from './seen.js';
 import { FoundWorkstreams, type FoundDependencies } from './service.js';
 import type { WorkSource } from './source.js';
@@ -322,6 +322,46 @@ describe('the groups', () => {
     expect(again.filing().went).toEqual({ [contoso]: expect.any(String) });
   });
 
+  it('are none that is called after the owner of a repository as long as that can be the person', async () => {
+    const { machines, ...life } = scattered();
+    const own = machine('Porch', [project('garden', 'garden', 'danareyes/garden')], [thread('garden', 'Water the beds', { made: 9 })]);
+    let tools: Partial<ReturnType<typeof away>> = { tools: new Set(['github']) };
+    const from = source({ ...life, machines: [...machines, own], me: { names: [], logins: [] } }, { away: () => away(tools) });
+    const found = start(from);
+    await look(found);
+    const first = names(found);
+    expect(Object.keys(first).sort()).toEqual(['Contoso', 'Northwind', 'Personal']);
+    tools = { accounts: new Map([['github', 'cli']]) };
+    from.now({ me: life.me });
+    await look(found);
+    expect(names(found)).toEqual(first);
+    // Where GitHub does not know them, an owner is a group, also while it is asked again after a start.
+    from.now({ me: { names: [], logins: [] } });
+    tools = { ...tools, isNameless: true };
+    store = new Store(':memory:');
+    for (const now of [tools, { tools: new Set(['github'] as const) }]) {
+      tools = now;
+      const other = start(from);
+      await look(other);
+      expect(Object.keys(names(other))).toContain('Danareyes');
+      other.stop();
+    }
+  });
+
+  it('are the same ones when the person makes one again that left the list', async () => {
+    const from = source({ machines: two('Northwind', 'Contoso') });
+    const found = start(from);
+    await look(found);
+    const northwind = called(found, 'Shop').groupId;
+    from.now({ machines: two('Contoso', 'Contoso') });
+    await look(found);
+    expect(found.answer().groups.map(({ id }) => id)).not.toContain(northwind);
+    expect(found.makeGroup('northwind').made).toBe(northwind);
+    from.now({ machines: two('Northwind', 'Contoso') });
+    await look(found);
+    expect(found.answer().groups.filter(({ name }) => name === 'Northwind').map(({ id }) => id)).toEqual([northwind]);
+  });
+
   it('of a fresh copy stay when the person named or hid them, and one that they made is the found one of its name', async () => {
     const found = start(source({ machines: two('Northwind', 'Contoso') }));
     found.changeGroup('work', { name: 'Northwind' });
@@ -378,7 +418,7 @@ describe('the groups', () => {
     expect(names(found)).toMatchObject({ Work: ['Lisbon trip'] });
   });
 
-  it('of the settings file keeps its work together when the person gives it the name of a found one', async () => {
+  it('of the settings file has the found one in it that comes with its name, and all of its own', async () => {
     const workspaces = [
       { ...STARTING_WORKSPACES[0], id: 'acme', label: 'Acme', isolated: true, githubOrgs: ['acme'], linearTeams: ['Acme'] }, { ...STARTING_WORKSPACES[0], id: 'other', label: 'Other' },
     ];
@@ -388,14 +428,37 @@ describe('the groups', () => {
       ])],
       board: [row('linear:linearTeams', 'Acme', null, [['AC-1', 'Shop: Gift cards', { by: 'Dana Reyes' }], ['AC-2', 'Shop: Returns']], 'acme')],
     });
+    const [zenith, without_] = [from.facts().machines, from.facts().machines.map((one) => ({ ...one, threads: one.threads.slice(0, 1) }))];
     const found = start(from, { config: { workspaces } });
     await look(found);
     const { counts } = called(found, 'Shop');
-    expect(counts.tasks).toBe(2);
-    found.changeGroup('acme', { name: 'Zenith' });
-    const fresh = start(from, { config: { workspaces } });
-    await look(fresh);
-    expect(called(fresh, 'Shop')).toMatchObject({ groupId: 'acme', counts });
+    expect([counts.tasks, names(found)]).toEqual([2, { Acme: ['Shop'], Other: [], Zenith: ['Menu', 'Rota'] }]);
+    expect(() => found.changeGroup('acme', { name: 'Zenith' })).toThrow('Another group has this name.');
+    // Dusk knows the group from before, and nothing is in it now.
+    from.now({ machines: without_ });
+    await look(found);
+    const { undo } = found.changeGroup('acme', { name: 'Zenith' });
+    from.now({ machines: zenith });
+    for (let i = 0; i < 2; i++) {
+      await look(found);
+      expect([names(found), called(found, 'Shop')]).toMatchObject([{ Zenith: ['Menu', 'Rota', 'Shop'], Other: [] }, { groupId: 'acme', counts }]);
+    }
+    const back = found.undo(undo!);
+    expect(back.groups.map(({ name }) => name)).toEqual(['Acme', 'Other', 'Zenith']);
+    await look(found);
+    expect(names(found)).toEqual({ Acme: ['Shop'], Other: [], Zenith: ['Menu', 'Rota'] });
+  });
+
+  it('that one took in stay in it when it gets another name', async () => {
+    const from = source({ machines: two('Northwind', 'Contoso') });
+    const found = start(from);
+    found.changeGroup('work', { name: 'Northwind' });
+    for (const name of ['Fabrikam', 'Zenith']) {
+      await look(found);
+      found.changeGroup('work', { name });
+    }
+    await look(found);
+    expect([called(found, 'Shop').groupId, found.answer().groups.map(({ name }) => name)]).toEqual(['work', ['Contoso', 'Zenith']]);
   });
 });
 
@@ -479,6 +542,40 @@ describe('what each machine and tool last said', () => {
     await vi.waitFor(() => expect(inStore('Product photos')).toBe(false));
   });
 
+  it('stands beside the part that a tool sent since the start, until that part is all that counts', async () => {
+    const life = busy();
+    const accounts = new Map([['plane', 'linked:1']]);
+    const first = start(source(life, { away: () => away({ accounts }) }));
+    await look(first);
+    first.stop();
+    const part = (...tasks: string[]) => [
+      ...life.board.filter(({ tracker }) => tracker !== 'plane'),
+      { ...row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos'], ...tasks.map((key) => [key, `New one, ${key}`] as [string, string])]), unmatchedPrs: [pull('contoso/shop-web', 12, 'Gift cards')] },
+    ];
+    const from = source({ ...life, board: part('SHOP-2') }, { away: () => away({ accounts, tools: new Set(['plane']) }) });
+    const found = start(from);
+    const shop = () => { const { tasks, pullRequests } = called(found, 'Shop').counts; return [tasks, pullRequests]; };
+    const before = called(first, 'Shop').counts;
+    await look(found);
+    expect(names(found)).toEqual(names(first));
+    expect(shop()).toEqual([before.tasks + 1, before.pullRequests + 1]);
+    // Another part comes, and then a smaller one.
+    for (const tasks of [['SHOP-2', 'SHOP-3'], []]) {
+      from.now({ board: part(...tasks) });
+      await look(found);
+      expect(shop()).toEqual([before.tasks + 2, before.pullRequests + 1]);
+    }
+    found.stop();
+    const { seen } = store.db.prepare(`SELECT seen FROM work_seen WHERE source = 'board'`).get() as { seen: string };
+    const stored = JSON.parse(seen) as BoardRow[];
+    // Nothing of it is there twice.
+    expect(stored.map(({ id }) => id).sort()).toEqual(life.board.map(({ id }) => id).sort());
+    expect(stored.find(({ title }) => title === 'Shop')).toMatchObject({ issues: [{ issueKey: 'SHOP-1' }, { issueKey: 'SHOP-2' }, { issueKey: 'SHOP-3' }], unmatchedPrs: [{ number: 12 }] });
+    const later = start(source({ ...life, board: part() }, { away: () => away({ accounts }) }));
+    await look(later);
+    expect(called(later, 'Shop').counts.tasks).toBe(1);
+  });
+
   it('takes no pull request of another GitHub account back', async () => {
     const life = scattered();
     const first = start(source(life, { away: () => away({ accounts: new Map([['github', 'linked:1']]) }) }));
@@ -553,7 +650,7 @@ describe('the filing', () => {
     const studio = life.machines[0];
     const hers = { ...studio, threads: [...studio.threads, thread('pf', 'Northwind', { id: 'head' }), thread('home', 'private diary', { id: 'diary' })] };
     const places: Record<string, string> = { late: 'repository:github.com/contoso/shop-web', nowhere: 'repository:github.com/zenith/x' };
-    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { placeOf: (_machine, id) => places[id] ?? null }));
+    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { threadNow: (_machine, id) => (places[id] ? { title: 'Which colour?', place: places[id] } : null) }));
     await look(found);
     const filing = found.filing();
     const [northwind, contoso] = found.answer().groups.map(({ id }) => id);
@@ -630,7 +727,7 @@ describe('when it looks', () => {
     found.start();
     await pass(20_000);
     expect(facts).not.toHaveBeenCalled();
-    expect(found.answer().finding).toMatchObject({ state: 'never', missing: ['Studio'] });
+    expect(found.answer().finding).toMatchObject({ state: 'reading', foundAt: null, missing: ['Studio'] });
     await pass(41_000);
     expect(facts).toHaveBeenCalledTimes(1);
     expect(found.answer().finding.state).toBe('done');
@@ -704,17 +801,59 @@ describe('when it looks', () => {
     expect(facts).toHaveBeenCalledTimes(2);
   });
 
-  it('never looks by itself while there is no machine and no tool, and says what the first look does', async () => {
-    let isThere = false;
+  it('looks again a while after the person wrote what belongs where, and once for several texts', async () => {
+    const from = source(busy());
+    const facts = vi.fn(from.facts);
     const told: string[] = [];
-    const found = start(source(busy(), { isThere: () => isThere }), { announce: ({ state }) => told.push(state) });
+    const found = start({ ...from, facts }, { announce: ({ state }) => told.push(state) });
+    found.start();
+    await pass(1_100);
+    const write = (name: string, context: string) => found.change(called(found, name).id, { context });
+    write('Billing', 'Invoices.');
+    await pass(3_000);
+    write('Shop', 'All of the shop.');
+    await pass(4_500);
+    expect([facts.mock.calls.length, found.answer().finding.state]).toEqual([1, 'done']);
+    told.length = 0;
+    await pass(1_000);
+    expect([facts.mock.calls.length, told[0], told.at(-1), found.answer().finding.state]).toEqual([2, 'reading', 'done', 'done']);
+    // The same text once more says nothing new, and neither does a name.
+    write('Shop', 'All of the shop.');
+    found.change(called(found, 'Shop').id, { name: 'Web shop' });
+    await pass(10_000);
+    expect(facts).toHaveBeenCalledTimes(2);
+  });
+
+  it('never looks by itself while there is no machine and no tool, and says what the first look does', async () => {
+    let [isThere, isRead] = [false, true];
+    const told: string[] = [];
+    const found = start(source(busy(), { isThere: () => isThere, isRead: () => isRead }), { announce: ({ state }) => told.push(state) });
     found.start();
     await pass(120_000);
     expect(found.answer().finding.state).toBe('never');
-    isThere = true;
+    // One that is taken out again before it answered leaves nothing to wait for.
+    isRead = false;
+    for (const [there, state] of [[true, 'reading'], [false, 'never']] as const) {
+      isThere = there;
+      found.noticed();
+      await pass(1_100);
+      expect([told.at(-1), found.answer().finding.state]).toEqual([state, state]);
+    }
+    [isThere, isRead] = [true, true];
     found.noticed();
     await pass(1_100);
     expect(told.slice(-2)).toEqual(['reading', 'done']);
+  });
+
+  it('does not look for the first time because the person wrote about a group, also after a restart', async () => {
+    const from = source({}, { isThere: () => false });
+    const found = start(from);
+    found.start();
+    found.changeGroup('work', { context: 'All for Northwind.' });
+    await pass(10_000);
+    expect(found.answer().finding).toMatchObject({ state: 'never', foundAt: null });
+    found.stop();
+    expect(start(from).answer()).toMatchObject({ finding: { state: 'never', foundAt: null }, groups: [{ context: 'All for Northwind.' }, {}] });
   });
 
   it('has the tools read first when the person asks, waits no longer than some seconds, and looks once more for a second press', async () => {

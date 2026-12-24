@@ -51,6 +51,7 @@ import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
+import type { GroupOf } from './contexts/grouping.js';
 import type { Store } from './db.js';
 import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
@@ -78,10 +79,11 @@ import type {
   TrackerItem,
 } from './types.js';
 import {
-  filterCardsForView,
-  filterItemsByVisibleWorkspaces,
-  isWorkspaceHidden,
+  cardsForView,
   ContextService,
+  dueCardForView,
+  isHidden,
+  outsideHidden,
 } from './contexts/service.js';
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -121,6 +123,8 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 const ACCOUNTS_GRACE_MS = 2000;
 /** How long a thread on T3's list counts as open. A sync that waited longer for something else asks T3 again. */
 const T3_LIST_PROVES_MS = 2000;
+/** So many reads of T3 in a row may run out of time and change nothing. The next one brings what it can get, and says what it could not. */
+const T3_LATE_READS = 5;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
 /** While T3 itself says what changes, the history reader looks this often for what it may have left out. */
@@ -129,14 +133,17 @@ const T3_LOOK_MS = 10_000;
 const T3_JOIN_MS = 250;
 
 export class SyncEngine {
-  /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
-  environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
-  /** Whether a card is on the list now. One of a paired machine that is turned off is not, and does not alert. */
+  /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
+  environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
+  /**
+   * Whether a card is on the list now and alerts by itself. One of a paired machine that is turned off does not,
+   * nor one that `notifyTogether` is about to tell of.
+   */
   environmentShows?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
   environmentAlerts?: () => InboxCard[];
-  /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
-  environmentThreadWorkspace?: (key: string) => string | null;
+  /** The group of a paired machine's thread key, such as `@machine/thread`, when it is known. */
+  environmentThreadGroup?: (key: string) => string | null;
   /** The plans that T3 calls signed out on a paired machine, and those of this computer that nobody has to sign in to. The kit's readings go first. */
   environmentPlans?: (readings: readonly SubscriptionStatus[]) => PlanReport;
   /** Has a paired machine's T3 look again at one plan. */
@@ -214,6 +221,8 @@ export class SyncEngine {
   private t3ListedAt = -Infinity;
   /** When the last read of T3 began. */
   private t3ReadFrom = '';
+  /** How many reads of T3 in a row ran out of time. */
+  private t3LateReads = 0;
   /** When the history reader last began to look for changes. */
   private t3LookedAt = -Infinity;
   /** When T3 last said that a card may rest on another thing now, and when it last did so in words that can be read here. */
@@ -242,6 +251,7 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
+      hiddenGroups: () => this.contexts.hiddenGroups(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -251,9 +261,11 @@ export class SyncEngine {
     return this.accountReads.restart(connectorId);
   }
 
-  /** Moves an account's messages to the workspace the person chose for it, and shows them there. */
+  /** Moves what came in from an account to the group the person chose for it, and shows it there. */
   accountRouted(connectorId: string): void {
-    if (this.accountReads.reroute(connectorId)) this.announce();
+    this.accountReads.reroute(connectorId);
+    this.contexts.rerouted();
+    this.announce();
   }
 
   /** Shows a change a tracker accepted at once. The answer to the person never waits for the tracker's next read. */
@@ -293,17 +305,22 @@ export class SyncEngine {
     };
   }
 
-  /** The workspaces of hidden contexts, which every view and live stream leaves out. */
-  hiddenWorkspaceIds(): ReadonlySet<string> {
-    return new Set(this.contexts.getState().hiddenWorkspaceIds);
+  /** The hidden groups, which every view and live stream leaves out. */
+  hiddenGroups(): ReadonlySet<string> {
+    return this.contexts.hiddenGroups();
+  }
+
+  /** In which group a thread stands that is not stored, by the list as it is now. */
+  groupOf(): GroupOf {
+    return this.contexts.groupOf();
   }
 
   emitTimelineUpdated(event: TimelineUpdatedEvent): void {
-    // A hidden context's thread IDs stay off the live stream, as they stay out of the snapshot.
-    const hidden = new Set(this.contexts.getState().hiddenWorkspaceIds);
+    // A hidden group's thread IDs stay off the live stream, as they stay out of the snapshot.
+    const hidden = this.contexts.hiddenGroups();
     if (hidden.size > 0) {
-      const workspaces = this.threadWorkspaces();
-      const threadIds = event.threadIds.filter((id) => !isWorkspaceHidden(workspaces(id) ?? '', hidden));
+      const groups = this.threadGroups();
+      const threadIds = event.threadIds.filter((id) => !isHidden({ groupId: groups(id) }, hidden));
       if (threadIds.length === 0 && event.threadIds.length > 0) return;
       event = { ...event, threadIds };
     }
@@ -331,31 +348,53 @@ export class SyncEngine {
   }
 
   /**
-   * Looks up the workspace each thread belongs to: a paired machine's from its live thread list,
-   * this device's from its workstreams and then its cards. Unknown threads return null.
+   * Looks up the group each thread stands in: a paired machine's from its live thread list, this
+   * device's from its workstreams and then its cards. Unknown threads return null.
    */
-  private threadWorkspaces(): (threadId: string) => string | null {
-    let local: Map<string, string> | null = null;
+  private threadGroups(): (threadId: string) => string | null {
+    let local: Map<string, string | null> | null = null;
     return (threadId) => {
-      if (threadId.startsWith('@')) return this.environmentThreadWorkspace?.(threadId) ?? null;
+      if (threadId.startsWith('@')) return this.environmentThreadGroup?.(threadId) ?? null;
       if (!local) {
         local = new Map();
         const rows = this.store.db
-          .prepare('SELECT thread_id, workspace FROM cards WHERE thread_id IS NOT NULL ORDER BY updated_at')
-          .all() as { thread_id: string; workspace: string }[];
-        for (const row of rows) local.set(row.thread_id, row.workspace);
-        for (const w of this.store.listWorkstreams()) local.set(w.threadId, w.workspace);
+          .prepare('SELECT thread_id, group_id FROM cards WHERE thread_id IS NOT NULL ORDER BY updated_at')
+          .all() as { thread_id: string; group_id: string | null }[];
+        for (const row of rows) local.set(row.thread_id, row.group_id);
+        for (const w of this.store.listWorkstreams()) local.set(w.threadId, w.groupId ?? null);
       }
       return local.get(threadId) ?? null;
     };
   }
 
-  /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their context is hidden. */
+  /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their group is hidden. */
   notifyCards(cards: readonly InboxCard[]): void {
-    const allowed = cards.filter(this.contexts.pushFilter());
-    if (allowed.length === 0) return;
-    void Promise.allSettled(allowed.map((card) => Promise.race([
-      this.push.notifyForCard(card),
+    const mayAlert = this.contexts.pushFilter();
+    // The list can be newer than the card. Then the stored one stands in its new group already.
+    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card));
+    this.alert(allowed.map((card) => this.push.notifyForCard(card)));
+  }
+
+  /** Notes at once which cards make one alert, so that a restart before it is out makes no more of them. */
+  bringTogether(cards: readonly InboxCard[]): void {
+    this.push.bringTogether(cards);
+  }
+
+  /** The cards of a machine that this one alert is still to tell of. */
+  untold(environmentId: string): InboxCard[] {
+    return this.push.untold(environmentId);
+  }
+
+  /** Sends one alert for all the cards that a machine brought as it came back. */
+  notifyTogether(cards: readonly InboxCard[]): void {
+    const ids = new Set(cards.map((card) => card.id));
+    this.pushOpenCards((card) => ids.has(card.id));
+  }
+
+  private alert(sent: readonly Promise<boolean>[]): void {
+    if (sent.length === 0) return;
+    void Promise.allSettled(sent.map((one) => Promise.race([
+      one,
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
     ]))).catch((err) => console.warn('[push] batch notify error:', err));
   }
@@ -390,16 +429,8 @@ export class SyncEngine {
         }
       }
     }
-    if (stored.length === 0) return;
-    const pushBatch = Promise.allSettled(
-      stored.map((card) =>
-        Promise.race([
-          this.checkThenNotify(card),
-          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
-        ])
-      )
-    );
-    pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+    const { alone, together } = this.push.sortOut?.(stored) ?? { alone: stored, together: [] };
+    this.alert([...alone.map((card) => this.checkThenNotify(card)), ...together.map((cards) => this.push.notifyTogether(cards))]);
   }
 
   /**
@@ -1348,6 +1379,7 @@ export class SyncEngine {
       if (askedAt < (readUntil.get(threadId) ?? -Infinity)) readUntil.set(threadId, askedAt);
     }
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+    const insists = this.t3LateReads >= T3_LATE_READS;
     const t3Res = await collectFromT3(
       this.config,
       dispatchedReplies,
@@ -1364,9 +1396,14 @@ export class SyncEngine {
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
         answeredThreads: this.store.answeredThreads(),
+        insists,
       }
     );
-    return { runtime: await requests, t3Res, autoReconcileEnabled };
+    const runtime = await requests;
+    this.t3LateReads = t3Res.late || runtime.late ? this.t3LateReads + 1 : 0;
+    // A part that is still missing now counts as one that cannot be read.
+    if (insists) t3Res.late = runtime.late = false;
+    return { runtime, t3Res, autoReconcileEnabled };
   }
 
   /**
@@ -1412,7 +1449,8 @@ export class SyncEngine {
       // A read that failed keeps nothing, so the next tick reads everything.
       if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
 
-      if (!runtime.error) {
+      // A computer that had no time for all of it has none for more.
+      if (!runtime.error && !t3Res.late) {
         this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
       }
       let refreshedEvalByThread: Map<string, ThreadAskEvalResult> | undefined;
@@ -1822,12 +1860,16 @@ export class SyncEngine {
     }
     // A read that failed keeps nothing, so the next pass reads everything.
     if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
-    if (t3Res.t3Error) {
+    if (t3Res.t3Error && !t3Res.late) {
       // Without the reader nothing here reads T3 history, so there is no partial coverage to report.
       if (t3HistoryAvailable(this.config)) this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
       else this.store.deleteMeta('t3_coverage');
     }
-    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    // A pass that ran out of time counted no runs, so the counts of the last one stay.
+    const runs24h = !t3Res.late ? t3Res.providerRuns24h
+      : new Map(this.store.listSubscriptions().filter((sub) => sub.runs24h > 0)
+        .map((sub) => [sub.providerId, { runs: sub.runs24h, failed: sub.failedRuns24h }]));
+    const healthRes = await collectHealthAndUsage(this.config, runs24h, this.adapters);
     const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
     if (gone.size > 0) {
       healthRes.failedSourcePrefixes = healthRes.failedSourcePrefixes.filter((source) => !gone.has(source));
@@ -1854,11 +1896,13 @@ export class SyncEngine {
         !healthRes.health.some((check) => check.id === 'wattson:stale')) {
       reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
     }
-    // Absence from a bounded message scan is never proof of settlement.
-    await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
+    // Absence from a bounded message scan is never proof of settlement. A computer that had no time for all of it has none for more.
+    if (!t3Res.late) {
+      await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
+    }
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
-    if (runtime.error && historyReader) {
+    if (runtime.error && historyReader && !runtime.late) {
       extraHealth.push({
         id: 't3:runtime-requests', category: 'connector', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
@@ -1866,10 +1910,12 @@ export class SyncEngine {
       });
     } else if (!runtime.error) {
       reportRecovery('t3:runtime-requests', 'T3 requests', 'connector');
-      this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
+      if (!t3Res.late) {
+        this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
+      }
     }
 
-    if (t3Res.t3Error && historyReader) {
+    if (t3Res.t3Error && historyReader && !t3Res.late) {
       const check: HealthCheck = {
         id: 't3:history-reader',
         category: 'connector',
@@ -2128,6 +2174,8 @@ export class SyncEngine {
       if (freshHealthIds.has(h.id) || settledRows.has(h.id) || planMachine(h.id)) return false;
       // An account's row is written by that account's own read.
       if (this.accountReads.ownsHealthRow(h.id)) return true;
+      // A pass that ran out of time says nothing of the reader.
+      if ((t3Res.late && h.id === 't3:history-reader') || (runtime.late && h.id === 't3:runtime-requests')) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;
@@ -2220,9 +2268,12 @@ export class SyncEngine {
     const rules = this.store.listRules();
     this.reconcileSettlements(t3Res, runtime.cards);
     const activeRequests = runtime.cards.filter((card) => !this.settledDuringSync.has(card.threadId));
-    this.liveRequests = new Map(activeRequests
-      .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
-      .map((card) => [card.fingerprint, card]));
+    // Requests there was no time to read keep their links and codes.
+    if (!runtime.late) {
+      this.liveRequests = new Map(activeRequests
+        .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
+        .map((card) => [card.fingerprint, card]));
+    }
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
       ...activeRequests.map(runtimeCardForStorage), ...allAlertCards,
@@ -2293,8 +2344,11 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.store.pruneOldResolvedCards(30);
-    this.lastSyncedAt = nowIso;
-    this.store.setMeta('last_synced_at', nowIso);
+    // The page says how old it is when T3 could not be read for some minutes.
+    if (!t3Res.late) {
+      this.lastSyncedAt = nowIso;
+      this.store.setMeta('last_synced_at', nowIso);
+    }
     this.announce();
     this.tellConversations(changedThreadIds, dbChanged, nowIso);
   }
@@ -2344,17 +2398,20 @@ export class SyncEngine {
   }
 
   /**
-   * What the app shows. Hidden contexts are left out here and nowhere earlier, so collectors,
+   * What the app shows. Hidden groups are left out here and nowhere earlier, so collectors,
    * automation and the stored rows treat them like any other.
    */
   buildSnapshot({ includeHidden = false } = {}): DashboardSnapshot {
     const contextVisibility = this.contexts.getState();
-    const hiddenIds = includeHidden ? [] : contextVisibility.hiddenWorkspaceIds;
-    const hidden = new Set(hiddenIds);
-    const workspaces = this.config.workspaces.filter((ws) => !isWorkspaceHidden(ws.id, hidden));
-    const shownCards = filterCardsForView(
-      this.store.listSnapshotCards(60, hiddenIds), hidden, workspaces[0]?.id
-    );
+    const hidden: ReadonlySet<string> = includeHidden ? new Set() : this.contexts.hiddenGroups();
+    const hiddenIds = [...hidden];
+    const hiddenWorkspaces = new Set(includeHidden ? [] : contextVisibility.hiddenWorkspaceIds);
+    const workspaces = this.config.workspaces.filter((ws) => !hiddenWorkspaces.has(ws.id));
+    const allTrackers = this.store.listTrackerItems();
+    const tasks = new Map(allTrackers.map((item) => [item.id, item]));
+    const allRules = this.store.listRules();
+    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
+      card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = shownCards.map((card) => {
       const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
@@ -2368,19 +2425,19 @@ export class SyncEngine {
             })),
           };
     });
-    const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
+    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.
     const projects = t3HistoryAvailable(this.config)
-      ? filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden)
+      ? outsideHidden(this.store.listProjects(), hidden)
       : [];
     const comms = this.store.listComms(hiddenIds);
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
-    const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
-    const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
+    const trackers = outsideHidden(allTrackers, hidden);
+    const rules = outsideHidden(allRules, hidden);
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
@@ -2392,15 +2449,13 @@ export class SyncEngine {
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
     const healthIssues = health.filter(isActionableHealthIssue).length + t3Faults(t3).length;
-    const commsActionableByWorkspace = Object.fromEntries(
-      Object.entries(this.store.countActionableCommsByWorkspace()).filter(([id]) => !isWorkspaceHidden(id, hidden))
-    );
+    const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace(hiddenIds);
 
     const coverage = this.store.getMeta('t3_coverage');
-    // A hidden context's runs stay out too: their thread and run IDs would name its work.
-    const workspaceOf = this.threadWorkspaces();
+    // A hidden group's runs stay out too: their thread and run IDs would name its work.
+    const groupOf = this.threadGroups();
     const activeRunsByThread = Object.fromEntries(
-      [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isWorkspaceHidden(workspaceOf(threadId) ?? '', hidden))
+      [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isHidden({ groupId: groupOf(threadId) }, hidden))
     );
     const snapshot: DashboardSnapshot = {
       ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
@@ -2429,7 +2484,7 @@ export class SyncEngine {
       workstreams,
       projects,
       comms,
-      people: this.people.list(hiddenIds),
+      people: this.people.list(hidden),
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),

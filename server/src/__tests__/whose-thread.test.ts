@@ -6,7 +6,7 @@ import { questionOf } from '../t3-host/questions.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import type { RuntimeConfig } from '../types.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
-import { cleanUp, cleanup, database, DONE, dusk, FAILED, later, pair } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, pair, said } from './fixtures/linked-machine.js';
 import { row, standInT3, type StandIn } from './stand-in-t3.js';
 import { ENTRY, SHELL, WATCH, type AgentStep } from './t3-contract.js';
 
@@ -319,6 +319,36 @@ describe('A linked T3', () => {
     await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
     await shown(all);
     expect(asked()).toBe(8);
+  }, 20_000);
+
+  it('keeps to itself what a scheduled task asks there on its own, also once the person put away the card of an approval', async () => {
+    const t3 = await anotherMachine();
+    const asked = [['page', 'Should I publish the page now?'], ['logo', NEEDS('Choose the logo')]].map(([name, text]) => {
+      const [id, first, now] = [`thread:project:${name}:1`, `run:${name}:1`, `run:${name}:2`];
+      const approval = { id: `approve-${name}`, kind: 'command', status: 'pending', createdAt: at(2) };
+      t3.state.runs.set(id, [{ id: first, status: 'completed', startedAt: at(0), completedAt: at(1) }, { id: now, status: 'waiting', startedAt: at(2) }]);
+      t3.hold({ ...listed(id, name, { status: 'waiting', activeRunId: now, latestRunId: now, latestRunStartedAt: at(2), latestUserAuthoredMessageAt: null }),
+        pendingRuntimeRequest: approval }, [
+        { ...said(`${name}-begins`, 'user', 'Look at it every morning.', 0), scheduledTaskId: 'morning', runId: first },
+        { ...said(`${name}-asks`, 'assistant', text, 1), runId: first },
+        { ...said(`${name}-goes-on`, 'user', 'The command in the background has ended.', 2), createdBy: 'agent', runId: now },
+      ], [approval]);
+      return id;
+    });
+    t3.state.slowToTell = true;
+    const { cards, feed, call, environments } = await dusk(t3);
+    const follows = (times: number) => vi.waitFor(() => expect(t3.state.subscribed).toHaveLength(times), { timeout: 5000 });
+    await follows(2);
+    expect(await cards()).toEqual(asked.toSorted());
+    // Setup counts what waits for the person there, but not the threads, and waits for nothing that T3 has yet to say of them.
+    expect(environments.threadLists()).toMatchObject([{ threads: [], waiting: 2, unread: 0 }]);
+    t3.state.slowToTell = false;
+    t3.drop();
+    await follows(4);
+    await later();
+    for (const { id } of (await feed()).cards) await call('POST', `/cards/${encodeURIComponent(id)}/status`, { status: 'done' });
+    await later();
+    expect(await cards()).toEqual([]);
   }, 20_000);
 
   it("leaves an agent's report to the thread that opened its own, until the person wrote there", async () => {
