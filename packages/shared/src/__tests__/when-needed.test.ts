@@ -390,8 +390,11 @@ describe('when-needed schedule rules', () => {
     expect(words(needed({ day: '2026-12-28' }))).toBe('Needed since Mon 28 Dec');
     // The evening before an early deadline, which is 07:05 where the person is.
     expect(words(needed({ day: '2026-12-30', at: '2026-12-30T04:05:00.000Z' }))).toBe('Needed tomorrow by 07:05');
-    const [before, today, tomorrow] = ['2026-12-28', '2026-12-29', '2026-12-30'].map((day) => card({ items: [item({ needed: needed({ day }) })] }));
-    expect([[today, today], [tomorrow, tomorrow], [today, tomorrow], [before, today]].map((cards) => neededTogether(cards, now, 'Europe/Istanbul'))).toEqual(['today', 'by tomorrow morning', '', '']);
+    // Noon in Istanbul is 09:00 UTC.
+    const [before, today, early, late] = ['2026-12-28T06:00', '2026-12-29T15:00', '2026-12-30T08:59', '2026-12-30T09:00']
+      .map((at) => card({ items: [item({ needed: needed({ day: at.slice(0, 10), at: `${at}:00.000Z` }) })] }));
+    expect([[today, today], [early, early], [early, late], [today, early], [before, today]].map((cards) => neededTogether(cards, now, 'Europe/Istanbul')))
+      .toEqual(['today', 'by tomorrow morning', 'by tomorrow', '', '']);
     expect(words(needed({ day: '2026-12-28', at: '2026-12-28T11:00:00.000Z', is: 'from' }))).toBe('Needed since Mon 28 Dec, 14:00');
     expect(words(null)).toBe('');
   });

@@ -161,6 +161,18 @@ describe('an ask for a later day', () => {
       expect(await look('2026-12-26T18:31:00Z')).toEqual([expect.stringMatching(/^Ask a: /)]);
     });
 
+    it('is no news when they moved it back to the day that it had waited for, at an hour when that alert was due already', async () => {
+      await look();
+      move('a', TUESDAY);
+      await look();
+      vi.setSystemTime(new Date('2026-12-28T10:00:00Z'));
+      move('a', '2026-12-30');
+      await look();
+      vi.setSystemTime(new Date(`${TUESDAY}T10:00:00Z`));
+      move('a', TUESDAY);
+      expect([await look(), await look('2026-12-30T09:00:00Z')]).toEqual([[], []]);
+    });
+
     it('does not have the card alert again for its other ask, which is for today', async () => {
       await look();
       vi.setSystemTime(new Date('2026-12-26T08:00:00Z'));
@@ -196,6 +208,14 @@ describe('an ask for a later day', () => {
     vi.setSystemTime(new Date(`${TUESDAY}T09:00:00Z`));
     await push.notifyOfDay(push.sortOut(store.listCards('open')).ofTheDay);
     expect(sent).toEqual([{ cardId: 'urgent', title: '[Urgent] 6 cards need you today', body: expect.stringMatching(/^Ask urgent\n(Ask [a-e]\n){3}and 2 more$/) }]);
+  });
+
+  it('names no day for one of today beside one from a day before, which came while the server was off', async () => {
+    for (const day of ['2026-12-28', TUESDAY]) ask(day, [on(day)]);
+    await look();
+    vi.setSystemTime(new Date(`${TUESDAY}T09:00:00Z`));
+    await push.notifyOfDay(push.sortOut(store.listCards('open')).ofTheDay);
+    expect(sent.map(({ title }) => title)).toEqual(['2 cards need you']);
   });
 
   it('goes by the clock of the person, over the change to summer time too', async () => {

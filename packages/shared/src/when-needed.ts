@@ -765,9 +765,13 @@ export function neededWords(card: ScheduleCard, nowMs = Date.now(), timeZone?: s
   return `Needed ${ahead < 0 ? 'since ' : ''}${ahead > 0 && item.is === 'by' ? words.replace(', ', ' by ') : words}`;
 }
 
-/** The same for several cards in one alert: `"today"`, `"by tomorrow morning"` on the evening before, or `""` when they differ. */
+/** The same for several cards in one alert: `"today"`, `"by tomorrow morning"` or `"by tomorrow"` on the evening before, or `""` when they differ. */
 export function neededTogether(cards: readonly ScheduleCard[], nowMs = Date.now(), timeZone?: string): string {
   const today = calendarDayOf(nowMs, timeZone).ordinal;
-  const ahead = cards.map((card) => (whenCardNeeded(card, nowMs, timeZone).item?.day.ordinal ?? today) - today);
-  return ahead.every((days) => days === 0) ? 'today' : ahead.every((days) => days > 0) ? 'by tomorrow morning' : '';
+  const items = cards.map((card) => whenCardNeeded(card, nowMs, timeZone).item);
+  const ahead = items.map((item) => (item?.day.ordinal ?? today) - today);
+  if (!ahead.every((days) => days > 0)) return ahead.every((days) => days === 0) ? 'today' : '';
+  // Twelve hours after a time of the morning it is still the same day.
+  const isMorning = items.every((item) => item && item.atMs !== null && calendarDayOf(item.atMs + 12 * 3_600_000, timeZone).ordinal === item.day.ordinal);
+  return isMorning ? 'by tomorrow morning' : 'by tomorrow';
 }

@@ -31,7 +31,7 @@ export function notifyPageAlert(rawData: string): void {
   }
   const { id, cardIds, days } = alert ?? {};
   if (typeof id !== 'string' || !Array.isArray(cardIds)) return;
-  const whole = { id, cardIds: cardIds.filter((card) => typeof card === 'string'), ...(days && typeof days === 'object' && { days }) };
+  const whole = { id, cardIds: cardIds.filter((card) => typeof card === 'string'), ...(days && typeof days === 'object' && { days: Object.fromEntries(Object.entries(days).filter(([, day]) => typeof day === 'string')) }) };
   for (const listener of pageAlertListeners) listener(whole);
 }
 

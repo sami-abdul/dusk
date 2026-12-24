@@ -389,16 +389,17 @@ export class PushService {
       const then = asks.some(isTaken) || moves.length > 0 ? null : askDay(card, Date.parse(card.askCreatedAt), this.quietHours());
       return Boolean(then?.waits) && then!.names === day!.names;
     };
+    // What the person opened again or gave another day themself is no news to them. A later question on the same card is.
+    const isKnownSince = (time: number) => [card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
     if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || moves.some(isMovedTo) || cameBefore())) {
       if (day.alertsAt <= nowDate.getTime()) {
-        if (days.some(isTaken) || Date.parse(card.reopenedAt ?? '') >= day.alertsAt) return null;
+        if (days.some(isTaken) || isKnownSince(day.alertsAt)) return null;
         const since = new Date(day.alertsAt).toISOString();
         return { ...card, askCreatedAt: since, day: day.names, keys: [...days, ...asks.filter((key) => !isTaken(key))] };
       }
       if (!day.isLate) return null;
     }
-    // What the person opened again or gave another day themself is no news to them. A later question on the same card is.
-    if ([card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= Date.parse(card.askCreatedAt))) return null;
+    if (isKnownSince(Date.parse(card.askCreatedAt))) return null;
     // One that tells of itself because its day would be too late says nothing more on that day.
     return asks.some(isTaken) ? null : { ...card, keys: day?.isLate ? [...asks, ...days] : asks };
   }
@@ -572,7 +573,7 @@ export class PushService {
     const zone = personTimeZone() ?? undefined;
     const names = cards.slice(0, NAMED).map(({ title }) => lineOf(title, 80));
     const [title, body] =
-      cards.length > 1 && card.day ? [`${cards.length} cards need you ${neededTogether(cards, Date.now(), zone)}`, [...names, ...(cards.length > NAMED ? [`and ${cards.length - NAMED} more`] : [])].join('\n')]
+      cards.length > 1 && card.day ? [`${cards.length} cards need you ${neededTogether(cards, Date.now(), zone)}`.trimEnd(), [...names, ...(cards.length > NAMED ? [`and ${cards.length - NAMED} more`] : [])].join('\n')]
       : cards.length > 1 ? [`${linkedSource(card)?.environmentName}: ${cards.length} cards need you`, lineOf(card.title, 180)]
       : card.day ? [card.title, lineOf(`${neededWords(card, Date.now(), zone)}. ${card.summary}`, 180)]
       : [card.title, lineOf(card.summary, 180)];
