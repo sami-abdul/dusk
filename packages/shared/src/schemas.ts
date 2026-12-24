@@ -209,6 +209,7 @@ export const t3CoverageSchema = z.object({
   threadsOmitted: count,
   messageWindowsTruncated: count,
   asksOmitted: count,
+  threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
 // ---- Messages ----
