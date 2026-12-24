@@ -87,11 +87,15 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **THEN** the question has a card
 
 ### Requirement: One Card for One Thread
-A question in plain words SHALL have no card while T3 itself asks something in that thread, or while closing lines or a failed run have one. When nothing else waits there any more, its card SHALL come back as it was, without a second alert. A question from an earlier run SHALL go before a failed run.
+A question in plain words SHALL have no card while T3 itself asks something in that thread, or while closing lines or a failed run have one. When nothing else waits there any more, its card SHALL come back as it was, without a second alert. A question from an earlier run SHALL go before a failed run. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
 
 #### Scenario: T3 asks for an approval
 - **WHEN** T3 waits for an approval in a thread with such a question
 - **THEN** only the approval has a card, and the question has one again once that is decided
+
+#### Scenario: T3 asks the same with its form
+- **WHEN** an agent writes a question, asks it with T3's form in the same run, and goes on once the person has answered the form
+- **THEN** the form was the only card, and none comes for the text
 
 ### Requirement: No Old Questions
 A question in plain words SHALL make a card only when it was written less than three days before its machine was connected for the first time, or later. After an update that brings this rule, the first start with it counts instead of an earlier connection.

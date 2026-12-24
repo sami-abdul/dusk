@@ -129,7 +129,7 @@ describe('A question an agent asks in plain words', () => {
   it('is never a second card next to what T3 itself asks, or next to closing lines', async () => {
     const t3 = await anotherMachine();
     const thread = stopped('page', 'New start page');
-    const pending = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(2) };
+    const pending = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(2) };
     t3.hold({ ...thread[0], pendingRuntimeRequest: pending }, thread[1], [pending]);
     // The agent asked with its closing lines, and then wrote on in plain words. That ask stands.
     t3.hold(...wentOn(stopped('logo', 'Logo', NEEDS('Choose the logo')), 3, [said('logo-more', 'assistant', 'The two logos are in the folder. Which one do you like?', 3)]));
@@ -138,10 +138,34 @@ describe('A question an agent asks in plain words', () => {
     const cards = d.store.listCards().filter((card) => card.threadId);
     expect(cards.map((card) => card.threadTitle).sort()).toEqual(['Logo', 'New start page']);
     expect(d.asks()).toEqual({ 'logo/logo-ask': 'open', 'page/request-1': 'open' });
-    // T3 got its answer, and the agent has not gone on yet: the thread still stops at the question.
+    // The person let the agent run its command, which says nothing to its question.
     tell(t3, ...thread);
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/request-1': 't3_request_completed', 'page/page-ask': 'open' }), { timeout: 5000 });
     expect(await d.cards()).toEqual(['logo', 'page']);
+  });
+
+  it.each([['resolved', 'answered_in_t3'], ['expired', 'open']])('is over with the form in which T3 asked the same once that is answered, and only then (%s)', async (status, left) => {
+    const t3 = await anotherMachine();
+    const form = { id: 'form', kind: 'user_input', createdAt: at(4) };
+    const day = 'Monday or Tuesday? Tell me which day you want.';
+    /** Two threads, of which one asked in its text before this run. */
+    const holds = (request: object, last: Run) => {
+      for (const now of [ran('page', 'New start page', { ...last, says: [day, ...last.says ?? []] }), ran('logo', 'Logo', ASKED, { by: BY_ITSELF[0][1], ...last })]) {
+        t3.hold({ ...now[0], pendingRuntimeRequest: last.status === 'running' ? form : null }, now[1], [request]);
+        t3.state.runs.set(now[0].id, now[2]);
+      }
+    };
+    hold(t3, ran('logo', 'Logo', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'logo');
+    holds({ ...form, status: 'pending' }, { status: 'running' });
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'logo/logo-1-1': 'behind_another_ask', 'logo/form': 'open', 'page/form': 'open' }), { timeout: 5000 });
+    holds({ ...form, status, resolvedAt: at(5) }, { says: ['I noted it.'] });
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toEqual({
+      'logo/logo-1-1': left, 'logo/form': 't3_request_completed', 'page/form': 't3_request_completed', ...(left === 'open' && { 'page/page-1-1': left }),
+    }), { timeout: 5000 });
   });
 
   it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {
@@ -522,48 +546,64 @@ describe('Where the session kit is installed', () => {
     expect(d.alerts).toHaveLength(1);
   });
 
-  it('brings no old questions when its folder is gone, for a moment or for good', async () => {
+  /** Dusk next to the kit and a thread that ended with a question, on a clock that `wait` puts forward. */
+  async function withKit() {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
     const dbPath = database();
     const kit = path.join(path.dirname(dbPath), 'kit');
     mkdirSync(kit);
     const t3 = await anotherMachine();
-    for (let n = 0; n < 5; n++) hold(t3, ran(`page-${n}`, `Page ${n}`, ASKED));
-    const read = (from = 0) => vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThanOrEqual(from + 5), { timeout: 5000 });
-    let d = await dusk(t3, dbPath, { wattsonDir: kit });
-    await read();
+    hold(t3, ran('page', 'New start page', ASKED));
+    /** Whether T3 was asked for its threads once more. */
+    const readAgain = async (act: () => unknown) => {
+      const { length } = t3.state.reads;
+      const done = await act();
+      await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(length), { timeout: 5000 });
+      return done;
+    };
+    const inbox = { d: undefined as unknown as Dusk };
+    await readAgain(async () => { inbox.d = await dusk(t3, dbPath, { wattsonDir: kit }); });
     /** Lets time pass, and Dusk look at its machines as it does four times a minute. Each thread is read again too. */
     const wait = async (minutes: number) => {
       vi.setSystemTime(Date.now() + minutes * 60_000);
-      const reads = t3.state.reads.length;
-      t3.drop();
-      await read(reads);
-      await d.call('POST', '/environments/probe-all');
+      await readAgain(() => t3.drop());
+      await inbox.d.call('POST', '/environments/probe-all');
       await later();
-      return Object.keys(d.asks());
+      return Object.keys(inbox.d.asks());
     };
+    const restart = () => readAgain(async () => {
+      await inbox.d.close();
+      inbox.d = await dusk(null, dbPath, { wattsonDir: kit });
+    });
+    return { t3, kit, inbox, wait, restart };
+  }
+
+  it('brings no old questions when its folder is gone for a moment', async () => {
+    const { kit, wait } = await withKit();
     rmdirSync(kit);
     expect(await wait(1)).toEqual([]);
     mkdirSync(kit);
     expect(await wait(20)).toEqual([]);
     rmdirSync(kit);
     expect(await wait(1)).toEqual([]);
+    vi.useRealTimers();
+  });
+
+  it('brings none either when it is gone for good, but each question asked from then on, which stays when the folder is back', async () => {
+    const { t3, kit, inbox, wait, restart } = await withKit();
+    rmdirSync(kit);
+    await wait(11);
     expect(await wait(11)).toEqual([]);
-    await d.close();
-    const reads = t3.state.reads.length;
-    d = await dusk(null, dbPath, { wattsonDir: kit });
-    await read(reads);
-    expect(await wait(1)).toEqual([]);
-    // What is asked from now on is a card, and stays one when the folder is back.
+    await restart();
     const now = new Date().toISOString();
     const [row, messages, runs] = ran('next', 'Next page', ASKED);
     hold(t3, [{ ...row, updatedAt: now }, messages.map((m) => ({ ...m, createdAt: now, updatedAt: now })), runs]);
     expect(await wait(0)).toEqual(['next/next-1-1']);
-    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    await vi.waitFor(() => expect(inbox.d.alerts).toHaveLength(1));
     mkdirSync(kit);
     hold(t3, ran('later', 'Later page', ASKED));
     expect(await wait(1)).toEqual(['next/next-1-1']);
-    expect(await d.cards()).toEqual(['next']);
+    expect(await inbox.d.cards()).toEqual(['next']);
     vi.useRealTimers();
   });
 });

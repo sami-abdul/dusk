@@ -36,7 +36,7 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 **What the agent has not heard yet.** A message that the person wrote while the agent worked waits until the run is over. The question at the end of that run may be answered by it, so there is no card until the agent has read the message and stopped again.
 
-**Put away and closed are two things.** While T3 asks something itself in the thread, or closing lines or a failed run have a card, the question has none: one card for one stop. It closes with a note of its own, `behind_another_ask`, and opens again by itself, without a second alert, when nothing else waits there. A question from an earlier run goes before the card of a failed run, as closing lines do, because the answer to it starts the agent again.
+**Put away and closed are two things.** While T3 asks something itself in the thread, or closing lines or a failed run have a card, the question has none: one card for one stop. It closes with a note of its own, `behind_another_ask`, and opens again by itself, without a second alert, when nothing else waits there. A question from an earlier run goes before the card of a failed run, as closing lines do, because the answer to it starts the agent again. An approval says nothing to a question. The answer to one of T3's forms does: agents write what they want to know and then ask it with the form. So it closes the text before the form, and a form that T3 took away without an answer closes nothing.
 
 **A kind of its own.** The ask store calls such an ask `plain`. A Dusk from before this change that reads one finds no closing lines in its message and closes it.
 

@@ -609,6 +609,8 @@ export interface ThreadEvidence {
   humanAt: number;
   /** How new that is: when the thread last changed, by the same list. */
   listedAt: number;
+  /** When one of T3's own forms was last answered there. It took the place of what the agent had asked in its text. */
+  formAt: number;
   /** Our own messages there that answered nothing. */
   asides?: readonly Aside[];
   /** What T3 says of how the run of a message goes, or how it ended. A run it says nothing of counts as over. */
@@ -646,7 +648,7 @@ export function inOrder(messages: readonly Message[]): { messages: readonly Mess
 }
 
 export function emptyEvidence(threadId?: string): ThreadEvidence {
-  return { threadId, marks: [], windowStart: null, windowEnd: null, humanAt: -Infinity, listedAt: -Infinity };
+  return { threadId, marks: [], windowStart: null, windowEnd: null, humanAt: -Infinity, listedAt: -Infinity, formAt: -Infinity };
 }
 
 /**
@@ -840,7 +842,7 @@ function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean
  */
 function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: MessageMark | null } {
   const { asides = [], runStatus = () => undefined } = evidence;
-  const wrote = wroteAt(evidence) ?? -Infinity;
+  const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
   const newestFirst = evidence.marks.map((mark, index) => ({ mark, index })).filter(({ mark }) => !mark.streaming)
     .sort((a, b) => time(b.mark.writtenAt) - time(a.mark.writtenAt) || b.index - a.index).map(({ mark }) => mark);
   /** The runs that wrote something, and those of them that got through. Without a name, a run is all since the last message sent. */
@@ -1078,7 +1080,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
   if (ask.kind === 'plain') {
     const answer = marks.find(answers);
     if (answer) return answered(answer, askAt, null);
-    if (humanAt > askAt) return answered(null, askAt, null);
+    if (Math.max(humanAt, evidence.formAt) > askAt) return answered(null, askAt, null);
     const own = index >= 0 ? marks[index] : null;
     const began = time(own?.writtenAt ?? ask.content?.writtenAt ?? ask.askAt);
     const isLater = (mark: MessageMark) => time(mark.writtenAt) > began ||

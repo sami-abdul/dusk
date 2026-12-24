@@ -30,7 +30,6 @@ import { rankPlans, T3_NO_ANSWER } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
-import { PushService } from '../services/push.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 const NOW = new Date('2026-12-20T10:00:00.000Z');
@@ -454,7 +453,7 @@ describe('committed preferences in the running inbox', () => {
     ).toEqual({ provider: 'slot', model: 'small-model', effort: 'low' });
   });
 
-  it('gates Tier-1 pushes on the committed alert toggles only', async () => {
+  it('gates Tier-1 pushes on the committed alert toggles only', () => {
     const prefs = defaultOnboardingPreferences();
     expect(alertAllows(prefs.alerts, 'decision')).toBe(true);
     const muted = { ...prefs.alerts, humanBlockingAsks: false, urgentFailures: false };
@@ -468,18 +467,17 @@ describe('committed preferences in the running inbox', () => {
     const store = new Store(':memory:');
     const config = testConfig({ quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null } });
     let committed: ReturnType<typeof defaultOnboardingPreferences> | null = null;
-    const push = new OnboardingAwarePushService(store, config, null, { still: () => true, recheck: async () => {} }, { committedPreferences: () => committed });
-    const base = vi.spyOn(PushService.prototype, 'notifyForCard').mockResolvedValue(true);
+    class Push extends OnboardingAwarePushService {
+      override allows(card: InboxCard) { return super.allows(card); }
+    }
+    const push = new Push(store, config, null, { still: () => true, recheck: async () => {} }, { committedPreferences: () => committed });
     const card = { kind: 'decision' } as InboxCard;
 
-    expect(await push.notifyForCard(card, NOW)).toBe(true);
-
+    expect(push.allows(card)).toBe(true);
     committed = { ...prefs, alerts: muted };
-    expect(await push.notifyForCard(card, NOW)).toBe(false);
-    expect(base).toHaveBeenCalledTimes(1);
-
+    expect(push.allows(card)).toBe(false);
     committed = prefs;
-    expect(await push.notifyForCard(card, NOW)).toBe(true);
+    expect(push.allows(card)).toBe(true);
     store.close();
   });
 });

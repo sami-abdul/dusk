@@ -17,7 +17,7 @@ import {
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
-import type { Projection, Provider, Run, ShellThread, StreamEvent } from './types.js';
+import type { Projection, Provider, Run, RuntimeRequest, ShellThread, StreamEvent } from './types.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -186,6 +186,13 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   return state;
 }
 
+/** Notes that T3 waits no more for the answer to a question or an approval of its own. */
+function finish({ requests, finished, evidence }: Thread, { id, kind, status, resolvedAt }: RuntimeRequest) {
+  requests.delete(id);
+  finished.add(id);
+  if (kind === 'user_input' && status === 'resolved') evidence.formAt = Math.max(evidence.formAt, time(resolvedAt));
+}
+
 /**
  * Applies one event. Returns the threads whose asks need another look, whether the event was a full
  * read from T3 at least as new as everything already known about the thread, and for a read, its
@@ -235,8 +242,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     for (const request of projection.runtimeRequests) {
       if (request.status !== 'pending') {
-        state.requests.delete(request.id);
-        state.finished.add(request.id);
+        finish(state, request);
       } else if (!state.finished.has(request.id)) {
         state.requests.set(request.id, request);
       }
@@ -251,10 +257,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
-    else {
-      state.requests.delete(event.request.id);
-      state.finished.add(event.request.id);
-    }
+    else finish(state, event.request);
   } else if (event.type === 'message.updated') {
     noteMessage(state.evidence, event.message);
     if (event.message.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) {

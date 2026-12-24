@@ -90,7 +90,8 @@ export const provider = z.object({
   models: z.array(z.object({ slug: z.string(), name: z.string() })).default([]),
 });
 export type Provider = z.infer<typeof provider>;
-export const runtimeRequest = pending.extend({ status: z.string() });
+export const runtimeRequest = pending.extend({ status: z.string(), resolvedAt: z.string().nullish() });
+export type RuntimeRequest = z.infer<typeof runtimeRequest>;
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
