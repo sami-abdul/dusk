@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
 import { isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, ORIGINAL_WORKSPACES, STARTING_WORKSPACES } from '../../config.js';
 import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
-import type { RuntimeConfig } from '../../types.js';
+import type { RuntimeConfig, WorkstreamSource } from '../../types.js';
 import type { SourceSnapshot } from '../service.js';
 import { projectPlace, type WorkFacts } from './facts.js';
+import { pullsOf } from './seen.js';
 import type { OpenAsk } from './standing.js';
 
-/** The machines, and the tools, that sent nothing since the start. Their work is not gone, only nobody knows how it is. */
+/** The machines, by their environment, and the tools that sent nothing since the start. Their work is not gone, only nobody knows how it is now. */
 export interface Away {
   machines: ReadonlySet<string>;
   tools: ReadonlySet<string>;
@@ -16,7 +18,7 @@ export interface Away {
 /** All that the finding reads, from what the server holds anyway. Nothing here asks a machine or a tool. */
 export interface WorkSource {
   /** What is known of the person's work now. */
-  facts: () => WorkFacts;
+  facts: () => Omit<WorkFacts, 'hidden'>;
   /** Another text as soon as the facts are others. */
   stamp: () => string;
   away: () => Away;
@@ -46,7 +48,19 @@ const ANYBODY = /^(?:me|you|operator)$/i;
 
 export function workSource({ config, store, contexts, tools, machines }: Dependencies): WorkSource {
   const own = () => store.listTrackerItems().filter(({ ownerBucket }) => ownerBucket === 'me');
-  const board = () => contexts.placeWorkstreams(tools.held().workstreams);
+  const placed = ({ workstreams }: SourceSnapshot) => contexts.placeWorkstreams(workstreams);
+  let last: { rows: SourceSnapshot['workstreams']; says: string } | undefined;
+  /** A short text for what the last read of the tools brought. One that brought the same again has the same. */
+  const says = ({ workstreams: rows }: SourceSnapshot) => {
+    if (last?.rows !== rows) last = { rows, says: createHash('sha1').update(JSON.stringify(rows)).digest('hex') };
+    return last.says;
+  };
+  const awayTools = ({ configured, unavailable, workstreams, syncedAt }: SourceSnapshot) => {
+    const read = new Set<string>(workstreams.flatMap((row) => [row.tracker, ...(pullsOf(row).length ? ['github'] : [])]));
+    // The GitHub CLI brings pull requests without an account.
+    const all: WorkstreamSource[] = configured.length ? ['github', ...configured] : [];
+    return new Set<string>(all.filter((tool) => !read.has(tool) && (syncedAt === null || unavailable.includes(tool))));
+  };
   return {
     facts() {
       const [items, names] = [own(), config.operatorNames.map((name) => name.trim()).filter((name) => name && !ANYBODY.test(name))];
@@ -58,24 +72,22 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
           names: [...new Set([...names.filter((name) => !name.startsWith('@')), ...assigned])],
           logins: [...new Set([...names.filter((name) => name.startsWith('@')).map((name) => name.slice(1)), ...tools.logins()])],
         },
-        machines: machines.workLists(), board: board(), mine: new Set(items.map(({ issueKey }) => issueKey)),
+        machines: machines.workLists(), board: placed(tools.held()), mine: new Set(items.map(({ issueKey }) => issueKey)),
         started: (thread) => isOperatorRootThread(config, thread),
         leftOut: (title) => isMetaThreadTitle(config, title) || isExcludedThreadTitle(config, title),
         now: Date.now(),
       };
     },
     stamp() {
-      const { syncedAt, unavailable } = tools.held();
-      return JSON.stringify([machines.workStamp(), syncedAt, unavailable, board().map(({ id, contextId }) => [id, contextId]), own().map(({ issueKey }) => issueKey)]);
+      const held = tools.held();
+      return JSON.stringify([
+        machines.workStamp(), says(held), [...awayTools(held)], placed(held).map(({ id, contextId }) => [id, contextId]), own().map(({ issueKey }) => issueKey), tools.logins(),
+      ]);
     },
-    away() {
-      const { configured, unavailable, workstreams, syncedAt } = tools.held();
-      const read = new Set<string>(workstreams.map(({ tracker }) => tracker));
-      return {
-        machines: new Set(machines.threadLists().filter(({ state, arrived }) => state !== 'off' && !arrived).map(({ environmentId }) => environmentId)),
-        tools: new Set(configured.filter((tool) => !read.has(tool) && (syncedAt === null || unavailable.includes(tool)))),
-      };
-    },
+    away: () => ({
+      machines: new Set(machines.threadLists().filter(({ state, arrived }) => state !== 'off' && !arrived).map(({ environmentId }) => environmentId)),
+      tools: awayTools(tools.held()),
+    }),
     isRead() {
       const { configured, unavailable, syncedAt } = tools.held();
       return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && (syncedAt !== null || configured.every((tool) => unavailable.includes(tool)));

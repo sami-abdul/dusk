@@ -31,6 +31,8 @@ export interface WorkFacts {
   started: (thread: ThreadOrigin) => boolean;
   /** Whether the settings file keeps a title out of Dusk. */
   leftOut: (title: string) => boolean;
+  /** The keys of the groups that the person hid. */
+  hidden: ReadonlySet<string>;
   now: number;
 }
 

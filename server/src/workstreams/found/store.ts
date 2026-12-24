@@ -51,6 +51,10 @@ export class FoundStore {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         list TEXT NOT NULL,
         saved_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS work_seen (
+        source TEXT PRIMARY KEY,
+        seen TEXT NOT NULL
       )
     `);
     const columns = store.db.prepare('PRAGMA table_info(work_groups)').all() as { name: string }[];
@@ -77,6 +81,28 @@ export class FoundStore {
          ON CONFLICT(id) DO UPDATE SET list = excluded.list, saved_at = excluded.saved_at`
       )
       .run(JSON.stringify(list), new Date().toISOString());
+  }
+
+  /** What each machine and the tools last said, by its source. One that cannot be read is as if it was never there. */
+  seen(): Map<string, unknown[]> {
+    const rows = this.store.db.prepare('SELECT source, seen FROM work_seen').all() as { source: string; seen: string }[];
+    return new Map(rows.flatMap(({ source, seen }) => {
+      try {
+        const list = JSON.parse(seen) as unknown;
+        return Array.isArray(list) ? [[source, list] as const] : [];
+      } catch {
+        return [];
+      }
+    }));
+  }
+
+  keepSeen(source: string, seen: string): void {
+    this.store.db.prepare('INSERT INTO work_seen (source, seen) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET seen = excluded.seen').run(source, seen);
+  }
+
+  /** Forgets all but these. */
+  forgetSeen(there: readonly string[]): void {
+    this.store.db.prepare('DELETE FROM work_seen WHERE source NOT IN (SELECT value FROM json_each(?))').run(JSON.stringify(there));
   }
 
   groups(): StoredGroup[] {

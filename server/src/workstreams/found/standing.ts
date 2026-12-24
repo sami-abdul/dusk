@@ -1,4 +1,3 @@
-import { WORKSTREAM_STANDINGS } from '@dusk/shared/types';
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamStep, WorkstreamWait } from '../../types.js';
 import { DAY, isMe, type WorkFacts } from './facts.js';
 import type { People } from './people.js';
@@ -131,27 +130,20 @@ function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]
   return task ? { text: cut(task.issue.title), url: task.issue.url } : null;
 }
 
-/**
- * All that can be said of what is in a workstream. `asks` has the most urgent first. `before` is how it was last seen when
- * some of it is on a machine or in a tool that sent nothing yet, so that what is open there is not taken for closed.
- */
-export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now, before: FoundWorkstream | null = null): Standing {
+/** All that can be said of what is in a workstream. `asks` has the most urgent first. */
+export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now): Standing {
   const { threads, tasks, pulls } = share;
   const waits = waitsIn(share, at);
-  const waitsOn = [...new Set(waits.filter(({ on }) => on !== 'you').map(({ on }) => on))];
   const running = threads.filter((thread) => thread.running).length;
-  const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt)), timeOf(before?.movedAt ?? null)].reduce((a, b) => Math.max(a, b), 0);
+  const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt))].reduce((a, b) => Math.max(a, b), 0);
   const counts = {
     // The person's own. What agents do for them is in the pull requests and in what they ask.
-    threads: Math.max(threads.filter((thread) => thread.own && !thread.settled).length, before?.counts.threads ?? 0),
-    tasks: Math.max(tasks.filter((task) => task.open).length, before?.counts.tasks ?? 0),
-    pullRequests: Math.max(pulls.length, before?.counts.pullRequests ?? 0),
+    threads: threads.filter((thread) => thread.own && !thread.settled).length, tasks: tasks.filter((task) => task.open).length, pullRequests: pulls.length,
   };
-  const now: Pick<Standing, 'standing' | 'status' | 'next' | 'waitsOn'> = {
+  return {
     standing: asks.length || waits.some(({ on }) => on === 'you') ? 'needs_you' : running ? 'moving' : waits.length ? 'waiting' : moved > at.now - MOVING_MS ? 'moving' : 'quiet',
-    status: statusOf(counts, waits, asks.length, running) ?? (counts.threads ? null : 'Nothing is open.'), next: nextOf(share, waits, asks), waitsOn,
+    status: statusOf(counts, waits, asks.length, running) ?? (counts.threads ? null : 'Nothing is open.'),
+    next: nextOf(share, waits, asks), waitsOn: [...new Set(waits.filter(({ on }) => on !== 'you').map(({ on }) => on))],
+    asks: asks.length, askCards: asks.map(({ card }) => card), counts, movedAt: isoOf(moved),
   };
-  const isHeld = before && !asks.length && !before.asks && WORKSTREAM_STANDINGS.indexOf(before.standing) <= WORKSTREAM_STANDINGS.indexOf(now.standing);
-  const { standing, status, next, waitsOn: on } = isHeld ? before : now;
-  return { standing, status, next, waitsOn: on, asks: asks.length, askCards: asks.map(({ card }) => card), counts, movedAt: isoOf(moved) };
 }
