@@ -63,14 +63,25 @@ describe.skipIf(!isCheckout)('NOTICES.md', () => {
 
   it('says of each piece where it is from, whose it is and which licence it has, and gives the text of that', () => {
     const titles = entries.map((entry) => entry.split('\n')[0]!);
-    // The logos belong to their companies. The icons of the app and the picture of it are its own.
-    const without = ['Logos of tools and plans', 'The app icons', 'The picture in the README'];
+    // The logos belong to their companies. The icons of the app and the picture of it are its own. What is in
+    // the public domain asks for no text.
+    const without = ['Logos of tools and plans', 'The app icons', 'The picture in the README', 'mulberry32'];
     const pieces = entries.filter((entry, i) => /^- (Files|Part of|Packages?): /m.test(entry) && !without.includes(titles[i]!));
     expect(pieces.length).toBeGreaterThan(0);
     for (const piece of pieces) {
       expect(titles, piece).toContain(/^- Licence: (.+?)\. Copyright .+$/m.exec(piece)?.[1]);
       expect(piece).toMatch(/^- Source: <https:\/\/\S+>$/m);
     }
+  });
+
+  it('leaves the rest to the MIT License, which LICENSE holds word for word and every package of ours names', () => {
+    const words = /^### MIT License\n[^]*?^```text\n([^]*?)^```$/m.exec(notices)![1];
+    expect(/^MIT License\n\nCopyright \(c\) \d{4} \S.*\n\n([^]+)$/.exec(read('LICENSE'))?.[1]).toBe(words);
+    // The package in the rig stands in for one by others.
+    const packages = files.filter((file) => /(^|\/)package\.json$/.test(file) && !file.startsWith('scripts/t3-rig/'));
+    expect(packages.length).toBeGreaterThan(3);
+    expect(packages.filter((file) => JSON.parse(read(file)).license !== 'MIT')).toEqual([]);
+    expect(read('voice/pyproject.toml')).toMatch(/^license = "MIT"$/m);
   });
 
   it('gives the copyright of a fetched package in the words of the one that is installed', () => {
