@@ -380,7 +380,8 @@ describe('The card of a linked machine', () => {
       expect(await answer(t3, inbox, text)).toMatchObject({ status: 200, ok: true, keptOpen: true });
       await seen(inbox);
     }
-    expect(t3.answers()).toEqual([first, second]);
+    // The agent began a run for the first, so the second says what it is about.
+    expect(t3.answers()).toEqual([first, expect.stringContaining(second)]);
   });
 
   it('has one message for it too while the question waits behind a run that goes on, and the agent writes to that', async () => {
