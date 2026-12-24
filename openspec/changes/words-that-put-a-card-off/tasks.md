@@ -5,6 +5,7 @@
 - [x] 1.3 One move for each press, kept before anything is done
 - [x] 1.4 The app's part comes after the agent has its order, and not at all when no agent can start for the rest
 - [x] 1.5 The agent hears which part is not for it
+- [x] 1.6 Only for the tasks that the person saw. One that came later gets a card of its own
 
 ## 2. The page
 
@@ -15,5 +16,5 @@
 ## 3. Checks
 
 - [x] 3.1 Tests for the question, its answers and the whole way, with a lost answer, a second try, a taken back move and a card that changed meanwhile
-- [ ] 3.2 A real plan with made-up words on made-up cards: nothing is done that was not asked for
+- [ ] 3.2 A real plan with the made-up words in `scripts/card-words-try`: nothing is done that was not asked for
 - [ ] 3.3 In a browser at three sizes, light and dark

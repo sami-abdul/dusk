@@ -5,7 +5,7 @@ Before words on a card that no thread waits behind start an agent or go to the o
 
 What a word such as "done" means SHALL go by the card. On a list of tasks, words that say a task is done, moved or somebody else's SHALL be for the agent, and the card SHALL stay. On a card that stands for one thing at a tool, words that say the person is through with it SHALL close the card, and words that want something done there SHALL be for the agent.
 
-The app SHALL do nothing with the card unless the answer names the part of the person's words that asks for it, letter by letter, and for a time unless that lies ahead. A time SHALL count from when the person sent the words, by their own clock. When it is over by the time the words go out, or the card changed since, the card SHALL stay and the notice SHALL say so. One press SHALL move a card once, also when the page sends it again after a lost answer, a reload or a restart, and also when the person took it back since. When the words need an agent too and none can start, nothing SHALL be done with the card, and the words SHALL stay in the box.
+The app SHALL do nothing with the card unless the answer names the part of the person's words that asks for it, letter by letter, and for a time unless that lies ahead. A time SHALL count from when the person sent the words, by their own clock. When it is over by the time the words go out, or the card changed since, the card SHALL stay and the notice SHALL say so. On a card of tasks the words SHALL be for those that the person saw. A task that came later SHALL get a card of its own, and when none of those they saw is left, nothing SHALL be done and the words SHALL come back to be edited. One press SHALL move a card once, also when the page sends it again after a lost answer, a reload or a restart, and also when the person took it back since. When the words need an agent too and none can start, nothing SHALL be done with the card, and the words SHALL stay in the box.
 
 Without a picked plan, without room on it, without an answer within eight seconds, and for words that go with a file, the words SHALL be for an agent as before. Where no plan reads them, the line over the box SHALL say that an agent cannot put the card off, close it or hide it, and SHALL lead to the choice of a plan. Where one does, that line SHALL say that an agent starts only if the words need one, and the box SHALL take words also while no computer can start one.
 
@@ -20,6 +20,10 @@ Without a picked plan, without room on it, without an answer within eight second
 #### Scenario: Through with a review
 - **WHEN** the person types "I looked at it already" on the card of a review
 - **THEN** the card closes, and nothing happens at the tool
+
+#### Scenario: Other tasks by then
+- **WHEN** the person types "defer these until Monday" while the page is offline, and one of the three tasks is done and another one has come by the time the words go out
+- **THEN** the card with the two that are left is snoozed, and the new one stands in the list on a card of its own
 
 #### Scenario: Both at once
 - **WHEN** the person types "approve it, then hide this" on the card of a review
