@@ -6,6 +6,7 @@ export {
   getRemainingDecisionItems,
   getNearestDueMs,
   getUrgencyLevel,
+  goesOnByItself,
   formatDueChip,
   formatElapsedShort,
   formatNextNeededLine,

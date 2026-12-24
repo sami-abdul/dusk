@@ -40,14 +40,14 @@ describe('A failed run\'s card takes no words from another run\'s report', () =>
   it('when the report names run-1 and the thread list names run-2', () => {
     const aggregate = machine();
     aggregate.update(ENV, { type: 'snapshot', threads: [row(report('run-1'), { latestRunId: 'run-2' })] });
-    expect(words(aggregate)).toEqual([[placeholder('run-2'), 'Run failed', 'Run failed']]);
-    expect(aggregate.feed().workstreams.map((w) => w.blockedOnMeSummary)).toEqual([['Run failed']]);
+    expect(words(aggregate)).toEqual([[placeholder('run-2'), 'The run stopped', 'The run stopped']]);
+    expect(aggregate.feed().workstreams.map((w) => w.blockedOnMeSummary)).toEqual([['The run stopped']]);
   });
 
   it('when the report names no run and was written before run-2 started', () => {
     const aggregate = machine();
     aggregate.update(ENV, { type: 'snapshot', threads: [row(report(null), { latestRunId: 'run-2', latestRunStartedAt: at(4) })] });
-    expect(words(aggregate)).toEqual([[placeholder('run-2'), 'Run failed', 'Run failed']]);
+    expect(words(aggregate)).toEqual([[placeholder('run-2'), 'The run stopped', 'The run stopped']]);
   });
 
   it('and keeps the words of a report on its own run', () => {

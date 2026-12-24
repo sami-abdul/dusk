@@ -4,7 +4,7 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, TidyingFault, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, RunFailure, SubscriptionStatus, T3Health, TidyingFault, Workstream,
 } from './types.js';
 import {
   compareCardWhen,
@@ -65,6 +65,17 @@ export function getNearestDueMs(card: DueCard, nowMs = Date.now(), timeZone?: st
   return item ? item.deadlineMs : null;
 }
 
+/** How long T3 may take to have an agent go on once the limit that stopped it is over. */
+const GOES_ON_WITHIN_MS = 2 * 60_000;
+
+/** Whether a failed run waits for nobody, because T3 has its agent go on by itself once a limit is over. */
+export function goesOnByItself(
+  { kind, metadata }: Pick<InboxCard, 'kind'> & Partial<Pick<InboxCard, 'metadata'>>, nowMs = Date.now()
+): boolean {
+  const { goesOn, limitEndsAt } = (metadata?.failure ?? {}) as Partial<RunFailure>;
+  return kind === 'failed_run' && Boolean(goesOn && limitEndsAt && nowMs < Date.parse(limitEndsAt) + GOES_ON_WITHIN_MS);
+}
+
 /** Cards that offer something and tell of no fault: a plan for tidying, or a machine to connect. Whoever wants none of it may be done with them. */
 export const isOffer = isOfferCard;
 
@@ -87,7 +98,7 @@ export function getUrgencyLevel(
     card.priority === 'high' ||
     // A fault stays high, also when a rule lowers everything from its tool.
     (card.kind === 'connector_alert' && !isOffer(card)) ||
-    card.kind === 'failed_run' ||
+    (card.kind === 'failed_run' && !goesOnByItself(card, nowMs)) ||
     dueSoon
   ) {
     return 'high';
